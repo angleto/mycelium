@@ -17,10 +17,12 @@ LLM<->human, human<->human, human<->LLM):
       ``TaskCollaborator`` users): a ``task_handoff`` notification per user
       + the artifact note linked to the successor task (idempotent);
       status -> ``delivered``.
-    - llm_agent executor: stays ``pending`` (no notification); it is
-      consumed by P3 -- ``agent_runtime._build_context`` surfaces
-      pending incoming handoffs and ``start_run`` marks them
-      ``consumed``.
+    - llm_agent executor: stays ``pending`` (no notification) until
+      somebody takes the task: the worker that takes it reads it in the
+      task's context, and the take marks it ``consumed`` in its own
+      transaction (``task_context.on_take``, docs/adr/0126). A run of the
+      hosted runtime does the same at its start while the runtime exists
+      (``agent_runtime``).
   The hook is ADDITIVE and NON-FATAL: any delivery error is swallowed
   (logged via audit), the state transition is the source of truth and
   must never be blocked by a coordination failure. Re-entering the same
@@ -46,6 +48,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from collections.abc import Collection
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -300,7 +303,7 @@ async def _deliver_one(
     recipients = await _human_recipients(session, task_id=successor_id, executor=to_exec)
     if not recipients:
         # llm_agent successor (or a flagged/absent executor with no
-        # assignee): stays pending. The P3 runtime consumes it.
+        # assignee): stays pending until the task is taken.
         return
     for uid in recipients:
         await notif_svc.enqueue(
@@ -348,32 +351,34 @@ async def _deliver_one(
 
 
 # --------------------------------------------------------------------- #
-# LLM-recipient delivery path (consumed by agent_runtime, P3)
+# LLM-recipient delivery path (task_context.on_take, agent_runtime)
 # --------------------------------------------------------------------- #
 
 
 async def incoming_for_context(
-    session: AsyncSession, *, task_id: uuid.UUID
+    session: AsyncSession, *, task_id: uuid.UUID, lock: bool = False
 ) -> list[tuple[TaskHandoff, Task, Note | None]]:
     """Pending incoming handoffs for ``task_id`` (the LLM-recipient
     path), each with its predecessor task and artifact note (if any),
     in a STABLE deterministic order (created_at, then str(id)) so a
     scripted agent run is reproducible. Only ``pending`` rows: a
-    delivered (human) or already-consumed handoff is excluded."""
-    rows = list(
-        (
-            await session.execute(
-                select(TaskHandoff)
-                .where(
-                    TaskHandoff.successor_task_id == task_id,
-                    TaskHandoff.status == HandoffStatus.pending,
-                )
-                .order_by(TaskHandoff.created_at, TaskHandoff.id)
-            )
+    delivered (human) or already-consumed handoff is excluded.
+
+    ``lock``: hold the rows until the transaction ends, for a caller that
+    marks them consumed: a predecessor finishing again refreshes its row in
+    place (:func:`_deliver_one`), and a message refreshed between the read
+    and the mark would be consumed without anybody having read it."""
+    stmt = (
+        select(TaskHandoff)
+        .where(
+            TaskHandoff.successor_task_id == task_id,
+            TaskHandoff.status == HandoffStatus.pending,
         )
-        .scalars()
-        .all()
+        .order_by(TaskHandoff.created_at, TaskHandoff.id)
     )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    rows = list((await session.execute(stmt)).scalars().all())
     out: list[tuple[TaskHandoff, Task, Note | None]] = []
     for ho in rows:
         pred = (
@@ -404,9 +409,12 @@ async def mark_incoming_consumed(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
+    only: Collection[uuid.UUID] | None = None,
 ) -> int:
-    """Mark every pending incoming handoff for ``task_id`` as
-    ``consumed`` (called when a P3 agent run starts on the task).
+    """Mark the pending incoming handoffs for ``task_id`` as ``consumed``:
+    all of them when a P3 agent run starts on the task, and ``only`` the ones
+    its context carried when a worker takes it (``task_context.on_take``), so
+    that one left out for the budget waits for the next take.
     Returns the count consumed. Idempotent: a second call finds none.
     Order stable (created_at, id) for a deterministic audit trail."""
     rows = list(
@@ -423,6 +431,8 @@ async def mark_incoming_consumed(
         .scalars()
         .all()
     )
+    if only is not None:
+        rows = [ho for ho in rows if ho.id in only]
     now = dt.datetime.now(tz=dt.UTC)
     for ho in rows:
         ho.status = HandoffStatus.consumed
@@ -462,6 +472,76 @@ async def list_handoffs(
         .scalars()
         .all()
     )
+
+
+async def handoffs_for_person(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID, limit: int = 50
+) -> list[tuple[TaskHandoff, Task, Task]]:
+    """The handoffs delivered to ``user_id`` whose successor has not started
+    yet, oldest first, each with its predecessor and its successor: what Oggi
+    lists as "addressed to you" (``attention.today``).
+
+    Delivered is the human path of :func:`_deliver_one`; who it was delivered
+    to is read again here with the same :func:`_human_recipients`, never
+    stored, so a reassignment since moves the row with the task. A person has
+    no act that consumes a handoff, so the row lasts while its successor
+    waits to start (a state that awaits a start) and goes when the work on it
+    begins or the task closes."""
+    from mycelium_core.models.workflow import WorkflowState
+
+    successor = Task.__table__.alias("successor")
+    rows = (
+        await session.execute(
+            select(TaskHandoff)
+            .join(successor, successor.c.id == TaskHandoff.successor_task_id)
+            .join(WorkflowState, WorkflowState.id == successor.c.state_id)
+            .where(
+                TaskHandoff.org_id == org_id,
+                TaskHandoff.status == HandoffStatus.delivered,
+                successor.c.deleted_at.is_(None),
+                WorkflowState.awaits_start.is_(True),
+            )
+            .order_by(TaskHandoff.delivered_at, TaskHandoff.id)
+        )
+    ).scalars()
+    out: list[tuple[TaskHandoff, Task, Task]] = []
+    for ho in rows:
+        executor = await _resolved_executor(session, task_id=ho.successor_task_id)
+        recipients = await _human_recipients(
+            session, task_id=ho.successor_task_id, executor=executor
+        )
+        if user_id not in recipients:
+            continue
+        pred = await session.get(Task, ho.predecessor_task_id)
+        succ = await session.get(Task, ho.successor_task_id)
+        if pred is None or succ is None:
+            continue
+        out.append((ho, pred, succ))
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def offers_for_person(
+    session: AsyncSession, *, org_id: uuid.UUID, user_id: uuid.UUID, limit: int = 50
+) -> list[Task]:
+    """The tasks offered to ``user_id`` and not claimed yet, oldest first:
+    those marked offered whose eligible members (:func:`_eligible_member_users`,
+    the audience :func:`offer_task` notified) include them."""
+    offered = (
+        await session.execute(
+            select(Task)
+            .where(Task.org_id == org_id, Task.offered.is_(True), Task.deleted_at.is_(None))
+            .order_by(Task.updated_at, Task.id)
+        )
+    ).scalars()
+    out: list[Task] = []
+    for task in offered:
+        if user_id in await _eligible_member_users(session, org_id=org_id, task=task):
+            out.append(task)
+            if len(out) >= limit:
+                break
+    return out
 
 
 # --------------------------------------------------------------------- #

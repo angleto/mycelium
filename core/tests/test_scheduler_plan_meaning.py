@@ -139,6 +139,7 @@ async def test_parent_effort_is_its_subtasks_and_it_spans_them() -> None:
                 predecessor_id=pred,
                 successor_id=succ,
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
         await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -191,6 +192,7 @@ async def test_missing_estimate_is_unknown_and_counted_never_zero() -> None:
             predecessor_id=unknown.id,
             successor_id=after.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         summary = await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -247,6 +249,7 @@ async def test_due_date_is_a_finish_constraint_with_its_margin() -> None:
             predecessor_id=first.id,
             successor_id=late.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         summary = await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -294,6 +297,7 @@ async def test_dependency_between_a_task_and_its_parent_is_reported_not_a_cycle(
             predecessor_id=child.id,
             successor_id=epic.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         summary = await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -348,6 +352,7 @@ async def test_nested_parent_and_a_start_dependency_read_the_right_end() -> None
             predecessor_id=first.id,
             successor_id=second.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         await deps.add_dependency(
             s,
@@ -357,6 +362,7 @@ async def test_nested_parent_and_a_start_dependency_read_the_right_end() -> None
             successor_id=follower.id,
             type=DependencyType.SS,
             lag_working_minutes=60,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}

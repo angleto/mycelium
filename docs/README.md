@@ -26,6 +26,7 @@ planning draft.
 - [Architecture Decision Records](adr/README.md)
 - [CLI and Neovim integration](cli.md)
 - [The browser extension](extension.md)
+- [The executor contract](executor-contract.md)
 
 ## How to read
 

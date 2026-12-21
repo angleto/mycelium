@@ -32,15 +32,18 @@ import inspect
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic.fields import FieldInfo
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY, VALID_SCOPE_KEYS, SurfaceGate
+from mycelium_core.services import economics
+from mycelium_core.services.economics import EconomicGrant
 
 
 class Kind(enum.Enum):
@@ -71,24 +74,48 @@ Surface = Literal["rest", "mcp"]
 #: Domains an operation may declare. Grows as domains move onto the
 #: registry; ``search_tools`` reads a bound tool's domain from here.
 DOMAINS: frozenset[str] = frozenset(
-    {"connections", "garden", "kg", "notes", "notifications", "sessions", "tasks"}
+    {
+        "annotations",
+        "attention",
+        "billing",
+        "connections",
+        "decisions",
+        "garden",
+        "kg",
+        "memory",
+        "notes",
+        "notifications",
+        "reports",
+        "sessions",
+        "tasks",
+        "time",
+        "workflows",
+    }
 )
 
 #: The modules that declare operations. Importing one registers its
 #: operations; :func:`load_all` imports every one, which is what a parity
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
+    "mycelium_core.operations.billing",
     "mycelium_core.operations.connections",
+    "mycelium_core.operations.decisions",
     "mycelium_core.operations.escalation",
     "mycelium_core.operations.person_decisions",
     "mycelium_core.operations.garden",
     "mycelium_core.operations.kg",
+    "mycelium_core.operations.memory",
     "mycelium_core.operations.notes",
     "mycelium_core.operations.notifications",
     "mycelium_core.operations.proposals",
+    "mycelium_core.operations.reports",
     "mycelium_core.operations.sessions",
+    "mycelium_core.operations.suggestions",
     "mycelium_core.operations.tasks",
+    "mycelium_core.operations.time_entries",
+    "mycelium_core.operations.today",
     "mycelium_core.operations.verification",
+    "mycelium_core.operations.workflows",
 )
 
 
@@ -122,6 +149,14 @@ class OpCtx:
             raise ValueError(f"unknown scope key {key!r}")
         return self.scope is None or key in self.scope
 
+    async def economic_grant(self) -> EconomicGrant | None:
+        """The caller's economic grant, or ``None``: what an answer carrying
+        an economic value passes to ``Economic.of`` (docs/adr/0109). The
+        rule is ``services.economics``; this only asks it."""
+        return await economics.grant_if_reader(
+            self.session, org_id=self.org_id, actor_id=self.actor_id
+        )
+
 
 @dataclass(frozen=True)
 class Operation:
@@ -134,6 +169,15 @@ class Operation:
     fn: Callable[[OpCtx, Any], Awaitable[Any]]
     only: Surface | None = None
     why: str | None = None
+    #: For an act reserved to a person: the objects it touches, recorded
+    #: when a model proposes it and compared when the person confirms it.
+    targets: tuple[Target, ...] = ()
+    #: For an act reserved to a person: the refusal the act gives before it
+    #: reads anything, asked of the proposer before a proposal is written.
+    #: The act asks it again when it runs, as the person who confirms. A
+    #: proposal nobody could confirm promises a capability the surface does
+    #: not have (task 6568cd4d meeting ADR-0109 on the integration of 2.6).
+    admit: Callable[[OpCtx, Any], Awaitable[None]] | None = None
 
     @property
     def doc(self) -> str:
@@ -182,6 +226,91 @@ def _adapter(tp: Any) -> TypeAdapter[Any]:
 REGISTRY: dict[str, Operation] = {}
 
 
+@dataclass(frozen=True, slots=True)
+class Target:
+    """An object an act reserved to a person touches, named by an argument.
+
+    When a model proposes the act, the state of each target is recorded;
+    when the person confirms it, the state is read again, and a change in
+    between refuses the answer that runs it (``person_acts.run``): the person
+    confirms an act on the object they were shown, not on what it became.
+
+    ``table`` is the table the argument's ids live in, or, when the argument
+    ``by`` picks the kind of object, the table for each value of ``by``. An
+    argument may hold one id, a list of ids, or nothing (an optional one).
+    ``field`` is an argument, or a path into one (``states.id``, the ``id`` of
+    each item of ``states``, as :func:`object_paths` spells it); ``by``
+    applies to an argument only."""
+
+    table: str | Mapping[str, str]
+    field: str
+    by: str | None = None
+
+
+def _names_an_object(annotation: Any) -> bool:
+    """Whether an argument's type holds an object's id: ``uuid.UUID``, alone,
+    optional or in a list."""
+    if annotation is uuid.UUID:
+        return True
+    return any(_names_an_object(a) for a in get_args(annotation))
+
+
+def _models_in(annotation: Any) -> list[type[BaseModel]]:
+    """The models an argument's type holds: alone, optional or in a list."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    return [m for a in get_args(annotation) for m in _models_in(a)]
+
+
+class NullMeans(enum.Enum):
+    """What an act does with an argument left null. A person reads the act
+    before it runs: a null that removes a value must be shown as removing
+    it, and a null that leaves the value as it is must not be shown at all
+    (``person_acts.describe``). The two exist side by side:
+    ``tasks.set_budget(seconds=None)`` removes the limit, while
+    ``time.entry.update(memo=None)`` keeps the memo."""
+
+    clears = "clears"
+    keeps = "keeps"
+
+
+def null(means: NullMeans) -> dict[str, Any]:
+    """``json_schema_extra`` of an optional argument of a person's act."""
+    return {"null": means.value}
+
+
+def null_means(field: FieldInfo) -> NullMeans | None:
+    """What a null does to this argument, as it declares; None when it says
+    nothing (the registry refuses that for a person's act)."""
+    extra = field.json_schema_extra
+    raw = extra.get("null") if isinstance(extra, dict) else None
+    return None if raw is None else NullMeans(raw)
+
+
+def _admits_null(field: FieldInfo) -> bool:
+    return type(None) in get_args(field.annotation)
+
+
+def object_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
+    """Every place in ``model``'s arguments that holds an object's id, as a
+    path: ``task_id``, or ``states.id`` for the ``id`` of each item of
+    ``states``. An act reserved to a person declares every such place a
+    target, so the page names the object by its title and the confirmation
+    compares its state.
+
+    The check looked at the arguments themselves until the second
+    verification of task 6568cd4d: ``workflows.update`` took its states'
+    ids inside ``states`` and showed each as a bare uuid, and a swap of two
+    states' names was not readable."""
+    out: list[str] = []
+    for name, fi in model.model_fields.items():
+        if _names_an_object(fi.annotation):
+            out.append(prefix + name)
+        for inner in _models_in(fi.annotation):
+            out.extend(object_paths(inner, f"{prefix}{name}."))
+    return out
+
+
 def _check_access(op_id: str, access: Access) -> None:
     if access is HUMAN_ONLY or access is META:
         return
@@ -201,10 +330,20 @@ def operation(
     result: Any,
     only: Surface | None = None,
     why: str | None = None,
+    targets: tuple[Target, ...] | None = None,
+    admit: Callable[[OpCtx, Any], Awaitable[None]] | None = None,
 ) -> Callable[[Callable[[OpCtx, Any], Awaitable[Any]]], Callable[[OpCtx, Any], Awaitable[Any]]]:
     """Declare an operation. Refused at import, not at call time: an
     unknown domain or scope key, a duplicate id, a one-surface operation
-    with no reason, or a non-async function."""
+    with no reason, a non-async function, a person's act that does not say
+    which objects it touches or what a null does to each optional argument,
+    or targets on an operation that is not one.
+
+    An act reserved to a person (``access=HUMAN_ONLY``) is bound on MCP as
+    a request the person answers in the app (``decision_requests.propose_act``):
+    no MCP caller is known to be the person. It declares ``targets``, the
+    empty tuple for an act that creates its object, unless it declares
+    itself REST-only, as the answer itself does."""
 
     def register(
         fn: Callable[[OpCtx, Any], Awaitable[Any]],
@@ -217,6 +356,50 @@ def operation(
             raise ValueError(f"operation {op_id}: id must start with its domain {domain!r}")
         if (only is None) != (why is None):
             raise ValueError(f"operation {op_id}: 'only' and 'why' go together")
+        proposable = access is HUMAN_ONLY and only != "rest"
+        if proposable and targets is None:
+            raise ValueError(
+                f"operation {op_id}: a person's act proposed over MCP names the objects "
+                "it touches (targets=..., () for one that creates its object)"
+            )
+        if not proposable and targets is not None:
+            raise ValueError(
+                f"operation {op_id}: targets are declared by a person's act proposed over MCP"
+            )
+        if not proposable and admit is not None:
+            raise ValueError(
+                f"operation {op_id}: admit is asked of a person's act proposed over MCP"
+            )
+        paths = object_paths(params)
+        for t in targets or ():
+            known = t.field in params.model_fields or t.field in paths
+            if not known or (t.by and (t.by not in params.model_fields or "." in t.field)):
+                raise ValueError(f"operation {op_id}: target {t.field!r} is not an argument")
+            if t.field.count(".") > 1:
+                # The page shows an id inside an argument's items by its
+                # title one level down only (``person_acts._render``).
+                raise ValueError(f"operation {op_id}: target {t.field!r} is nested too deep")
+        if proposable:
+            declared = {t.field for t in targets or ()}
+            unnamed = sorted(p for p in paths if p not in declared)
+            if unnamed:
+                raise ValueError(
+                    f"operation {op_id}: the ids {unnamed} name objects the act reaches and "
+                    "are not targets: the person would read a bare id, and a change to the "
+                    "object would not refuse the confirmation"
+                )
+            silent = sorted(
+                n
+                for n, f in params.model_fields.items()
+                if _admits_null(f) and null_means(f) is None
+            )
+            if silent:
+                raise ValueError(
+                    f"operation {op_id}: the arguments {silent} may be null and do not say "
+                    "whether a null removes the value or keeps it "
+                    "(json_schema_extra=null(NullMeans...)): the person would read the act "
+                    "without knowing"
+                )
         if not inspect.iscoroutinefunction(fn):
             raise ValueError(f"operation {op_id}: must be an async function")
         _check_access(op_id, access)
@@ -230,6 +413,8 @@ def operation(
             fn=fn,
             only=only,
             why=why,
+            targets=targets or (),
+            admit=admit,
         )
         return fn
 
@@ -278,11 +463,15 @@ __all__ = [
     "Access",
     "Gate",
     "Kind",
+    "NullMeans",
     "OpCtx",
     "Operation",
     "Surface",
+    "Target",
     "executor_identity",
     "get",
     "load_all",
+    "null",
+    "null_means",
     "operation",
 ]

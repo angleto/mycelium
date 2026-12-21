@@ -49,6 +49,13 @@ class SingleShotStrategy:
         return 0.1
 
     async def run(self, ctx: AdjudicationContext, store: StepStore) -> AdjudicationOutcome:
+        # The process-wide seam, not the workspace's provider (``resolve_llm``):
+        # no surface reaches a strategy. ``start_adjudication`` has one caller,
+        # ``note_conflict.detect_and_open_conflict``, and that has none outside
+        # the tests (grep over api, mcp, worker and cli, 2026-12-20, task
+        # 160c6565), so in production this spends nothing and answers no one.
+        # Wiring adjudication to a surface is where it moves to the workspace's
+        # metered provider.
         llm = get_llm()
         result = await llm.complete(
             system=_SYSTEM_PROMPT,

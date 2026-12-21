@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import type { components } from '../shared'
 import { display, equal, fieldType } from '../lib/revisionDiff'
 
@@ -180,7 +181,11 @@ export function RevisionsPanel({
         return
       }
       setRows((cur) =>
-        cur.map((r) => (r.id === rev.id ? { ...r, summary: data.summary } : r)),
+        cur.map((r) =>
+          r.id === rev.id
+            ? { ...r, summary: data.summary, summary_author: data.summary_author }
+            : r,
+        ),
       )
       setEditingId(null)
     },
@@ -428,6 +433,17 @@ export function RevisionsPanel({
                         {labelDisplay || t('revisions.labelPh')}
                       </button>
                     )}
+                    {/* A model's label is marked: it was never a person's
+                     *   words (task 160c6565). A label from before the
+                     *   author was recorded reads as a model's too. */}
+                    {!isEditingLabel && rev.summary && rev.summary_author === 'model' && (
+                      <span
+                        className="revision-generated-badge"
+                        title={t('revisions.generatedTitle')}
+                      >
+                        {t('revisions.generated')}
+                      </span>
+                    )}
                   </div>
                 )}
                 {isSelected && !open && (
@@ -477,7 +493,12 @@ function RevisionDiffView({
 }: RevisionDiffViewProps) {
   const { t } = useTranslation()
   const snap = rev.snapshot as Record<string, unknown>
-  const viewable = VIEWABLE_FIELDS[kind]
+  // A task's cost is the owner's to read and to restore (docs/adr/0109):
+  // anyone else is not offered it, and restoring everything leaves it be.
+  const readsMoney = useReadsEconomics() === true
+  const viewable = VIEWABLE_FIELDS[kind].filter(
+    (f) => readsMoney || f !== 'monetary_cost',
+  )
   const fields = viewable.filter((f) => f in snap || f in current)
   const diffs = fields.filter(
     (f) => !equal(snap[f], current[f], fieldType(kind, f)),

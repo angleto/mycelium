@@ -16,7 +16,7 @@ liveness check under another name, and a database outage left the pod
 advertising itself as able to serve.
 
 **Only the database.** It is the one dependency without which no surface
-answers anything true. Object storage, the embedder, Ollama and SMTP are
+answers anything true. Object storage, the embedder, a model provider and SMTP are
 deliberately NOT checked: each degrades to a partial service, and a
 readiness probe that failed on them would take the whole deployment out
 of rotation for a fault confined to one feature -- turning a partial

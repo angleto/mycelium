@@ -48,11 +48,21 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_derivation import NoteDerivation
 from mycelium_core.models.note_part import NotePart
+from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import attachments as att_svc
-from mycelium_core.services import billing, kg, note_erasure, note_links, taxonomy, trash
+from mycelium_core.services import (
+    billing,
+    comment_search,
+    kg,
+    note_erasure,
+    note_links,
+    taxonomy,
+    trash,
+)
 from mycelium_core.services import decomposition as decomp
 from mycelium_core.services import entity_revisions as revs
 from mycelium_core.services import garden_review as review
@@ -344,6 +354,62 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
             operation_id=f"k-{uuid.uuid4()}",
         )
         assert kept_hits, "the notes that stay are still found"
+
+
+@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
+async def test_erasure_takes_the_search_text_of_the_annotations(
+    owner: sa.Engine, through_a_host: bool
+) -> None:
+    """An annotation on a part is indexed for search with the passage it
+    quotes (docs/adr/0120). Its row goes with the part by a foreign key no
+    listener of the search index sees. On the note's own parts the permanent
+    delete finds the blob; on a part merged into a note that stays, only the
+    erasure looks for it. Observed failing in the ``host`` case with the
+    parts' annotations left out of what the erasure cites."""
+    org, user = await _org()
+    marker = _marker()
+    async with _person(org, user) as s:
+        src = (await _note(s, org, user, "src", f"the plan names {marker} once")).id
+        host = (await _note(s, org, user, "host", "the host's own words")).id
+        part = (await s.execute(select(NotePart.id).where(NotePart.note_id == src))).scalar_one()
+    if through_a_host:
+        async with _person(org, user) as s:
+            await parts_svc.merge_notes(
+                s, org_id=org, actor_id=user, source_note_id=src, target_note_id=host
+            )
+        async with _person(org, user) as s:
+            part = (
+                await s.execute(select(NotePart.id).where(NotePart.merged_from_note_id == src))
+            ).scalar_one()
+    async with _person(org, user) as s:
+        comment = await annotations_svc.create_comment(
+            s,
+            org_id=org,
+            actor_id=user,
+            doc_kind="note_part",
+            doc_id=part,
+            body=f"why {marker} here",
+            anchor_quote=marker,
+        )
+        comment_id = comment.id
+
+    async def blobs_of_the_annotation() -> list[uuid.UUID]:
+        async with _person(org, user) as s:
+            rows = await s.execute(
+                select(MemoryBlob.id)
+                .join(BlobSource, BlobSource.blob_id == MemoryBlob.id)
+                .where(
+                    BlobSource.source_kind == comment_search.SOURCE_KIND,
+                    BlobSource.source_id == str(comment_id),
+                )
+            )
+            return list(rows.scalars())
+
+    assert await blobs_of_the_annotation(), "not indexed: the test would prove nothing"
+    async with _person(org, user) as s:
+        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src)
+    assert await blobs_of_the_annotation() == []
+    assert _where(owner, marker) == []
 
 
 async def test_emptying_the_bin_keeps_what_was_written_from_the_note() -> None:
@@ -943,7 +1009,7 @@ async def test_the_upgrade_records_what_it_can_and_declares_what_it_cannot(
     handler = _Keep(level=logging.INFO)
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0063")
+        await asyncio.to_thread(_alembic, "downgrade", "0111")
         with engine.begin() as c:
             c.execute(
                 text("UPDATE notes SET origin_model_id = 'm' WHERE id IN (:c, :o)"),
@@ -971,5 +1037,5 @@ async def test_the_upgrade_records_what_it_can_and_declares_what_it_cannot(
         engine.dispose()
     assert rows == [(src, child)]
     warned = [r.getMessage() for r in lines if r.levelno == logging.WARNING]
-    assert any(m.startswith("0065: 1 generated note(s) record no source") for m in warned)
-    assert f"0065: workspace {org}: 1 generated note(s) with no recorded source" in warned
+    assert any(m.startswith("0112: 1 generated note(s) record no source") for m in warned)
+    assert f"0112: workspace {org}: 1 generated note(s) with no recorded source" in warned

@@ -32,22 +32,27 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from _fake_embedder import FakeEmbedder
 from tests_helpers import written_by_a_model
 
 from mycelium_core import operations as ops
 from mycelium_core import text_window
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.note import NoteKind
+from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as nt
 from mycelium_core.services.auth import signup
 from mycelium_core.services.text_patch import body_sha256
+from mycelium_mcp import read_budget
 from mycelium_mcp.gateway import execute_tool
 from mycelium_mcp.server import _PRINCIPAL
 
@@ -216,6 +221,45 @@ async def test_the_other_note_reads_share_the_budget_too() -> None:
         assert await _read_part(wpart["id"], work["parts"][0]) == body
 
 
+@pytest.fixture
+def _embedder() -> Iterator[None]:
+    set_embedder_override(FakeEmbedder)
+    try:
+        yield
+    finally:
+        set_embedder_override(None)
+
+
+async def test_recalled_memories_share_the_budget_and_say_they_were_cut(_embedder: None) -> None:
+    """Observed on 2.6 at 41cd7ce8: 3 x 20 kB of memory came back whole,
+    60,484 bytes with the snippet cap lifted."""
+    whole = "agent memory index protocol operational state. " + "parola è " * 2_000
+    async with _principal() as (org, user):
+        async with tenant_session(str(org), str(user)) as s:
+            for i in range(3):
+                await memory_svc.write_blob(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    project_id=None,
+                    text_body=f"{i} {whole}",
+                    operation_id=f"w-{i}",
+                    namespace="agent",
+                    channel_key="agent",
+                    reach=Reach.workspace,
+                )
+        rows = await _call("memory_recall", snippet_chars=None)
+        capped = await _call("memory_recall")
+    assert len(rows) == 3
+    assert _size(rows) <= BUDGET + _ENVELOPE
+    assert "text_truncated" not in rows[0]
+    for cut in rows[1:]:
+        assert cut["text_truncated"] is True
+        assert cut["text_chars"] == len(whole) + 2
+        assert "text_bytes" not in cut
+    assert [(len(r["text"]), r["text_chars"]) for r in capped] == [(200, len(whole) + 2)] * 3
+
+
 async def test_a_cursor_read_after_an_edit_is_stale_not_spliced() -> None:
     body = _recipes(60_000)
     async with _principal() as (org, user):
@@ -271,6 +315,57 @@ async def test_a_long_proposal_is_cut_and_read_on_through_the_review_tools() -> 
 #: Field names that carry free text a person or a model wrote.
 _FREE_TEXT = {"body", "transcript", "text", "description", "summary", "content"}
 
+
+def _report(body: str, messages: list[str]) -> dict[str, Any]:
+    return {"body": body, "messages": [{"id": i, "body": m} for i, m in enumerate(messages)]}
+
+
+@pytest.mark.parametrize(
+    ("body", "messages"),
+    [
+        ("short", ["one", "two"]),
+        ("\u6f22" * 10_000, ["a" * 5_000, "", "line\n" * 1_000, "\u00e8" * 5_000]),
+        ("x", ["m" * 5_000] * 40),
+        ("x" * text_window.READ_BUDGET_BYTES, ["after", "last"]),
+    ],
+    ids=["short", "wide characters", "many messages", "body fills the budget"],
+)
+def test_a_report_is_read_whole_through_offsets(body: str, messages: list[str]) -> None:
+    """Every character once and in order, every message met, each answer
+    inside the budget. Observed failing on 2026-12-21 with ``next_offset``
+    counted from the message instead of from the report."""
+    got: dict[Any, str] = {}
+    offset = 0
+    for _ in range(100):
+        out = read_budget.report(_report(body, messages), offset=offset)
+        texts = [("body", out.get("body", "")), *((m["id"], m["body"]) for m in out["messages"])]
+        assert sum(len(t.encode()) for _, t in texts) <= text_window.READ_BUDGET_BYTES
+        for key, text in texts:
+            got[key] = got.get(key, "") + text
+        if "next_offset" not in out:
+            break
+        assert out["next_offset"] > offset
+        offset = out["next_offset"]
+    else:
+        pytest.fail("the reading never ended")
+    assert got == {"body": body, **dict(enumerate(messages))}
+
+
+def test_every_tool_that_returns_a_report_is_windowed() -> None:
+    """The guard below sees read operations only, and reading a report marks
+    it as read, so the report tools are pinned here: past the budget, each
+    says where to go on, and the two that read take it back."""
+    import inspect
+
+    from mycelium_mcp import tools_reports
+
+    source = inspect.getsource(tools_reports)
+    returning = [n for n in tools_reports.TOOLS if n != "report_availability"]
+    assert source.count("present=read_budget.report") == len(returning)
+    for name in ("report_read", "task_report"):
+        assert "offset" in inspect.signature(tools_reports.TOOLS[name]).parameters
+
+
 #: Each MCP-bound READ operation whose result has an unbounded free-text
 #: field, with what bounds it on this surface. A new one fails the test
 #: below until it is windowed or its text is shown to be short.
@@ -280,10 +375,15 @@ _ACCOUNTED: dict[str, str] = {
     "notes.list": "windowed: read_budget.note_rows on the transcripts",
     "garden.review.read": "windowed: text_window.shares, continued by read_source",
     "garden.review.read_source": "windowed: one window of READ_BUDGET_BYTES",
+    "memory.recall": "windowed: read_budget.memories over the recalled texts",
     # Open, not bounded: every task's whole description and every comment.
     # Tracked as task 0fa73a5c with the hand-written task tools (get_task's
     # full_description, task_pull's brief), which this registry walk cannot see.
     "tasks.work_digest": "open: task 0fa73a5c",
+    "reports.mine": "windowed: read_budget.reports, each read whole by report_read",
+    # A comment's body is a capped preview; a confirmation's summary and
+    # description are listed to persons only, so never on this surface.
+    "attention.today": "short: COMMENT_PREVIEW; confirmations only to persons",
 }
 
 

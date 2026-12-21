@@ -701,6 +701,7 @@ async def test_a_coordination_notification_quoting_such_a_task_goes(
                 predecessor_id=task_id,
                 successor_id=succ.id,
                 type=DependencyType.FS,
+                reason="the next starts from it",
             )
             states = {
                 x.name: x.id

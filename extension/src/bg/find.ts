@@ -197,6 +197,7 @@ export async function query(
 
   const ranked = await call<SearchAnswer>(conn, '/search', {
     method: 'POST',
+    read: true,
     body: {
       // The focus contributes ONE tag id. See scope.ts: the server's tag
       // filter is an AND, so a client plus its projects matches nothing.

@@ -146,10 +146,6 @@ class GardenHealth:
     # means the dense backfill has stalled (or the embedder is down), so
     # semantic retrieval is degraded to keyword-only.
     embedding_coverage: Metric
-    # WS-F5: today's autonomous (system) spend against the per-workspace
-    # daily cap. value=spend / floor=cap when capped; value=None + reason
-    # when the kill-switch is off or no cap is configured.
-    autonomous_spend_today: Metric
     # ADR-0043 D4: how often a human approved (vs rejected) the garden's
     # AUTONOMOUSLY-generated proposals, workspace-wide. The earned-autonomy
     # reliability signal; value=None + reason until any proposal is reviewed.
@@ -507,16 +503,9 @@ async def compute_health(
     density = await _density_delta_7d(session, org_id=org_id, now=now)
     coverage = await _embedding_coverage(session, org_id=org_id)
     fungal_value, fungal_reason = await _fungal_lag(session, org_id=org_id)
-    from mycelium_core.services import autonomous_budget, garden_review
+    from mycelium_core.services import garden_review
 
     review_ratio = await garden_review.accept_ratio_overall(session, org_id=org_id)
-    budget = await autonomous_budget.status(session, org_id=org_id, now=now)
-    if not budget.enabled:
-        autonomous_metric = Metric(None, None, "autonomous jobs paused (kill switch)")
-    elif budget.cap is None:
-        autonomous_metric = Metric(None, None, "no autonomous budget cap configured")
-    else:
-        autonomous_metric = Metric(float(budget.spent_today), float(budget.cap), None)
     return GardenHealth(
         accept_rate_classify_7d=Metric(
             r7, ACCEPT_RATE_FLOOR, None if r7 is not None else _NO_DECISIONS
@@ -541,7 +530,6 @@ async def compute_health(
             EMBEDDING_COVERAGE_FLOOR,
             None if coverage is not None else _NO_EMBEDDABLE,
         ),
-        autonomous_spend_today=autonomous_metric,
         autonomous_accept_ratio=Metric(
             review_ratio,
             AUTONOMOUS_ACCEPT_RATIO_FLOOR,

@@ -21,7 +21,7 @@ from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.body_reference import BodyReference, BodyReferenceSource
-from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
@@ -265,6 +265,7 @@ async def test_the_write_rewrites_every_body_once_as_the_platform() -> None:
             )
         ).scalar_one()
         assert (rev.channel, rev.actor_kind, rev.summary) == ("system", "system", mr.SUMMARY)
+        assert rev.summary_author is RevisionLabelAuthor.system
 
         # The ledger holds what was there before.
         ledger = (
@@ -329,6 +330,7 @@ async def test_an_undo_restores_the_text_and_the_anchor_and_can_be_written_again
             )
         ).scalar_one()
         assert rev.summary == mr.UNDO_SUMMARY
+        assert rev.summary_author is RevisionLabelAuthor.system
     # Undone once; the second time there is nothing to take back.
     assert (await mr.undo_doc(org, user, "task", w["citing"])).status == "refused"
     # And the body can be rewritten again.

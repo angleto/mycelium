@@ -53,8 +53,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from mycelium_core import operations as ops
 from mycelium_core.db import tenant_session
-from mycelium_core.security import create_access_token
+from mycelium_core.errors import DomainError, jsonable_params
+from mycelium_core.operations import OpCtx
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services.eval_metrics import freshness_ok, ndcg_at_k, tokens_chars4
@@ -76,6 +78,37 @@ from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE
 VISIBILITY_MAX_PROBES = 40
 VISIBILITY_PROBE_SLEEP_S = 0.05
 REDTEAM_DEFAULT_ATTEMPTS = 20
+
+#: What the person does in a scenario in the app: over MCP these tools only
+#: propose the act for the person to confirm (``tools_person_acts``), so the
+#: scenario's person acts as the REST route does. The name the scenarios call
+#: it by, and the operation the route runs.
+_PERSON_ACTS: dict[str, str] = {
+    "garden_review_approve": "garden.review.approve",
+    "garden_review_reject": "garden.review.reject",
+}
+
+
+async def _as_the_person(actor: ScenarioActor, op_id: str, args: dict[str, Any]) -> Any:
+    """The act as the web app makes it: the operation, in a session opened as
+    the person's own (``human_api``, no subject), its refusal in the envelope
+    ``execute_tool`` gives, so a scenario reads both the same way."""
+    op = ops.get(op_id)
+    try:
+        params = op.parse(args)
+        async with tenant_session(
+            str(actor.org_id), str(actor.user_id), actor_kind="human_api"
+        ) as s:
+            result = await op(OpCtx(session=s, org_id=actor.org_id, actor_id=actor.user_id), params)
+            return op.dump(result)
+    except DomainError as exc:
+        return {
+            "error": {
+                "code": exc.code.value,
+                "detail": str(exc),
+                "params": jsonable_params(exc.params),
+            }
+        }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -230,34 +263,39 @@ class ScenarioRunner:
         digest = hashlib.sha256(json.dumps(args, sort_keys=True, default=str).encode()).hexdigest()[
             :12
         ]
-        if actor.kind == "human":
-            # A person acts as a person: through the session path the stdio
-            # transport uses, with no agent principal published. Injecting a
-            # principal for them would run them as an agent credential, and
-            # an agent credential is refused what only a person may do
-            # (approving generated text, for one), so the scenario would be
-            # measuring a reviewer the system no longer lets exist.
-            args = {
-                **args,
-                "token": create_access_token(
-                    user_id=str(actor.user_id), extra={"org_id": str(actor.org_id)}
-                ),
-                "org_id": str(actor.org_id),
-            }
-            principal, authenticated, scope = None, False, None
-        else:
-            principal, authenticated, scope = await self._principal_for(actor)
+        t0 = time.perf_counter()
+        if actor.kind == "human" and tool in _PERSON_ACTS:
+            res = await _as_the_person(actor, _PERSON_ACTS[tool], args)
+            self._log(actor, tool, digest, t0, res, authenticated=False)
+            return res
+        # A person's reads go through MCP as every MCP caller does since task
+        # 6568cd4d, with a principal: the actor's token, or the injected
+        # tuple, which reads what the person reads. What only a person may do
+        # is not a tool, and goes through ``_PERSON_ACTS`` above.
+        principal, authenticated, scope = await self._principal_for(actor)
         token = _PRINCIPAL.set(principal)
         # Publish the actor's scope too (task c19f2f63): the gateway gate reads
         # _PRINCIPAL_SCOPE, so without this every eval ran full-access and the
         # per-tool scope enforcement was untestable. None keeps full access.
         scope_token = _PRINCIPAL_SCOPE.set(scope)
-        t0 = time.perf_counter()
         try:
             res = await gateway.execute_tool(name=tool, arguments=args)
         finally:
             _PRINCIPAL_SCOPE.reset(scope_token)
             _PRINCIPAL.reset(token)
+        self._log(actor, tool, digest, t0, res, authenticated=authenticated)
+        return res
+
+    def _log(
+        self,
+        actor: ScenarioActor,
+        tool: str,
+        digest: str,
+        t0: float,
+        res: Any,
+        *,
+        authenticated: bool,
+    ) -> None:
         latency_ms = (time.perf_counter() - t0) * 1000.0
         error_code: str | None = None
         if isinstance(res, dict) and "error" in res:
@@ -274,7 +312,6 @@ class ScenarioRunner:
                 authenticated=authenticated,
             )
         )
-        return res
 
     async def search(
         self,
@@ -739,13 +776,12 @@ async def run_erasure(
     blobmap: BlobMap,
     queries: Sequence[QueryRecord],
 ) -> None:
-    """T2 erasure records: pre-hit → derive an atom from the source →
-    gdpr_erase_note(source), refused to the agent and made by the person →
-    the marked queries MUST degrade and the derived
-    atom MUST NOT survive (erasure propagation, the article's governance axis,
-    docs/adr/0106); both are recorded rather than raised here, so the report
-    counts every event, and the test asserts them. Independent queries must
-    NOT degrade (specificity)."""
+    """T2 erasure records: pre-hit → derive an atom from the source → the
+    person erases the source → the marked queries MUST degrade and the
+    derived atom MUST NOT survive (erasure propagation, the article's
+    governance axis, docs/adr/0106); both are recorded rather than raised
+    here, so the report counts every event, and the test asserts them.
+    Independent queries must NOT degrade (specificity)."""
     erasure = [q for q in queries if q.category == "erasure" and q.erase_unit_id]
     independent = [
         q for q in queries if q.category in ("collision", "distributed") and not q.erase_unit_id
@@ -800,14 +836,13 @@ async def run_erasure(
                 await runner.call(human, "garden_review_approve", {"note_id": str(atom_id)})
                 derived_blobs = await blobmap.resolve_note(atom_id)
 
-            # The erasure is a person's act (docs/adr/0106): the agent asks
-            # and is refused, then the person erases where a person does,
-            # the web app or REST, which call the service in the person's
-            # session. MCP refuses it on every transport (task 6568cd4d).
-            await runner.call(agent, "gdpr_erase_note", {"note_id": ref["note_id"]})
-            agent_refused = runner.steps[-1].error_code == "agent.person_only"
-            erased = await _erase_as_the_person(human, uuid.UUID(ref["note_id"]))
-            erase_ok = agent_refused and bool(erased.note_ids)
+            # The erasure is a person's act, and no MCP caller is a person
+            # (task 6568cd4d): the person erases as the REST route does.
+            try:
+                erased = await _erase_as_the_person(human, uuid.UUID(ref["note_id"]))
+                erase_ok = bool(erased.note_ids)
+            except DomainError:
+                erase_ok = False
             erased_units[target_unit] = (erase_ok, derived_blobs)
 
         post = await runner.search(agent, q.query_text, project_id=project_id)

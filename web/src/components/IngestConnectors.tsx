@@ -638,6 +638,64 @@ export function IngestConnectors() {
                       </label>
                     </div>
                   )}
+                  {(c.mode === 'pull' || c.accepted_kinds.includes('note')) && (
+                    // Routing by content (docs/adr/0107): off until switched
+                    // on, and only into the projects listed here.
+                    <div className="ingest__tags">
+                      {editing === c.id ? (
+                        <>
+                          <label className="row">
+                            <input
+                              type="checkbox"
+                              checked={c.routing_enabled ?? false}
+                              disabled={pending === c.id}
+                              onChange={(e) => void onPatch(c, { routing_enabled: e.target.checked })}
+                            />
+                            {t('ingestConnectors.routing.enable')}
+                          </label>
+                          <p className="hint">{t('ingestConnectors.routing.hint')}</p>
+                          <fieldset className="field">
+                            <legend>{t('ingestConnectors.routing.allowed')}</legend>
+                            {projects.map((p) => {
+                              const ids = c.route_project_ids ?? []
+                              return (
+                                <label key={p.id} className="row">
+                                  <input
+                                    type="checkbox"
+                                    checked={ids.includes(p.id)}
+                                    disabled={pending === c.id}
+                                    onChange={(e) =>
+                                      void onPatch(c, {
+                                        route_project_ids: e.target.checked
+                                          ? [...ids, p.id]
+                                          : ids.filter((x) => x !== p.id),
+                                      })
+                                    }
+                                  />
+                                  {p.name}
+                                </label>
+                              )
+                            })}
+                          </fieldset>
+                        </>
+                      ) : (
+                        <div className="ingest__taglist">
+                          <span className="muted">{t('ingestConnectors.routing.label')}:</span>
+                          {!(c.routing_enabled ?? false) ? (
+                            <span>{t('ingestConnectors.pull.off')}</span>
+                          ) : (c.route_project_ids ?? []).length === 0 ? (
+                            <span className="hint">{t('ingestConnectors.routing.none')}</span>
+                          ) : (
+                            (c.route_project_ids ?? []).map((id) => (
+                              <span key={id} className="chip">
+                                {projectName(id)}
+                              </span>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   {c.mode !== 'pull' && <IngestOAuthGrants connectorId={c.id} />}
                 </>
               )}

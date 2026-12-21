@@ -19,6 +19,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -110,7 +111,21 @@ async def test_a_model_does_not_take_a_persons_round_off_the_view_by_its_moves(
     assert await _listed(o, task_id), "a model deleted the moves and the round left the view"
 
 
-@pytest.mark.parametrize("how", ["resolve", "delete"])
+_ENDS = {
+    "resolve": "UPDATE task_escalations SET resolved_at = now(), "
+    "resolved_by_identity_id = raised_by_identity_id WHERE task_id = :t",
+    # The escalation's words are its request's since migration 0097, and an
+    # answer to the request closes the escalation: the same door, one table over.
+    "answer": "UPDATE decision_requests SET state = 'answered', answered_via = 'other', "
+    "answer_text = 'ok', channel = 'person_session', answered_at = now(), "
+    "answered_by_identity_id = (SELECT raised_by_identity_id FROM task_escalations "
+    "WHERE task_id = :t) "
+    "WHERE escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)",
+    "delete": "DELETE FROM task_escalations WHERE task_id = :t",
+}
+
+
+@pytest.mark.parametrize("how", list(_ENDS))
 async def test_a_model_does_not_end_its_own_escalation(_embedder: None, how: str) -> None:
     """f17b0650: "Uscita solo per decisione della persona"; ADR-0104 puts the
     wait in the database so it holds for every door. The wait is the open
@@ -127,15 +142,10 @@ async def test_a_model_does_not_end_its_own_escalation(_embedder: None, how: str
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.spec,
-            proposal="the acceptance contradicts itself",
+            request=asking("the acceptance contradicts itself"),
             worker_id=checker,
         )
-    stmt = (
-        "UPDATE task_escalations SET resolved_at = now(), resolution = 'ok', "
-        "resolved_by_identity_id = raised_by_identity_id WHERE task_id = :t"
-        if how == "resolve"
-        else "DELETE FROM task_escalations WHERE task_id = :t"
-    )
+    stmt = _ENDS[how]
     try:
         async with o.session(AGENT) as s:  # type: ignore[attr-defined]
             ended = (await s.execute(text(stmt), {"t": task_id})).rowcount
@@ -269,7 +279,7 @@ async def test_the_view_pages_tasks_created_in_one_transaction(_embedder: None) 
                 actor_id=o.user,
                 task_id=t,
                 reason=EscalationReason.scope,
-                proposal="split it",
+                request=asking("split it"),
             )
     seen: list[uuid.UUID] = []
     cursor: str | None = None

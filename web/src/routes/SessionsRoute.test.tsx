@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { SessionsRoute } from './SessionsRoute'
-import { SessionsAttention, SessionsSummary } from '../components/SessionsAttention'
+import { SessionsSummary } from '../components/SessionsSummary'
 import { __resetSessions, refreshSessions } from '../lib/useSessions'
 import { clearSession, setSession } from '../auth/session'
 import type { components } from '../shared'
@@ -48,6 +48,10 @@ function row(id: string, over: Partial<Row>): Row {
     heard_at: ago(10),
     group: 'working',
     held: [],
+    turn: null,
+    touched: [],
+    touched_more: 0,
+    seen_at: null,
     can_send: false,
     ...over,
   }
@@ -57,8 +61,15 @@ function page(rows: Row[]): Page {
   const count = (g: Row['group']) => rows.filter((r) => r.group === g).length
   return {
     sessions: rows,
-    counts: { needs_you: count('needs_you'), working: count('working'), quiet: count('quiet') },
+    counts: {
+      asks_you: count('asks_you'),
+      finished_unseen: count('finished_unseen'),
+      working: count('working'),
+      seen: count('seen'),
+      quiet: count('quiet'),
+    },
     quiet_after_seconds: 900,
+    stale_hold_after_seconds: 1800,
     now: NOW,
   }
 }
@@ -69,18 +80,20 @@ const FULL = page([
     attention: 'blocked',
     blocked_on: 'permission',
     attention_since: ago(12 * 60),
-    group: 'needs_you',
+    group: 'asks_you',
   }),
   row('a2', {
     project: 'kiwi',
     attention: 'your_turn',
     attention_since: ago(3 * 3600),
-    group: 'needs_you',
+    group: 'finished_unseen',
     held: [
       {
         task_id: '00000000-0000-4000-8000-00000000f001',
         title: 'Fix the lease sweep',
         expires_at: ago(-600),
+        idle_since: ago(45 * 60),
+        stale: true,
       },
     ],
   }),
@@ -131,16 +144,17 @@ afterEach(() => {
 })
 
 describe('SessionsRoute', () => {
-  it('puts who waits for the person first, each state in words', async () => {
+  it('puts what asks the person first, then what finished, each state in words', async () => {
     await mount(<SessionsRoute />)
-    expect(text('h2')).toEqual(['Waiting for you · 2', 'Working · 2'])
-    const needsYou = host.querySelector('section[aria-labelledby="sessions-needs-you"]')!
-    expect([...needsYou.querySelectorAll('.sessionrow__name')].map((e) => e.textContent)).toEqual([
+    expect(text('h2')).toEqual(['Asks you something · 1', 'Finished, not seen · 1', 'Working · 2'])
+    const asks = host.querySelector('section[aria-labelledby="sessions-asks-you"]')!
+    expect([...asks.querySelectorAll('.sessionrow__name')].map((e) => e.textContent)).toEqual([
       'symbolum',
-      'kiwi',
     ])
-    expect(needsYou.textContent).toContain('Waiting for a permission · 12 min')
-    expect(needsYou.textContent).toContain('Finished, waiting for your next instruction · 3 h')
+    expect(asks.textContent).toContain('Waiting for a permission · 12 min')
+    const finished = host.querySelector('section[aria-labelledby="sessions-finished"]')!
+    expect(finished.textContent).toContain('kiwi')
+    expect(finished.textContent).toContain('Finished, waiting for your next instruction · 3 h')
     expect(host.textContent).toContain('Working · 40 min')
     expect(host.textContent).toContain('Not reporting (another client)')
   })
@@ -153,12 +167,62 @@ describe('SessionsRoute', () => {
     expect(host.textContent).not.toMatch(UUID_RE)
   })
 
+  it('says a held task has gone without a write, measured on the server clock', async () => {
+    await mount(<SessionsRoute />)
+    const item = [...host.querySelectorAll('li')].find((li) =>
+      li.textContent?.startsWith('Fix the lease sweep'),
+    )
+    expect(item?.textContent).toBe('Fix the lease sweep held nothing written on it for 45 min')
+  })
+
+  it('shows which waiting sessions tell the person, and sends a new choice', async () => {
+    answer = ok({ ...FULL, alerts: 'blocked' })
+    const posts: { path: string; body: unknown }[] = []
+    fetchMock.mockImplementation(async (input: unknown, init?: unknown) => {
+      const req = input instanceof Request ? input : new Request(String(input), init as RequestInit)
+      const path = new URL(req.url).pathname
+      if (req.method === 'POST') {
+        posts.push({ path, body: await req.json() })
+        return new Response(JSON.stringify({ level: 'none' }), {
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return answer()
+    })
+    await mount(<SessionsRoute />)
+    const select = host.querySelector<HTMLSelectElement>('.sessionspage__alerts select')!
+    expect(select.value).toBe('blocked')
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      'every session',
+      'only those that cannot go on',
+      'never',
+    ])
+    await act(async () => {
+      select.value = 'none'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+    expect(posts).toEqual([{ path: '/api/sessions/alerts', body: { level: 'none' } }])
+  })
+
   it('folds the sessions that went quiet away from the working ones', async () => {
     await mount(<SessionsRoute />)
     const quiet = host.querySelector('details')!
     expect(quiet.open).toBe(false)
     expect(quiet.querySelector('summary')?.textContent).toBe('Gone quiet · 1')
     expect(quiet.textContent).toContain('No news for 25 min')
+  })
+
+  it('says when a successor of a reset waits for a prompt, and only then', async () => {
+    answer = ok(
+      page([
+        row('w1', { project: 'cleared', attention: 'your_turn', group: 'asks_you', successor_waiting: true }),
+        row('w2', { project: 'plain', attention: 'your_turn', group: 'finished_unseen' }),
+      ]),
+    )
+    await mount(<SessionsRoute />)
+    const items = [...host.querySelectorAll('li.sessionrow')]
+    expect(items.map((li) => li.textContent?.includes('Successor waiting for a prompt'))).toEqual([true, false])
   })
 
   it('tells a person with no reporting session how to connect a machine', async () => {
@@ -182,22 +246,7 @@ describe('SessionsRoute', () => {
     answer = fail
     await mount(<SessionsRoute />)
     expect(host.querySelector('[role="status"]')?.textContent).toMatch(/Could not read/)
-    expect(host.textContent).not.toContain('Nobody is waiting for you')
-  })
-})
-
-describe('SessionsAttention', () => {
-  it('shows the count, named for assistive technology, and marks a blocked one', async () => {
-    await mount(<SessionsAttention />)
-    const badge = host.querySelector('a[href="/sessions"]')!
-    expect(badge.getAttribute('aria-label')).toBe('2 sessions are waiting for you')
-    expect(badge.className).toContain('sessionsbadge--blocked')
-  })
-
-  it('is absent while nobody waits', async () => {
-    answer = ok(page([row('b1', { project: 'humus' })]))
-    await mount(<SessionsAttention />)
-    expect(host.querySelector('a')).toBeNull()
+    expect(host.textContent).not.toContain('No session asks you anything')
   })
 })
 
@@ -205,7 +254,7 @@ describe('SessionsSummary', () => {
   it('is one line on the board, linking to the page', async () => {
     await mount(<SessionsSummary />)
     const link = host.querySelector('a[href="/sessions"]')!
-    expect(link.textContent).toBe('5 sessions · 2 waiting for you →')
+    expect(link.textContent).toBe('5 sessions · 1 waiting for you →')
   })
 })
 
@@ -224,7 +273,7 @@ describe('writing to a session', () => {
     mine = []
     refuse = false
     const sessions = page([
-      row('c1', { project: 'steer', attention: 'your_turn', group: 'needs_you', can_send: true }),
+      row('c1', { project: 'steer', attention: 'your_turn', group: 'finished_unseen', can_send: true }),
       row('c2', { project: 'other', can_send: false }),
     ])
     fetchMock.mockImplementation((input: unknown, init?: unknown) => {
@@ -239,6 +288,7 @@ describe('writing to a session', () => {
             {
               id: '00000000-0000-4000-8000-0000000000d1',
               session_id: SID,
+              kind: 'text',
               body: 'rebase onto 2.4',
               status: 'queued',
               status_since: NOW,
@@ -303,5 +353,116 @@ describe('writing to a session', () => {
       'its host runs no relay for it on its machine',
     )
     expect(box()!.value).toBe('rebase onto 2.4')
+  })
+})
+
+// The projects of the restart experiment (docs/adr/0119): the person sees
+// them, adds one and removes one, against a double of the three endpoints
+// that keeps the list the way the server does. Observed failing (vitest,
+// 1 failed) on 2026-12-12 against each mutation, applied alone: the remove
+// button posting to authorize; no reload after a change; a refused add
+// clearing the name.
+describe('the restart experiment', () => {
+  const json = (body: unknown, status = 200) =>
+    Promise.resolve(
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
+    )
+  let projects: string[]
+  let posted: { path: string; body: unknown }[]
+
+  beforeEach(() => {
+    projects = ['mycelium']
+    posted = []
+    fetchMock.mockImplementation((input: unknown, init?: unknown) => {
+      const req = input instanceof Request ? input : new Request(String(input), init as RequestInit)
+      const path = new URL(req.url).pathname
+      if (path.endsWith('/sessions/reset-projects')) return json({ projects })
+      if (path.includes('/sessions/reset-projects/')) {
+        return req.json().then((b: { project: string }) => {
+          posted.push({ path, body: b })
+          if (b.project === 'x'.repeat(5)) return json({ detail: 'refused' }, 422)
+          projects = path.endsWith('/authorize')
+            ? [...new Set([...projects, b.project])].sort()
+            : projects.filter((p) => p !== b.project)
+          return json({ projects })
+        })
+      }
+      return json(page([]))
+    })
+  })
+
+  const list = () => host.querySelector('ul[aria-label="Projects in the restart experiment"]')
+  const input = () =>
+    host.querySelector<HTMLInputElement>('input[aria-label="Project to add to the restart experiment"]')!
+
+  async function type(value: string) {
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(input(), value)
+      input().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  async function click(button: HTMLButtonElement) {
+    await act(async () => {
+      button.click()
+    })
+    await settle()
+    await settle()
+  }
+
+  it('lists the projects, adds one and removes one', async () => {
+    await mount(<SessionsRoute />)
+    expect(list()?.textContent).toContain('mycelium')
+
+    await type('  humus ')
+    const add = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Add')!
+    await click(add)
+    expect(posted).toEqual([{ path: '/api/sessions/reset-projects/authorize', body: { project: 'humus' } }])
+    expect(list()?.textContent).toContain('humus')
+    expect(input().value).toBe('')
+
+    await click(host.querySelector<HTMLButtonElement>('button[aria-label="Remove mycelium from the restart experiment"]')!)
+    expect(posted[1]).toEqual({ path: '/api/sessions/reset-projects/revoke', body: { project: 'mycelium' } })
+    expect(list()?.textContent).not.toContain('mycelium')
+  })
+
+  it('says why when the server refuses, and keeps the name', async () => {
+    await mount(<SessionsRoute />)
+    await type('xxxxx')
+    const add = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Add')!
+    await click(add)
+    expect(host.querySelector('.sessionspage__resets [role="alert"]')?.textContent).toBe('refused')
+    expect(input().value).toBe('xxxxx')
+  })
+})
+
+describe('SessionsRoute multi-harness rows', () => {
+  it('shows host, model, and missing capabilities on each session row', async () => {
+    answer = ok(
+      page([
+        row('b1', {
+          agent: 'agy',
+          project: 'mycelium',
+          model: 'gemini-4-neon-high',
+          missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
+          attention: 'your_turn',
+          group: 'finished_unseen',
+        }),
+        row('b2', {
+          agent: 'codex',
+          project: 'humus',
+          model: 'gpt-5-codex',
+          missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
+          attention: 'blocked',
+          blocked_on: 'permission',
+          group: 'asks_you',
+        }),
+      ]),
+    )
+    await mount(<SessionsRoute />)
+    const metas = text('.sessionrow__meta')
+    expect(metas.some((m) => m.includes('Antigravity (agy)') && m.includes('gemini-4-neon-high') && m.includes('wake unavailable'))).toBe(true)
+    expect(metas.some((m) => m.includes('Codex') && m.includes('gpt-5-codex') && m.includes('wake unavailable'))).toBe(true)
   })
 })

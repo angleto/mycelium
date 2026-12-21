@@ -38,12 +38,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
+from mycelium_core.services import caller
+from mycelium_core.services.economics import EconomicGrant
 
 # Coalescing window: an open web revision absorbs further keystrokes
 # only while the last edit lies within this gap. Past the gap, the
@@ -595,6 +597,27 @@ async def seal_idle(
     return int(getattr(result, "rowcount", 0) or 0)
 
 
+#: Snapshot keys that are economic data (docs/adr/0109): a task's cost is
+#: the owner's, and a snapshot is a free mapping no type can mark, so the
+#: readers withhold these keys by name. The surface sweep
+#: (``api/tests/test_economic_sweep.py``) seeds a cost and looks for it in
+#: every answer, which is what catches a key added to the snapshot and
+#: missing here.
+ECONOMIC_SNAPSHOT_KEYS: frozenset[str] = frozenset({"monetary_cost"})
+
+
+def visible_snapshot(
+    snapshot: dict[str, Any] | None, grant: EconomicGrant | None
+) -> dict[str, Any]:
+    """A revision's snapshot as the caller may read it: whole with the
+    economic grant, the economic keys withheld (``None``) without."""
+    snap = dict(snapshot or {})
+    if grant is None:
+        for k in ECONOMIC_SNAPSHOT_KEYS & snap.keys():
+            snap[k] = None
+    return snap
+
+
 async def list_revisions(
     session: AsyncSession,
     *,
@@ -685,10 +708,18 @@ async def get_revision(
 
 
 # Human-friendly summary label per revision. Truncated to this many
-# characters before persisting so a chatty LLM can't blow up a row.
+# characters before persisting so a pasted paragraph can't blow up a row.
 # 200 is generous enough for "renamed task, dropped cost, switched
 # project to General" yet still fits on a single SPA line.
 SUMMARY_MAX_LEN = 200
+
+
+def _label_author(who: caller.Caller) -> RevisionLabelAuthor:
+    if who.is_person:
+        return RevisionLabelAuthor.person
+    if who.is_model:
+        return RevisionLabelAuthor.model
+    return RevisionLabelAuthor.system
 
 
 async def set_summary(
@@ -700,9 +731,14 @@ async def set_summary(
     entity_id: uuid.UUID | None = None,
 ) -> EntityRevision:
     """Set / clear the ``summary`` label on a revision. The sealed
-    immutability trigger has a column allow-list (migration 0010) so
+    immutability trigger (migration 0010) does not guard the label, so
     this UPDATE goes through on sealed rows too. ``None`` clears the
     summary back to its NULL "fallback to changed_fields" default.
+
+    Who wrote it is read from the session's caller, not taken from an
+    argument, so a call site cannot mislabel it: a person's own session is
+    ``person``, an agent or a person's words carried by a model is
+    ``model``, the server acting alone is ``system`` (``services.caller``).
     """
     row = await get_revision(
         session,
@@ -720,28 +756,9 @@ async def set_summary(
         else:
             trimmed = cleaned[:SUMMARY_MAX_LEN]
     row.summary = trimmed
+    row.summary_author = None if trimmed is None else _label_author(await caller.current(session))
     await session.flush()
     return row
-
-
-async def list_pending_summaries(
-    session: AsyncSession,
-    *,
-    limit: int = 50,
-) -> list[EntityRevision]:
-    """Return sealed revisions whose ``summary`` is still NULL, oldest
-    first. Used by the worker sweep to back-fill labels via the LLM in
-    chronological order so the timeline becomes "speaking" from the
-    earliest gap onwards.
-    """
-    stmt = (
-        select(EntityRevision)
-        .where(EntityRevision.sealed_at.is_not(None))
-        .where(EntityRevision.summary.is_(None))
-        .order_by(EntityRevision.sealed_at.asc())
-        .limit(limit)
-    )
-    return list((await session.execute(stmt)).scalars().all())
 
 
 async def erase_for_entity(
@@ -995,6 +1012,12 @@ async def hard_delete_soft_deleted(
                 )
             ).all()
         ]
+    # The comments of those tasks and parts go by the same cascade, and their
+    # blobs are known only by provenance once they have (docs/adr/0120).
+    from mycelium_core.services import comment_search
+
+    comment_sources = await comment_search.sources_of_tasks(session, task_ids)
+    comment_sources += await comment_search.sources_of_parts(session, part_ids)
     task_blob_ids: list[uuid.UUID] = []
     if task_ids:
         task_blob_ids = [
@@ -1016,7 +1039,9 @@ async def hard_delete_soft_deleted(
             text("DELETE FROM notes WHERE id = ANY(:ids)"),
             {"ids": [str(n) for n in note_ids]},
         )
-    await erase_blobs_for_sources(session, sources=[("note_part", str(p)) for p in part_ids])
+    await erase_blobs_for_sources(
+        session, sources=[("note_part", str(p)) for p in part_ids] + comment_sources
+    )
     if task_blob_ids:
         await session.execute(
             text("DELETE FROM memory_blobs WHERE id = ANY(:ids)"),

@@ -25,8 +25,9 @@ from weasyprint import HTML, URLFetcher  # type: ignore[import-untyped]
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.filenames import slugify_filename
+from mycelium_api.step_keys import StepKeyRoute
 
-router = APIRouter(prefix="/export", tags=["export"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/export", tags=["export"])
 
 
 # Resolved once: ``static/`` sits next to this package, beside the

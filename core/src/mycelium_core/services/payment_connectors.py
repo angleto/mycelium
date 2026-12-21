@@ -62,7 +62,6 @@ from mycelium_core.errors import (
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.invoice import DocumentType, Invoice, InvoiceState, PaymentStatus
-from mycelium_core.models.membership import Role
 from mycelium_core.models.payment_connector import (
     AUTOMATION_MODES,
     EMISSION_EVENTS,
@@ -80,6 +79,7 @@ from mycelium_core.models.payment_connector import (
 from mycelium_core.models.tag import TagKind
 from mycelium_core.services import audit, taxonomy
 from mycelium_core.services import invoice as invoice_svc
+from mycelium_core.services.economics import require_owner, system_grant
 from mycelium_core.services.payment_events import (
     CounterpartCheckIntent,
     CreditNoteIntent,
@@ -105,7 +105,6 @@ from mycelium_core.services.payment_methods import (
     validate_condizioni,
     validate_modalita,
 )
-from mycelium_core.services.rbac import require_role
 from mycelium_core.services.taxonomy import ClientInput
 
 # --- credential material ---------------------------------------------------
@@ -387,7 +386,7 @@ async def create_connector(
     shows when the endpoint is created there -- so it is an input; when omitted
     (the native contract, where we are the authority) one is minted.
     """
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     # Fail early on an issuer that does not exist / is not ours: a connector
     # pointing at nothing would accept webhooks and quarantine every one.
     await invoice_svc.get_issuer_profile(
@@ -458,8 +457,16 @@ async def create_connector(
 
 
 async def list_connectors(
-    session: AsyncSession, *, org_id: uuid.UUID, issuer_profile_id: uuid.UUID | None = None
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID | None = None,
 ) -> list[PaymentConnector]:
+    """The connectors, for the owner: a connector's configuration (VAT
+    defaults, invoice mode, which issuer it bills for) is part of how the
+    workspace is paid (docs/adr/0109)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     stmt: Select[tuple[PaymentConnector]] = select(PaymentConnector).where(
         PaymentConnector.org_id == org_id
     )
@@ -492,7 +499,7 @@ async def update_connector(
     connector_id: uuid.UUID,
     values: Mapping[str, Any],
 ) -> PaymentConnector:
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     row = await get_connector(session, org_id=org_id, connector_id=connector_id)
     unknown = set(values) - PATCHABLE_FIELDS
     if unknown:
@@ -555,7 +562,7 @@ async def rotate_signing_secret(
 ) -> tuple[PaymentConnector, str]:
     """Install a new signing secret, keeping the old one live for the grace
     window so events already in the provider's retry queue still verify."""
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     row = await get_connector(session, org_id=org_id, connector_id=connector_id)
     if signing_secret is None and row.provider != "mycelium":
         # The same rule ``create_connector`` enforces, and rotation is the more
@@ -606,7 +613,7 @@ async def rotate_api_key(
     actor_id: uuid.UUID,
     connector_id: uuid.UUID,
 ) -> tuple[PaymentConnector, str]:
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     row = await get_connector(session, org_id=org_id, connector_id=connector_id)
     _assert_ingress_key_supported(row.provider)
     raw = generate_api_key()
@@ -632,7 +639,7 @@ async def clear_api_key(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, connector_id: uuid.UUID
 ) -> PaymentConnector:
     """Drop the optional second factor. The signature remains mandatory."""
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     row = await get_connector(session, org_id=org_id, connector_id=connector_id)
     row.api_key_hash = None
     row.previous_api_key_hash = None
@@ -655,7 +662,7 @@ async def revoke_connector(
 ) -> PaymentConnector:
     """Stop accepting events. The resolver returns nothing for a revoked row, so
     the ingress 404s without distinguishing revoked from never-existed."""
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     row = await get_connector(session, org_id=org_id, connector_id=connector_id)
     if row.revoked_at is None:
         row.revoked_at = _now()
@@ -683,7 +690,7 @@ async def purge_connector(
     forgets which documents came from this connector -- the invoices themselves
     are untouched (their FK is RESTRICT, but the links go, not the invoices).
     """
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     row = await get_connector(session, org_id=org_id, connector_id=connector_id)
     if row.revoked_at is None:
         raise ConflictError(MessageCode.PAYMENT_CONNECTOR_NOT_REVOKED)
@@ -882,11 +889,14 @@ async def list_deliveries(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     connector_id: uuid.UUID,
     outcome: str | None = None,
     refused_only: bool = False,
     limit: int = 50,
 ) -> list[PaymentWebhookDelivery]:
+    """A connector's delivery ledger, for the owner (docs/adr/0109)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     stmt = select(PaymentWebhookDelivery).where(
         PaymentWebhookDelivery.org_id == org_id,
         PaymentWebhookDelivery.connector_id == connector_id,
@@ -1463,7 +1473,10 @@ async def _settle(
     Reading ``invoice_mode`` unconditionally would file, irreversibly, a storno
     the operator configured to hold as a draft -- and burn a fiscal number on it.
     """
-    inv = await invoice_svc.load_invoice(session, org_id=connector.org_id, invoice_id=invoice_id)
+    grant = system_grant(connector.org_id, purpose="payment connector pipeline")
+    inv = await invoice_svc.load_invoice(
+        session, grant=grant, org_id=connector.org_id, invoice_id=invoice_id
+    )
     if mode != "transmit":
         return inv
     if inv.state is InvoiceState.draft or _retryable_dispatch(inv):
@@ -1534,9 +1547,10 @@ async def _validate_shadow(
     a real document will need. It also builds from the CURRENT client record,
     which is what makes a retry after a data fix meaningful.
     """
+    grant = system_grant(connector.org_id, purpose="payment connector pipeline")
     try:
         event.dry_run_xml = await invoice_svc.build_xml_preview(
-            session, org_id=connector.org_id, invoice_id=invoice_id
+            session, grant=grant, org_id=connector.org_id, invoice_id=invoice_id
         )
     except DomainError as exc:
         # A shadow run exists to surface exactly this. Retrying it would be
@@ -1553,6 +1567,7 @@ async def _process_emission(
     event: PaymentConnectorEvent,
     intent: EmissionIntent,
 ) -> str:
+    grant = system_grant(connector.org_id, purpose="payment connector pipeline")
     if connector.invoice_mode == "off":
         raise QuarantineError("invoice_mode_manual")
 
@@ -1566,7 +1581,7 @@ async def _process_emission(
         if dry_run:
             if intent.paid:
                 shadow = await invoice_svc.load_invoice(
-                    session, org_id=connector.org_id, invoice_id=existing
+                    session, grant=grant, org_id=connector.org_id, invoice_id=existing
                 )
                 await _mark_paid_if_needed(session, connector=connector, inv=shadow)
             # A shadow is VALIDATED again, never just found. This is the path an
@@ -1745,7 +1760,10 @@ async def _apply_partial(
     line's aliquota -- the alternative, one flat "partial refund" line, would
     have to pick a single rate and would misstate the VAT on a mixed invoice.
     """
-    lines = await invoice_svc.load_lines(session, org_id=connector.org_id, invoice_id=note.id)
+    grant = system_grant(connector.org_id, purpose="payment connector pipeline")
+    lines = await invoice_svc.load_lines(
+        session, grant=grant, org_id=connector.org_id, invoice_id=note.id
+    )
     if intent.lines:
         for existing in lines:
             await invoice_svc.delete_line(
@@ -1813,6 +1831,7 @@ async def _process_credit_note(
     event: PaymentConnectorEvent,
     intent: CreditNoteIntent,
 ) -> str:
+    grant = system_grant(connector.org_id, purpose="payment connector pipeline")
     if connector.credit_note_mode == "off":
         raise QuarantineError("credit_note_manual")
     if connector.credit_note_mode == "dry_run":
@@ -1846,7 +1865,9 @@ async def _process_credit_note(
         # a genuinely orphan refund into a parked event on its own.
         raise RetryLaterError("parent_not_emitted")
 
-    parent = await invoice_svc.load_invoice(session, org_id=connector.org_id, invoice_id=parent_id)
+    parent = await invoice_svc.load_invoice(
+        session, grant=grant, org_id=connector.org_id, invoice_id=parent_id
+    )
     if parent.state is InvoiceState.draft:
         raise QuarantineError("parent_not_transmitted")
     if _retryable_dispatch(parent):
@@ -1984,6 +2005,7 @@ async def _process_payment_sync(
     event: PaymentConnectorEvent,
     intent: PaymentSyncIntent,
 ) -> tuple[str, str | None]:
+    grant = system_grant(connector.org_id, purpose="payment connector pipeline")
     # Recorded FIRST and unconditionally: the instrument is worth keeping even
     # when this particular payment matches no document of ours, because the
     # observation is about the customer and answers for the NEXT invoice. It is
@@ -2003,7 +2025,9 @@ async def _process_payment_sync(
         # nobody will say what", when the answer is simply that no document of
         # ours matches this payment.
         return "ignored", "payment_without_invoice"
-    inv = await invoice_svc.load_invoice(session, org_id=connector.org_id, invoice_id=invoice_id)
+    inv = await invoice_svc.load_invoice(
+        session, grant=grant, org_id=connector.org_id, invoice_id=invoice_id
+    )
     await _mark_paid_if_needed(session, connector=connector, inv=inv)
     event.invoice_id = inv.id
     return "done", None
@@ -2212,7 +2236,7 @@ async def discard_dry_run(
     a shadow, still promotable (task 74427926). Before this the discard read
     each document's current version and deleted it, edits and all.
     """
-    await require_role(session, org_id, actor_id, Role.member)
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     rows = (
         (
             await session.execute(
@@ -2236,7 +2260,7 @@ async def discard_dry_run(
         try:
             async with session.begin_nested():
                 current = await invoice_svc.load_invoice(
-                    session, org_id=org_id, invoice_id=invoice_id, include_deleted=True
+                    session, grant=grant, org_id=org_id, invoice_id=invoice_id, include_deleted=True
                 )
                 if current.composed_version != current.version:
                     raise ConflictError(MessageCode.PAYMENT_CONNECTOR_DRAFT_EDITED)
@@ -2299,8 +2323,8 @@ async def promote_dry_run(
     is allocated, so a promoted document takes its number when it is really
     filed and not a moment earlier.
     """
-    await require_role(session, org_id, actor_id, Role.member)
-    inv = await invoice_svc.load_invoice(session, org_id=org_id, invoice_id=invoice_id)
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    inv = await invoice_svc.load_invoice(session, grant=grant, org_id=org_id, invoice_id=invoice_id)
     if not inv.dry_run:
         raise ConflictError(MessageCode.PAYMENT_CONNECTOR_NOT_DRY_RUN, detail=str(invoice_id))
 
@@ -2367,14 +2391,152 @@ async def promote_dry_run(
 # --- operator actions ------------------------------------------------------
 
 
+async def connector_in_issuer(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID,
+    connector_id: uuid.UUID,
+) -> str:
+    """The connector's provider, if it sits under that issuer profile, for
+    the owner. The owner's check comes first: answered after the lookup, a
+    member told a connector under a real issuer (200, or another refusal)
+    from a guessed one (404), which is the issuer's existence. A mismatch is
+    404, never 403, so the surface does not confirm a connector under
+    another issuer."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    found = (
+        await session.execute(
+            select(PaymentConnector.provider).where(
+                PaymentConnector.id == connector_id,
+                PaymentConnector.issuer_profile_id == issuer_profile_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise NotFoundError(MessageCode.PAYMENT_CONNECTOR_NOT_FOUND)
+    return found
+
+
+async def _owned_event(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID,
+    connector_id: uuid.UUID,
+    event_id: uuid.UUID,
+) -> PaymentConnectorEvent:
+    await connector_in_issuer(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        issuer_profile_id=issuer_profile_id,
+        connector_id=connector_id,
+    )
+    row = (
+        await session.execute(
+            select(PaymentConnectorEvent).where(
+                PaymentConnectorEvent.id == event_id,
+                PaymentConnectorEvent.connector_id == connector_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_FOUND)
+    return row
+
+
+async def get_event(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID,
+    connector_id: uuid.UUID,
+    event_id: uuid.UUID,
+) -> PaymentConnectorEvent:
+    """One event, for the owner. Its ``payload`` is the provider's event as
+    it arrived (amounts, the counterpart's fiscal identity) and its
+    ``dry_run_xml`` the FatturaPA a shadow run would have filed: a payment
+    and an invoice, so the owner's (docs/adr/0109)."""
+    return await _owned_event(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        issuer_profile_id=issuer_profile_id,
+        connector_id=connector_id,
+        event_id=event_id,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class LinkedDrafts:
+    """What a page of events needs to know about the drafts they point at."""
+
+    #: Every linked invoice that is still a draft.
+    drafts: frozenset[uuid.UUID]
+    #: The subset that is a shadow (``Invoice.dry_run``).
+    shadow_drafts: frozenset[uuid.UUID]
+    #: Drafts on which nothing has been spent yet: no fiscal number, no file
+    #: name, no frozen XML. Those three being NULL is what makes a document
+    #: safe to delete and re-derive. And nobody has changed it since the
+    #: connector composed it: recomposing would destroy that edit unseen.
+    recomposable_drafts: frozenset[uuid.UUID]
+
+
+NO_LINKED_DRAFTS = LinkedDrafts(frozenset(), frozenset(), frozenset())
+
+
+async def linked_drafts(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    rows: Sequence[PaymentConnectorEvent],
+) -> LinkedDrafts:
+    """The drafts a page of events points at, read in one statement, for the
+    owner. RLS scopes it to the tenant, so an id belonging to another org
+    simply does not come back."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    ids = {r.invoice_id for r in rows if r.invoice_id is not None}
+    if not ids:
+        return NO_LINKED_DRAFTS
+    found = (
+        await session.execute(
+            select(
+                Invoice.id,
+                Invoice.dry_run,
+                Invoice.number,
+                Invoice.nome_file,
+                Invoice.xml,
+                Invoice.version,
+                Invoice.composed_version,
+            ).where(Invoice.id.in_(ids), Invoice.state == InvoiceState.draft)
+        )
+    ).all()
+    return LinkedDrafts(
+        frozenset(r[0] for r in found),
+        frozenset(r[0] for r in found if r[1]),
+        frozenset(
+            r[0] for r in found if r[2] is None and r[3] is None and r[4] is None and r[5] == r[6]
+        ),
+    )
+
+
 async def list_events(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     connector_id: uuid.UUID,
     status: str | None = None,
     limit: int = 50,
 ) -> list[PaymentConnectorEvent]:
+    """A connector's events, for the owner: each is a payment, with its
+    counterpart and the invoice it settled (docs/adr/0109)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     stmt = select(PaymentConnectorEvent).where(
         PaymentConnectorEvent.org_id == org_id,
         PaymentConnectorEvent.connector_id == connector_id,
@@ -2440,7 +2602,7 @@ async def assign_customer_client(
 
     Returns the number of parked payments re-armed by the association.
     """
-    await require_role(session, org_id, actor_id, Role.member)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     connector = await get_connector(session, org_id=org_id, connector_id=connector_id)
     tag = await taxonomy.get_tag(session, org_id=org_id, tag_id=client_tag_id)
     if tag.kind is not TagKind.client:
@@ -2517,7 +2679,7 @@ async def retry_event(
     no longer holds. Only parked/dead rows qualify -- re-arming an in-flight one
     would race the worker that holds its lease.
     """
-    await require_role(session, org_id, actor_id, Role.member)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     event = (
         await session.execute(
             select(PaymentConnectorEvent).where(
@@ -2592,7 +2754,7 @@ async def recompose_event(
     a duplicate client tag, since ``client_profile`` has no uniqueness on fiscal
     identity.
     """
-    await require_role(session, org_id, actor_id, Role.owner)
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     event = (
         await session.execute(
             select(PaymentConnectorEvent).where(
@@ -2726,7 +2888,7 @@ async def reshoot_dry_run_xml(
     the answer to the question, and swallowing them would leave the stale blob
     in place while reporting success.
     """
-    await require_role(session, org_id, actor_id, Role.owner)
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     event = (
         await session.execute(
             select(PaymentConnectorEvent).where(
@@ -2749,7 +2911,7 @@ async def reshoot_dry_run_xml(
     if inv is None or inv.state is not InvoiceState.draft or not inv.dry_run:
         raise ConflictError(MessageCode.PAYMENT_CONNECTOR_EVENT_NOT_RETRYABLE)
     event.dry_run_xml = await invoice_svc.build_xml_preview(
-        session, org_id=org_id, invoice_id=inv.id
+        session, grant=grant, org_id=org_id, invoice_id=inv.id
     )
     await session.flush()
     await audit.log(

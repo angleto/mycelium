@@ -28,10 +28,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
-from tests_helpers import written_by_a_model
+from tests_helpers import as_agent, stdio_agent, written_by_a_model
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services.auth import signup
 from mycelium_mcp.gateway import execute_tool
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
@@ -48,6 +49,9 @@ from mycelium_mcp.server import (
 #: bearer middleware would publish (for gateway calls).
 _Org = tuple[str, str, uuid.UUID]
 
+#: The agent token a model of the org's person calls with, by org.
+_MODEL_TOKENS: dict[str, str] = {}
+
 
 async def _org() -> _Org:
     async with admin_session() as s:
@@ -58,19 +62,18 @@ async def _org() -> _Org:
             org_name="ECON",
         )
     assert r.token is not None
+    _MODEL_TOKENS[str(r.org_id)] = await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), r.user_id
 
 
 @asynccontextmanager
 async def _as_principal(org: _Org) -> AsyncIterator[None]:
     """Run inside the gateway's authenticated-principal context, which is what
-    the bearer middleware publishes in production."""
-    _token, org_id, user_id = org
-    reset = _PRINCIPAL.set((user_id, uuid.UUID(org_id), None))
-    try:
+    the bearer middleware publishes in production: the org's agent token,
+    whose worker the calls name."""
+    _token, org_id, _user_id = org
+    async with as_agent(_MODEL_TOKENS[org_id]):
         yield
-    finally:
-        _PRINCIPAL.reset(reset)
 
 
 async def _task_with_description(token: str, org_id: str, body: str) -> str:
@@ -220,19 +223,22 @@ async def test_a_short_id_is_accepted_wherever_it_is_handed_out() -> None:
     assert got["title"] == "reachable"
 
 
-async def test_a_person_without_a_principal_can_pass_a_short_id_back() -> None:
-    """The short form is handed to every caller of the gateway, a person
-    included: a person carries the session in ``token``/``org_id`` instead of
-    a principal. Expansion used to run only for a principal, so a person was
-    given ids it could not use and got a uuid parse error back."""
+async def test_a_caller_without_a_principal_is_refused_whatever_it_passes() -> None:
+    """A person's session in ``token``/``org_id`` used to reach the gateway's
+    tools as the person, and expansion was then extended to that caller
+    (short ids handed to a person came back as uuid parse errors). Since
+    2026-12-09 (task 6568cd4d) no MCP caller is the person and no argument
+    authenticates: without a published principal the call is refused."""
     token, org_id, _uid = await _org()
-    assert _PRINCIPAL.get() is None
-    session = {"token": token, "org_id": org_id}
-    created = await execute_tool(name="create_task", arguments={**session, "title": "a person's"})
-    assert len(created["id"]) == 8
-    got = await execute_tool(name="get_task", arguments={**session, "task_id": created["id"]})
-    assert got["id"] == created["id"]
-    assert got["title"] == "a person's"
+    reset = _PRINCIPAL.set(None)
+    try:
+        session = {"token": token, "org_id": org_id}
+        refused = await execute_tool(
+            name="create_task", arguments={**session, "title": "a person's"}
+        )
+    finally:
+        _PRINCIPAL.reset(reset)
+    assert refused["error"]["code"] == MessageCode.AUTH_STDIO_AGENT_TOKEN.value, refused
 
 
 async def test_an_unknown_prefix_is_refused_by_name() -> None:
@@ -412,14 +418,18 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
 #: ``resolve_prefix`` turn eight hex digits back into this?", and today it
 #: resolves tasks and notes and nothing else.
 _NOT_AN_ENTITY_ID = {
-    # A decision an assistant took (ADR-0076 phase B): its own kind, which
-    # resolve_prefix cannot reach.
+    # A decision an assistant took (ADR-0076 phase B), or a question to a
+    # person and a person's act proposed over MCP (docs/adr/0122, a row of
+    # decision_requests): kinds of their own, which resolve_prefix cannot
+    # reach.
     "decision_id",
     "account_id",
     "annotation_id",
     "assignee_id",
     "attachment_id",
     "blob_id",
+    # Memories, as ``blob_id``: resolve_prefix reaches tasks and notes.
+    "memory_ids",
     "budget_id",
     "calendar_id",
     "channel_id",
@@ -430,6 +440,16 @@ _NOT_AN_ENTITY_ID = {
     "decision_comment_id",
     # The verifier is an identity (migration 0060), like the assignee.
     "verifier_id",
+    # The states a move left and entered (task_moves): workflow states,
+    # which resolve_prefix does not reach.
+    "from_state_id",
+    "into_state_id",
+    # A problem report (docs/adr/0130), not its task: the reporter does not
+    # read the task, and resolve_prefix cannot reach the report.
+    "report_id",
+    # An agent session (mute_session): its own kind, which resolve_prefix
+    # cannot reach.
+    "session_id",
     "dependency_id",
     # A knowledge-graph fact (kg_review_*): resolve_prefix reaches tasks and
     # notes, not facts.
@@ -438,6 +458,11 @@ _NOT_AN_ENTITY_ID = {
     # their own tables, which resolve_prefix does not reach.
     "proposal_id",
     "proposal_ids",
+    # A proposal of any kind (garden_proposal_decide / _reopen, ADR-0075): a
+    # note, a link proposal or a fact by ``kind``. The bare ``id`` is too
+    # generic to expand, and this surface never shortens it in a result
+    # outside ``_ENTITY_ROW_TOOLS``, so the caller holds the full one.
+    "id",
     "reference_id",
     "entity",
     "entry_id",
@@ -506,7 +531,8 @@ _RESPONSE_ONLY_KEYS = {"src_note_id", "dst_note_id"}
 
 
 def test_the_classification_lists_nothing_that_left_the_surface() -> None:
-    """The other direction, which is DOC-05 for a table: a name that was
+    """The other direction: a reference to something that no longer exists is
+    removed together with it, and in a table that is a name that was
     renamed or removed leaves a dead entry behind, and a dead entry in
     ``_PREFIX_ARGS`` is an expansion that silently stopped happening.
 

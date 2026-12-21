@@ -3,7 +3,7 @@
 Status: Proposed (2026-12-07, corrected three times on 2026-12-08: after
 the independent verifications of the first and the second delivery, and
 after the review of the third, which left the assistant's tasks and comments
-out; task ef7d062d, project mycelium, branch 2.6; migration 0065).
+out; task ef7d062d, project mycelium, branch 2.6; migration 0112).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -73,7 +73,7 @@ context retrieved from memory. It also observed that inside one transaction
 the application can declare a note it never erased, purge it and redact its
 log rows; that a mailbox whose UIDVALIDITY is reset lists a tombstoned message
 under a new provider id, and the tombstone, having emptied the `Message-ID`,
-could not recognise it; and that a downgrade and upgrade of migration 0065
+could not recognise it; and that a downgrade and upgrade of migration 0112
 loses the tombstone markers.
 
 ## Decision
@@ -84,10 +84,9 @@ loses the tombstone markers.
 calls by a model, the CLI's token, the server acting on its own. The refusal
 is in the service, so REST and any later surface share it; the scope maps
 keep `memory:delete`, as for the other acts a service reserves to a person.
-The MCP tool refuses on every transport, with the same code: over HTTP the
-caller holds an agent token, and over stdio it holds the person's session
-token while a model chooses the calls, and nothing on that session tells the
-two apart (task 6568cd4d, the general correction). A person erases from the
+Over MCP the tool proposes the erasure and does nothing by itself: the
+person reads the proposal and confirms it in their own session, where it
+runs as theirs (docs/adr/0066, task 6568cd4d). A person erases from the
 web app or with `POST /notes/{id}/erase`. The closure reaches notes the
 caller never named, and nothing undoes it.
 
@@ -136,6 +135,8 @@ found:
   record names one of them, or which answers one of those messages, which
   becomes a tombstone: status `erased`, no draft, so the message it answers
   is not drafted again and one already answered is not answered twice;
+- the search blobs of the annotations on every erased part, which quote the
+  passage they are about (docs/adr/0120, indexed since 2.6.14);
 - every task comment whose record names one of them, deleted with its
   revisions; and every task whose record names one of them, which becomes a
   tombstone (point 10): the row stays, with its state, its workflow, its
@@ -144,7 +145,7 @@ found:
   revisions are deleted, and so are the notifications quoting its title (a
   reminder names the task in `task_id`, which dispatch gates on; a
   coordination offer, claim, decline or handoff in `subject_task_id`, which
-  dispatch does not read, backfilled by migration 0065 from the
+  dispatch does not read, backfilled by migration 0112 from the
   `dedupe_key` whose format the code has written unchanged since the history
   began), the message of every handoff from it is emptied, and its search
   blob (indexed again from the tombstone) and every memory blob that cites
@@ -342,9 +343,8 @@ point; the turns were not, and are now.
 
 ## Consequences
 
-- The eval scenario `erasure_propagation` has the agent ask for the erasure
-  over MCP and be refused, then the person erase as the REST route does; it
-  asserts that the derived atom existed and is not found after the erasure.
+- The eval scenario `erasure_propagation` has the person erase as the
+  REST route does; it asserts that the derived atom existed and is not found after the erasure.
 - An erasure may delete notes the caller did not name, in projects the
   request is not scoped to; the response names every one of them.
 - Erasing a note merged into a large note deletes that note's distillations,
@@ -378,16 +378,16 @@ point; the turns were not, and are now.
 - The retention timer spares a note an agent run or the assistant read
   before writing a note, as it spares any source in `note_derivation`; a
   note read only for a reply or a draft is not spared.
-- The MCP surface no longer erases. A person who used it over stdio erases
-  from the web app or REST.
+- The MCP surface no longer erases by itself: it proposes the erasure, and
+  the person confirms it.
 - A test fixture that stamps `origin_model_id` on a hand-made note must record
   a source (`tests_helpers.written_by_a_model`).
-- Migration 0065 counts the generated notes that record no source (their
+- Migration 0112 counts the generated notes that record no source (their
   source was deleted for good before the derivation was recorded) and declares
   them in its log as a warning, per workspace. They are found again with
   `SELECT id FROM notes n WHERE origin_model_id IS NOT NULL AND NOT EXISTS
   (SELECT 1 FROM note_derivation d WHERE d.derived_note_id = n.id)`.
-- The downgrade of migration 0065 is lossy by design: the code before it has
+- The downgrade of migration 0112 is lossy by design: the code before it has
   no place for what the revision records. The records go with their tables;
   the upgrade rebuilds `note_derivation` only from `hypha_of` links and
   revisions, so a note an agent or the assistant wrote reads, after a round
@@ -485,30 +485,28 @@ What this does not reach, measured or by construction:
   commit, the hold and the reply's record are not, and only the writer's own
   test can show it;
 - Telegram turns and replies, and email drafts, stored before migration
-  0065: they name no source, so an erasure of a note does not reach them.
+  0112: they name no source, so an erasure of a note does not reach them.
   While valid they stay as long as they are valid, as any valid content does
   (point 11): that is the owner's choice. They go when deleted, after at
   most 90 days, and with the account. A reply or conversation of a chat
   already bound to nobody at the migration, and a reply of a user no longer
   a member of its workspace at the migration, counts its 90 days from the
   migration, since the unlink or the removal was never recorded. A draft
-  stored before 0065 does not say whether a person asked for it: the sync
+  stored before 0112 does not say whether a person asked for it: the sync
   and an on-demand request record the same `user_id`. Every such draft
   counts as the mailbox's, the reading that never deletes a valid draft, so
   one a removed member had asked for stays while its message, account and
   workspace stay.
-  A turn stored before 0065
+  A turn stored before 0112
   names no job: it no longer enters a new turn's context, does not go with
   its workspace, and goes with the chat's conversation, by user, by unlink or
   by rotation (twelve turns per chat, two per reply);
 - an email message with no `Message-ID` header, listed again under another
   provider id after its tombstone: nothing content-independent names it;
-- the MCP surface, which does not erase at all until task 6568cd4d tells a
-  person's stdio session from a model driving it;
 - revisions of a host taken before revisions recorded their parts (August
   2026, before the migration history was folded into the baseline schema),
   which hold the body only as flat text with no part ids;
-- the title of a proposal removed for good before migration 0065, in its
+- the title of a proposal removed for good before migration 0112, in its
   `garden_review:remove` log row: the proposal is gone, and with it the
   derivation that would lead an erasure of its source to the row;
 - the upstream the note was taken from: the source a connector reads and the
@@ -520,5 +518,5 @@ What this does not reach, measured or by construction:
   its text;
 - the note's own `audio_ref` object, which the erasure returns for the caller
   to delete; a note a model generated has none;
-- a generated note whose source was deleted before migration 0065: what its
+- a generated note whose source was deleted before migration 0112: what its
   source was is recorded nowhere (see Consequences).

@@ -242,9 +242,9 @@ async def distill_note(
     else:
         # Route through the per-org METERED seam (WS-C3): an org on a hosted
         # provider (anthropic/scaleway/openai) gets ITS model and is charged,
-        # instead of silently falling back to the local model for free -- the
-        # bug this fixes, where the metering the docstrings/ADRs promise was
-        # bypassed by a bare get_llm(). ``llm`` stays an explicit test/override
+        # instead of a bare get_llm() that skipped the metering the
+        # docstrings/ADRs promise (and, since the server runs no model of its
+        # own, task 160c6565, reaches no model at all). ``llm`` stays an explicit test/override
         # injection. The operation_id is deterministic so a retried distill
         # never double-charges (the idempotency guard above already prevents a
         # second LLM call once the humus atom exists).

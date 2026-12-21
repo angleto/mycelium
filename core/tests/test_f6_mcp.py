@@ -9,6 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.embedder import set_embedder_override
@@ -41,6 +42,7 @@ async def test_mcp_memory(_embedder: None) -> None:
             org_name="MCP6",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     await grant_credits(token=token, org_id=org, amount=100.0)
     await upsert_rate_card(
@@ -78,6 +80,7 @@ async def test_mcp_memory_delete_blob(_embedder: None) -> None:
             org_name="MCP6D",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     await grant_credits(token=token, org_id=org, amount=100.0)
     await upsert_rate_card(
         token=token,

@@ -31,7 +31,6 @@ from test_note_erasure_derivatives import (  # type: ignore[import-not-found]
 from mycelium_core.ai_providers import LLMResult
 from mycelium_core.db import tenant_session
 from mycelium_core.email_connector import FetchedMessage, OutgoingMessage
-from mycelium_core.errors import ForbiddenError
 from mycelium_core.models.email import EmailProvider
 from mycelium_core.services import audit, kg, note_erasure, trash
 from mycelium_core.services import email as email_svc
@@ -344,26 +343,15 @@ async def test_b3_a_derivation_row_cannot_be_written_into_another_workspace() ->
 # --- d. person-only ------------------------------------------------------------
 
 
-async def test_d1_the_stdio_transport_driven_by_a_model_is_not_a_person() -> None:
-    """RED on 6e7f9c0e (the class of task 6568cd4d). ADR-0106 point 1
-    refuses "a person's words turned into calls by a model". The stdio MCP
-    transport is exactly that (a model client holding the person's session
-    JWT), and ``_tenant`` opens it as ``human_api`` with no subject, i.e. a
-    person: ``gdpr_erase_note`` over stdio erases."""
-    from mycelium_core.db import admin_session
-    from mycelium_core.services.auth import signup
-    from mycelium_mcp.server import _PRINCIPAL
-    from mycelium_mcp.server import gdpr_erase_note as mcp_erase
+async def test_d1_no_tool_erases_over_mcp() -> None:
+    """RED on 6e7f9c0e (the class of task 6568cd4d): the stdio transport
+    opened a model's calls as the person's, and the tool erased. The tool is
+    now bound as a proposal the person confirms, and the server module holds
+    none that erases; what the proposal does is measured at the door in
+    ``api/tests/test_person_confirmations.py``."""
+    from mycelium_mcp import server, tools_person_acts
+    from mycelium_mcp.op_tools import TOOL_OPERATIONS
 
-    assert _PRINCIPAL.get() is None
-    async with admin_session() as s:
-        r = await signup(
-            s,
-            email=f"{uuid.uuid4().hex[:10]}@example.test",
-            password="pw-strong-123",
-            org_name="STDIO",
-        )
-    async with tenant_session(str(r.org_id), str(r.user_id)) as s:
-        nid = (await _note(s, r.org_id, r.user_id, "s", "words")).id
-    with pytest.raises(ForbiddenError):
-        await mcp_erase(token=r.token, org_id=str(r.org_id), note_id=str(nid))
+    assert not hasattr(server, "gdpr_erase_note")
+    assert "gdpr_erase_note" in tools_person_acts.TOOLS
+    assert TOOL_OPERATIONS["gdpr_erase_note"] == "notes.gdpr_erase"

@@ -95,8 +95,8 @@ async def _backlinks(w: W, kind: br.TargetKind, target: uuid.UUID) -> list[br.Wr
         return await br.written_backlinks(s, org_id=w.org, target_kind=kind, target_id=target)
 
 
-def _chip(target: uuid.UUID) -> str:
-    return f"`{str(target)[:8]}`"
+def _ref(target: uuid.UUID) -> str:
+    return f"@{str(target)[:8]}"
 
 
 def _udiff(a: str, b: str) -> str:
@@ -105,13 +105,13 @@ def _udiff(a: str, b: str) -> str:
 
 # ---------------------------------------------------------------- freshness
 
-# Each writer puts a chip naming the target note into some source and
+# Each writer puts an ``@`` reference naming the target note into some source and
 # returns the id of the note or task that now cites it.
 Writer = Callable[[W, uuid.UUID], Awaitable[uuid.UUID]]
 
 
 async def _w_create_note(w: W, target: uuid.UUID) -> uuid.UUID:
-    return await _note(w, text=f"cites {_chip(target)} here", title="Citing")
+    return await _note(w, text=f"cites {_ref(target)} here", title="Citing")
 
 
 async def _w_update_note(w: W, target: uuid.UUID) -> uuid.UUID:
@@ -124,7 +124,7 @@ async def _w_update_note(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             note_id=nid,
             expected_version=n.version,
-            text=f"now cites {_chip(target)}",
+            text=f"now cites {_ref(target)}",
         )
     return nid
 
@@ -138,7 +138,7 @@ async def _w_append_to_note_field(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             note_id=nid,
             target="transcript",
-            text=f"and {_chip(target)}",
+            text=f"and {_ref(target)}",
         )
     return nid
 
@@ -182,7 +182,7 @@ async def _w_transcribe(w: W, target: uuid.UUID) -> uuid.UUID:
             note_id=n.id,
             operation_id=f"tr-{uuid.uuid4().hex}",
             embed=False,
-            stt=_CitingSTT(f"spoken {str(target)[:8]} code"),
+            stt=_CitingSTT(f"spoken @{str(target)[:8]} code"),
         )
         return n.id
 
@@ -191,7 +191,7 @@ async def _w_create_part(w: W, target: uuid.UUID) -> uuid.UUID:
     nid = await _note(w, text="first", title="Citing")
     async with tenant_session(str(w.org), str(w.user)) as s:
         await np.create_part(
-            s, org_id=w.org, actor_id=w.user, note_id=nid, body=f"part {_chip(target)}"
+            s, org_id=w.org, actor_id=w.user, note_id=nid, body=f"part {_ref(target)}"
         )
     return nid
 
@@ -206,7 +206,7 @@ async def _w_update_part(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             part_id=p.id,
             expected_version=p.version,
-            body=f"rewritten {_chip(target)}",
+            body=f"rewritten {_ref(target)}",
         )
     return nid
 
@@ -220,7 +220,7 @@ async def _w_append_to_part(w: W, target: uuid.UUID) -> uuid.UUID:
             org_id=w.org,
             actor_id=w.user,
             part_id=p.id,
-            chunk=f" then {_chip(target)}",
+            chunk=f" then {_ref(target)}",
             expected_version=p.version,
         )
     return nid
@@ -235,7 +235,7 @@ async def _w_prepend_to_part(w: W, target: uuid.UUID) -> uuid.UUID:
             org_id=w.org,
             actor_id=w.user,
             part_id=p.id,
-            text=f"{_chip(target)} before ",
+            text=f"{_ref(target)} before ",
             expected_version=p.version,
         )
     return nid
@@ -251,7 +251,7 @@ async def _w_replace_in_part(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             part_id=p.id,
             find="PLACEHOLDER",
-            replace=_chip(target),
+            replace=_ref(target),
             expected_version=p.version,
         )
     return nid
@@ -261,7 +261,7 @@ async def _w_apply_patch_to_part(w: W, target: uuid.UUID) -> uuid.UUID:
     base = "line one\nline two\n"
     nid = await _note(w, text=base, title="Citing")
     p = await _part0(w, nid)
-    new = f"line one\nline {_chip(target)}\n"
+    new = f"line one\nline {_ref(target)}\n"
     async with tenant_session(str(w.org), str(w.user)) as s:
         await np.apply_patch_to_part(
             s,
@@ -279,7 +279,7 @@ async def _w_restore_part(w: W, target: uuid.UUID) -> uuid.UUID:
     nid = await _note(w, text="first", title="Citing")
     async with tenant_session(str(w.org), str(w.user)) as s:
         part = await np.create_part(
-            s, org_id=w.org, actor_id=w.user, note_id=nid, body=f"kept {_chip(target)}"
+            s, org_id=w.org, actor_id=w.user, note_id=nid, body=f"kept {_ref(target)}"
         )
         pid = part.id
     async with tenant_session(str(w.org), str(w.user)) as s:
@@ -291,7 +291,7 @@ async def _w_restore_part(w: W, target: uuid.UUID) -> uuid.UUID:
 
 
 async def _w_merge_notes(w: W, target: uuid.UUID) -> uuid.UUID:
-    src = await _note(w, text=f"merged {_chip(target)}", title="Source")
+    src = await _note(w, text=f"merged {_ref(target)}", title="Source")
     dst = await _note(w, text="destination", title="Citing")
     async with tenant_session(str(w.org), str(w.user)) as s:
         await np.merge_notes(
@@ -301,7 +301,7 @@ async def _w_merge_notes(w: W, target: uuid.UUID) -> uuid.UUID:
 
 
 async def _w_create_task(w: W, target: uuid.UUID) -> uuid.UUID:
-    return await _task(w, description=f"see {_chip(target)}", title="Citing task")
+    return await _task(w, description=f"see {_ref(target)}", title="Citing task")
 
 
 async def _w_update_task(w: W, target: uuid.UUID) -> uuid.UUID:
@@ -314,7 +314,7 @@ async def _w_update_task(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             task_id=tid,
             expected_version=v,
-            values={"description": f"now {_chip(target)}"},
+            values={"description": f"now {_ref(target)}"},
         )
     return tid
 
@@ -328,7 +328,7 @@ async def _w_append_to_description(w: W, target: uuid.UUID) -> uuid.UUID:
             org_id=w.org,
             actor_id=w.user,
             task_id=tid,
-            text=f" {_chip(target)}",
+            text=f" {_ref(target)}",
             expected_version=v,
         )
     return tid
@@ -343,7 +343,7 @@ async def _w_prepend_to_description(w: W, target: uuid.UUID) -> uuid.UUID:
             org_id=w.org,
             actor_id=w.user,
             task_id=tid,
-            text=f"{_chip(target)} ",
+            text=f"{_ref(target)} ",
             expected_version=v,
         )
     return tid
@@ -359,7 +359,7 @@ async def _w_replace_in_description(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             task_id=tid,
             find="PLACEHOLDER",
-            replace=_chip(target),
+            replace=_ref(target),
             expected_version=v,
         )
     return tid
@@ -376,7 +376,7 @@ async def _w_apply_patch_to_description(w: W, target: uuid.UUID) -> uuid.UUID:
             actor_id=w.user,
             task_id=tid,
             expected_version=v,
-            patch=_udiff(base, f"line one\nline {_chip(target)}\n"),
+            patch=_udiff(base, f"line one\nline {_ref(target)}\n"),
             base_sha256=text_patch.body_sha256(base),
         )
     return tid
@@ -421,9 +421,7 @@ async def test_note_writer_projects_before_commit(name: str) -> None:
     target = await _note(w)
     citing = await NOTE_WRITERS[name](w, target)
     links = await _backlinks(w, "note", target)
-    assert [(b.note_id, b.status, b.syntax) for b in links] == [
-        (citing, "resolved", "bare" if name == "notes.transcribe" else "chip")
-    ]
+    assert [(b.note_id, b.status, b.syntax) for b in links] == [(citing, "resolved", "at")]
 
 
 @pytest.mark.parametrize("name", sorted(TASK_WRITERS))
@@ -464,8 +462,8 @@ async def test_trashing_and_deleting_a_part_remove_its_references() -> None:
     target = await _note(w)
     nid = await _note(w, text="first", title="Citing")
     async with tenant_session(str(w.org), str(w.user)) as s:
-        a = await np.create_part(s, org_id=w.org, actor_id=w.user, note_id=nid, body=_chip(target))
-        b = await np.create_part(s, org_id=w.org, actor_id=w.user, note_id=nid, body=_chip(target))
+        a = await np.create_part(s, org_id=w.org, actor_id=w.user, note_id=nid, body=_ref(target))
+        b = await np.create_part(s, org_id=w.org, actor_id=w.user, note_id=nid, body=_ref(target))
         a_id, b_id = a.id, b.id
     assert len(await _backlinks(w, "note", target)) == 2
     async with tenant_session(str(w.org), str(w.user)) as s:
@@ -507,14 +505,14 @@ async def test_every_syntax_and_target_kind() -> None:
         tag_id = tag.id
     body = (
         f"[n](@note:{note}) [t](@task:{task}) [g](@tag:{tag_id}) "
-        f"`{str(task)[:8]}` and bare {str(note)[:8]}."
+        f"@{str(task)[:8]}, and the retired forms `{str(task)[:8]}` and {str(note)[:8]}."
     )
     citing = await _note(w, text=body, title="Citing")
     by_note = await _backlinks(w, "note", note)
     by_task = await _backlinks(w, "task", task)
     by_tag = await _backlinks(w, "tag", tag_id)
-    assert sorted(b.syntax for b in by_note) == ["bare", "mention"]
-    assert sorted(b.syntax for b in by_task) == ["chip", "mention"]
+    assert sorted(b.syntax for b in by_note) == ["mention"]
+    assert sorted(b.syntax for b in by_task) == ["at", "mention"]
     assert [b.syntax for b in by_tag] == ["mention"]
     assert {b.note_id for b in by_note + by_task + by_tag} == {citing}
 
@@ -552,43 +550,22 @@ async def test_an_unresolving_bare_code_or_short_chip_is_not_a_reference() -> No
         assert src.body_sha256 == br.body_sha256("sha deadbeef and `cafe` and `1234`")
 
 
-async def test_a_long_chip_that_names_nothing_is_dangling() -> None:
+async def test_a_code_in_backticks_or_in_prose_is_text() -> None:
+    """Task 17013870 point 6: after the migration to ``@``, a code in
+    backticks or typed bare is no reference, whether it names an entity or
+    not, so a commit hash is never looked up nor recorded."""
     w = await _ws()
-    nid = await _note(w, text="see `0000beef`", title="Prose")
+    target = await _note(w)
+    code = str(target)[:8]
+    await _note(w, text=f"see `{code}`, {code}, `0000beef` and {target}", title="Prose")
     async with tenant_session(str(w.org), str(w.user)) as s:
         rows = (
             (await s.execute(select(BodyReference).where(BodyReference.org_id == w.org)))
             .scalars()
             .all()
         )
-    assert [(r.syntax, r.status, r.target_id) for r in rows] == [("chip", "dangling", None)]
-    assert nid
-
-
-@pytest.mark.parametrize(
-    ("token", "expected"),
-    [
-        ("0000beef", True),
-        ("91cf6aaa-1111", True),
-        ("91cf6aaa-1111-4222", True),
-        ("91cf6aaa-1111-4222-8333", True),
-        ("91cf6aaa-1111-4222-8333-444455556666", True),
-        # Numbers in backticks: a size, a phone number, a VAT number.
-        ("10485760", False),
-        ("00391234567890", False),
-        ("12345678901", False),
-        # Git shas and other hex runs no code is written as.
-        ("1ba4dcaaa", False),
-        ("8b8b5602c0ff", False),
-        ("8b8b5602c0ffee00", False),
-        ("8b8b5602c0ffee008b8b5602c0ffee00", False),
-        # A UUID, but not one a row id can be (version 3).
-        ("1668ec92-db12-3c65-86fb-e3e766d1ec30", False),
-        ("91cf6aaa-11", False),
-    ],
-)
-def test_which_unresolved_chips_are_dangling(token: str, expected: bool) -> None:
-    assert br.chip_could_name_an_entity(token) is expected
+    assert rows == []
+    assert await _backlinks(w, "note", target) == []
 
 
 async def _dangling_rows(w: W) -> list[tuple[str, str]]:
@@ -602,12 +579,12 @@ async def _dangling_rows(w: W) -> list[tuple[str, str]]:
 
 
 async def test_recheck_applies_the_current_rule_to_bodies_nobody_edits() -> None:
-    """A dangling chip recorded under an earlier rule is removed when the
-    rule no longer counts it, and one whose target now exists resolves;
-    the body is not edited and stays projected."""
+    """A dangling ``@`` reference whose target now exists resolves, one
+    that still names nothing stays, and a number in backticks was never
+    recorded; the body is not edited and stays projected."""
     w = await _ws()
     code = uuid.uuid4().hex[:7] + "a"
-    body = f"size `10485760`, see `{code}` and `{uuid.uuid4().hex[:7]}b`"
+    body = f"size `10485760`, see @{code} and @{uuid.uuid4().hex[:7]}b"
     nid = await _note(w, text=body, title="Prose")
     async with tenant_session(str(w.org), str(w.user)) as s:
         src = (
@@ -617,24 +594,13 @@ async def test_recheck_applies_the_current_rule_to_bodies_nobody_edits() -> None
                 .where(NotePart.note_id == nid)
             )
         ).scalar_one()
-        # What the earlier rule (eight hex digits) recorded.
-        s.add(
-            BodyReference(
-                org_id=w.org,
-                source_id=src.id,
-                syntax="chip",
-                token="10485760",
-                ordinal=0,
-                status="dangling",
-            )
-        )
     before = await _dangling_rows(w)
-    assert [t for t, st in before if st == "dangling"].count("10485760") == 1
+    assert "10485760" not in dict(before)
     target = uuid.UUID(code + str(uuid.uuid4())[8:])
     await _note_with_id(w, nid, target, "Now exists")
     async with tenant_session(str(w.org), str(w.user)) as s:
         changed, after = await br.recheck_dangling(s, org_id=w.org, limit=10)
-        assert (changed, after) == (2, src.id)
+        assert (changed, after) == (1, src.id)
         assert await br.recheck_dangling(s, org_id=w.org, after=after) == (0, None)
     after_rows = dict(await _dangling_rows(w))
     assert "10485760" not in after_rows
@@ -664,10 +630,10 @@ async def _colliding_notes(w: W) -> tuple[uuid.UUID, uuid.UUID, str]:
     return a, b, prefix
 
 
-async def test_an_ambiguous_chip_stays_ambiguous_until_a_person_chooses() -> None:
+async def test_an_ambiguous_reference_stays_ambiguous_until_a_person_chooses() -> None:
     w = await _ws()
     a, b, prefix = await _colliding_notes(w)
-    citing = await _note(w, text=f"which `{prefix}`?", title="Citing")
+    citing = await _note(w, text=f"which @{prefix}?", title="Citing")
     for target in (a, b):
         links = await _backlinks(w, "note", target)
         assert [(x.note_id, x.status) for x in links] == [(citing, "ambiguous")]
@@ -692,7 +658,7 @@ async def test_an_ambiguous_chip_stays_ambiguous_until_a_person_chooses() -> Non
             actor_id=w.user,
             part_id=p.id,
             expected_version=p.version,
-            body=f"Edited before. which `{prefix}`?",
+            body=f"Edited before. which @{prefix}?",
         )
     assert [x.status for x in await _backlinks(w, "note", b)] == ["resolved"]
 
@@ -701,7 +667,7 @@ async def test_a_later_collision_does_not_move_a_resolved_reference() -> None:
     w = await _ws()
     a = await _note(w, title="A")
     prefix = str(a)[:8]
-    citing = await _note(w, text=f"cites `{prefix}`", title="Citing")
+    citing = await _note(w, text=f"cites @{prefix}", title="Citing")
     await _note_with_id(w, a, uuid.UUID(prefix + str(uuid.uuid4())[8:]), "B")
     p = await _part0(w, citing)
     async with tenant_session(str(w.org), str(w.user)) as s:
@@ -711,7 +677,7 @@ async def test_a_later_collision_does_not_move_a_resolved_reference() -> None:
             actor_id=w.user,
             part_id=p.id,
             expected_version=p.version,
-            body=f"New words. cites `{prefix}`",
+            body=f"New words. cites @{prefix}",
         )
     assert [(x.note_id, x.status) for x in await _backlinks(w, "note", a)] == [(citing, "resolved")]
 
@@ -733,7 +699,7 @@ async def test_choose_target_refuses_what_it_should() -> None:
                 target_id=other,
             )
     a, _b, prefix = await _colliding_notes(w)
-    await _note(w, text=f"`{prefix}`", title="Citing")
+    await _note(w, text=f"@{prefix}", title="Citing")
     amb = (await _backlinks(w, "note", a))[0].reference_id
     async with tenant_session(str(w.org), str(w.user)) as s:
         with pytest.raises(UnprocessableError):
@@ -771,9 +737,7 @@ async def test_backlinks_exclude_sources_in_the_bin_and_label_archived() -> None
 async def test_backlinks_carry_the_sentence_and_typed_overlap() -> None:
     w = await _ws()
     target = await _note(w)
-    citing = await _note(
-        w, text=f"Intro. We follow {_chip(target)} closely. Outro.", title="Citing"
-    )
+    citing = await _note(w, text=f"Intro. We follow {_ref(target)} closely. Outro.", title="Citing")
     async with tenant_session(str(w.org), str(w.user)) as s:
         from mycelium_core.services import note_links
 
@@ -788,7 +752,7 @@ async def test_backlinks_carry_the_sentence_and_typed_overlap() -> None:
     (b,) = await _backlinks(w, "note", target)
     assert (b.quote_prefix, b.quote_exact, b.quote_suffix) == (
         "We follow ",
-        str(target)[:8],
+        _ref(target),
         " closely.",
     )
     assert b.also_typed is True
@@ -805,7 +769,7 @@ async def test_a_note_citing_itself_is_not_its_own_backlink() -> None:
             actor_id=w.user,
             part_id=p.id,
             expected_version=p.version,
-            body=f"me {_chip(nid)}",
+            body=f"me {_ref(nid)}",
         )
     assert await _backlinks(w, "note", nid) == []
 
@@ -822,7 +786,7 @@ async def test_index_scope_none_is_still_projected() -> None:
             actor_id=w.user,
             kind=NoteKind.text,
             title="Private",
-            text=f"cites {_chip(target)}",
+            text=f"cites {_ref(target)}",
             index_scope=IndexScope.none,
         )
         nid = n.id
@@ -840,7 +804,7 @@ async def test_drift_is_counted_and_repaired() -> None:
         assert await br.count_drift(s, org_id=w.org) == 0
         # A write that bypasses every mark: the failure the verifier exists for.
         await s.execute(
-            update(NotePart).where(NotePart.note_id == nid).values(body=f"silently {_chip(target)}")
+            update(NotePart).where(NotePart.note_id == nid).values(body=f"silently {_ref(target)}")
         )
     s_info_cleared = await _backlinks(w, "note", target)
     assert s_info_cleared == []
@@ -875,11 +839,11 @@ async def test_backfill_projects_and_reports_once() -> None:
         await s.execute(
             update(NotePart)
             .where(NotePart.note_id == nid)
-            .values(body=f"{_chip(target)} and `ffffffff`")
+            .values(body=f"{_ref(target)} and @ffffffff")
         )
     first = await bf.backfill_org(w.org, w.user)
     assert (first.projected_parts, first.projected_tasks) == (1, 0)
-    assert first.by_syntax_status == {("chip", "resolved"): 1, ("chip", "dangling"): 1}
+    assert first.by_syntax_status == {("at", "resolved"): 1, ("at", "dangling"): 1}
     assert len(first.unresolved) == 1 and "ffffffff" in first.unresolved[0]
     second = await bf.backfill_org(w.org, w.user)
     assert (second.projected_parts, second.projected_tasks) == (0, 0)
@@ -894,7 +858,7 @@ async def test_worker_repair_tick_reaches_every_workspace() -> None:
     target = await _note(w)
     nid = await _note(w, text="nothing", title="Citing")
     async with tenant_session(str(w.org), str(w.user)) as s:
-        await s.execute(update(NotePart).where(NotePart.note_id == nid).values(body=_chip(target)))
+        await s.execute(update(NotePart).where(NotePart.note_id == nid).values(body=_ref(target)))
     assert await worker_refs.run_once() >= 1
     assert [b.note_id for b in await _backlinks(w, "note", target)] == [nid]
 
@@ -912,7 +876,7 @@ async def test_two_transactions_projecting_one_body_both_commit() -> None:
     p = await _part0(w, nid)
     async with tenant_session(str(w.org), str(w.user)) as s:
         await s.execute(
-            update(NotePart).where(NotePart.id == p.id).values(body=f"race {_chip(target)}")
+            update(NotePart).where(NotePart.id == p.id).values(body=f"race {_ref(target)}")
         )
         await s.execute(
             BodyReferenceSource.__table__.delete().where(BodyReferenceSource.note_part_id == p.id)
@@ -976,7 +940,7 @@ async def test_written_references_enter_the_graph_only_when_enabled(
             actor_id=w.user,
             kind=NoteKind.text,
             title="Private",
-            text=f"cites {_chip(target)}",
+            text=f"cites {_ref(target)}",
             index_scope=IndexScope.none,
         )
         hidden_id = hidden.id
@@ -1058,8 +1022,8 @@ async def test_a_typed_at_reference_names_only_its_kind() -> None:
 
 async def test_an_at_reference_that_names_nothing_is_dangling_whatever_its_shape() -> None:
     w = await _ws()
-    # A decimal code in backticks is not recorded (it is likelier a number);
-    # written after an @ it was written as a reference, and is.
+    # A code in backticks is text; written after an @ it was written as a
+    # reference, and is recorded whatever its shape.
     await _note(w, text="see @12345678 and `12345678`", title="Cites")
     assert await _rows(w) == [("at", "12345678", "dangling", None, None)]
 

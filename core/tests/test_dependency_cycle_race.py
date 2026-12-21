@@ -90,11 +90,18 @@ async def test_concurrent_opposite_additions_leave_no_cycle() -> None:
                 predecessor_id=b,
                 successor_id=a,
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
 
     async with tenant_session(str(org), str(user)) as s:
         await dep_svc.add_dependency(
-            s, org_id=org, actor_id=user, predecessor_id=a, successor_id=b, type=DependencyType.FS
+            s,
+            org_id=org,
+            actor_id=user,
+            predecessor_id=a,
+            successor_id=b,
+            type=DependencyType.FS,
+            reason="the order of the work",
         )
         blocker = await _pid(s)
         pending = asyncio.create_task(second())

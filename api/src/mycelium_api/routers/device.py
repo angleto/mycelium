@@ -43,6 +43,7 @@ from mycelium_api.schemas import (
     DeviceTokenIn,
     DeviceTokenOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.db import admin_session
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
@@ -51,7 +52,7 @@ from mycelium_core.models.organization import Organization
 from mycelium_core.models.user import User
 from mycelium_core.services import device_authorization as svc
 
-router = APIRouter(prefix="/auth/device", tags=["auth"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/auth/device", tags=["auth"])
 
 # The surfaces allowed to open a request, and what each one is granted.
 # A closed set rather than a free-text label: ``client`` decides the scope

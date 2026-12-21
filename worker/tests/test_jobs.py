@@ -14,11 +14,13 @@ from types import SimpleNamespace
 import pytest
 
 from mycelium_worker import (
+    decision_deadlines,
     dispatch,
     email_sync,
     embedding_migration,
     fuel_retention,
     garden,
+    ingest_routing,
     main,
     oauth_sweep,
     reminders,
@@ -80,6 +82,13 @@ def test_always_on_jobs_present_regardless_of_garden(monkeypatch: pytest.MonkeyP
         # docs/adr/0097: a pull connector and its "Sync now" are served by
         # this loop alone; without it a request waits forever, quietly.
         source_sync.run_forever,
+        # docs/adr/0107: a note a routing connector queued is decided by this
+        # loop alone; without it the note waits in the fallback for ever.
+        ingest_routing.run_forever,
+        # Task 1aa26d26: a decision past its deadline and a session waiting
+        # for its person reach the person through this loop alone; without
+        # it the deadlines exist and nobody is told.
+        decision_deadlines.run_forever,
     )
     for enabled in (False, True):
         jobs = _jobs_with(garden_loop_enabled=enabled, monkeypatch=monkeypatch)

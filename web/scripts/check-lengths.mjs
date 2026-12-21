@@ -20,7 +20,7 @@
 //            was honoured 9 times out of 143.
 //
 // Neither was decided; both accumulated. Each literal was reasonable on its
-// own, which is exactly how UX-01 describes colour drifting, and spacing and
+// own, which is exactly how colour drifts when it is not taken from tokens, and spacing and
 // radius get there faster because a gap has no contrast rule to violate, so
 // nothing ever complains. Without this check the scales decay back into a
 // continuum one plausible literal at a time, and the decay is invisible in

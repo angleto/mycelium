@@ -1,8 +1,8 @@
 """The erasure of a note, and of everything written from it (docs/adr/0106).
 
 ``gdpr_erase_note`` is the one implementation of the erasure (REST
-``POST /notes/{id}/erase`` and the web app; MCP refuses it on every
-transport, task 6568cd4d). It is a person's act: an agent's credential, a
+``POST /notes/{id}/erase`` and the web app; over MCP it is proposed, and
+runs when the person confirms it, task 6568cd4d). It is a person's act: an agent's credential, a
 person's words turned into calls by a model, the CLI's token and the server
 acting on its own are refused (``agent.person_only``). It erases the note and
 its *closure*: what the note's content went into, followed until nothing new
@@ -30,7 +30,8 @@ conversation turns that hold it (deleted), a drafted email reply (a
 tombstone: status ``erased``, no draft, so the message is not drafted again).
 
 For every note of the closure: its parts and their search blobs, every blob
-that cites it or one of its parts (whatever else the blob cites), its facts
+that cites it or one of its parts (whatever else the blob cites), the search
+blobs of the annotations on its parts (docs/adr/0120), its facts
 in the knowledge graph, its attachments' bytes, its turns, its revisions
 (trigger ``trg_note_revision_cascade``) and every satellite row its foreign
 keys cascade. For every host: the revisions that photographed a part of the
@@ -85,7 +86,7 @@ from mycelium_core.models.notification import Notification
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_handoff import TaskHandoff
 from mycelium_core.models.telegram import TelegramAssistantJob
-from mycelium_core.services import audit, note_derivation, task_search, trash
+from mycelium_core.services import audit, comment_search, note_derivation, task_search, trash
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import kg as kg_svc
 from mycelium_core.services import notes as notes_svc
@@ -122,6 +123,8 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("attachments", "note_id", Reach.CASCADE),
     ("blob_sources", "part_id", Reach.ERASED),
     ("body_reference_source", "note_part_id", Reach.CASCADE),
+    ("comment_index_pointer", "note_id", Reach.CASCADE),
+    ("comment_index_pointer", "part_id", Reach.CASCADE),
     ("comments", "note_part_id", Reach.CASCADE),
     ("email_messages", "linked_note_id", Reach.ERASED),
     ("generation_source", "derived_note_id", Reach.DERIVATION),
@@ -155,6 +158,7 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("proposal_check", "note_id", Reach.CASCADE),
     ("task_checklist_items", "note_id", Reach.CASCADE),
     ("time_entries", "note_id", Reach.REFERENCE),
+    ("work_handoff_bases", "part_id", Reach.CASCADE),
 )
 
 
@@ -542,6 +546,12 @@ async def gdpr_erase_note(
         + [("email_message", str(m)) for m in message_ids]
         # The task's search blob and every memory written from its text.
         + [("task", str(t)) for t in task_ids]
+        # The annotations on the parts die with them, and their search blobs
+        # quote the note as much as the parts do (docs/adr/0120). Those of a
+        # comment a model wrote: its row goes by a statement the search
+        # index's listeners do not see.
+        + await comment_search.sources_of_parts(session, part_ids)
+        + [(comment_search.SOURCE_KIND, str(c)) for c in comment_ids]
     )
     # Outside the request's project perimeter: a blob takes the project of
     # the note it was written from, and under the request's perimeter the

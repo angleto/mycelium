@@ -35,6 +35,7 @@ from mycelium_api.routers import (
     capabilities,
     connections,
     connector_webhooks,
+    decisions,
     dependencies,
     device,
     dispatch,
@@ -61,6 +62,8 @@ from mycelium_api.routers import (
     payment_connectors,
     public_invoices,
     received_invoices,
+    report_intake,
+    reports,
     schedule,
     search,
     sessions,
@@ -69,6 +72,7 @@ from mycelium_api.routers import (
     tasks,
     telegram,
     time_tracking,
+    today,
     webhook_endpoints,
     workflows,
     workspace,
@@ -77,6 +81,7 @@ from mycelium_api.routers import (
 from mycelium_api.routers import (
     annotations as annotations_router,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import (
@@ -84,14 +89,13 @@ from mycelium_core.errors import (
     ConflictError,
     DomainError,
     ForbiddenError,
-    LockedError,
     NotFoundError,
+    PayloadTooLargeError,
     QuotaExceededError,
     UnprocessableError,
     jsonable_params,
 )
 from mycelium_core.i18n import DEFAULT_LOCALE, render
-from mycelium_core.llm_ollama import OllamaLLM
 from mycelium_core.notification_channel import set_sender_override
 from mycelium_core.oauth.production import startup_problems
 from mycelium_core.readiness import not_ready_because
@@ -104,8 +108,8 @@ _STATUS: dict[type[DomainError], int] = {
     ForbiddenError: 403,
     NotFoundError: 404,
     ConflictError: 409,
-    LockedError: 423,
     UnprocessableError: 422,
+    PayloadTooLargeError: 413,
     QuotaExceededError: 429,
     DomainError: 400,
 }
@@ -134,7 +138,7 @@ def _error_body(request: Request, exc: DomainError) -> dict[str, Any]:
     version, a limit), never a schema name, a path or a stack."""
     body: dict[str, Any] = {
         "code": exc.code.value,
-        "detail": render(exc.code, _locale(request), **exc.params),
+        "detail": render(exc.wording, _locale(request), **exc.params),
         "correlation_id": correlation.current(request),
     }
     params = jsonable_params(exc.params)
@@ -224,22 +228,6 @@ class _McpExactPath:
         await self.app(scope, receive, send)
 
 
-def _wire_local_llm_override(settings: Settings) -> bool:
-    """Install the bundled local Ollama provider as the rank-0 env fallback
-    when configured, so narration (T3) and any in-process LLM use run on the
-    in-cluster model -- the API-process counterpart of the worker startup.
-    Returns whether an override was installed. NOT a hosted-provider
-    override: per-org OpenAI/Anthropic selection is owned by
-    ``resolve_llm`` (task 8afda4e7). A later ``set_llm_override`` (e.g. CI's
-    scripted fake) still wins; unset settings leave the ``LocalLLM`` stub."""
-    if settings.ollama_url and settings.open_model:
-        url = settings.ollama_url
-        model = settings.open_model
-        set_llm_override(lambda: OllamaLLM(base_url=url, model=model))
-        return True
-    return False
-
-
 def _make_lifespan(mcp_app: Any) -> Any:
     """Parent lifespan that ALSO drives the mounted MCP sub-app's
     lifespan. FastAPI/Starlette do NOT run a mounted app's lifespan
@@ -270,9 +258,6 @@ def _make_lifespan(mcp_app: Any) -> Any:
         # otherwise starts, serves, and fails on whichever request first
         # touches the changed table.
         await verify_schema_revision()
-        # Local Ollama provider as the rank-0 fallback (task T5), the
-        # API-process counterpart of the worker. Cleared on shutdown below.
-        _wire_local_llm_override(settings)
         if settings.smtp_configured:
             set_mailer(build_system_mailer(settings))
         # Install the concrete notification sender (telegram over an email
@@ -324,9 +309,9 @@ def _make_lifespan(mcp_app: Any) -> Any:
                 yield
             finally:
                 prewarm_task.cancel()
-                # Clear the local LLM override on shutdown (hygiene the
-                # worker omits): keeps set_llm_override precedence + clean
-                # teardown predictable across reloads and in CI.
+                # Clear any LLM override a test installed while the app
+                # ran, so it cannot outlive the lifespan across reloads
+                # and in CI.
                 set_llm_override(None)
 
     return _lifespan
@@ -358,6 +343,9 @@ def create_app() -> FastAPI:
         # tokens.
         dependencies=[Depends(enforce_route_scope)],
     )
+    # Every route of the app, its own included, applies an executor's step
+    # key once (task 3aa8edfe, step_keys); the routers declare the same class.
+    app.router.route_class = StepKeyRoute
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:
@@ -477,6 +465,8 @@ def create_app() -> FastAPI:
     app.include_router(kg.router)
     app.include_router(connections.router)
     app.include_router(sessions.router)
+    app.include_router(today.router)
+    app.include_router(decisions.router)
     app.include_router(attachments.router)
     app.include_router(capabilities.router)
     app.include_router(invoices.router)
@@ -490,6 +480,10 @@ def create_app() -> FastAPI:
     app.include_router(public_invoices.router)
     app.include_router(received_invoices.router)
     app.include_router(notifications.router)
+    app.include_router(reports.router)
+    app.include_router(reports.admin_router)
+    app.include_router(reports.sources_router)
+    app.include_router(report_intake.router)
     app.include_router(oauth_google.router)
     app.include_router(telegram.router)
     app.include_router(buildinfo.router)

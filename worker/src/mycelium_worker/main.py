@@ -15,15 +15,14 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
-from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import get_settings
-from mycelium_core.llm_ollama import OllamaLLM
 from mycelium_core.notification_channel import set_sender_override
 from mycelium_core.schema_revision import verify_schema_revision
 from mycelium_core.services.mailer import build_system_mailer, set_mailer
 from mycelium_core.services.notification_sender import build_notification_sender
 from mycelium_worker import (
     body_references,
+    decision_deadlines,
     dispatch,
     email_responder,
     email_sync,
@@ -31,13 +30,13 @@ from mycelium_worker import (
     fuel_retention,
     garden,
     google_calendar,
+    ingest_routing,
     note_search_backfill,
     oauth_sweep,
     payment_connectors,
     reminders,
     revisions,
     revisions_retention,
-    revisions_summary,
     source_sync,
     task_leases,
     task_search_backfill,
@@ -60,19 +59,24 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
      - reminders + notification-dispatch tick (FR-12);
      - task-lease sweep: reclaims the possession of agent sessions that
        died mid-task, which before it existed left a task held forever;
+     - decision deadlines (task 1aa26d26): tells a person about an
+       escalation or a confirmation past its threshold and a session that
+       has waited for them, and never resolves anything;
      - OAuth sweep (ADR-0069): deletes dynamic client registrations nobody
        completed and long-expired authorization requests, the rows the
        open registration and authorize endpoints write;
      - task-search embedding backfill (timed-out re-embed safety net);
      - note-search pointer backfill (back-catalogue indexing);
-     - revisions snapshot/retention/summary sweeps;
+     - revisions snapshot and retention sweeps;
      - fuel-path retention (ADR-0048: retrieval_trace / search_clicks
        windows -- hygiene, so NOT gated on the garden loop);
      - written-reference drift repair (ADR-0073: re-projects bodies whose
        projection does not match the text; no model, so NOT gated either);
      - embedding backfill (both tiers, per-org hosted via resolver);
      - pull connectors (docs/adr/0097): reads the external sources people
-       connected, when due or asked (no-op without a pull connector).
+       connected, when due or asked (no-op without a pull connector);
+     - routing of inbound connectors (docs/adr/0107): decides the notes a
+       connector with routing on queued (no-op when none is queued).
 
     Opt-in:
      - garden seasonal-rule sweep (maturity transitions + garden-health
@@ -89,16 +93,17 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         email_responder.run_forever,
         reminders.run_forever,
         task_leases.run_forever,
+        decision_deadlines.run_forever,
         oauth_sweep.run_forever,
         task_search_backfill.run_forever,
         note_search_backfill.run_forever,
         revisions.run_forever,
         revisions_retention.run_forever,
-        revisions_summary.run_forever,
         fuel_retention.run_forever,
         body_references.run_forever,
         embedding_migration.run_forever,
         source_sync.run_forever,
+        ingest_routing.run_forever,
         # One-shot, not gated on webhooks_enabled (ADR-0090).
         webhooks.seal_legacy_urls,
         # Always on: besides the deliveries, which it sends only when
@@ -142,15 +147,6 @@ def main() -> None:
     # API lifespan wiring; must run after set_mailer.
     _sender = build_notification_sender()
     set_sender_override(lambda: _sender)
-    # Wire the open-model LLM (Ollama) when configured. Without this
-    # the ``LocalLLM`` stub stays in place and the revision-summary
-    # sweep is a no-op -- CI, dev and unconfigured deploys never hit
-    # the network. Build a frozen URL+model snapshot so the override
-    # is callable (signature ``() -> LLMProvider``).
-    if settings.ollama_url and settings.open_model:
-        ollama_url = settings.ollama_url
-        open_model = settings.open_model
-        set_llm_override(lambda: OllamaLLM(base_url=ollama_url, model=open_model))
     logging.getLogger("mycelium.worker").info(
         "worker started (env=%s); jobs: dispatch-loop, google-calendar-sync, "
         "email-sync, telegram-assistant; garden-loop=%s",

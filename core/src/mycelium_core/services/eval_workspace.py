@@ -1003,7 +1003,9 @@ _WRITTEN_REF_AND = {"it": " e ", "en": " and "}
 
 
 def _written_ref_sentence(lang: str, note_ids: Sequence[uuid.UUID]) -> str:
-    codes = [f"`{str(n)[:8]}`" for n in note_ids]
+    # The ``@`` form a person writes (ADR-0096): a code in backticks is
+    # code since task 17013870 retired that form.
+    codes = [f"@{str(n)[:8]}" for n in note_ids]
     joined = ", ".join(codes[:-1]) + _WRITTEN_REF_AND.get(lang, " and ") + codes[-1]
     if len(codes) == 1:
         joined = codes[0]

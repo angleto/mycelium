@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import ConflictError, DomainError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.ai_assistant import AiAssistant
@@ -271,6 +271,43 @@ async def test_an_agent_rejects_on_a_persons_comment(_wire: None) -> None:
         ).scalar_one()
     assert row.diff is not None
     assert row.diff["decision_comment_id"] == str(decision)
+
+
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+async def test_the_comment_a_node_was_decided_on_is_a_record_nobody_rewrites(
+    _wire: None, verb: str
+) -> None:
+    """Once a node is approved or rejected on a person's comment, that
+    comment is the record of the decision: not its author, not the author's
+    agent, may rewrite or delete it (task 8a7df3a9), as for a comment a
+    suggestion was accepted on.
+
+    Observed failing at 92b3ee70, before the decision record became one
+    stored fact on the comment: the person's edit of the comment from
+    ``approve <atom>`` to ``reject <atom>`` succeeded (verification comment
+    b00f0e5f on task 8a7df3a9)."""
+    w = await _world()
+    source = await _inert_note(w, "source")
+    atom = await _proposal(w, source)
+    decision = await _comment(w, source, f"{verb} {atom.id}")
+    await (_approve if verb == "approve" else _reject)(w, atom, decision)
+
+    opposite = "reject" if verb == "approve" else "approve"
+    for by_agent in (False, True):
+        with pytest.raises(ForbiddenError) as edited:
+            await _edit(w, decision, f"{opposite} {atom.id}", by_agent=by_agent)
+        assert edited.value.code == MessageCode.ANNOTATION_DECISION_RECORD
+    with pytest.raises(ForbiddenError) as deleted:
+        async with w.person() as s:
+            current = await anno.get_annotation(s, org_id=w.org, annotation_id=decision)
+            await anno.soft_delete(
+                s,
+                org_id=w.org,
+                actor_id=w.user,
+                annotation_id=decision,
+                expected_version=current.version,
+            )
+    assert deleted.value.code == MessageCode.ANNOTATION_DECISION_RECORD
 
 
 # ── every way an agent could decide alone is refused ────────────────────────

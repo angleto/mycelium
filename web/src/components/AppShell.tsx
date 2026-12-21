@@ -27,7 +27,7 @@ import { hms, activeElapsedSec, isPaused } from '../lib/time'
 import { useRunningTimers, refreshRunning } from '../lib/useRunningTimer'
 import { useEntityLinks } from '../lib/useEntityLinks'
 import { CommandPalette } from './CommandPalette'
-import { SessionsAttention } from './SessionsAttention'
+import { TodayBadge } from './TodayBadge'
 import { UpdateBanner } from './UpdateBanner'
 import { useFocus } from '../lib/focus'
 import { ClientSearch } from './ClientSearch'
@@ -452,6 +452,10 @@ export function AppShell() {
 
   const groups: { title: string; items: Item[] }[] = [
     {
+      title: t('nav.groups.today'),
+      items: [{ to: '/today', label: t('today.nav'), icon: 'home' }],
+    },
+    {
       title: t('nav.groups.knowledge'),
       items: [
         { to: '/notes', label: t('notes.nav'), icon: 'notes', below: <SourceSyncNav /> },
@@ -492,6 +496,7 @@ export function AppShell() {
       items: [
         { to: '/email', label: t('email.nav'), icon: 'email' },
         { to: '/notifications', label: t('notif.nav'), icon: 'notifications' },
+        { to: '/decisions', label: t('decisionRequest.nav'), icon: 'shield' },
       ],
     },
   ]
@@ -586,7 +591,7 @@ export function AppShell() {
           <Logo /> {t('app.title')}
         </div>
         <div className="topbar__actions">
-          <SessionsAttention />
+          <TodayBadge />
           {!isMobile && <RunningIndicator />}
           <PomodoroTimer />
           {!isMobile && utilities}

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import uuid
 from typing import Any
 
@@ -26,10 +27,11 @@ import httpx
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
+from tests_helpers import rest_handoff
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
-from mycelium_cli.http import CLIError
+from mycelium_cli.http import Client, CLIError
 from mycelium_core.config import get_settings
 
 
@@ -93,16 +95,23 @@ def _as_cli(monkeypatch: pytest.MonkeyPatch, ac: AsyncClient, h: dict[str, str])
 
     @contextlib.contextmanager
     def _client(*_a: Any, **_k: Any):
-        with httpx.Client(transport=_Bridge(loop, ac), base_url="http://t", headers=h) as sc:
+        # The CLI's own client class: it is what puts the shell's worker on
+        # a write (``X-Mycelium-Worker``).
+        with Client(transport=_Bridge(loop, ac), base_url="http://t", headers=h) as sc:
             yield sc
 
     monkeypatch.setattr(tasks_cmd, "client", _client)
 
 
-async def _move(task_id: str, state: str, worker: str | None) -> str:
-    """``mycelium task to <task> <state> [--worker W]``: "ok", or the error."""
+async def _move(
+    task_id: str, state: str, worker: str | None, report: dict[str, Any] | None = None
+) -> str:
+    """``mycelium task to <task> <state> [--worker W] [--assert ...]``: "ok",
+    or the error."""
     try:
-        await asyncio.to_thread(tasks_cmd._transition, task_id, target_name=state, worker=worker)
+        await asyncio.to_thread(
+            tasks_cmd._transition, task_id, target_name=state, worker=worker, report=report
+        )
     except CLIError as exc:
         return str(exc)
     return "ok"
@@ -113,7 +122,12 @@ async def _held(c: AsyncClient, h: dict[str, str], task_id: str) -> int:
 
 
 async def _task(c: AsyncClient, h: dict[str, str]) -> str:
-    return str((await c.post("/tasks", headers=h, json={"title": "t"})).json()["id"])
+    """A task the CLI's token creates, as the worker a shell opens first: a
+    model's credential writes on a task only as one (docs/adr/0115)."""
+    worker = {"X-Mycelium-Worker": await _worker_open(c, h)}
+    r = await c.post("/tasks", headers=h | worker, json={"title": "t"})
+    assert r.status_code == 200, r.text
+    return str(r.json()["id"])
 
 
 # The new workspace's Default workflow is todo -> in_progress -> done: no
@@ -175,16 +189,26 @@ async def test_a_cli_worker_moves_its_work_and_another_closes_it(
         # The Default workflow has no checking station: what the author left
         # in in_progress is nobody's to close but the person's.
         assert "missing: check_station" in await _move(tid, "done", checker)
-        assert await _held(c, cli, tid) == 0
+        # The checker has written no handoff, so the hold the refused move
+        # took is not given back (docs/adr/0125): it ends by itself, within
+        # the shortest lease there is.
+        (hold,) = (await c.get(f"/tasks/{tid}/leases", headers=cli)).json()
+        left = dt.datetime.fromisoformat(hold["expires_at"]) - dt.datetime.now(dt.UTC)
+        assert left <= dt.timedelta(seconds=tasks_cmd._MOVE_HOLD_SECONDS)
 
         await _add_verify_station(c, owner)
+        assert "task.handoff_missing" in await _move(tid, "verify", checker)
+        await rest_handoff(c, cli, tid, checker)
         assert await _move(tid, "verify", checker) == "ok"
         assert "task.lease.self_verification" in await _move(tid, "done", checker)
         # The refused close gave back the hold it took to try.
         assert await _held(c, cli, tid) == 0
         # Both have passed this task on; a third session checks it.
         third = await _worker_open(c, cli)
-        assert await _move(tid, "done", third) == "ok"
+        # ``--assert 1:pass``: the one judgment of the task's prose contract
+        # (docs/adr/0124).
+        passed = {"assertions": [tasks_cmd._assertion("1:pass")]}
+        assert await _move(tid, "done", third, passed) == "ok"
 
 
 async def test_an_expired_hold_of_the_same_worker_is_taken_again(

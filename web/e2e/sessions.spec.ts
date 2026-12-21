@@ -19,13 +19,23 @@ async function login(page: Page) {
   await page.locator('input[type=email]').fill(EMAIL)
   await page.locator('input[type=password]').fill(PASSWORD)
   await page.locator('button[type=submit]').click()
-  await page.waitForURL('**/notes', { timeout: 15_000 })
+  await page.waitForURL('**/today', { timeout: 15_000 })
 }
 
 interface Host {
   report: (attention: string, blockedOn?: string) => Promise<void>
+  /** What the hooks send on UserPromptSubmit and on Stop (docs/adr/0079,
+   *  amendment of 2026-12-08): the prompt with working, the answer with
+   *  your_turn. */
+  turn: (exchange: { prompt?: string; reply?: string }) => Promise<void>
+  /** What a relay that can end its session does with a close: take it,
+   *  end the process (nothing to end here), say it is done. */
+  carryOutClose: () => Promise<boolean>
   /** What a relay does (docs/adr/0079): take the next message, say it arrived. */
   deliver: () => Promise<string | null>
+  /** What the agent inside the session does: open its worker with the
+   *  session's key, then take a task it creates under that title. */
+  hold: (title: string) => Promise<void>
   close: () => Promise<void>
 }
 
@@ -54,14 +64,59 @@ async function hostSession(project: string, acceptsMessages = false): Promise<Ho
     },
   })
   expect(opened.ok(), await opened.text()).toBeTruthy()
-  const id = ((await opened.json()) as { session: { id: string } }).session.id
+  const openedBody = (await opened.json()) as { session: { id: string }; join_key: string }
+  const id = openedBody.session.id
   return {
+    hold: async (title) => {
+      const worker = await ctx.post('/tasks/workers', {
+        headers: hooks,
+        data: { label: `e2e-${project}`, join_key: openedBody.join_key },
+      })
+      expect(worker.ok(), await worker.text()).toBeTruthy()
+      const workerId = ((await worker.json()) as { id: string }).id
+      const task = await ctx.post('/tasks', { headers, data: { title } })
+      expect(task.ok(), await task.text()).toBeTruthy()
+      const taskId = ((await task.json()) as { id: string }).id
+      const lease = await ctx.post(`/tasks/${taskId}/leases`, {
+        headers: hooks,
+        data: { worker_id: workerId },
+      })
+      expect(lease.ok(), await lease.text()).toBeTruthy()
+    },
     report: async (attention, blockedOn) => {
       const r = await ctx.post('/sessions/report', {
         headers: hooks,
         data: { session_id: id, attention, blocked_on: blockedOn ?? null },
       })
       expect(r.ok(), await r.text()).toBeTruthy()
+    },
+    turn: async (exchange) => {
+      const r = await ctx.post('/sessions/report', {
+        headers: hooks,
+        data: {
+          session_id: id,
+          attention: exchange.reply === undefined ? 'working' : 'your_turn',
+          blocked_on: null,
+          ...exchange,
+        },
+      })
+      expect(r.ok(), await r.text()).toBeTruthy()
+    },
+    carryOutClose: async () => {
+      const claimed = await ctx.post('/sessions/messages/claim', {
+        headers: hooks,
+        data: { session_id: id, kinds: ['text', 'close'] },
+      })
+      expect(claimed.ok(), await claimed.text()).toBeTruthy()
+      const message = ((await claimed.json()) as { message: { id: string; kind: string } | null })
+        .message
+      if (message === null || message.kind !== 'close') return false
+      const settled = await ctx.post('/sessions/messages/outcome', {
+        headers: hooks,
+        data: { message_id: message.id, delivered: true },
+      })
+      expect(settled.ok(), await settled.text()).toBeTruthy()
+      return true
     },
     deliver: async () => {
       const claimed = await ctx.post('/sessions/messages/claim', {
@@ -95,22 +150,34 @@ test('a session waiting for a permission is found from any page and read in word
     await host.report('blocked', 'permission')
     await login(page)
 
-    // From the notes page: the shell says something is waiting.
-    const badge = page.getByRole('link', { name: /(waiting for you|aspett)/i })
+    // From any page: the shell says something asks the person, and leads
+    // to Oggi, where the session is the first thing that asks.
+    const badge = page.getByRole('link', { name: /(ask you something|asks you something|ti chied)/i })
     await expect(badge).toBeVisible({ timeout: 20_000 })
     await badge.click()
-    await page.waitForURL('**/sessions')
+    await page.waitForURL('**/today')
+    await expect(
+      page
+        .getByRole('region', { name: /^(Asks you something|Ti chiede qualcosa)$/ })
+        .getByRole('listitem')
+        .filter({ hasText: project }),
+    ).toBeVisible({ timeout: 20_000 })
 
-    const waiting = page.getByRole('region', { name: /^(Waiting for you|Aspettano te)/ })
+    await page.goto('/sessions')
+    const waiting = page.getByRole('region', { name: /^(Asks you something|Ti chied)/ })
     const row = waiting.getByRole('listitem').filter({ hasText: project })
     await expect(row).toBeVisible()
     await expect(row).toContainText(/(Waiting for a permission|Aspetta un permesso)/)
     await expect(row).toContainText('e2e-box')
 
-    // The session finishes its turn: still waiting for the person, in other
-    // words. The page reads it again on its own, without a reload.
+    // The session finishes its turn without a question: it no longer asks,
+    // it finished. The page reads it again on its own, without a reload.
     await host.report('your_turn')
-    await expect(row).toContainText(/(Finished, waiting for your next instruction|Ha finito)/, {
+    const finished = page
+      .getByRole('region', { name: /^(Finished, not seen|Finit[oe], non vist)/ })
+      .getByRole('listitem')
+      .filter({ hasText: project })
+    await expect(finished).toContainText(/(Finished, waiting for your next instruction|Ha finito)/, {
       timeout: 30_000,
     })
 
@@ -170,6 +237,81 @@ test('a session whose machine runs no relay offers nothing to write in', async (
     const row = page.getByRole('listitem').filter({ hasText: project }).first()
     await expect(row).toBeVisible({ timeout: 20_000 })
     await expect(row.getByRole('textbox')).toHaveCount(0)
+  } finally {
+    await host.close()
+  }
+})
+
+test('the row shows what the last turn asked and answered, and a close from the page ends the session', async ({
+  page,
+}) => {
+  const project = `e2e-turn-${Date.now()}`
+  const host = await hostSession(project, true)
+  try {
+    await host.turn({ prompt: 'Deliver the task.' })
+    await host.turn({
+      reply:
+        'Status: delivered to verify, CI is yours to start.\n\n' +
+        'x'.repeat(1600) +
+        '\n\nShall I start CI now, or wait for the second branch?',
+    })
+    await login(page)
+    await page.goto('/sessions')
+
+    const row = page.getByRole('listitem').filter({ hasText: project }).first()
+    const turn = row.getByRole('region', { name: /(The last turn of|L’ultimo turno di)/ })
+    await expect(turn).toBeVisible({ timeout: 20_000 })
+    // The state and the question, though the question is past character 1500.
+    await expect(turn).toContainText('Status: delivered to verify, CI is yours to start.')
+    await expect(turn).toContainText('Shall I start CI now, or wait for the second branch?')
+    await expect(turn).toContainText('Deliver the task.')
+
+    // The next turn replaces the last: only the new exchange is on the row.
+    await host.turn({ prompt: 'Start it.' })
+    await host.turn({ reply: 'Status: CI started, nothing waits for you.' })
+    await expect(turn).toContainText('Status: CI started, nothing waits for you.', {
+      timeout: 30_000,
+    })
+    await expect(turn).not.toContainText('Shall I start CI now')
+    await expect(turn).not.toContainText('Deliver the task.')
+
+    // Close, confirmed; the relay carries it out, and the row leaves the page.
+    await row.getByRole('button', { name: new RegExp(`^(Close|Chiudi) ${project}$`) }).click()
+    const confirm = row.getByRole('group', { name: new RegExp(`^(Close|Chiudi) ${project}$`) })
+    await expect(confirm).toContainText('e2e-box')
+    await confirm.getByRole('button', { name: /^(Close it|Chiudila)$/ }).click()
+    await expect.poll(() => host.carryOutClose(), { timeout: 20_000 }).toBe(true)
+    await expect(page.getByRole('listitem').filter({ hasText: project })).toHaveCount(0, {
+      timeout: 30_000,
+    })
+  } finally {
+    await host.close()
+  }
+})
+
+// A held task is on the row, without the stale mark while its holder is
+// within the limit. The stale side (thirty minutes without a write of the
+// holder) is not reached here: the e2e stack has no clock to move, and the
+// mark itself is pinned against Postgres (core/tests/test_agent_sessions.py)
+// and in the row's component test.
+test('the row lists a task its session holds, not marked stale while it is fresh', async ({
+  page,
+}) => {
+  const project = `e2e-hold-${Date.now()}`
+  const title = `Held by ${project}`
+  const host = await hostSession(project)
+  try {
+    await host.report('working')
+    await host.hold(title)
+    await login(page)
+    await page.goto('/sessions')
+
+    const row = page.getByRole('listitem').filter({ hasText: project }).first()
+    const tasks = row.getByRole('list', { name: /(touched in its last turn|toccati da)/ })
+    const item = tasks.getByRole('listitem').filter({ hasText: title })
+    await expect(item).toBeVisible({ timeout: 20_000 })
+    await expect(item).toContainText(/(held|in mano)/)
+    await expect(item).not.toContainText(/(nothing written|niente scritto)/)
   } finally {
     await host.close()
   }

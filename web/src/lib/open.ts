@@ -21,6 +21,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const OPEN_PARAM = 'open'
 
+/** The comment the top dialog lands on (an annotation id), beside its
+ *  `open=`. It belongs to that dialog, so closing it drops the comment. */
+export const COMMENT_PARAM = 'comment'
+
 export function formatOpen(t: OpenTarget): string {
   return `${t.kind}:${t.id}`
 }
@@ -54,11 +58,25 @@ export function searchWith(search: string, t: OpenTarget): string {
   return `?${p}`
 }
 
+/** The search with one more dialog on top, landing on one of its comments. */
+export function searchWithComment(search: string, t: OpenTarget, annotationId: string): string {
+  const p = new URLSearchParams(searchWith(search, t))
+  p.set(COMMENT_PARAM, annotationId)
+  return `?${p}`
+}
+
+/** The comment an address asks the top dialog to land on, if any. */
+export function linkedCommentId(search: string): string | null {
+  const id = new URLSearchParams(search).get(COMMENT_PARAM)?.trim().toLowerCase() ?? ''
+  return UUID.test(id) ? id : null
+}
+
 /** The search with the top dialog removed. */
 export function searchWithoutTop(search: string): string {
   const p = new URLSearchParams(search)
   const open = p.getAll(OPEN_PARAM)
   p.delete(OPEN_PARAM)
+  p.delete(COMMENT_PARAM)
   for (const v of open.slice(0, -1)) p.append(OPEN_PARAM, v)
   const s = p.toString()
   return s ? `?${s}` : ''

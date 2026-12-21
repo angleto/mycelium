@@ -49,6 +49,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import db as db_ctx
@@ -56,13 +57,16 @@ from mycelium_core.ai_providers import LLMProvider, LocalLLM, get_llm
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.executor import Executor
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
+from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.note import Note
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import ExecKind, Task
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit, billing, note_derivation
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import identities as identities_svc
@@ -71,6 +75,7 @@ from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.rbac import require_role
 
@@ -97,6 +102,7 @@ TOOL_ALLOWLIST: frozenset[str] = frozenset(
         "recall_memory",  # memory.retrieve on the agent channel
         "search",  # task_search.search_unified (task 4858e818) -- cross-channel
         "append_work_note",  # notes.create_note_for_task (Proposal-A)
+        "write_handoff",  # work_handoff.write: asked of a run before a checking station
         "write_memory",  # memory.write_blob on the agent channel
         "set_task_state",  # tasks.set_state (workflow-validated)
         "finish",  # terminal: produce the artifact and succeed
@@ -327,6 +333,15 @@ async def _run_tool(
         run.artifact_note_id = note.id
         await session.flush()
         return f"note:{note.id}"
+    if tool == "write_handoff":
+        handoff = await handoff_svc.write(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            task_id=task.id,
+            handoff=handoff_svc.from_model(args),
+        )
+        return f"handoff:{handoff.part_id}"
     if tool == "write_memory":
         blob_id = await _write_memory(
             session,
@@ -416,6 +431,9 @@ async def _write_memory(
             *(("email_message", str(m)) for m in sorted(reads.email_messages, key=str)),
         ],
         channel_key=_AGENT_CHANNEL,
+        # A run's working memory is about its task: it stays in its origin
+        # until someone widens it (docs/adr/0123).
+        reach=Reach.project,
     )
     return blob.id
 
@@ -561,6 +579,12 @@ async def start_run(
     #
     # The resolved provider is then handed to ``_drive``, so what was
     # checked and what runs cannot be two different objects.
+    #
+    # The process-wide seam, not the workspace's provider, on purpose: the
+    # in-process runtime is being retired (docs/adr/0121, task 5e163aa7) and
+    # has never served a run, so it is not routed to a hosted model that
+    # would start spending. With no in-process model any more (task
+    # 160c6565) this refuses every dispatch here, before a run row exists.
     resolved = provider or get_llm()
     if isinstance(resolved, LocalLLM):
         raise DomainError(MessageCode.AGENT_RUN_NO_PROVIDER)
@@ -596,38 +620,97 @@ async def start_run(
     # who triggered the dispatch. ``with_actor`` shifts the GUC for
     # the rest of this transaction and restores it on exit.
     async with db_ctx.with_actor(session, actor_kind="agent_run", actor_subject_id=str(run.id)):
-        await _drive(
+        # The run's working session, minted by its host, the server: every
+        # write of the run is stamped with it, and a run that wrote on its
+        # task without one would be refused (docs/adr/0115). Bound to this
+        # run and to no credential, so it is never one of the person's.
+        worker = await workers_svc.mint_hosted(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            run=run,
-            task=task,
-            executor=executor,
-            provider=resolved,
+            kind=workers_svc.HOSTED_RUN,
+            key=str(run.id),
+            identity_id=principal,
+            model=executor.model_id,
+            provider=executor.provider,
         )
-        # The run has begun and its context was built from the task's
-        # PENDING incoming handoffs (the P4 LLM-recipient delivery
-        # path): mark them consumed so a later run does not re-inject
-        # them (idempotent -- a second start finds none). Non-fatal: a
-        # bookkeeping failure here is logged (audit boundary, like
-        # coordination.on_task_completed) and must not undo a
-        # finished run.
+        # Everything between the mint and the close is covered, not only the
+        # loop: an error in the bookkeeping or in the run's audit after the
+        # loop returned left the worker committed open as well (second
+        # verification of task 06283377).
         try:
-            await coordination_svc.mark_incoming_consumed(
-                session, org_id=org_id, actor_id=actor_id, task_id=task_id
-            )
-        except Exception as exc:  # coordination boundary
-            await audit.log(
+            await _drive(
                 session,
                 org_id=org_id,
                 actor_id=actor_id,
-                entity="task_handoff",
-                entity_id=task_id,
-                action="consume_failed",
-                diff={"error": str(exc)[:200]},
+                run=run,
+                task=task,
+                executor=executor,
+                provider=resolved,
             )
-        await _audit_run(session, org_id=org_id, actor_id=actor_id, run=run)
+            # The run has begun and its context was built from the task's
+            # PENDING incoming handoffs (the P4 LLM-recipient delivery
+            # path): mark them consumed so a later run does not re-inject
+            # them (idempotent -- a second start finds none). Non-fatal: a
+            # bookkeeping failure here is logged (audit boundary, like
+            # coordination.on_task_completed) and must not undo a
+            # finished run.
+            try:
+                await coordination_svc.mark_incoming_consumed(
+                    session, org_id=org_id, actor_id=actor_id, task_id=task_id
+                )
+            except Exception as exc:  # coordination boundary
+                await audit.log(
+                    session,
+                    org_id=org_id,
+                    actor_id=actor_id,
+                    entity="task_handoff",
+                    entity_id=task_id,
+                    action="consume_failed",
+                    diff={"error": str(exc)[:200]},
+                )
+            await _audit_run(session, org_id=org_id, actor_id=actor_id, run=run)
+        except BaseException:
+            await _close_after_failure(session, org_id=org_id, actor_id=actor_id, worker=worker)
+            raise
+        # The run is over, whatever its outcome: its session ends with it and
+        # gives back anything it still holds. Outside the cover above, so a
+        # close that fails is not attempted a second time.
+        await workers_svc.close_hosted(session, org_id=org_id, actor_id=actor_id, worker=worker)
     return run
+
+
+#: Postgres ``in_failed_sql_transaction``: a statement in a transaction an
+#: earlier error aborted.
+_IN_FAILED_TRANSACTION = "25P02"
+
+
+async def _close_after_failure(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> None:
+    """Close the worker of a run that raised anywhere between the mint of
+    its worker and its close (the loop, the bookkeeping, the run's audit),
+    before the exception leaves ``start_run``.
+
+    The dispatch loop (``dispatch_loop._dispatch_one``) catches every
+    exception of ``start_run``, marks the request failed and commits the
+    same transaction, so a worker closed only after a loop that returned was
+    committed open, and only the idle sweep closed it, hours later
+    (verification of task 06283377). Closed here, inside the window
+    ``with_actor`` opened, so the close is logged as the run's like the
+    close of a run that ended.
+
+    A run that failed on the database left its transaction aborted: nothing
+    in it can commit any more, the worker minted in it included. The close
+    is then refused as ``in_failed_sql_transaction``, which leaves nothing
+    open, and that refusal must not replace the exception that explains
+    the failure. Any other error of the close is raised: the transaction
+    may still commit, and the worker would be committed open."""
+    try:
+        await workers_svc.close_hosted(session, org_id=org_id, actor_id=actor_id, worker=worker)
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _IN_FAILED_TRANSACTION:
+            raise
 
 
 async def _drive(
@@ -654,7 +737,8 @@ async def _drive(
         "You are a Mycelium work agent executing a single assigned task. "
         'Respond with a JSON object {"tool": name, "args": {...}}. '
         f'Allowed tools: {sorted(TOOL_ALLOWLIST)}. Use "finish" with '
-        '{"output": "..."} when the work is complete.'
+        '{"output": "..."} when the work is complete. Before set_task_state into '
+        f"a checking station, write_handoff: {handoff_svc.ARGS_HINT}."
     )
     last_output = ""
 

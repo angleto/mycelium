@@ -35,13 +35,22 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Sequence
+from typing import Literal
 
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, func, select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import ForbiddenError, NotFoundError
+from mycelium_core import db
+from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession, hash_join_key
+from mycelium_core.models.agent_session import (
+    AgentSession,
+    HostCapability,
+    SessionAgent,
+    hash_join_key,
+    missing_capabilities_for,
+)
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.identity import Identity
@@ -50,6 +59,9 @@ from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.rbac import require_role
+
+#: Postgres ``deadlock_detected``.
+_DEADLOCK_SQLSTATE = "40P01"
 
 
 def _now() -> dt.datetime:
@@ -133,12 +145,18 @@ def belongs_to(
     - no token, a model (a Telegram turn, a dispatched run): none. Such a
       caller has no credential of its own to be told apart by: it would
       share the person's workers, and two runs would share each other's.
-      ``open_worker`` refuses it one for the same reason.
+      ``open_worker`` refuses it one for the same reason; the server mints
+      it one for the execution instead (:func:`mint_hosted`).
+    - a worker the server minted for an execution it hosts: nobody. It is
+      bound to that run or turn, which the server arms itself
+      (:func:`mint_hosted`); naming it from any door is refused, the
+      person's included, so it is never one of the person's workers though
+      it carries no token.
 
     A worker opened before the identity was recorded carries none, and is
     matched on its token.
     """
-    if worker.opened_by_user_id != actor_id:
+    if worker.opened_by_user_id != actor_id or worker.hosted_kind is not None:
         return False
     if assistant_identity_id is not None and worker.opened_by_identity_id is not None:
         return worker.opened_by_identity_id == assistant_identity_id
@@ -273,6 +291,68 @@ async def open_worker(
     return worker
 
 
+HOSTED_RUN = "agent_run"
+HOSTED_TELEGRAM_TURN = "telegram_turn"
+
+
+async def mint_hosted(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    kind: str,
+    key: str,
+    identity_id: uuid.UUID | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+) -> AgentWorker:
+    """Mint the worker of an execution the server hosts, and make it the
+    worker of the rest of this transaction.
+
+    A dispatched run and a Telegram turn are a model's work with no
+    credential of its own: no client opens them a worker
+    (:func:`open_worker` refuses), and one opened on the person's session
+    would be the person's. The server is their host, so it mints one per
+    execution, bound to it (``hosted_kind``, ``hosted_key``) and to no
+    credential, and arms it here: every write of the execution is stamped
+    with it (docs/adr/0115) and none of them is refused for lacking one.
+    No caller can name it afterwards (:func:`belongs_to`).
+
+    ``model`` and ``provider`` are what the server knows of the execution,
+    not a declaration."""
+    worker = AgentWorker(
+        org_id=org_id,
+        opened_by_user_id=actor_id,
+        opened_by_identity_id=identity_id,
+        opened_by_token_id=None,
+        label=f"{kind}:{key}"[:128],
+        hosted_kind=kind,
+        hosted_key=key[:128],
+        model=_declared(model, 128),
+        provider=_declared(provider, 64),
+        opened_at=_now(),
+        last_seen_at=_now(),
+    )
+    session.add(worker)
+    await session.flush()
+    await db.arm_worker(session, worker.id)
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="agent_worker",
+        entity_id=worker.id,
+        action="open",
+        diff={
+            "label": worker.label or "",
+            "hosted": kind,
+            "model": worker.model or "",
+            "provider": worker.provider or "",
+        },
+    )
+    return worker
+
+
 def _declared(value: str | None, limit: int) -> str | None:
     """A declared model or provider name as stored: trimmed, cut to the
     column, and None when there is nothing left."""
@@ -295,34 +375,144 @@ async def get_worker(
     return worker
 
 
-async def touch(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
-    """Stamp ``last_seen_at`` on an OPEN worker, and refuse a closed one.
+async def hold_open(session: AsyncSession, *, worker_id: uuid.UUID) -> None:
+    """Refuse a closed worker, and keep it open until this transaction ends.
 
-    A reading for a human, and since the idle close it is also what keeps a
-    quiet session from being taken for a dead one: :func:`close_idle` only
-    closes a worker whose ``last_seen_at`` is old.
+    ``FOR SHARE`` on the worker's row: two calls of the same worker hold it
+    together and do not wait on each other, while a close, an UPDATE of the
+    row, waits for every call that holds it. The two orders both come out
+    right. If the close commits first, this SELECT waits on its row lock,
+    re-reads the row, finds it closed and matches nothing: refused. If this
+    SELECT runs first, the close waits until this transaction ends, and
+    whatever it wrote under the worker, a lease included, is committed
+    before the close reads what to give back. No write commits under a
+    closed worker.
 
-    The refusal lives in the UPDATE, not in the read before it, because the
-    read can be stale. A caller that read the worker as open while the idle
-    close was committing would otherwise stamp a closed row and go on to
-    take a lease under it, and a lease on a closed worker is one no
-    ``worker_close`` will ever give back. With ``closed_at IS NULL`` in the
-    predicate the two orders both come out right: if the close commits
-    first, this UPDATE waits on its row lock, re-reads the row, finds it
-    closed and matches nothing; if this UPDATE runs first, the close waits
-    on the row lock this transaction now holds and re-reads a
-    ``last_seen_at`` that is no longer old.
-    """
-    stamped = (
+    The check lives in the locking read, not in the read before it, because
+    that read can be stale: a caller that read the worker as open while a
+    close was committing would otherwise go on to take a lease under it, and
+    a lease on a closed worker is one no ``worker_close`` will ever give
+    back."""
+    held = (
         await session.execute(
-            update(AgentWorker)
+            select(AgentWorker.id)
             .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
-            .values(last_seen_at=_now())
-            .returning(AgentWorker.id)
+            .with_for_update(read=True)
         )
     ).scalar_one_or_none()
-    if stamped is None:
+    if held is None:
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+
+
+async def touch(session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
+    """Hold the worker open for this transaction (:func:`hold_open`), and
+    have it stamped as seen once the transaction has committed, on the same
+    connection (``db.note_worker_seen``)."""
+    await hold_open(session, worker_id=worker_id)
+    db.note_worker_seen(session, org_id=org_id, worker_id=worker_id)
+
+
+async def admit(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    caller: caller_svc.Caller,
+    delegated_by_token_id: uuid.UUID | None = None,
+) -> None:
+    """Refuse a worker this caller may not act under, and stamp it otherwise.
+
+    The one rule for acting as a worker, asked by every door that accepts
+    one (``tenant_session`` through :func:`declare`, and the possession
+    verbs through ``task_leases.resolve_holder``): the worker exists in
+    this workspace, is open, and was opened by the credential asking
+    (:func:`belongs_to`). Another caller's worker is refused as not found,
+    the same answer as an id that does not exist, so acting under it would
+    neither record this caller as that session nor say that it exists.
+
+    ``delegated_by_token_id`` is for a capability token, which speaks for
+    the agent token that minted it: the worker is matched against that
+    token, the credential whose session the worker is."""
+    token_id = delegated_by_token_id if delegated_by_token_id is not None else caller.token_id
+    worker = await get_worker(session, org_id=org_id, worker_id=worker_id)
+    if worker.closed_at is not None or not belongs_to(
+        worker,
+        actor_id=actor_id,
+        assistant_identity_id=await assistant_identity(session, org_id=org_id, token_id=token_id),
+        token_id=token_id,
+        is_model=caller.is_model,
+    ):
+        raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+    # The locking read, not the read above, is what refuses a worker closed
+    # in between (see :func:`hold_open`).
+    await touch(session, org_id=org_id, worker_id=worker_id)
+
+
+async def session_worker(session: AsyncSession) -> uuid.UUID | None:
+    """The worker this transaction writes as, once :func:`declare` set it."""
+    raw = (
+        await session.execute(text("SELECT current_setting('app.current_worker', true)"))
+    ).scalar()
+    try:
+        return uuid.UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+async def call_worker(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    """The worker of this call, from the one place that answers it.
+
+    The worker a verb names in its own arguments, declared as the call's
+    (:func:`declare`, which refuses a second, different one); else the one
+    the call declared already (the MCP argument, the REST header, the worker
+    a hosted execution was minted). A verb that read only its argument
+    recorded a move under no worker when the call named its worker in the
+    header, while the revision of the same move named it (verification of
+    task 06283377): two sources for one fact, and they disagreed."""
+    if worker_id is None:
+        return await session_worker(session)
+    await declare(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
+    return worker_id
+
+
+async def declare(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    worker_id: uuid.UUID,
+    delegated_by_token_id: uuid.UUID | None = None,
+) -> None:
+    """Make ``worker_id`` the author of every write of this transaction.
+
+    Validated by :func:`admit`, then set in ``app.current_worker``, which the
+    database stamps on each revision and activity row (migration 0079,
+    docs/adr/0115). A transaction is one session's work: naming a second,
+    different worker in it is refused (``worker.mismatch``) rather than
+    splitting its writes between two authors, and naming the same one again
+    stamps it again and changes nothing else."""
+    current = await session_worker(session)
+    if current is not None:
+        if current != worker_id:
+            raise UnprocessableError(MessageCode.WORKER_MISMATCH)
+        # Stamped and held by the first declaration of this transaction.
+        return
+    await admit(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        worker_id=worker_id,
+        caller=await caller_svc.current(session),
+        delegated_by_token_id=delegated_by_token_id,
+    )
+    await db.arm_worker(session, worker_id)
 
 
 async def list_workers(
@@ -359,6 +549,44 @@ async def list_workers(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def sessions_for_workers(
+    session: AsyncSession, workers: Sequence[AgentWorker]
+) -> dict[uuid.UUID, AgentSession]:
+    """Load the joined :class:`AgentSession` rows for ``workers`` in one query."""
+    ids = list({w.session_id for w in workers if w.session_id is not None})
+    if not ids:
+        return {}
+    rows = (
+        (await session.execute(select(AgentSession).where(AgentSession.id.in_(ids))))
+        .scalars()
+        .all()
+    )
+    return {row.id: row for row in rows}
+
+
+def worker_host_meta(
+    worker: AgentWorker, agent_session: AgentSession | None
+) -> tuple[SessionAgent | Literal["unknown"], str | None, list[HostCapability]]:
+    """The host, model, and missing capabilities of one worker row.
+
+    Shared by REST ``GET /tasks/workers`` and MCP ``workers_list`` so both
+    surfaces derive the same host metadata from one rule."""
+    host: SessionAgent | Literal["unknown"]
+    if agent_session is None:
+        host = "unknown"
+    else:
+        try:
+            host = SessionAgent(agent_session.agent)
+        except ValueError:
+            host = "unknown"
+    model = worker.model or (agent_session.model if agent_session is not None else None)
+    missing = missing_capabilities_for(
+        agent_session.agent if agent_session is not None else None,
+        accepts_messages=agent_session.accepts_messages if agent_session is not None else False,
+    )
+    return host, model, missing
+
+
 async def close_worker(
     session: AsyncSession,
     *,
@@ -369,7 +597,9 @@ async def close_worker(
     """Mark a session finished and give back everything it holds.
 
     Returns the worker and the tasks that were freed. Idempotent: a
-    second close frees nothing because there is nothing left to free.
+    second close frees nothing because there is nothing left to free. A
+    model is refused while it holds a task it wrote no handoff on
+    (:func:`_assert_handoffs`).
 
     **Releasing is the whole point, not a convenience.** Being shut down
     is the one case where the system KNOWS the work has stopped, and
@@ -384,16 +614,17 @@ async def close_worker(
     not pollute it.
 
     **The worker row is written first, and conditionally.** Every path that
-    takes or keeps work under a worker stamps its row first (``touch``, an
-    UPDATE refused on a closed worker) and only then writes a lease. Closing
+    takes or keeps work under a worker holds its row first (``hold_open``, a
+    ``FOR SHARE`` read refused on a closed worker) and only then writes a
+    lease. Closing
     used to go the other way, leases and then the worker row, and the two
     orders deadlocked: a renewal holding the worker row and waiting on its
     lease, against a close holding the lease and waiting on the worker row
     (measured 3 runs out of 3). Taking the worker row first puts every path
     in one order, and it also decides the race with an acquire of the same
-    worker. If the close's UPDATE wins, the acquire's ``touch`` waits on it,
-    then finds the worker closed and is refused. If the acquire's ``touch``
-    wins, the close waits until the acquire commits its lease, and the
+    worker. If the close's UPDATE wins, the acquire's ``hold_open`` waits on
+    it, then finds the worker closed and is refused. If the acquire's
+    ``hold_open`` wins, the close waits until the acquire commits its lease, and the
     release that follows reads after that commit, so it gives the new lease
     back too. Either way no lease is left on a closed worker.
     """
@@ -414,21 +645,99 @@ async def close_worker(
         is_model=True,
     ):
         raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
+    if caller.is_model:
+        await _assert_handoffs(session, org_id=org_id, worker_id=worker.id)
+    freed = await _close_and_release(session, org_id=org_id, actor_id=actor_id, worker=worker)
+    return worker, freed
+
+
+async def _assert_handoffs(
+    session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID
+) -> None:
+    """A model closing its own session gives back what it holds, so it has
+    written a handoff on each of those tasks, as it has when it gives one
+    back by name (``task_leases.release``): without this, closing the worker
+    was the way around that rule. Not asked of the closes nobody in the
+    session chose: a person's, a hosted execution ending, the idle sweep."""
+    from mycelium_core.services import work_handoff as _handoffs
+
+    held = (
+        await session.execute(
+            select(TaskLease.task_id)
+            .where(TaskLease.holder_worker_id == worker_id, TaskLease.released_at.is_(None))
+            .order_by(TaskLease.task_id)
+        )
+    ).scalars()
+    for task_id in held.all():
+        await _handoffs.assert_written(session, org_id=org_id, task_id=task_id, worker_id=worker_id)
+
+
+async def close_hosted(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> None:
+    """End the worker of a hosted execution when the execution ends, giving
+    back what it holds as :func:`close_worker` does. Asked by the server for
+    the worker it minted, so no caller check: no caller can name it."""
+    await _close_and_release(session, org_id=org_id, actor_id=actor_id, worker=worker)
+
+
+async def close_for_person(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    person_id: uuid.UUID,
+    worker_ids: list[uuid.UUID],
+) -> list[uuid.UUID]:
+    """Close these workers and free what they hold, on a person's word that
+    their session is over: the close a person asks for from the sessions
+    page, carried out once its relay has ended the session's process
+    (docs/adr/0079, amendment of 2026-12-08).
+
+    The caller is the relay, whose credential is not the one the agent's
+    worker is bound to, so :func:`close_worker` would refuse it, rightly.
+    The authority here is the person's, recorded on the request they wrote
+    and checked when they wrote it; a person closes any worker of the
+    workspace (see :func:`close_worker`), and ``person_id`` is who the
+    closes are logged as. Returns the tasks freed."""
+    freed: list[uuid.UUID] = []
+    for worker_id in worker_ids:
+        worker = await get_worker(session, org_id=org_id, worker_id=worker_id)
+        freed += await _close_and_release(session, org_id=org_id, actor_id=person_id, worker=worker)
+    return freed
+
+
+async def _close_and_release(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, worker: AgentWorker
+) -> list[uuid.UUID]:
+    worker_id = worker.id
     # Imported here rather than at module scope: task_leases imports this
     # module for holder resolution, and the cycle is real.
     from mycelium_core.services import task_leases as _leases
     from mycelium_core.services import time_tracking as _time
 
     at = _now()
-    closed_now = (
-        await session.execute(
-            update(AgentWorker)
-            .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
-            .values(closed_at=at, version=AgentWorker.version + 1)
-            .returning(AgentWorker.id)
-            .execution_options(synchronize_session=False)
-        )
-    ).scalar_one_or_none()
+    # A call that names the worker it closes (``worker_close`` over MCP, the
+    # header over REST) already holds the row ``FOR SHARE`` (``hold_open``),
+    # and this UPDATE upgrades that hold. Two such closes of one worker at
+    # once each wait for the other's hold: Postgres breaks the cycle by
+    # cancelling one of them (measured: ``DeadlockDetectedError``). The
+    # cancelled one is refused as a conflict and its transaction ends, which
+    # lets the other close; asked again, it reads the outcome.
+    try:
+        async with session.begin_nested():
+            closed_now = (
+                await session.execute(
+                    update(AgentWorker)
+                    .where(AgentWorker.id == worker_id, AgentWorker.closed_at.is_(None))
+                    .values(closed_at=at, version=AgentWorker.version + 1)
+                    .returning(AgentWorker.id)
+                    .execution_options(synchronize_session=False)
+                )
+            ).scalar_one_or_none()
+    except DBAPIError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _DEADLOCK_SQLSTATE:
+            raise
+        raise ConflictError(MessageCode.WORKER_CLOSE_CONCURRENT) from exc
     # A second close still gives back whatever is left: it frees nothing
     # when the first one did its job, and that costs one read.
     freed = await _leases.release_all_for_worker(
@@ -447,7 +756,7 @@ async def close_worker(
             action="close",
             diff={"freed": str(len(freed))},
         )
-    return worker, freed
+    return freed
 
 
 async def close_idle(
@@ -474,8 +783,11 @@ async def close_idle(
     releases anything, so it never competes with the paths that do.
 
     The decision is one conditional UPDATE, so nothing between a read and
-    a write can make it stale; :func:`touch` carries the other half of the
-    argument. A session that was only quiet and comes back is refused with
+    a write can make it stale, over the workers no call holds: one a call
+    holds open (:func:`hold_open`) is skipped, not waited on, since it is
+    plainly not idle, and a close re-checked after that call commits would
+    not see a lease it took (the re-check reads the leases as of the
+    statement's start). A session that was only quiet and comes back is refused with
     ``worker.not_found``, opens a new worker and carries on: it held
     nothing, so it lost nothing.
 
@@ -502,11 +814,12 @@ async def close_idle(
         .where(idle)
         .order_by(func.coalesce(AgentWorker.last_seen_at, AgentWorker.opened_at).asc())
         .limit(limit)
+        .with_for_update(skip_locked=True)
         .scalar_subquery()
     )
     # The predicate is repeated on the UPDATE itself: the candidates were
     # chosen on a snapshot, and only the UPDATE's own WHERE is re-checked
-    # against a row that a concurrent ``touch`` changed under it.
+    # against a row a concurrent stamp changed under it.
     closed = (
         await session.execute(
             update(AgentWorker)
