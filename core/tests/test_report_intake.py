@@ -7,6 +7,7 @@ reporting installation's would be: nothing of the channel is a double.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -467,6 +468,9 @@ async def test_the_feed_gives_each_changed_report_once_after_the_cursor() -> Non
         await reports_svc.answer(
             s, org_id=w.op_org, actor_id=w.op_user, task_id=task.id, body="a", asks_answer=False
         )
+    # Its own transaction, as each request is: the messages of one
+    # transaction share their instant, and have no order between them.
+    async with w.operator() as s:
         await reports_svc.answer(
             s, org_id=w.op_org, actor_id=w.op_user, task_id=task.id, body="b", asks_answer=False
         )
@@ -478,6 +482,48 @@ async def test_the_feed_gives_each_changed_report_once_after_the_cursor() -> Non
     assert later.cursor > feed.cursor
     beyond = await inst.changes(later.cursor + 1000)
     assert (beyond.reports, beyond.cursor) == ([], later.cursor + 1000)
+
+
+async def test_a_change_committed_late_is_not_behind_the_cursor() -> None:
+    """Two changes in flight at once, the first written committing last, with
+    the source reading in between: both reach it.
+
+    Observed failing on 2026-12-21 with ``report_feed_touch`` taking its
+    number without the source's lock: the first change never arrived."""
+    w, inst = await _world_and_installation()
+    first = await inst.file("first")
+    second = await inst.file("second")
+    start = (await inst.changes()).cursor
+    tasks = {r: (await w.task_of(r)).id for r in (first.report_id, second.report_id)}
+
+    async def answer_second() -> None:
+        async with w.operator() as s:
+            await reports_svc.answer(
+                s,
+                org_id=w.op_org,
+                actor_id=w.op_user,
+                task_id=tasks[second.report_id],
+                body="b",
+                asks_answer=False,
+            )
+
+    async with w.operator() as s:
+        await reports_svc.answer(
+            s,
+            org_id=w.op_org,
+            actor_id=w.op_user,
+            task_id=tasks[first.report_id],
+            body="a",
+            asks_answer=False,
+        )
+        other = asyncio.create_task(answer_second())
+        # Time for the second to commit, if nothing holds it.
+        await asyncio.wait({other}, timeout=5)
+        between = await inst.changes(start)
+    await other
+    after = await inst.changes(between.cursor)
+    got = {r.report_id for r in [*between.reports, *after.reports]}
+    assert got == {first.report_id, second.report_id}
 
 
 async def test_a_source_reads_and_writes_only_the_reports_it_filed() -> None:

@@ -94,10 +94,16 @@ def _policies(reads: str, speaks: str) -> None:
 
 
 _FEED_FUNCTIONS = """
+-- One source's numbers are given in the order its changes commit: the lock is
+-- held to the end of the transaction. A sequence alone numbers them in the
+-- order they are written, and a change numbered first but committed last would
+-- fall behind a cursor already read past it, and never reach the source.
+-- Writers on different sources do not wait for each other.
 CREATE FUNCTION report_feed_touch(report uuid, source uuid) RETURNS void
     LANGUAGE sql
     SET search_path TO 'public', 'pg_temp'
     AS $$
+      SELECT pg_advisory_xact_lock(hashtextextended('report_feed:' || source::text, 0));
       INSERT INTO report_feed (report_id, source_id, seq)
       VALUES (report, source, nextval('report_feed_seq'))
       ON CONFLICT (report_id) DO UPDATE SET seq = EXCLUDED.seq
