@@ -14,7 +14,10 @@ import { E2E_EMAIL as EMAIL, E2E_PASSWORD as PASSWORD } from './global-setup'
 // - the second test with the fix but without the branch that ends the wait
 //   when the URL equals the text written, 2 runs of 2: the box stayed on
 //   "alfa beta" instead of following the navigation to "gamma".
-// With the fix, both pass 5 runs of 5.
+// Observed failing, 21 December 2026: the third test on the first round of
+// the fix (c2a1c0a9), the box stayed on "alfab" with the URL at "zeta". The
+// fourth has not been seen failing here; what it guards is seen failing in
+// useSearchBoxText.test.tsx.
 
 async function login(page: Page) {
   await page.goto('/login')
@@ -84,4 +87,47 @@ test('a link carrying q and the Back button still set the task search box', asyn
     window.dispatchEvent(new PopStateEvent('popstate'))
   })
   await expect(searchBox(page)).toHaveValue('gamma')
+})
+
+test('a keystroke and a navigation in the same task: the box follows that navigation and the next', async ({
+  page,
+}) => {
+  await login(page)
+  await page.goto('/tasks?q=alfa')
+  await expect(searchBox(page)).toHaveValue('alfa')
+  // One input event and one popstate before React renders either: the
+  // router has not rendered the keystroke's URL when the navigation arrives.
+  await page.evaluate(() => {
+    const input = [...document.querySelectorAll('input')].find((i) =>
+      /search|cerca/i.test(i.placeholder),
+    )!
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setValue.call(input, 'alfab')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    window.history.pushState(null, '', '/tasks?q=zeta')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await expect(searchBox(page)).toHaveValue('zeta')
+  await page.evaluate(() => {
+    window.history.pushState(null, '', '/tasks?q=omega')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await expect(searchBox(page)).toHaveValue('omega')
+})
+
+test('Back onto a list address the box wrote sets the box to it', async ({ page }) => {
+  await login(page)
+  await page.goto('/tasks')
+  await searchBox(page).fill('alfa')
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('alfa')
+  // A navigation inside the page to another q, then Back to the entry the
+  // box wrote: the route stays mounted, so only the navigation can set it.
+  await page.evaluate(() => {
+    window.history.pushState(null, '', '/tasks?q=beta')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await expect(searchBox(page)).toHaveValue('beta')
+  await page.goBack()
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe('alfa')
+  await expect(searchBox(page)).toHaveValue('alfa')
 })

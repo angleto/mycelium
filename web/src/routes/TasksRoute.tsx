@@ -23,6 +23,7 @@ import { TagPickerGrid } from '../components/TagPickerGrid'
 import { leadByCode } from '../lib/codeFirst'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
+import { useSearchBoxText } from '../lib/useSearchBoxText'
 import { useLinkedClientProject } from '../lib/linkedClientProject'
 import {
   getFreeTextTokens,
@@ -209,34 +210,7 @@ export function TasksRoute() {
   // (a deleted tag, a link from another workspace): the filter still applies,
   // and showing nothing is better than inventing a name for it.
   const activeTag = filter ? tags.find((g) => g.id === filter) : undefined
-  // The search text is the box's own state, and the URL holds a copy of it.
-  // The router applies every location change inside a React transition, and
-  // a text input cannot be controlled by one: the urgent renders of the same
-  // keystroke ("searching", the list re-filtering) commit the box with the
-  // previous text, and the next keystroke lands on it. Bound to the URL, a
-  // 50-character query typed fast kept 2 or 3 of them (task 4e9e8325, e2e
-  // task-search-typing). Rejected: turning transitions off for the whole
-  // router, which changes every navigation to fix one field.
-  //
-  // The URL is adopted back only when it changes from outside the box (Back,
-  // a link carrying ``q``). While a value the box wrote has not reached the
-  // URL yet, a URL holding an earlier keystroke is the router catching up,
-  // not a navigation. Not covered: Back pressed in the instant between a
-  // keystroke and its URL commit keeps the typed text, and the box follows
-  // the URL again from the next keystroke.
-  const urlQ = searchParams.get('q') ?? ''
-  const [q, setQText] = useState(urlQ)
-  const [urlQSeen, setUrlQSeen] = useState(urlQ)
-  const [qAwaitingUrl, setQAwaitingUrl] = useState<string | null>(null)
-  if (qAwaitingUrl !== null && urlQ === qAwaitingUrl) {
-    // Also when the URL never changed: a character typed and deleted before
-    // the router caught up writes back the text the URL already holds.
-    setQAwaitingUrl(null)
-  }
-  if (urlQ !== urlQSeen) {
-    setUrlQSeen(urlQ)
-    if (qAwaitingUrl === null) setQText(urlQ)
-  }
+  const [q, setQ] = useSearchBoxText('q')
   const setFilter = useCallback(
     (next: string | ((cur: string) => string)) => {
       setSearchParams(
@@ -246,22 +220,6 @@ export function TasksRoute() {
           const out = new URLSearchParams(prev)
           if (val) out.set('filter', val)
           else out.delete('filter')
-          return out
-        },
-        { replace: true },
-      )
-    },
-    [setSearchParams],
-  )
-  const setQ = useCallback(
-    (next: string) => {
-      setQText(next)
-      setQAwaitingUrl(next)
-      setSearchParams(
-        (prev) => {
-          const out = new URLSearchParams(prev)
-          if (next) out.set('q', next)
-          else out.delete('q')
           return out
         },
         { replace: true },
