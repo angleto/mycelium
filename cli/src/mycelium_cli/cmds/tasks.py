@@ -23,7 +23,7 @@ from mycelium_cli.cmds._common import (
     upload_attachments,
 )
 from mycelium_cli.completion import complete_task_id
-from mycelium_cli.http import CLIError
+from mycelium_cli.http import CLIError, error_code
 from mycelium_cli.ui import (
     body_or_none,
     edit_in_editor,
@@ -264,14 +264,9 @@ def _optional_read(resp: Any, part: str, left_out: list[dict[str, str]]) -> Any:
     server refused it for a scope the credential lacks, recorded in
     ``left_out``. Only that refusal: a 403 for a role or a person-only act,
     or any other failure, raises as every read does."""
-    if resp.status_code == 403:
-        try:
-            detail = resp.json().get("detail")
-        except ValueError:
-            detail = None
-        if isinstance(detail, dict) and detail.get("code") == _SCOPE_DENIED:
-            left_out.append({"part": part, "code": _SCOPE_DENIED})
-            return None
+    if resp.status_code == 403 and error_code(resp) == _SCOPE_DENIED:
+        left_out.append({"part": part, "code": _SCOPE_DENIED})
+        return None
     return get_json(resp)
 
 

@@ -8,19 +8,24 @@ Whether the server accepts it is the server's, tested there.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from typing import Any
 
 import httpx
 import pytest
+from starlette.requests import Request
 from typer.testing import CliRunner
 
 import mycelium_api.main  # noqa: F401  (builds the route scopes derived from operations)
+from mycelium_api.app import _make_handler
 from mycelium_api.route_scopes import scope_permits
 from mycelium_cli.cmds import tasks as tasks_cmd
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.main import app
+from mycelium_core.errors import ForbiddenError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import EXTENSION_SCOPES, SELF_SERVICE_SCOPES
 
 runner = CliRunner()
@@ -39,11 +44,13 @@ def _stub(
     *,
     verifier: dict[str, Any] | None = None,
     scopes: list[str] | None = None,
-    refuse: dict[str, str] | None = None,
+    refuse: dict[str, MessageCode] | None = None,
 ):
     """``scopes``: the credential's scope list, judged by the API's own
     route table, so a read is refused exactly when the real API refuses it.
-    ``refuse``: a path refused 403 with that code for another reason."""
+    ``refuse``: a path refused 403 with that code for another reason. A
+    refusal is built by the API's own error handler, so its body has the
+    shape the real API sends."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -51,11 +58,9 @@ def _stub(
         path = request.url.path
         template = path.replace(_TASK, "{task_id}")
         if scopes is not None and not scope_permits(request.method, template, scopes):
-            return httpx.Response(
-                403, json={"detail": {"code": "agent.scope_denied", "message": "scope denied"}}
-            )
+            return _refused(MessageCode.AGENT_SCOPE_DENIED)
         if refuse and path in refuse:
-            return httpx.Response(403, json={"detail": {"code": refuse[path], "message": "no"}})
+            return _refused(refuse[path])
         if path == f"/tasks/{_TASK}" and request.method == "GET":
             return httpx.Response(
                 200,
@@ -104,6 +109,16 @@ def _stub(
             yield c
 
     return _cm
+
+
+def _refused(code: MessageCode) -> httpx.Response:
+    scope = {"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""}
+    real = asyncio.run(_make_handler(403)(Request(scope), ForbiddenError(code)))
+    return httpx.Response(
+        real.status_code,
+        content=bytes(real.body),
+        headers={"content-type": "application/json"},
+    )
 
 
 def _posts(cap: dict[str, Any]) -> list[tuple[str, Any]]:
@@ -210,7 +225,7 @@ def test_show_still_shows_the_task_to_a_credential_that_can_read_only_tasks(
 def test_show_fails_on_a_refusal_that_is_not_a_missing_scope(monkeypatch) -> None:
     # Only a missing scope is left out: a role refusal is a real failure.
     cap: dict[str, Any] = {}
-    refuse = {f"/tasks/{_TASK}/comments": "rbac.role_insufficient"}
+    refuse = {f"/tasks/{_TASK}/comments": MessageCode.RBAC_ROLE_INSUFFICIENT}
     monkeypatch.setattr(tasks_cmd, "client", _stub(cap, refuse=refuse))
     res = runner.invoke(app, ["task", "show", _TASK])
     assert res.exit_code != 0

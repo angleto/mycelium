@@ -171,16 +171,12 @@ def raise_for_response(resp: httpx.Response) -> None:
     """
     if resp.is_success:
         return
-    try:
-        body: Any = resp.json()
-    except ValueError:
-        body = None
-    code: str | None = None
+    body = _body(resp)
+    code = error_code(resp)
     message: str | None = None
     if isinstance(body, dict):
         detail = body.get("detail")
         if isinstance(detail, dict):
-            code = _opt(detail.get("code"))
             message = _opt(detail.get("message"))
         elif isinstance(detail, list):
             # Pydantic 422 envelope: list of {loc, msg, type, ...}. We
@@ -202,7 +198,6 @@ def raise_for_response(resp: httpx.Response) -> None:
         elif isinstance(detail, str):
             message = detail
         message = message or _opt(body.get("message"))
-        code = code or _opt(body.get("code"))
     text = message or (resp.text.strip() if resp.text else "")
     label = f"{resp.status_code}"
     if code:
@@ -218,6 +213,27 @@ def raise_for_response(resp: httpx.Response) -> None:
     # The server's message says why (an act reserved to a person, a scope,
     # a role) and where to go instead.
     raise CLIError(msg)
+
+
+def error_code(resp: httpx.Response) -> str | None:
+    """The MessageCode of a refused answer, wherever the API put it: top
+    level (``{"code": ..., "detail": "<text>"}``, the domain error envelope)
+    or inside ``detail`` (``{"detail": {"code": ...}}``). The one place an
+    error body is read for its code, so no caller parses it a second way."""
+    body = _body(resp)
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("detail")
+    if isinstance(detail, dict) and _opt(detail.get("code")):
+        return _opt(detail.get("code"))
+    return _opt(body.get("code"))
+
+
+def _body(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
 
 
 def _opt(v: Any) -> str | None:
