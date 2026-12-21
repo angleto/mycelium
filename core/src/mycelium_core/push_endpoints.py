@@ -235,7 +235,7 @@ def _canonical_query(query: str) -> str:
 # service, as a POSIX-style regular
 # expression both Python's ``re`` and PostgreSQL read the same way: the
 # database refuses an ``endpoint_key`` that does not match it
-# (``ck_push_subscriptions_endpoint_key_canonical``, migration 0111), so a
+# (``ck_push_subscriptions_endpoint_key_canonical``, migration 0112), so a
 # row written by any path is keyed on the one spelling the owner compares. The
 # percent-encodings listed are those of characters the part may not hold as
 # themselves; any other encoding is a second spelling. Pinned against the

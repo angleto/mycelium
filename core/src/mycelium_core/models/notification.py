@@ -163,7 +163,7 @@ class NotificationPref(TimestampMixin, VersionMixin, Base):
     # linked Telegram chat, the person's device subscriptions), see
     # ``services.notifications.proved_destination``. A stored copy went stale
     # on an unlink or a relink and kept sending to a chat that was no longer
-    # the person's (migration 0111).
+    # the person's (migration 0112).
 
 
 class TaskRecurrence(TimestampMixin, VersionMixin, Base):

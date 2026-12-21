@@ -87,7 +87,7 @@ async def proved_destination(
       route;
     - telegram: the chat bound by the link flow, which proves control of the
       chat by redeeming a one-time code from inside it. Read through
-      ``telegram_chat_of_member`` (migration 0111), which answers only for a
+      ``telegram_chat_of_member`` (migration 0112), which answers only for a
       member of the session's workspace: the link is the person's and its
       row is visible only to its person, while the sender is the worker;
     - webpush: ``""``, the targets are the person's device subscriptions,

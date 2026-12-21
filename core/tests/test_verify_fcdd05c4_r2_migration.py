@@ -1,4 +1,4 @@
-"""Second-round adversarial verification of migration 0111 as modified in
+"""Second-round adversarial verification of migration 0112 as modified in
 place on 992b06fa (task fcdd05c4): rows the old code could store, including
 spellings of one device that collide on the new key, and endpoints that have
 no key at all, through the real upgrade, downgrade and upgrade again."""
@@ -21,7 +21,7 @@ from mycelium_core.push_endpoints import canonical_endpoint
 F = "https://fcm.googleapis.com/fcm/send/"
 
 
-def test_r2_0111_collisions_and_keyless_rows(own_migrated_database: str) -> None:
+def test_r2_0112_collisions_and_keyless_rows(own_migrated_database: str) -> None:
     """Observed on 992b06fa: GREEN. Within a workspace and across
     workspaces the earliest spelling of a device is kept with its owner;
     rows with no key (double slash, two query pairs, non-ASCII path, a host
@@ -34,7 +34,7 @@ def test_r2_0111_collisions_and_keyless_rows(own_migrated_database: str) -> None
     engine = sa.create_engine(own_migrated_database, future=True)
     tag = uuid.uuid4().hex[:6]
     try:
-        command.downgrade(_cfg(), "0110")
+        command.downgrade(_cfg(), "0111")
         with engine.begin() as conn:
             a, b = _user(conn), _user(conn)
             o1, o2 = _org(conn), _org(conn)
@@ -59,7 +59,7 @@ def test_r2_0111_collisions_and_keyless_rows(own_migrated_database: str) -> None
             ]
             for o, u, ep, at in rows:
                 _sub(conn, o, u, ep, at)
-        command.upgrade(_cfg(), "0111")
+        command.upgrade(_cfg(), "0112")
         with engine.connect() as conn:
             subs = conn.execute(
                 sa.text(
@@ -91,7 +91,7 @@ def test_r2_0111_collisions_and_keyless_rows(own_migrated_database: str) -> None
         assert owners[f"{F}coll{tag}"] == b
         assert owners[f"{F}self{tag}"] == a
         assert owners[f"{F}cross:{tag}"] == a
-        command.downgrade(_cfg(), "0110")
+        command.downgrade(_cfg(), "0111")
         with engine.connect() as conn:
             left = conn.execute(
                 sa.text("SELECT count(*) FROM push_subscriptions WHERE user_id IN (:a, :b)"),

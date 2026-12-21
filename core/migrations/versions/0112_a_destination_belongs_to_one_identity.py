@@ -69,8 +69,8 @@
 Downgrade restores the column, filled from the same proved sources (what
 0040 left there), the old function and grants, and drops the owner table.
 
-Revision ID: 0111
-Revises: 0110
+Revision ID: 0112
+Revises: 0111
 Create Date: 2026-12-07
 """
 
@@ -90,8 +90,8 @@ from mycelium_core.push_endpoints import (
     canonical_endpoint,
 )
 
-revision: str = "0111"
-down_revision: str | None = "0110"
+revision: str = "0112"
+down_revision: str | None = "0111"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -136,7 +136,7 @@ def key_endpoints(conn: sa.Connection) -> None:
     # reaches psycopg's logger, which nothing prints, nor the server log
     # (log_min_messages defaults to WARNING).
     _log.info(
-        "0111: deleted %d push subscription(s) with no key (no known push service,"
+        "0112: deleted %d push subscription(s) with no key (no known push service,"
         " or not its shape) and %d second spelling(s) of a device",
         keyless,
         len(doomed) - keyless,

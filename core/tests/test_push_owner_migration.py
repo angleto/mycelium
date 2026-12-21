@@ -1,4 +1,4 @@
-"""Migration 0111 on rows the old rules let anyone store: an endpoint that is
+"""Migration 0112 on rows the old rules let anyone store: an endpoint that is
 not https, one endpoint held by two people in two workspaces, and one
 endpoint written in several spellings. The URL each kept row stores is the
 one it was registered with; only its key is computed.
@@ -28,8 +28,8 @@ Planted = tuple[uuid.UUID, uuid.UUID, str, dt.datetime]
 
 
 def _migration() -> ModuleType:
-    path = next((_ROOT / "core" / "migrations" / "versions").glob("0111_*.py"))
-    spec = importlib.util.spec_from_file_location("m0111", path)
+    path = next((_ROOT / "core" / "migrations" / "versions").glob("0112_*.py"))
+    spec = importlib.util.spec_from_file_location("m0112", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
