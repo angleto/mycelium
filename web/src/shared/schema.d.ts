@@ -21593,6 +21593,14 @@ export interface components {
              * @description With succeeds: the turn (Claude Code's prompt_id) at whose end the reset was decided, as the launcher's order named it.
              */
             succeeds_prompt?: string | null;
+            /** @description Why the host started now: startup, resume, clear or compact. A resume or a compaction of a session still open keeps its attention and the time it entered it; any other start, or none said, begins as your_turn. */
+            start?: components["schemas"]["SessionStart"] | null;
+            /**
+             * Person Prompts Reported
+             * @description The host's reports carry person_prompt_at, when the person last prompted. Its prompts then count as the person's only through it, since a background task's notification reaches a host's prompt hook as a prompt. Said on every opening.
+             * @default false
+             */
+            person_prompts_reported?: boolean;
         };
         /** SessionOpenedOut */
         SessionOpenedOut: {
@@ -21701,6 +21709,11 @@ export interface components {
              * @default false
              */
             person_idle?: boolean;
+            /**
+             * Person Prompt At
+             * @description When the person last prompted in the session, as the host's own record shows it. An act of the person: what the session asks after it is a new wait, told once. A time ahead of the server's clock counts as now.
+             */
+            person_prompt_at?: string | null;
         };
         /** SessionRequestCloseIn */
         SessionRequestCloseIn: {
@@ -21965,6 +21978,17 @@ export interface components {
              */
             body: string;
         };
+        /**
+         * SessionStart
+         * @description Why the host started the session now, as its start hook says.
+         *
+         *     ``startup``: a new conversation. ``resume``: the person reopened an
+         *     earlier one. ``clear``: the person cleared the conversation and began
+         *     another under the same terminal. ``compact``: the host compacted the
+         *     conversation and goes on with it, often in the middle of a run.
+         * @enum {string}
+         */
+        SessionStart: "startup" | "resume" | "clear" | "compact";
         /** SessionsPage */
         SessionsPage: {
             /**

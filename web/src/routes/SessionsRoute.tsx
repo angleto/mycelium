@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { copyToClipboard } from '../lib/clipboard'
@@ -32,6 +33,9 @@ export function SessionsRoute() {
   const seen = byGroup('seen')
   const quiet = byGroup('quiet')
   const inbox = useInbox(rows.some((r) => r.can_send), s.receivedAtMs)
+  const [search] = useSearchParams()
+  const focusId = search.get('session')
+  const onLinked = useSessionFromLink(focusId, rows.some((r) => r.session_id === focusId))
 
   return (
     <section className="card sessionspage">
@@ -62,6 +66,8 @@ export function SessionsRoute() {
             rows={asksYou}
             now={now}
             inbox={inbox}
+            focusId={focusId}
+            onLinked={onLinked}
           />
           {finished.length > 0 && (
             <Group
@@ -70,6 +76,8 @@ export function SessionsRoute() {
               rows={finished}
               now={now}
               inbox={inbox}
+              focusId={focusId}
+              onLinked={onLinked}
             />
           )}
           {working.length > 0 && (
@@ -79,6 +87,8 @@ export function SessionsRoute() {
               rows={working}
               now={now}
               inbox={inbox}
+              focusId={focusId}
+              onLinked={onLinked}
             />
           )}
           {seen.length > 0 && (
@@ -88,17 +98,22 @@ export function SessionsRoute() {
               rows={seen}
               now={now}
               inbox={inbox}
+              focusId={focusId}
+              onLinked={onLinked}
             />
           )}
           {quiet.length > 0 && (
-            <details className="sessionspage__quiet">
+            <details
+              className="sessionspage__quiet"
+              open={quiet.some((r) => r.session_id === focusId) || undefined}
+            >
               <summary>{t('sessions.group.quiet', { count: quiet.length })}</summary>
               <p className="hint">
                 {t('sessions.group.quietHint', {
                   min: Math.round((s.page?.quiet_after_seconds ?? 900) / 60),
                 })}
               </p>
-              <SessionList rows={quiet} now={now} inbox={inbox} />
+              <SessionList rows={quiet} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
             </details>
           )}
         </>
@@ -108,6 +123,53 @@ export function SessionsRoute() {
 
       <ResetProjects />
     </section>
+  )
+}
+
+// A session opened from a message's link (`?session=<id>`) is marked seen,
+// once per visit: the person has opened what the message was about, and
+// that is their act on it. The server records it as theirs only for a
+// session they opened, so a link followed by another member marks it seen
+// for that member alone. Through the page's own authenticated call, never
+// the link's GET, so a mail scanner that follows links does nothing.
+//
+// Then, once, its row is brought into view and given the focus. Then and not
+// before: being seen moves the row to another group, which mounts it again
+// somewhere else. Once and not at each mount: the row moves whenever its
+// session changes group, and taking the focus each time pulled it out of the
+// box the person was typing in (task 8559f395).
+function useSessionFromLink(sessionId: string | null, listed: boolean): (row: HTMLElement) => void {
+  const asked = useRef<string | null>(null)
+  const shown = useRef<string | null>(null)
+  const [settled, setSettled] = useState<string | null>(null)
+  useEffect(() => {
+    if (!sessionId || !listed || asked.current === sessionId) return
+    asked.current = sessionId
+    void (async () => {
+      try {
+        const { error } = await api.POST('/sessions/seen', {
+          params: { header: workspaceHeader() },
+          body: { session_id: sessionId },
+        })
+        if (!error) {
+          // Twice: the first may join a read that left before the session
+          // was seen, and would show the row where it no longer is.
+          await refreshSessions()
+          await refreshSessions()
+        }
+      } finally {
+        setSettled(sessionId)
+      }
+    })()
+  }, [sessionId, listed])
+  return useCallback(
+    (row) => {
+      if (settled !== sessionId || shown.current === sessionId) return
+      shown.current = sessionId
+      row.scrollIntoView({ block: 'center' })
+      row.focus({ preventScroll: true })
+    },
+    [sessionId, settled],
   )
 }
 
@@ -261,6 +323,8 @@ function Group({
   rows,
   now,
   inbox,
+  focusId,
+  onLinked,
 }: {
   id: string
   title: string
@@ -268,6 +332,8 @@ function Group({
   rows: SessionRow[]
   now: number
   inbox: Inbox
+  focusId: string | null
+  onLinked: (row: HTMLElement) => void
 }) {
   const headingId = `sessions-${id}`
   return (
@@ -278,7 +344,7 @@ function Group({
       {rows.length === 0 ? (
         <p className="muted">{empty}</p>
       ) : (
-        <SessionList rows={rows} now={now} inbox={inbox} />
+        <SessionList rows={rows} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
       )}
     </section>
   )
