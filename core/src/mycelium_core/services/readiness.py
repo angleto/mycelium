@@ -27,6 +27,12 @@ Before 2026-11-26 the overlay held a task back on any non-terminal
 predecessor whatever the type, while ``task_pull`` and the dispatch loop
 did not look at dependencies at all.
 
+A question to the reporter of a task that came from a problem report holds
+that task back too (docs/adr/0130, migration 0109): it waits for a person
+outside the workspace. The predicate is the database function
+``task_awaits_reporter``, called from here and from ``tasks_start_guard``,
+so the two cannot disagree.
+
 What this does not cover: whether an FF or SF successor may be moved to a
 finishing state while its predecessor is not there yet. That is a rule about
 closing, not about starting, and nothing enforces it today.
@@ -37,7 +43,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, exists, or_, select
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -81,16 +87,24 @@ def held_back(task_id: Any) -> ColumnElement[bool]:
     """
     pred = aliased(Task)
     pred_state = aliased(WorkflowState)
-    return exists(
-        select(TaskDependency.id)
-        .join(pred, pred.id == TaskDependency.predecessor_id)
-        .join(pred_state, pred_state.id == pred.state_id)
-        .where(
-            TaskDependency.successor_id == task_id,
-            pred.deleted_at.is_(None),
-            holds_back(TaskDependency, pred, pred_state),
-        )
+    return or_(
+        exists(
+            select(TaskDependency.id)
+            .join(pred, pred.id == TaskDependency.predecessor_id)
+            .join(pred_state, pred_state.id == pred.state_id)
+            .where(
+                TaskDependency.successor_id == task_id,
+                pred.deleted_at.is_(None),
+                holds_back(TaskDependency, pred, pred_state),
+            )
+        ),
+        awaits_reporter(task_id),
     )
+
+
+def awaits_reporter(task_id: Any) -> ColumnElement[bool]:
+    """SQL truth of "a question to this task's reporter is open"."""
+    return func.task_awaits_reporter(task_id).is_(True)
 
 
 async def holding_back(session: AsyncSession, *, task_id: uuid.UUID) -> list[uuid.UUID]:
@@ -160,3 +174,5 @@ async def assert_may_start(
     held = await holding_back(session, task_id=task_id)
     if held:
         raise ConflictError(MessageCode.TASK_HELD_BACK, predecessors=",".join(str(p) for p in held))
+    if (await session.execute(select(awaits_reporter(task_id)))).scalar_one():
+        raise ConflictError(MessageCode.TASK_AWAITS_REPORTER)

@@ -377,6 +377,10 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/admin/sdi-environment"),
         ("PUT", "/admin/sdi-environment"),
         ("PUT", "/admin/sdi-environment/intermediary"),
+        # The platform administrator's report settings (docs/adr/0130):
+        # global, not a workspace's, like the SdI switch above.
+        ("GET", "/admin/reports"),
+        ("PUT", "/admin/reports"),
         ("GET", "/admin/users"),
         ("PATCH", "/admin/users/{user_id}"),
         ("GET", "/advisory/budget/{budget_id}/plan"),

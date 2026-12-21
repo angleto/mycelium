@@ -56,7 +56,11 @@ _PERSON_KIND = "human_api"
 # The database classifies with ``caller_class()`` (migration 0074) for its
 # own guards; a test compares the two on every kind its CHECK admits.
 _MEDIATED_KINDS = frozenset({"human_telegram", "human_stdio"})
-_SYSTEM_KINDS = frozenset({"system", "human_direct"})
+# ``user_report`` is the server writing, in the workspace that handles
+# reports, what a person filed from another one (migration 0109): it acts on
+# the platform's stored configuration, and the reporter presents nothing to
+# that workspace.
+_SYSTEM_KINDS = frozenset({"system", "human_direct", "user_report"})
 # The kinds whose subject is the id of a token an agent presents: an agent
 # token or a capability. A dispatched run's subject is the run, which is not
 # a credential a session carries from one call to the next.
