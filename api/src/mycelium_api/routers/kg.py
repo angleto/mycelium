@@ -10,8 +10,9 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from mycelium_api.op_routes import bind_route
+from mycelium_api.step_keys import StepKeyRoute
 
-router = APIRouter(prefix="/kg", tags=["kg"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/kg", tags=["kg"])
 
 _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/review/pending", "kg.review.pending", "kg_review_pending"),

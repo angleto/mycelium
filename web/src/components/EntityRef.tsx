@@ -166,10 +166,6 @@ export type EntityRefProps = {
   /** The reference as written, shown while it resolves and when it names
    *  nothing. */
   written: string
-  /** How an unresolved reference looks: as the text written (the `@` form),
-   *  or as code (the backticked form of ADR-0038, which is code to the eye
-   *  until it is known to be a reference). */
-  fallback?: 'text' | 'code'
   /** An untyped `@handle` that names nobody is ordinary text (`@media`), not
    *  a broken reference: shown as written, unstyled. */
   quiet?: boolean
@@ -181,7 +177,6 @@ export function EntityRef({
   code,
   kind = null,
   written,
-  fallback = 'text',
   quiet = false,
   editing = false,
 }: EntityRefProps) {
@@ -190,9 +185,6 @@ export function EntityRef({
   if (res === undefined || res === null) {
     if (quiet) return <>{written}</>
     const state = res === undefined ? 'pending' : 'unresolved'
-    if (fallback === 'code') {
-      return <code className={`md-prefix md-prefix--${state}`}>{written}</code>
-    }
     return (
       <span className={`md-ref md-ref--${state}`} title={res === null ? t('eref.broken') : undefined}>
         {written}

@@ -35,6 +35,7 @@ from mycelium_api.routers import (
     capabilities,
     connections,
     connector_webhooks,
+    decisions,
     dependencies,
     device,
     dispatch,
@@ -61,6 +62,8 @@ from mycelium_api.routers import (
     payment_connectors,
     public_invoices,
     received_invoices,
+    report_intake,
+    reports,
     schedule,
     search,
     sessions,
@@ -69,6 +72,7 @@ from mycelium_api.routers import (
     tasks,
     telegram,
     time_tracking,
+    today,
     webhook_endpoints,
     workflows,
     workspace,
@@ -77,6 +81,7 @@ from mycelium_api.routers import (
 from mycelium_api.routers import (
     annotations as annotations_router,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import (
@@ -84,8 +89,8 @@ from mycelium_core.errors import (
     ConflictError,
     DomainError,
     ForbiddenError,
-    LockedError,
     NotFoundError,
+    PayloadTooLargeError,
     QuotaExceededError,
     UnprocessableError,
     jsonable_params,
@@ -104,8 +109,8 @@ _STATUS: dict[type[DomainError], int] = {
     ForbiddenError: 403,
     NotFoundError: 404,
     ConflictError: 409,
-    LockedError: 423,
     UnprocessableError: 422,
+    PayloadTooLargeError: 413,
     QuotaExceededError: 429,
     DomainError: 400,
 }
@@ -134,7 +139,7 @@ def _error_body(request: Request, exc: DomainError) -> dict[str, Any]:
     version, a limit), never a schema name, a path or a stack."""
     body: dict[str, Any] = {
         "code": exc.code.value,
-        "detail": render(exc.code, _locale(request), **exc.params),
+        "detail": render(exc.wording, _locale(request), **exc.params),
         "correlation_id": correlation.current(request),
     }
     params = jsonable_params(exc.params)
@@ -358,6 +363,9 @@ def create_app() -> FastAPI:
         # tokens.
         dependencies=[Depends(enforce_route_scope)],
     )
+    # Every route of the app, its own included, applies an executor's step
+    # key once (task 3aa8edfe, step_keys); the routers declare the same class.
+    app.router.route_class = StepKeyRoute
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:
@@ -477,6 +485,8 @@ def create_app() -> FastAPI:
     app.include_router(kg.router)
     app.include_router(connections.router)
     app.include_router(sessions.router)
+    app.include_router(today.router)
+    app.include_router(decisions.router)
     app.include_router(attachments.router)
     app.include_router(capabilities.router)
     app.include_router(invoices.router)
@@ -490,6 +500,10 @@ def create_app() -> FastAPI:
     app.include_router(public_invoices.router)
     app.include_router(received_invoices.router)
     app.include_router(notifications.router)
+    app.include_router(reports.router)
+    app.include_router(reports.admin_router)
+    app.include_router(reports.sources_router)
+    app.include_router(report_intake.router)
     app.include_router(oauth_google.router)
     app.include_router(telegram.router)
     app.include_router(buildinfo.router)

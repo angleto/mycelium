@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
 
@@ -34,6 +35,7 @@ const csv = (s: string): string[] =>
 export function ExecutorsAdmin() {
   const { t } = useTranslation()
   const session = useSession()
+  const readsMoney = useReadsEconomics() === true
   const [rows, setRows] = useState<Executor[]>([])
   const [form, setForm] = useState<Form>(EMPTY)
   const [edit, setEdit] = useState<string | 'new' | null>(null)
@@ -70,7 +72,8 @@ export function ExecutorsAdmin() {
         context_switch_cost_minutes: e.context_switch_cost_minutes,
         max_parallel: e.max_parallel,
         credit_budget: e.credit_budget == null ? '' : String(e.credit_budget),
-        credit_rate_per_hour: String(e.credit_rate_per_hour),
+        credit_rate_per_hour:
+          e.credit_rate_per_hour == null ? '0' : String(e.credit_rate_per_hour),
         capabilities: (e.capability_tags ?? []).join(', '),
         enabled: e.enabled,
       })
@@ -90,8 +93,14 @@ export function ExecutorsAdmin() {
       model_id: form.model_id || null,
       context_switch_cost_minutes: Number(form.context_switch_cost_minutes),
       max_parallel: Number(form.max_parallel),
-      credit_budget: form.credit_budget === '' ? null : form.credit_budget,
-      credit_rate_per_hour: form.credit_rate_per_hour || '0',
+      // The credits are the owner's to write (docs/adr/0109): anyone else's
+      // request leaves them out rather than overwrite what it cannot read.
+      ...(readsMoney
+        ? {
+            credit_budget: form.credit_budget === '' ? null : form.credit_budget,
+            credit_rate_per_hour: form.credit_rate_per_hour || '0',
+          }
+        : {}),
       capability_tags: csv(form.capabilities),
       enabled: form.enabled,
     }
@@ -148,8 +157,9 @@ export function ExecutorsAdmin() {
                 <span className="muted">
                   {' '}
                   · {e.provider || '—'}/{e.model_id || '—'} · ∥
-                  {e.max_parallel} · {e.credit_rate_per_hour}cr/h
-                  {e.credit_budget != null
+                  {e.max_parallel}
+                  {readsMoney && ` · ${e.credit_rate_per_hour ?? ''}cr/h`}
+                  {readsMoney && e.credit_budget != null
                     ? ` · ${t('exec.budget')} ${e.credit_budget}`
                     : ''}
                 </span>
@@ -250,27 +260,31 @@ export function ExecutorsAdmin() {
                   }
                 />
               </label>
-              <label>
-                {t('exec.rate')}
-                <input
-                  style={{ width: '6rem' }}
-                  value={form.credit_rate_per_hour}
-                  onChange={(e) =>
-                    setForm({ ...form, credit_rate_per_hour: e.target.value })
-                  }
-                />
-              </label>
-              <label>
-                {t('exec.budget')}
-                <input
-                  style={{ width: '6rem' }}
-                  placeholder="∞"
-                  value={form.credit_budget}
-                  onChange={(e) =>
-                    setForm({ ...form, credit_budget: e.target.value })
-                  }
-                />
-              </label>
+              {readsMoney && (
+                <>
+                  <label>
+                    {t('exec.rate')}
+                    <input
+                      style={{ width: '6rem' }}
+                      value={form.credit_rate_per_hour}
+                      onChange={(e) =>
+                        setForm({ ...form, credit_rate_per_hour: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label>
+                    {t('exec.budget')}
+                    <input
+                      style={{ width: '6rem' }}
+                      placeholder="∞"
+                      value={form.credit_budget}
+                      onChange={(e) =>
+                        setForm({ ...form, credit_budget: e.target.value })
+                      }
+                    />
+                  </label>
+                </>
+              )}
             </div>
           ) : (
             <div className="row">

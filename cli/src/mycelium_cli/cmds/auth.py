@@ -9,7 +9,7 @@ from typing import Any
 import typer
 
 from mycelium_cli import terminal
-from mycelium_cli.cmds._common import login_jwt, login_session
+from mycelium_cli.cmds._common import client, get_json, login_jwt, login_session
 from mycelium_cli.cmds.mfa import app as mfa_app
 from mycelium_cli.config import Profile, load_config, save_config
 from mycelium_cli.credentials import (
@@ -216,10 +216,27 @@ def lock(profile: str = typer.Option("default", "--profile")) -> None:
 @app.command()
 def whoami(
     profile: str = typer.Option("default", "--profile"),
+    project: str | None = typer.Option(
+        None, "--project", help="Print a session's start context on this project (name or id)."
+    ),
+    role: str = typer.Option(
+        "implement", "--role", help="With --project: implement or verify.", show_default=True
+    ),
 ) -> None:
     """Print the identity behind the saved PAT (round-trips ``/auth/me`` is
     not applicable to agent tokens; we report the locally cached identity).
+    With --project, what a session on it is told at its start instead.
     """
+    if project is not None:
+        with client() as c:
+            start = get_json(
+                c.get("/sessions/start-context", params={"project": project, "role": role})
+            )
+        if json_mode():
+            emit_json(start)
+        else:
+            typer.echo(start["text"])
+        return
     cred = load_credential(profile)
     if cred is None:
         fail(f"No credential stored for profile '{profile}'.", hint="Run: mycelium auth login")

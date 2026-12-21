@@ -26,11 +26,11 @@ from typing import Annotated
 
 import typer
 
-from mycelium_cli.cmds._common import client, get_json
+from mycelium_cli.cmds._common import WORKER_ENV_VAR, client, get_json
 from mycelium_cli.http import CLIError
 from mycelium_cli.ui import emit_json, emit_table, err, json_mode
 
-ENV_VAR = "MYCELIUM_WORKER"
+ENV_VAR = WORKER_ENV_VAR
 SESSION_KEY_VAR = "MYCELIUM_SESSION_KEY"
 
 app = typer.Typer(
@@ -113,7 +113,9 @@ def open_(
     # it opened (docs/adr/0078): the worker joins that session, so the
     # sessions page shows what this shell holds on the session's row.
     key = (os.environ.get(SESSION_KEY_VAR) or "").strip()
-    with client() as c:
+    # Not as the shell's worker: the one in the variable may be the closed
+    # one this command replaces.
+    with client(as_worker=False) as c:
         resp = c.post("/tasks/workers", json={**body, "join_key": key} if key else body)
         if key and resp.status_code == 404 and "session.join_key_unknown" in resp.text:
             err().print(
@@ -144,7 +146,7 @@ def close(
     target = current_worker(worker_id)
     if target is None:
         raise CLIError(f"no worker to close: pass its id, or set {ENV_VAR}.")
-    with client() as c:
+    with client(as_worker=False) as c:
         closed = get_json(c.post(f"/tasks/workers/{target}/close"))
     if json_mode():
         emit_json(closed)

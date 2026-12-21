@@ -5,6 +5,10 @@ Insert-only; never update/delete (DB trigger enforces it). Reads
 ``db.tenant_session`` / ``db.admin_session`` / ``db.with_actor`` and
 persists them on each row. The 121 call sites do not need to know
 the caller type: it travels with the session.
+
+The worker the caller named is not read here: the database stamps it on
+the row from ``app.current_worker`` (migration 0079, docs/adr/0115), so no
+writer of the log can pass or forget it.
 """
 
 from __future__ import annotations

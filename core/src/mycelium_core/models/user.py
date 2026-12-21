@@ -64,12 +64,6 @@ class User(UUIDPKMixin, TimestampMixin, Base):
     )
     backup_codes_hash: Mapped[list[str] | None] = mapped_column(ARRAY(Text()), nullable=True)
 
-    # Login lockout (W1b): DB-backed shared state, not per-process.
-    failed_login_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
-    locked_until: Mapped[datetime.datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-
     # Generated mycelium-QR avatar: a real, scannable vCard QR rendered as a
     # mycelial network (migration 0072). Bytes live in a DEFERRED column so
     # the many /auth/me + enumeration queries never pull them; the avatar

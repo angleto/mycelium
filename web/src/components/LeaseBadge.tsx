@@ -78,9 +78,20 @@ export function LeaseBadge({ possession }: { possession: Possession | null | und
   // the whole sentence on the label. "Held by" repeated down a column is
   // a word the reader has already read: it costs a third of the chip and
   // says what the colour and the lock already say.
-  const held = t('tasks.heldBy', { holder, until })
+  // A hold lives as long as its session (migration 0098), so a session
+  // alive and no longer on the task keeps it: that is said here. Still the
+  // colour of a hold, since it still stops a take, with a dashed border for
+  // a hold nobody is using.
+  const idle = possession.lease.idle_since
+  const held = idle
+    ? t('tasks.heldIdle', { holder, since: fmtDateTime(idle) })
+    : t('tasks.heldBy', { holder, until })
   return (
-    <span className="leasebadge" title={held} aria-label={held}>
+    <span
+      className={idle ? 'leasebadge leasebadge--idle' : 'leasebadge'}
+      title={held}
+      aria-label={held}
+    >
       <LockIcon open={false} />
       {holder}
     </span>

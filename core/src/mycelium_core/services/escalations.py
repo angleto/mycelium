@@ -18,14 +18,16 @@ and resolving one leaves the others open: a person answering one question
 does not answer another (seventh verification of task f17b0650).
 
 While an escalation is open no model moves the task, takes it, or is
-handed it by the queue (:func:`assert_not_waiting`, :func:`waiting`), and
-only a person resolves it (:func:`resolve`), with what they decided; a
-person moving the task into a state that ends the work resolves every open
-one, the move being the decision. An agent that escalates writes a
-proposal: the decision comes back to the person with the option already
-worked out.
+handed it by the queue (:func:`assert_not_waiting`, :func:`waiting`). Its
+question is a decision request (``decision_requests``, docs/adr/0122): the
+agent that escalates writes it, with options and a recommendation, and where
+no agent does (a spent budget, a send-back by a person or by a change of
+workflow) the server writes its own (:func:`_servers_request`). Only a
+person answers it, and the answer closes the escalation in the same
+transaction (migration 0097); a person moving the task into a state that
+ends the work answers every open one, the move being the decision.
 
-A round only a person may close (``task_leases.round_needs_person``) is not
+A round only a person may close (``authorship.round_needs_person``) is not
 an escalation: it is read from the moves every time it is asked
 (:func:`waiting_for_a_person`), so there is no row to keep in step with
 moves, edits of the workflow, deletes and restores (eighth verification of
@@ -35,43 +37,54 @@ task f17b0650).
 from __future__ import annotations
 
 import datetime as dt
+import math
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NoReturn
 
-from sqlalchemy import ColumnElement, and_, exists, func, literal, or_, select, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    exists,
+    func,
+    literal,
+    select,
+    true,
+    tuple_,
+    union_all,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.decision_request import DecisionSubject
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit
+from mycelium_core.services import audit, authorship, economics, person_notify
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.decision_requests import OptionIn, RequestIn
+from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
 
-PROPOSAL_MAX = 8000
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+#: The kind of the notification that tells a task's owner it waits for them.
+NOTIFICATION_KIND_ESCALATION = "escalation"
 
 
 def _invalid(reason: str) -> DomainError:
     return DomainError(MessageCode.TASK_ESCALATION_INVALID, reason=reason)
-
-
-def _proposal(text: str | None) -> str | None:
-    if text is None:
-        return None
-    text = text.strip()
-    if len(text) > PROPOSAL_MAX:
-        raise _invalid("proposal_too_long")
-    return text or None
 
 
 def waiting() -> ColumnElement[bool]:
@@ -132,7 +145,12 @@ async def assert_not_waiting(session: AsyncSession, *, task_id: uuid.UUID) -> No
     whose refusal is mapped to this same one (``db._refusal_from_trigger``).
     This is the readable early answer, and the one a take needs before it
     writes its lease. A person and the system are not stopped: the person is
-    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE)."""
+    who it waits for (theory/Escalate.sym, MHIDE, MHOME and MPURGE).
+
+    The task's content while it waits (its columns, checklist, tags,
+    collaborators and dependencies) is held by the triggers of migration
+    0093 alone, and nothing here asks first: their refusal is this same one,
+    so a second check would be a second copy of the rule."""
     if not (await caller_svc.current(session)).is_model:
         return
     esc = await open_for(session, task_id=task_id)
@@ -147,13 +165,23 @@ async def _raise(
     actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
     reason: EscalationReason,
-    proposal: str | None,
+    request: RequestIn | None,
     detail: dict[str, Any],
-    worker_id: uuid.UUID | None,
+    on_behalf_of: uuid.UUID | None = None,
+    realigned: bool = False,
 ) -> TaskEscalation:
     """Open an escalation of this reason, or return the one of this reason
     already open. Another reason open meanwhile is left as it is: each
     reason is its own question, answered on its own (``resolve``).
+
+    The escalation names the worker of the call (``app.current_worker``),
+    the same setting revisions, activity and moves are stamped from: a
+    worker a caller wrote by hand was a second source, and a send-back by a
+    change of project recorded none while the move beside it named the
+    call's (third verification of task 06283377). ``on_behalf_of`` names
+    another worker only where the caller is not the one the escalation is
+    about: the sweep ending a possession nobody renewed, and a renewal
+    refused for a spent budget, which name the holder.
 
     Written as one ``INSERT ... ON CONFLICT DO NOTHING`` on the index that
     holds one open escalation per task and reason: two writers that both
@@ -165,6 +193,9 @@ async def _raise(
     if existing is not None:
         return existing
     caller = await caller_svc.current(session)
+    worker_id = (
+        on_behalf_of if on_behalf_of is not None else await workers_svc.session_worker(session)
+    )
     work_round = (
         await session.execute(select(Task.work_round).where(Task.id == task_id))
     ).scalar_one()
@@ -184,7 +215,6 @@ async def _raise(
                 org_id=org_id,
                 task_id=task_id,
                 reason=reason.value,
-                proposal=proposal,
                 detail=detail,
                 work_round=work_round,
                 raised_by_identity_id=raised_by,
@@ -201,6 +231,38 @@ async def _raise(
     if esc is None:  # pragma: no cover - the conflict is an open row of this reason
         raise ConflictError(MessageCode.TASK_ESCALATED, reason=reason.value)
     if inserted is not None:
+        owner = await _owner(session, task_id)
+        # The question the person answers: the agent's, or the server's own
+        # where no agent wrote one (a spent budget, a send-back by a person
+        # or by a change of workflow).
+        if request is not None:
+            await requests_svc.create(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                person_id=owner,
+                subject=DecisionSubject.escalation,
+                request=request,
+                escalation_id=esc.id,
+            )
+        else:
+            await requests_svc.create(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                person_id=owner,
+                subject=DecisionSubject.escalation,
+                request=await _servers_request(
+                    session,
+                    task_id=task_id,
+                    owner=owner,
+                    reason=reason,
+                    detail=detail,
+                    realigned=realigned,
+                ),
+                escalation_id=esc.id,
+                check_state=False,
+            )
         await audit.log(
             session,
             org_id=org_id,
@@ -210,7 +272,141 @@ async def _raise(
             action="escalate",
             diff={"escalation_id": str(esc.id), "reason": reason.value, **detail},
         )
+        # The owner is told, unless the owner opened it by their own act.
+        by_the_owner = caller.is_person and actor_id == owner
+        if not by_the_owner:
+            await tell_opened(session, esc)
     return esc
+
+
+_QUESTION_TEXT: dict[EscalationReason, MessageCode] = {
+    EscalationReason.rounds: MessageCode.DECISION_Q_ROUNDS,
+    EscalationReason.budget: MessageCode.DECISION_Q_BUDGET,
+    EscalationReason.spec: MessageCode.DECISION_Q_SPEC,
+    EscalationReason.scope: MessageCode.DECISION_Q_SCOPE,
+}
+
+
+async def _servers_request(
+    session: AsyncSession,
+    *,
+    task_id: uuid.UUID,
+    owner: uuid.UUID,
+    reason: EscalationReason,
+    detail: dict[str, Any],
+    realigned: bool,
+) -> RequestIn:
+    """The question the server asks when no agent wrote one, in the owner's
+    language. Its options are what the person can decide from there: a
+    budget spent asks for a new one (going on without it brings the task
+    straight back, since the next take finds it spent), any other reason for
+    another round; both offer to record that the task will not be done, and
+    admit the person's own words. The context says what the server
+    measured, except the tokens and credits of a budget, which are the
+    owner's to read on the task (docs/adr/0109) while the request is read by
+    whoever reads the escalation."""
+    lang = await person_notify.language_of(session, owner)
+    question = render(_QUESTION_TEXT[reason], lang)
+    if realigned:
+        context = render(MessageCode.DECISION_CTX_REALIGNED, lang)
+    elif reason is EscalationReason.rounds:
+        context = render(
+            MessageCode.DECISION_CTX_ROUNDS,
+            lang,
+            failures=detail.get("failures"),
+            threshold=detail.get("threshold"),
+        )
+    else:
+        context = render(_REASON_TEXT[reason.value], lang)
+    wontfix = OptionIn(
+        label=render(MessageCode.DECISION_OPT_WONTFIX, lang),
+        consequence=render(MessageCode.DECISION_OPT_WONTFIX_THEN, lang),
+        act=requests_svc.ActIn(
+            operation="tasks.decide",
+            params={
+                "kind": "wontfix",
+                "task_ids": [str(task_id)],
+                "reason": render(MessageCode.DECISION_WONTFIX_REASON, lang, question=question),
+            },
+            editable=["reason"],
+        ),
+    )
+    if reason is EscalationReason.budget:
+        task = (
+            await session.execute(
+                select(Task.budget_tokens, Task.budget_credits, Task.budget_seconds).where(
+                    Task.id == task_id
+                )
+            )
+        ).one()
+        first = OptionIn(
+            label=render(MessageCode.DECISION_OPT_SET_BUDGET, lang),
+            consequence=render(MessageCode.DECISION_OPT_SET_BUDGET_THEN, lang),
+            act=requests_svc.ActIn(
+                operation="tasks.set_budget",
+                params={
+                    "task_id": str(task_id),
+                    "tokens": task.budget_tokens,
+                    "credits": (
+                        str(task.budget_credits) if task.budget_credits is not None else None
+                    ),
+                    "seconds": task.budget_seconds,
+                },
+                editable=["tokens", "credits", "seconds"],
+            ),
+        )
+        why = render(MessageCode.DECISION_REC_BUDGET, lang)
+    else:
+        first = OptionIn(
+            label=render(MessageCode.DECISION_OPT_ANOTHER_ROUND, lang),
+            consequence=render(MessageCode.DECISION_OPT_ANOTHER_ROUND_THEN, lang),
+        )
+        why = render(MessageCode.DECISION_REC_ROUNDS, lang)
+    return RequestIn(
+        context=context,
+        question=question,
+        options=[first, wontfix],
+        recommended=first.label,
+        recommendation=why,
+        admits_other=True,
+    )
+
+
+_REASON_TEXT: dict[str, MessageCode] = {
+    EscalationReason.rounds.value: MessageCode.ESCALATION_REASON_ROUNDS,
+    EscalationReason.budget.value: MessageCode.ESCALATION_REASON_BUDGET,
+    EscalationReason.spec.value: MessageCode.ESCALATION_REASON_SPEC,
+    EscalationReason.scope.value: MessageCode.ESCALATION_REASON_SCOPE,
+}
+
+
+async def _owner(session: AsyncSession, task_id: uuid.UUID) -> uuid.UUID:
+    return (await session.execute(select(Task.owner_id).where(Task.id == task_id))).scalar_one()
+
+
+async def tell_opened(session: AsyncSession, esc: TaskEscalation) -> int:
+    """Tell the task's owner that the task waits for their decision: the
+    reason and the whole of its request, with the link to answer it (task
+    1aa26d26; docs/adr/0122, decision 3).
+
+    Sent when the escalation opens, except to a person who opened it by
+    their own act: they know. Once per escalation and channel."""
+    task = (
+        await session.execute(select(Task.title, Task.owner_id).where(Task.id == esc.task_id))
+    ).one()
+    lang = await person_notify.language_of(session, task.owner_id)
+    request = await requests_svc.of_escalation(session, esc.id)
+    lines = [render(_REASON_TEXT[esc.reason], lang), *requests_svc.as_message(request, lang)]
+    return await person_notify.tell(
+        session,
+        org_id=esc.org_id,
+        person_id=task.owner_id,
+        kind=NOTIFICATION_KIND_ESCALATION,
+        title=render(MessageCode.ESCALATION_TITLE, lang, title=task.title),
+        body="\n".join(lines),
+        dedupe_key=f"escalation:{esc.id}",
+        task_id=esc.task_id,
+    )
 
 
 async def failures_since_last(session: AsyncSession, *, task_id: uuid.UUID) -> int:
@@ -249,23 +445,22 @@ async def after_check(
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
     verification: Verification,
-    proposal: str | None,
-    worker_id: uuid.UUID | None,
+    request: RequestIn | None,
     workflow_id: uuid.UUID | None = None,
 ) -> TaskEscalation | None:
     """Escalate on the check just recorded, when it is the send-back that
     reaches the workflow's threshold or one that blames the specification.
-    An agent sending the work back that far writes the proposal the person
-    decides on; without one the move is refused (``proposal_missing``).
+    An agent sending the work back that far writes the request the person
+    decides on; without one the move is refused (``request_missing``). A
+    person or the server sending it back leaves the question to the server.
 
     The threshold is the task's workflow's, or ``workflow_id``'s: the one
     whose station the work left, when a change of workflow took it out
     (``tasks.realign_state``), so moving the task to a workflow that allows
     more send-backs does not raise the bar it is measured against."""
-    proposal = _proposal(proposal)
     if verification.outcome != VerificationOutcome.todo.value:
-        if proposal is not None:
-            raise _invalid("proposal_not_asked")
+        if request is not None:
+            raise _invalid("request_not_asked")
         return None
     threshold = (
         await wf.get_workflow(session, workflow_id)
@@ -279,30 +474,27 @@ async def after_check(
     elif failures >= threshold:
         reason = EscalationReason.rounds
     if reason is None:
-        if proposal is not None:
-            raise _invalid("proposal_not_asked")
+        if request is not None:
+            raise _invalid("request_not_asked")
         return None
     # A send-back the server records for a change of workflow has no
-    # checker to write a proposal (``FailureCause.realigned``).
-    if (
-        proposal is None
-        and verification.cause != FailureCause.realigned.value
-        and (await caller_svc.current(session)).is_model
-    ):
-        raise _invalid("proposal_missing")
+    # checker to write a request (``FailureCause.realigned``).
+    realigned = verification.cause == FailureCause.realigned.value
+    if request is None and not realigned and (await caller_svc.current(session)).is_model:
+        raise _invalid("request_missing")
     return await _raise(
         session,
         org_id=org_id,
         actor_id=actor_id,
         task_id=task_id,
         reason=reason,
-        proposal=proposal,
+        request=request,
         detail={
             "failures": failures,
             "threshold": threshold,
             "verification_id": str(verification.id),
         },
-        worker_id=worker_id,
+        realigned=realigned,
     )
 
 
@@ -313,30 +505,64 @@ class Spend:
     seconds: int
 
 
+#: What a budget escalation's ``detail`` says that is the owner's
+#: (docs/adr/0109): the tokens and credits spent against their limits.
+#: Seconds are time, which every member reads.
+_ECONOMIC_OVER_KEYS = frozenset({"tokens", "credits"})
+
+
+def visible_detail(detail: dict[str, Any], grant: EconomicGrant | None) -> dict[str, Any]:
+    """An escalation's measured detail as the caller may read it: whole with
+    the economic grant; without it the tokens and credits of a budget
+    escalation are withheld (``None``), and that they were over is kept,
+    which is the reason the person is asked."""
+    if grant is not None or not isinstance(detail.get("over"), dict):
+        return detail
+    over = {k: (None if k in _ECONOMIC_OVER_KEYS else v) for k, v in detail["over"].items()}
+    return {**detail, "over": over}
+
+
+def _held_seconds() -> Any:
+    """The seconds the selected possessions held, to the microsecond: each
+    from its take to its end, one still held up to now."""
+    return func.coalesce(
+        func.sum(
+            func.extract(
+                "epoch",
+                func.coalesce(TaskLease.released_at, func.now()) - TaskLease.acquired_at,
+            )
+        ),
+        0,
+    )
+
+
+def _whole_seconds_up(seconds: Decimal | float | int) -> int:
+    """A spend in seconds as the whole seconds the budget is counted in,
+    rounded up. Rounding down, which ``int()`` did, let a model hold the
+    task past its budget: 50.5 s spent of 120 was counted 50 and the take
+    granted 70, and the rows held 120.5 (second verification of task
+    df71c84f, which theory/Lease.sym's exact bound made visible). Up, the
+    count is never below what was held, so a grant from it never passes
+    the budget, and a refusal comes at most a second early."""
+    return math.ceil(Decimal(seconds))
+
+
 async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
     """What the task's possessions cost: the tokens and credits their
     holders reported, and the seconds the server measured, a possession
     still held counted up to now (second verification of task f17b0650: a
-    holder that renewed forever never ended one, and was never counted)."""
+    holder that renewed forever never ended one, and was never counted),
+    the sum rounded up to the whole second (:func:`_whole_seconds_up`)."""
     tokens, credits, seconds = (
         await session.execute(
             select(
                 func.coalesce(func.sum(TaskLease.cost_tokens), 0),
                 func.coalesce(func.sum(TaskLease.cost_credits), 0),
-                func.coalesce(
-                    func.sum(
-                        func.extract(
-                            "epoch",
-                            func.coalesce(TaskLease.released_at, func.now())
-                            - TaskLease.acquired_at,
-                        )
-                    ),
-                    0,
-                ),
+                _held_seconds(),
             ).where(TaskLease.task_id == task_id)
         )
     ).one()
-    return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=int(seconds))
+    return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=_whole_seconds_up(seconds))
 
 
 async def renewal_over_budget(
@@ -346,7 +572,13 @@ async def renewal_over_budget(
     budget in seconds: the seconds of its other possessions and this one's
     from its take to the new deadline. What a renewal, or a holder taking
     again what it holds, is refused on (``task_leases.renew``,
-    ``task_leases.acquire``). The detail of the escalation, or None."""
+    ``task_leases.acquire``). The detail of the escalation, or None.
+
+    The two terms are added to the microsecond and the sum rounded up once:
+    rounding each down let 300.5 + 160.5 pass as 460 against a budget of
+    460 (second verification of task df71c84f). The budget is whole
+    seconds, so the rounded sum is within it exactly when the held time
+    is."""
     budget = (
         await session.execute(select(Task.budget_seconds).where(Task.id == lease.task_id))
     ).scalar_one()
@@ -354,21 +586,17 @@ async def renewal_over_budget(
         return None
     others = (
         await session.execute(
-            select(
-                func.coalesce(
-                    func.sum(
-                        func.extract(
-                            "epoch",
-                            func.coalesce(TaskLease.released_at, func.now())
-                            - TaskLease.acquired_at,
-                        )
-                    ),
-                    0,
-                )
-            ).where(TaskLease.task_id == lease.task_id, TaskLease.id != lease.id)
+            select(_held_seconds()).where(
+                TaskLease.task_id == lease.task_id, TaskLease.id != lease.id
+            )
         )
     ).scalar_one()
-    would = int(others) + int((until - lease.acquired_at).total_seconds())
+    this = until - lease.acquired_at
+    would = _whole_seconds_up(
+        Decimal(others)
+        + Decimal(this.days * 86400 + this.seconds)
+        + Decimal(this.microseconds) / 1_000_000
+    )
     if would <= budget:
         return None
     return {"over": {"seconds": {"would_hold": would, "budget": budget}}}
@@ -386,6 +614,28 @@ async def seconds_left(session: AsyncSession, *, task_id: uuid.UUID) -> int | No
     if budget is None:
         return None
     return max(0, int(budget) - (await spent(session, task_id=task_id)).seconds)
+
+
+async def spent_by_others(
+    session: AsyncSession, *, task_id: uuid.UUID, lease_id: uuid.UUID | None
+) -> int | None:
+    """The whole seconds the task's possessions other than ``lease_id`` have
+    held, rounded up as :func:`spent` rounds; None when the task has no
+    budget in seconds. Recorded on the lease a model is granted
+    (``task_leases._admit``), from which the database caps the push of its
+    deadline by the worker's activity at what the budget leaves (migration
+    0098, ``task_leases_keep_alive``): the other possessions are released
+    while this one is live, so the number does not move under it."""
+    budget = (
+        await session.execute(select(Task.budget_seconds).where(Task.id == task_id))
+    ).scalar_one()
+    if budget is None:
+        return None
+    others = TaskLease.task_id == task_id
+    if lease_id is not None:
+        others = and_(others, TaskLease.id != lease_id)
+    held = (await session.execute(select(_held_seconds()).where(others))).scalar_one()
+    return _whole_seconds_up(held)
 
 
 async def refuse_renewal(
@@ -415,7 +665,7 @@ async def refuse_renewal(
     from mycelium_core.models.task_lease import LeaseRelease
     from mycelium_core.services import task_leases as leases_svc
 
-    worker_id = lease.holder_worker_id
+    holder_worker_id = lease.holder_worker_id
     await leases_svc.release(
         session,
         org_id=org_id,
@@ -430,9 +680,9 @@ async def refuse_renewal(
         actor_id=actor_id,
         task_id=lease.task_id,
         reason=EscalationReason.budget,
-        proposal=None,
+        request=None,
         detail=detail,
-        worker_id=worker_id,
+        on_behalf_of=holder_worker_id,
     )
     escalation_id = str(esc.id)
     await tenant_checkpoint(session)
@@ -456,13 +706,13 @@ async def after_spend(
     org_id: uuid.UUID,
     actor_id: uuid.UUID | None,
     task_id: uuid.UUID,
-    worker_id: uuid.UUID | None,
-    proposal: str | None = None,
+    on_behalf_of: uuid.UUID | None = None,
     ends_work: bool = False,
 ) -> TaskEscalation | None:
     """Escalate when the task's spend has reached its budget, after a move
     or a release ended a possession. A move that ends the work escalates
-    nothing: there is nothing left to spend on."""
+    nothing: there is nothing left to spend on. The escalation names the
+    worker of the call; ``on_behalf_of`` only for the sweep (``_raise``)."""
     if ends_work:
         return None
     task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
@@ -477,9 +727,9 @@ async def after_spend(
         actor_id=actor_id,
         task_id=task_id,
         reason=EscalationReason.budget,
-        proposal=_proposal(proposal),
+        request=None,
         detail={"over": over},
-        worker_id=worker_id,
+        on_behalf_of=on_behalf_of,
     )
 
 
@@ -488,15 +738,86 @@ def _persons_round() -> Any:
     close the work: in such a round only a person reaches one (no model
     closes it), so a task a person closed waits for nobody. Any other state
     counts, a checking station or not: a checker that sends the work back
-    leaves the round as it was (ninth verification of task f17b0650)."""
+    leaves the round as it was (ninth verification of task f17b0650).
+
+    The state's flag is read as a scalar subquery of the task, so a
+    statement that reads this clause needs no join of its own and the
+    planner reaches the task from the rounds, asking its state afterwards.
+    Joined, or as an IN the planner pulls up into a join, the states were
+    joined to the rounds first and each task fetched once per state
+    (task c3e6584f: 1,200 lookups for 400 rounds, 3,600 buffers)."""
     from mycelium_core.models.workflow import WorkflowState
-    from mycelium_core.services import task_leases as leases_svc
 
-    return and_(WorkflowState.closes_work.is_(False), leases_svc.round_needs_person())
+    closes_work = (
+        select(WorkflowState.closes_work).where(WorkflowState.id == Task.state_id).scalar_subquery()
+    )
+    return and_(closes_work.is_(False), authorship.round_needs_person())
 
 
-def _waits_for_a_person(org_id: uuid.UUID) -> list[Any]:
-    return [Task.org_id == org_id, Task.deleted_at.is_(None), or_(waiting(), _persons_round())]
+def _waiting_branches(
+    org_id: uuid.UUID,
+    *columns: Any,
+    owner_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+) -> Any:
+    """The tasks that wait for a person, ``columns`` of each and whether its
+    round is a person's (``person``): the live tasks of the workspace with
+    an open escalation (:func:`waiting`), and the others in a round only a
+    person may close (:func:`_persons_round`), as one UNION ALL.
+
+    The two are read apart, each driven from its own side: the open
+    escalations, and the rounds of ``task_rounds_needing_person`` through
+    its partial index (migration 0075). Asked as one OR over every task, the
+    planner can make neither a join, and scanned the whole workspace: about
+    490 ms a page at 20,000 tasks, 50 ms at 2,000, for the same 120 tasks
+    waiting (task c3e6584f). Read apart, the cost follows the tasks that
+    wait and the moves of unattributed models, not the size of the
+    workspace. The second branch leaves out what the first lists, so no
+    task appears twice, and both reuse the two clauses as they are. The
+    columns travel in the branches rather than being joined back to
+    ``tasks`` afterwards, which the planner did by scanning the workspace
+    again.
+
+    ``owner_id`` narrows both branches to the tasks that person owns: the
+    person who answers for a task is the one it waits for (Oggi,
+    ``attention.today``). ``project_id`` narrows them to a project's tasks
+    (``startup_context``)."""
+    live: tuple[Any, ...] = (Task.org_id == org_id, Task.deleted_at.is_(None))
+    if owner_id is not None:
+        live = (*live, Task.owner_id == owner_id)
+    if project_id is not None:
+        tagged = select(TaskTag.task_id).where(TaskTag.tag_id == project_id)
+        live = (*live, Task.id.in_(tagged))
+    escalated = select(*columns, _persons_round().label("person")).where(*live, waiting())
+    persons = select(*columns, true().label("person")).where(*live, _persons_round(), ~waiting())
+    return union_all(escalated, persons).subquery("waiting_for_a_person")
+
+
+def waiting_page_query(
+    org_id: uuid.UUID,
+    *,
+    limit: int,
+    after: tuple[dt.datetime, uuid.UUID] | None,
+    owner_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
+) -> Any:
+    """The statement of a page of :func:`waiting_for_a_person`: each task
+    and whether its round is a person's, oldest first."""
+    branches = _waiting_branches(
+        org_id, *Task.__table__.columns, owner_id=owner_id, project_id=project_id
+    )
+    task = aliased(Task, branches)
+    q = select(task, branches.c.person)
+    if after is not None:
+        q = q.where(tuple_(task.created_at, task.id) > tuple_(literal(after[0]), literal(after[1])))
+    return q.order_by(task.created_at, task.id).limit(limit)
+
+
+def waiting_count_query(org_id: uuid.UUID, *, project_id: uuid.UUID | None = None) -> Any:
+    """The statement of :func:`count_waiting_for_a_person`."""
+    return select(func.count()).select_from(
+        _waiting_branches(org_id, Task.id, project_id=project_id)
+    )
 
 
 async def waiting_for_a_person(
@@ -506,10 +827,12 @@ async def waiting_for_a_person(
     actor_id: uuid.UUID,
     limit: int = 100,
     after: tuple[dt.datetime, uuid.UUID] | None = None,
+    owner_id: uuid.UUID | None = None,
+    project_id: uuid.UUID | None = None,
 ) -> list[tuple[Task, list[str], bool]]:
     """Every task of the workspace that waits for a person: one with an open
     escalation, and one in a round only a person may close
-    (``task_leases.round_needs_person``: a model whose principal nobody
+    (``authorship.round_needs_person``: a model whose principal nobody
     named worked in it, so no model closes it), in any state but one that
     closes the work. The second is read from the moves at every call, never
     stored, so no move, edit of the workflow, delete or restore can leave it
@@ -523,17 +846,14 @@ async def waiting_for_a_person(
     waits is never pushed off the first page by tasks that came to wait
     after it (ninth verification). Returns each task with the reasons
     open, newest first, and whether its round is a person's to close."""
-    from mycelium_core.models.workflow import WorkflowState
-
     await require_role(session, org_id, actor_id, Role.member)
-    q = (
-        select(Task, _persons_round())
-        .join(WorkflowState, WorkflowState.id == Task.state_id)
-        .where(*_waits_for_a_person(org_id))
-    )
-    if after is not None:
-        q = q.where(tuple_(Task.created_at, Task.id) > tuple_(literal(after[0]), literal(after[1])))
-    rows = (await session.execute(q.order_by(Task.created_at, Task.id).limit(limit))).all()
+    rows = (
+        await session.execute(
+            waiting_page_query(
+                org_id, limit=limit, after=after, owner_id=owner_id, project_id=project_id
+            )
+        )
+    ).all()
     out: list[tuple[Task, list[str], bool]] = []
     for task, person in rows:
         reasons = [e.reason for e in await open_all(session, task_id=task.id)]
@@ -542,21 +862,16 @@ async def waiting_for_a_person(
 
 
 async def count_waiting_for_a_person(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    project_id: uuid.UUID | None = None,
 ) -> int:
     """How many tasks :func:`waiting_for_a_person` lists over all its pages."""
-    from mycelium_core.models.workflow import WorkflowState
-
     await require_role(session, org_id, actor_id, Role.member)
     return int(
-        (
-            await session.execute(
-                select(func.count())
-                .select_from(Task)
-                .join(WorkflowState, WorkflowState.id == Task.state_id)
-                .where(*_waits_for_a_person(org_id))
-            )
-        ).scalar_one()
+        (await session.execute(waiting_count_query(org_id, project_id=project_id))).scalar_one()
     )
 
 
@@ -564,16 +879,9 @@ async def round_is_a_persons(session: AsyncSession, *, task_id: uuid.UUID) -> bo
     """Whether the task is in a round only a person may close, in a state
     that does not close the work: what :func:`waiting_for_a_person` lists it
     for."""
-    from mycelium_core.models.workflow import WorkflowState
-
     return bool(
         (
-            await session.execute(
-                select(_persons_round())
-                .select_from(Task)
-                .join(WorkflowState, WorkflowState.id == Task.state_id)
-                .where(Task.id == task_id)
-            )
+            await session.execute(select(_persons_round()).where(Task.id == task_id))
         ).scalar_one_or_none()
     )
 
@@ -585,11 +893,11 @@ async def escalate(
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
     reason: EscalationReason,
-    proposal: str,
+    request: RequestIn,
     worker_id: uuid.UUID | None = None,
 ) -> TaskEscalation:
-    """Send the task back to a person, with a proposal: the agent would cut,
-    split or drop it (``scope``), or finds its acceptance ambiguous or
+    """Send the task back to a person, with the question it decides: the
+    agent would cut, split or drop it (``scope``), or finds its acceptance ambiguous or
     contradictory (``spec``). Ends the caller's own possession of it, since
     nothing more is to be done until the person decides. The thresholds
     (``rounds``, ``budget``) are the server's to raise, not a caller's."""
@@ -597,11 +905,13 @@ async def escalate(
     from mycelium_core.services import task_leases as leases_svc
 
     await require_role(session, org_id, actor_id, Role.member)
+    # Declared before anything else, so the escalation names it whether or
+    # not a possession is released below.
+    worker_id = await workers_svc.call_worker(
+        session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+    )
     if reason not in (EscalationReason.scope, EscalationReason.spec):
         raise _invalid("reason_is_the_servers")
-    text = _proposal(proposal)
-    if text is None:
-        raise _invalid("proposal_missing")
     task = await leases_svc._lock_task(session, task_id)
     if task is None or task.org_id != org_id or task.deleted_at is not None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
@@ -621,6 +931,7 @@ async def escalate(
                 task_id=task_id,
                 reason=LeaseRelease.explicit,
                 worker_id=worker_id,
+                handoff_owed=False,
             )
     return await _raise(
         session,
@@ -628,9 +939,8 @@ async def escalate(
         actor_id=actor_id,
         task_id=task_id,
         reason=reason,
-        proposal=text,
+        request=request,
         detail={},
-        worker_id=worker_id,
     )
 
 
@@ -639,70 +949,6 @@ async def _require_person(session: AsyncSession) -> caller_svc.Caller:
     if not caller.is_person:
         raise ForbiddenError(MessageCode.TASK_ESCALATION_PERSON_ONLY)
     return caller
-
-
-async def resolve(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    task_id: uuid.UUID,
-    resolution: str,
-    reason: EscalationReason | None = None,
-) -> TaskEscalation:
-    """A person's decision on one reason the task waits for: ``reason``, or
-    the only one open. Only a person: the escalation exists because the
-    agents may not decide this. The other reasons stay open, each its own
-    question; with several open and none named the decision is refused
-    (``reason_ambiguous``) rather than given to one the person did not mean."""
-    await require_role(session, org_id, actor_id, Role.member)
-    caller = await _require_person(session)
-    text = resolution.strip()
-    if not text:
-        raise _invalid("resolution_missing")
-    found = [
-        e
-        for e in await open_all(session, task_id=task_id)
-        if reason is None or e.reason == reason.value
-    ]
-    if not found:
-        raise _invalid("not_waiting")
-    if len(found) > 1:
-        raise _invalid("reason_ambiguous")
-    esc = found[0]
-    return await _close(
-        session, org_id=org_id, actor_id=actor_id, esc=esc, resolution=text, caller=caller
-    )
-
-
-async def _close(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    esc: TaskEscalation,
-    resolution: str,
-    caller: caller_svc.Caller,
-) -> TaskEscalation:
-    # Dated by the database (``task_escalations_resolved_once``), and read
-    # back as it dated it for whoever returns the row.
-    esc.resolved_at = func.now()
-    esc.resolved_by_identity_id = await workers_svc.caller_identity(
-        session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
-    )
-    esc.resolution = resolution
-    await session.flush()
-    await session.refresh(esc)
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="task",
-        entity_id=esc.task_id,
-        action="resolve_escalation",
-        diff={"escalation_id": str(esc.id), "reason": esc.reason},
-    )
-    return esc
 
 
 async def resolve_by_move(
@@ -714,23 +960,43 @@ async def resolve_by_move(
     into_state: str,
 ) -> TaskEscalation | None:
     """A person moving a waiting task into a state that ends the work has
-    decided every question open on it: the move is the resolution of each.
-    Any other move by a person leaves the task waiting, and a model's is
-    refused before it gets here. Returns the last one closed."""
+    decided every question open on it: the move is the answer to each
+    request, and the database closes each escalation with its answer
+    (migration 0097). Any other move by a person leaves the task waiting,
+    and a model's is refused before it gets here. Returns the last one
+    closed."""
     caller = await caller_svc.current(session)
     if not caller.is_person:
         return None
     closed = None
     for esc in await open_all(session, task_id=task_id):
-        closed = await _close(
+        answered = await requests_svc.answer_by_move(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            esc=esc,
-            resolution=f"moved to {into_state}",
-            caller=caller,
+            row=await requests_svc.of_escalation(session, esc.id),
+            state_name=into_state,
         )
+        if answered:
+            await session.refresh(esc)
+            closed = esc
     return closed
+
+
+async def admit_set_budget(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> None:
+    """What refuses a budget before anything is read: setting it writes the
+    tokens and credits, which are the owner's (docs/adr/0109). Asked by
+    :func:`set_budget` and, for the same caller, before a model's proposal
+    of it is written, so a proposal nobody could confirm is not made."""
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task_budget",
+        written=economics.ECONOMIC_INPUTS["task_budget"],
+    )
 
 
 async def set_budget(
@@ -745,8 +1011,11 @@ async def set_budget(
 ) -> Task:
     """Set what the task may cost; None clears a limit. A person's act: a
     budget an agent could raise would bound nothing. A budget set at or
-    below what was already spent sends the task back at once."""
-    await require_role(session, org_id, actor_id, Role.member)
+    below what was already spent sends the task back at once.
+
+    Every limit is replaced, the tokens and credits included, so any call
+    writes them: it is the owner's (docs/adr/0109), asked first."""
+    await admit_set_budget(session, org_id=org_id, actor_id=actor_id)
     await _require_person(session)
     task = (
         await session.execute(
@@ -772,7 +1041,7 @@ async def set_budget(
             "seconds": seconds,
         },
     )
-    await after_spend(session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=None)
+    await after_spend(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     return task
 
 
@@ -859,3 +1128,55 @@ async def set_threshold(
         diff={"from": before, "to": failures},
     )
     return failures
+
+
+#: The longest deadlines a workflow may set, in hours: a month before a
+#: decision is at risk, three before it is late. Past them a deadline says
+#: nothing a person would act on.
+MAX_AT_RISK_HOURS = 720
+MAX_OVERDUE_HOURS = 2160
+
+
+async def set_deadlines(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    at_risk_hours: int,
+    overdue_hours: int,
+) -> tuple[int, int]:
+    """Set how long an escalation of a workflow's task stays open before its
+    owner is told it is at risk, and then late (task 1aa26d26). Part of the
+    workflow, so a person's act, by an admin, as ``set_threshold``."""
+    from mycelium_core.models.workflow import WorkflowDefinition
+
+    await require_role(session, org_id, actor_id, Role.admin)
+    await _require_person(session)
+    if not 1 <= at_risk_hours <= MAX_AT_RISK_HOURS:
+        raise _invalid("at_risk_hours_out_of_range")
+    if not at_risk_hours < overdue_hours <= MAX_OVERDUE_HOURS:
+        raise _invalid("overdue_hours_out_of_range")
+    definition = (
+        await session.execute(
+            select(WorkflowDefinition).where(
+                WorkflowDefinition.id == workflow_id, WorkflowDefinition.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if definition is None:
+        raise NotFoundError(MessageCode.WORKFLOW_NOT_FOUND)
+    before = [definition.escalation_at_risk_hours, definition.escalation_overdue_hours]
+    definition.escalation_at_risk_hours = at_risk_hours
+    definition.escalation_overdue_hours = overdue_hours
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="workflow",
+        entity_id=workflow_id,
+        action="set_escalation_deadlines",
+        diff={"from": before, "to": [at_risk_hours, overdue_hours]},
+    )
+    return at_risk_hours, overdue_hours

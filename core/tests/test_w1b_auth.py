@@ -51,9 +51,8 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
         assert r.email_verification_required is True
 
         # Login is blocked (403) until the email is verified.
-        async with admin_session() as db:
-            with pytest.raises(ForbiddenError):
-                await A.login(db, email=email, password="pw-strong-123")
+        with pytest.raises(ForbiddenError):
+            await A.login(email=email, password="pw-strong-123")
 
         raw = _token(fake.sent[-1].body, "verify-email")
         async with admin_session() as db:
@@ -63,19 +62,16 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
             with pytest.raises(AuthError):
                 await A.verify_email(db, raw_token=raw)
         # Verified -> login works.
-        async with admin_session() as db:
-            assert await A.login(db, email=email, password="pw-strong-123")
+        assert await A.login(email=email, password="pw-strong-123")
 
         # Password reset.
-        async with admin_session() as db:
-            await A.request_password_reset(db, email=email, ip="1.2.3.4")
+        await A.request_password_reset(email=email, ip="1.2.3.4")
         rraw = _token(fake.sent[-1].body, "reset-password")
         async with admin_session() as db:
             await A.reset_password(db, raw_token=rraw, new_password="new-strong-456")
-        async with admin_session() as db:
-            with pytest.raises(AuthError):
-                await A.login(db, email=email, password="pw-strong-123")
-            assert await A.login(db, email=email, password="new-strong-456")
+        with pytest.raises(AuthError):
+            await A.login(email=email, password="pw-strong-123")
+        assert await A.login(email=email, password="new-strong-456")
         # Reset token is single-use.
         async with admin_session() as db:
             with pytest.raises(AuthError):
@@ -97,8 +93,7 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
             )
 
         # Enumeration-safe: unknown address is silent (no raise).
-        async with admin_session() as db:
-            await A.request_password_reset(db, email="nobody@example.test")
-            await A.resend_verification(db, email="nobody@example.test")
+        await A.request_password_reset(email="nobody@example.test")
+        await A.resend_verification(email="nobody@example.test")
     finally:
         set_mailer(LogMailer())

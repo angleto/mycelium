@@ -1330,6 +1330,12 @@ async def merge_notes(
         # index to the target note (the resync refreshes note_id + project
         # without re-embedding when the body is unchanged).
         note_search.mark_note_part_dirty(session, sp.id)
+    # The moved parts' annotations now belong to the target note: their blobs
+    # take its project and tags (docs/adr/0120). Lazy import, as for the
+    # other indexes this module tells.
+    from mycelium_core.services import comment_search
+
+    await comment_search.mark_comments_of_note_dirty(session, note_id=target_note_id)
     # Soft-delete the source (matches services.notes.soft_delete_note
     # semantics: deleted_at = now(), maturity untouched, FK rows kept).
     await session.execute(
@@ -1365,7 +1371,7 @@ async def merge_notes(
     # note in the trash ("restore it" would restore a shell), and once the
     # source was purged its ON DELETE SET NULL cleared the link and the next
     # email_to_note made a second note from the same email (task 638b8b73).
-    # The trigger of migration 0070 refuses to move this link except to a
+    # The trigger of migration 0111 refuses to move this link except to a
     # note that supersedes a trashed one, which the flush above wrote.
     repointed = (
         (

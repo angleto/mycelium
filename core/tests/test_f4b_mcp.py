@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
@@ -24,6 +26,7 @@ async def test_mcp_budget_and_advisory() -> None:
             org_name="MCP4B",
         )
     token, org, me = r.token, str(r.org_id), str(r.user_id)
+    await stdio_agent(token, org)
 
     bud = await create_budget(
         token=token,
@@ -83,6 +86,7 @@ async def test_mcp_what_now_envelope_default_now_and_selection() -> None:
             org_name="MCP4B-SEL",
         )
     token, org, me = r.token, str(r.org_id), str(r.user_id)
+    await stdio_agent(token, org)
 
     hi = await create_task(
         token=token,

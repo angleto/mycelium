@@ -678,7 +678,7 @@ async def _lock_message(session: AsyncSession, *, message_id: uuid.UUID) -> Emai
     reads the link the first call wrote, instead of creating a second
     target and failing on the version. ``populate_existing`` because a
     message already in the session would otherwise keep the link it was
-    loaded with. The trigger of migration 0070 holds the same rule for a
+    loaded with. The trigger of migration 0111 holds the same rule for a
     writer that skips this.
     """
     m = (

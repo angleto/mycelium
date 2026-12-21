@@ -103,6 +103,7 @@ async def test_a_persons_task_waits_for_the_leveled_finish_of_anothers() -> None
             predecessor_id=a.id,
             successor_id=b.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -158,6 +159,7 @@ async def test_a_successor_on_no_timeline_moves_with_its_predecessor() -> None:
             predecessor_id=a.id,
             successor_id=u.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -212,6 +214,7 @@ async def test_finish_to_finish_holds_the_finish_not_the_start() -> None:
             predecessor_id=h.id,
             successor_id=llm.id,
             type=DependencyType.FF,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -280,6 +283,7 @@ async def test_waiting_work_leaves_the_free_morning_to_other_work() -> None:
             predecessor_id=a.id,
             successor_id=b.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -322,6 +326,7 @@ async def test_a_persons_finish_to_finish_holds_the_finish_not_the_start() -> No
             predecessor_id=a.id,
             successor_id=b.id,
             type=DependencyType.FF,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=p1, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}

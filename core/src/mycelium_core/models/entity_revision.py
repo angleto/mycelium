@@ -48,6 +48,9 @@ class EntityRevision(UUIDPKMixin, OrgScopedMixin, Base):
     actor_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     actor_kind: Mapped[str] = mapped_column(String(40), nullable=False)
     actor_subject_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # The working session the caller named, stamped by the database from
+    # ``app.current_worker`` on insert (migration 0079, docs/adr/0115).
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     # Client-supplied UUID that ties together the keystrokes of a
     # single editing session (X-Edit-Session-Id header from the SPA).
     # NULL for non-web channels.

@@ -37,13 +37,14 @@ from starlette.responses import RedirectResponse
 
 from mycelium_api.deps import TenantCtx, _resolve_issuer_client_ip, tenant_ctx
 from mycelium_api.schemas import McpConnectionConsentOut, McpConnectionCreateIn, McpConnectionOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core import public_origin
 from mycelium_core.config import get_settings
 from mycelium_core.models.mcp_connection import McpConnection
 from mycelium_core.oauth.origin import origin_bucket
 from mycelium_core.services import mcp_connections as svc
 
-router = APIRouter(tags=["mcp-connections"])
+router = APIRouter(route_class=StepKeyRoute, tags=["mcp-connections"])
 
 
 async def mcp_http() -> AsyncIterator[httpx.AsyncClient]:

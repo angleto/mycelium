@@ -14,6 +14,7 @@ from decimal import Decimal
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import billing
@@ -54,6 +55,7 @@ async def _signup(name: str) -> tuple[str, str, uuid.UUID, uuid.UUID]:
             org_name=name,
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), r.org_id, r.user_id
 
 
@@ -89,7 +91,12 @@ async def test_enveloped_lists_return_the_envelope_shape() -> None:
     a = await create_task(token=token, org_id=org, title="ea")
     b = await create_task(token=token, org_id=org, title="eb")
     await add_dependency(
-        token=token, org_id=org, predecessor_id=a["id"], successor_id=b["id"], type="FS"
+        token=token,
+        org_id=org,
+        predecessor_id=a["id"],
+        successor_id=b["id"],
+        type="FS",
+        reason="the order of the work",
     )
     await add_task_relation(token=token, org_id=org, task_id=a["id"], other_id=b["id"])
     await add_comment(token=token, org_id=org, task_id=a["id"], body="first")

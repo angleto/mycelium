@@ -36,6 +36,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from mycelium_api.deps import TenantCtx, current_claims, current_user_id, tenant_ctx
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.db import admin_session
 from mycelium_core.models.agent_token import AgentToken, WorkspaceBinding
 from mycelium_core.models.ai_assistant import AiAssistant
@@ -43,7 +44,7 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.models.organization import Organization
 from mycelium_core.services.auth import list_user_orgs
 
-router = APIRouter(prefix="/agent", tags=["meta"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/agent", tags=["meta"])
 
 
 class SelfWorkspaceOut(BaseModel):

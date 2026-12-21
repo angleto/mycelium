@@ -124,7 +124,7 @@ class NoteTaskLink(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "note_task_link"
     __table_args__ = (
         UniqueConstraint("note_id", "task_id", "kind", name="uq_note_task_link"),
-        # A note is promoted into one task at most (migration 0070).
+        # A note is promoted into one task at most (migration 0111).
         Index(
             "uq_note_task_link_one_promotion",
             "note_id",

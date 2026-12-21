@@ -37,7 +37,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
   executor_user_id?, schedule_mode[auto|manual],
   constraint_kind[none|SNET|MSO|MFO], constraint_date?,
   monetary_cost?, location?, necessity[must|should|nice], budget_id?,
-  index_scope[org|none], parent_task_id?, created_by, version)`
+  index_scope[org|none], parent_task_id?, created_by, version)`; also
+  `work_round` (reopenings, migration 0060) and `check_round` (rounds of
+  verification: exits from a checking station plus reopenings, kept by the
+  trigger `tasks_check_round`, migration 0100)
   - `index_scope='none'` keeps title and description out of the
     automatic search index. It is not a read boundary and not a filter
     on the free-text `q=`; see ADR-0056.
@@ -45,9 +48,19 @@ org-scoped entity. Memory is partitioned by `org_id`.
     convention (e.g. `ctx:requires-computer`, `place:hardware`)
 - `task_assignees(task_id, user_id)`
 - `task_dependencies(id, org_id, predecessor_id, successor_id,
-  type[FS|SS|FF|SF], lag_working_minutes signed)`
+  type[FS|SS|FF|SF], lag_working_minutes signed, reason?)`; `reason` is why
+  the successor waits, asked of whoever sets one, null on those set before
+  migration 0108. Who set it is the `create` entry of `activity_log`,
+  who last put it back its latest `restore` entry (docs/adr/0129)
   - constraints: no self-dependency, unique(predecessor_id,
     successor_id, type), predecessor and successor same `org_id`
+- `removed_dependencies(id, org_id, predecessor_id, successor_id, type,
+  lag_working_minutes, reason?, set_at, removed_at)`: a dependency that was
+  removed, kept under its id so it can be put back equal; deleted when it is
+  put back, or with either task. Listed as an ended wait
+  (`GET /dependencies/ended`) while the same wait is neither in place nor
+  ended again later. Who ended it is the latest `delete` entry of
+  `activity_log` (docs/adr/0129)
 - `schedule(task_id PK, es, ef, ls, lf, slack (signed),
   on_logical_critical_path, scheduled_start, scheduled_end,
   estimate_missing, dates_lower_bound, due_margin_minutes,
@@ -159,7 +172,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
   "from", subject, snippet, body_ref, received_at,
   thread_last_activity, linked_task_id?, linked_note_id?)`. A message
   becomes one task and one note at most: each link is set once and never
-  moved to another target (trigger, migration 0070), except by a note
+  moved to another target (trigger, migration 0111), except by a note
   merge, which moves the note link from the trashed source to the target
   that supersedes it; a purged target clears it.
 
@@ -221,12 +234,32 @@ org-scoped entity. Memory is partitioned by `org_id`.
   NULL, last_used_at?, revoked_at?, version)` -- a per-issuer credential for the
   public Invoice API (`/api/v1`); ENABLE RLS so the SECURITY DEFINER
   `authenticate_issuer_api_key` reads a row with no tenant GUC (ADR-0045).
-- `api_idempotency(id, org_id, issuer_profile_id, endpoint, idempotency_key,
-  request_hash, response_snapshot jsonb?, invoice_id?, created_at)` -- UNIQUE
-  `(issuer_profile_id, endpoint, idempotency_key)`, FORCE RLS; the atomic claim
-  that stops a retry double-filing an invoice.
+- `api_idempotency(id, org_id, issuer_profile_id?, actor_id?, endpoint,
+  idempotency_key, request_hash, response_snapshot jsonb?, invoice_id?,
+  created_at)` -- exactly one principal per row; partial UNIQUE
+  `(issuer_profile_id, endpoint, idempotency_key)` for the invoice API and
+  `(org_id, actor_id, endpoint, idempotency_key)` for the creates of a task, a
+  note, a task comment and a memory blob, whose snapshot is only the created
+  id (`services/idempotency`); FORCE RLS. The atomic claim that stops a retry
+  double-filing an invoice or creating a second object. An executor's step
+  key (migration 0100, [executor contract](executor-contract.md)) also sets
+  `task_id?` (cascade) and `check_round?`, is unique on `(org_id, actor_id,
+  idempotency_key)`, keeps the whole answer as its snapshot, and is deleted
+  when the task's `check_round` advances (`trg_tasks_step_keys_end`).
 - `issuer_key_rate_limit(key_id, endpoint_class, org_id, window_start, count)` --
   the per-key fixed-window rate bucket (FORCE RLS).
+- `auth_throttle(bucket, window_start, count)` -- the fixed-window bucket of
+  the open `/auth` routes (migration 0106, `services/auth_throttle`): one row
+  per route class and network origin, or per address an auth mail is asked for,
+  keyed by a SHA-256 digest so no address is stored in clear. No tenant and
+  no RLS, as `password_reset_tokens`; each charge deletes the rows whose
+  window has ended, so a row lives at most one window past its last charge.
+- `auth_login_failures(bucket, failures, last_failure_at, not_before?)` -- the
+  failed password logins of one claimed address or one trusted device
+  (migration 0107, [ADR-0128](adr/0128-a-failed-login-slows-the-unrecognised-client.md)):
+  attempts charged since the last session, and the instant before which the
+  next is refused. SHA-256 bucket keys, no RLS; a row is deleted 30 days after
+  its last charge.
 
 ## Inbound payment connectors (ADR-0051, migrations 0092-0098)
 

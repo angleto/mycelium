@@ -32,7 +32,16 @@ import enum
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, Numeric, Text, text
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    FetchedValue,
+    ForeignKey,
+    Integer,
+    Numeric,
+    Text,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -156,6 +165,24 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     cost_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     cost_credits: Mapped[Decimal | None] = mapped_column(Numeric(14, 4), nullable=True)
 
+    # What the take or the last renewal granted, so the worker's activity
+    # can push the deadline again without asking (migration 0098,
+    # ``task_leases_keep_alive``): the TTL asked for, clamped to its bounds;
+    # and for a model on a task with a budget in seconds, the whole seconds
+    # the task's other possessions had spent, from which the database caps
+    # the push at what the budget leaves. NULL ttl: taken before 0098, pushed
+    # by the configured default. NULL spend: no budget bounded the grant.
+    ttl_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    budget_spent_before: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # When the holder last wrote on the task, stamped by the database on each
+    # write it lets through for the live holder (migration 0098,
+    # ``task_write_lease_lost``). NULL: no write since the take. Marked as
+    # the database's so a take does not name it: the application holds only
+    # UPDATE on it, and a take that inserted NULL would need INSERT too.
+    touched_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, server_default=FetchedValue()
+    )
+
     def is_live(self, now: dt.datetime) -> bool:
         """Live to a CALLER: unreleased and not past its deadline.
 
@@ -165,3 +192,18 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
         the sweep exists to close.
         """
         return self.released_at is None and self.expires_at > now
+
+    def idle_since(self, now: dt.datetime, idle_after: dt.timedelta) -> dt.datetime | None:
+        """Since when a live holder has not written on the task, once that
+        is longer than ``idle_after``; None otherwise.
+
+        A lease no longer lapses while its worker is alive (migration 0098),
+        so a worker alive and done with the task would hold it forever
+        without a sign. This is the sign, shown to the person on every
+        surface that lists a lease; the possession itself is not touched,
+        taking it back is the person's call.
+        """
+        if not self.is_live(now):
+            return None
+        since = self.touched_at or self.acquired_at
+        return since if now - since > idle_after else None

@@ -1,4 +1,5 @@
-"""``mycelium workspace`` — list workspaces the user belongs to.
+"""``mycelium workspace`` — list workspaces the user belongs to, and read
+the model configuration of the active one (``models``).
 
 Switching a profile to another workspace requires re-issuing a PAT
 (agent tokens are bound to one workspace), which is identical to
@@ -10,7 +11,7 @@ from __future__ import annotations
 
 import typer
 
-from mycelium_cli.cmds._common import active_profile, get_json, person_client, short_id
+from mycelium_cli.cmds._common import active_profile, client, get_json, person_client, short_id
 from mycelium_cli.ui import emit_json, emit_table, info, json_mode, out
 
 app = typer.Typer(no_args_is_help=True, help="Workspaces visible to your account.")
@@ -54,4 +55,38 @@ def switch(
         f"    --base-url {prof.base_url} \\\n"
         f"    --workspace {workspace} \\\n"
         f"    --profile {profile}"
+    )
+
+
+@app.command("models")
+def models() -> None:
+    """Which LLM and embedder this workspace's calls reach, who pays, and
+    the work the server starts on its own with a model (no key, no URL)."""
+    with client() as c:
+        got = get_json(c.get("/billing/model-configuration"))
+    if json_mode():
+        emit_json(got)
+        return
+    llm, emb = got["llm"], got["embedder"]
+    hosted = (
+        f"{emb['hosted_provider']} {emb['hosted_model']} ({emb['hosted_basis']})"
+        if emb["hosted_provider"]
+        else "none"
+    )
+    emit_table(
+        None,
+        ["model", "reaches", "basis"],
+        [
+            ("llm", f"{llm['provider']} {llm['model'] or '-'}", llm["basis"]),
+            ("embedder, local", emb["local_model"], "local"),
+            ("embedder, hosted", hosted, emb["hosted_basis"] or "-"),
+        ],
+    )
+    emit_table(
+        None,
+        ["autonomous work", "uses", "on", "spends tokens", "wakes on"],
+        [
+            (w["job"], w["uses"], w["on"], w["spends_tokens"], w["wakes_on"])
+            for w in got["autonomous"]
+        ],
     )

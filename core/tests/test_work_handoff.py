@@ -1,0 +1,530 @@
+"""The handoff of a task's work (docs/adr/0125): its shape, who is refused
+without one, and what the next worker reads.
+
+The refusals are asked of the services, where every surface lands; the
+surfaces themselves are in ``api/tests/test_work_handoff_surfaces.py``.
+
+Observed failing on 2026-12-18, one change at a time, in a copy of the tree:
+
+- no ``assert_written`` in ``tasks.set_state``: the entry into the station,
+  the next round, somebody else's handoff, and the REST, MCP and CLI tests;
+- none in ``task_leases.release``: giving the task back, the partial handoff,
+  and the same three surfaces;
+- none in ``agent_workers.close_worker``: closing the worker, REST and MCP;
+- the round left out of ``assert_written``: the next round;
+- the worker left out of it: somebody else's handoff and the partial one;
+- a person asked as a model is: both tests of a person, and the one over REST.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from _fake_embedder import FakeEmbedder
+from sqlalchemy import func, select, update
+from test_task_close_check import (  # type: ignore[import-not-found]
+    AGENT,
+    PERSON,
+    SENT_BACK,
+    _Org,
+    _org,
+    as_owner,
+)
+from tests_helpers import handoff_body
+
+from mycelium_core.db import tenant_session
+from mycelium_core.embedder import set_embedder_override
+from mycelium_core.errors import ConflictError, UnprocessableError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.models.note import Note
+from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.models.user import User
+from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import contracts as contracts_svc
+from mycelium_core.services import note_parts as parts_svc
+from mycelium_core.services import notes as notes_svc
+from mycelium_core.services import task_leases as leases_svc
+from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import work_handoff as handoff_svc
+
+_CLUSTER = {
+    "what": "k3d cluster humus",
+    "state": "stopped, index kept",
+    "command": "k3d cluster list",
+}
+
+
+@pytest.fixture
+def _embedder() -> Iterator[None]:
+    set_embedder_override(FakeEmbedder)
+    try:
+        yield
+    finally:
+        set_embedder_override(None)
+
+
+async def _write(
+    o: _Org, task_id: uuid.UUID, worker: uuid.UUID | None, who: Any = AGENT, **said: Any
+) -> handoff_svc.WorkHandoff:
+    async with o.session(who, worker=worker) as s:
+        return await handoff_svc.write(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            handoff=handoff_svc.HandoffIn.model_validate({**handoff_body("the work"), **said}),
+        )
+
+
+async def _latest(o: _Org, task_id: uuid.UUID) -> handoff_svc.WorkHandoff | None:
+    async with o.session(PERSON) as s:
+        return await handoff_svc.latest(s, org_id=o.org, task_id=task_id)
+
+
+async def _pass_on(o: _Org, task_id: uuid.UUID, worker: uuid.UUID | None, who: Any = AGENT) -> None:
+    """The move into the station itself, with no handoff written for it."""
+    version = await o.version(task_id)
+    async with o.session(who) as s:
+        await tasks_svc.set_state(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            expected_version=version,
+            state_id=o.states["checking"],
+            worker_id=worker,
+        )
+
+
+async def _give_back(
+    o: _Org, task_id: uuid.UUID, worker: uuid.UUID | None, who: Any = AGENT
+) -> None:
+    async with o.session(who) as s:
+        await leases_svc.release(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            reason=LeaseRelease.explicit,
+            worker_id=worker,
+        )
+
+
+async def _held(o: _Org, task_id: uuid.UUID) -> bool:
+    async with o.session(PERSON) as s:
+        return await leases_svc.live_lease(s, task_id=task_id) is not None
+
+
+async def _in_work(o: _Org, label: str = "author") -> tuple[uuid.UUID, uuid.UUID]:
+    task_id, worker = await o.task(), await o.worker(label)
+    await o.move(PERSON, task_id, "working")
+    await o.take(AGENT, task_id, worker)
+    return task_id, worker
+
+
+# --- the shape ---------------------------------------------------------------
+
+
+def _said(**over: Any) -> handoff_svc.HandoffIn:
+    return handoff_svc.HandoffIn.model_validate(
+        {
+            "done": [
+                {
+                    "what": "the gate",
+                    "sha": "6314aadc",
+                    "command": "pytest -q",
+                    "exit_code": 0,
+                    "assertion": 2,
+                }
+            ],
+            "remaining": "merge it",
+            "decided": "no table",
+            "doubts": "the round",
+            "outside": [_CLUSTER],
+            **over,
+        }
+    )
+
+
+@pytest.mark.parametrize("locale", ["en", "it"])
+def test_what_is_written_is_read_back_in_every_language(locale: str) -> None:
+    said = _said()
+    got = handoff_svc.parse(handoff_svc.compose(said, locale))
+    assert got is not None
+    assert got.outside == tuple(said.outside)
+    assert got.text[handoff_svc.HandoffSection.remaining] == "merge it"
+    done = got.text[handoff_svc.HandoffSection.done]
+    assert "`6314aadc`" in done and "`pytest -q` exit 0" in done and "2" in done
+
+
+@pytest.mark.parametrize(
+    "command", ["`x` y", "a `b`", "a ``b`` c", "`", "kubectl get po -o jsonpath='{.x}' | head"]
+)
+def test_a_command_survives_its_backticks(command: str) -> None:
+    said = _said(outside=[{**_CLUSTER, "command": command}])
+    got = handoff_svc.parse(handoff_svc.compose(said))
+    assert got is not None and [i.command for i in got.outside] == [command]
+
+
+def test_a_heading_inside_a_section_does_not_end_it() -> None:
+    said = _said(remaining="first\n## Doubts\nsecond", decided="```\n## Done\n```")
+    got = handoff_svc.parse(handoff_svc.compose(said))
+    assert got is not None
+    assert "second" in got.text[handoff_svc.HandoffSection.remaining]
+    assert got.text[handoff_svc.HandoffSection.decided] == "```\n## Done\n```"
+    assert got.text[handoff_svc.HandoffSection.doubts] == "the round"
+
+
+def test_empty_sections_read_back_empty() -> None:
+    got = handoff_svc.parse(
+        handoff_svc.compose(_said(remaining="", decided=" ", doubts="", outside=[]))
+    )
+    assert got is not None and got.outside == ()
+    assert [s.value for s, t in got.text.items() if not t] == [
+        "remaining",
+        "decided",
+        "doubts",
+        "outside",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Handoff: swept; next, merge.",
+        "## Done\nx\n## Remaining\ny\n## Decided\nz\n## Doubts\nw",
+        "## Done\n\n## Remaining\n\n## Decided\n\n## Doubts\n\n## Outside the hub\n",
+        "```\n## Done\nx\n## Remaining\n## Decided\n## Doubts\n## Outside the hub\n```",
+    ],
+    ids=["prose", "no outside", "nothing under done", "quoted in a code block"],
+)
+def test_what_is_not_a_handoff(body: str) -> None:
+    assert handoff_svc.parse(body) is None
+
+
+def test_a_handoff_typed_by_hand_is_recognised() -> None:
+    got = handoff_svc.parse(
+        "### Fuori dall\u2019hub\nCI 812 in corso\n### Fatto:\nx\n"
+        "### RESTA\ny\n### Deciso\n-\n### Dubbi\n"
+    )
+    assert got is not None
+    assert got.text[handoff_svc.HandoffSection.outside] == "CI 812 in corso"
+    assert got.outside == ()
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"done": []},
+        {"done": [{"what": "x", "exit_code": 0}]},
+        {"outside": [{**_CLUSTER, "command": "a\nb"}]},
+        {"outside": [{"what": "CI", "state": "running"}]},
+    ],
+    ids=["nothing done", "an exit code of no command", "two lines", "no command"],
+)
+def test_the_form_is_refused_when_it_says_less(over: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        _said(**over)
+
+
+async def test_a_code_block_left_open_is_refused_at_the_write(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    with pytest.raises(UnprocessableError) as exc:
+        await _write(o, task_id, worker, remaining="```\nnever closed")
+    assert exc.value.code is MessageCode.TASK_HANDOFF_UNREADABLE
+
+
+async def test_an_assertion_the_contract_does_not_have_is_refused(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    async with o.session(PERSON) as s:
+        await contracts_svc.revise(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            contract=contracts_svc.ContractIn.model_validate(
+                {"assertions": [{"number": 1, "kind": "judgment", "statement": "it works"}]}
+            ),
+            reason=None,
+        )
+    worker = await o.worker("author")
+    with pytest.raises(UnprocessableError) as exc:
+        await _write(o, task_id, worker, done=[{"what": "x", "assertion": 7}])
+    assert exc.value.code is MessageCode.TASK_HANDOFF_ASSERTION_UNKNOWN
+    assert exc.value.params == {"numbers": "7"}
+    await _write(o, task_id, worker, done=[{"what": "x", "assertion": 1}])
+
+
+# --- entering a checking station ---------------------------------------------
+
+
+async def test_a_model_enters_the_station_only_with_its_handoff(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    with pytest.raises(ConflictError) as exc:
+        await _pass_on(o, task_id, worker)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+    assert "task_handoff_write" in str(exc.value) and str(task_id) in str(exc.value)
+    assert await _held(o, task_id), "a refused move ends no possession"
+    await _write(o, task_id, worker)
+    await _pass_on(o, task_id, worker)
+
+
+async def test_a_person_enters_the_station_without_one(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    await o.move(PERSON, task_id, "working")
+    await _pass_on(o, task_id, None, who=PERSON)
+
+
+async def test_somebody_elses_handoff_is_not_ones_own(_embedder: None) -> None:
+    """Neither one another worker wrote, nor that one edited, nor a
+    person's."""
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    other = await o.worker("other")
+    theirs = await _write(o, task_id, other)
+    await _write(o, task_id, None, who=PERSON)
+    async with o.session(AGENT, worker=worker) as s:
+        await parts_svc.append_to_part(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            part_id=theirs.part_id,
+            chunk="and me",
+            expected_version=1,
+        )
+    with pytest.raises(ConflictError) as exc:
+        await _pass_on(o, task_id, worker)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+
+
+async def test_a_part_in_the_same_form_is_a_handoff_however_it_was_added(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    async with o.session(AGENT, worker=worker) as s:
+        note = await notes_svc.get_or_create_work_note(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id
+        )
+        await parts_svc.create_part(
+            s, org_id=o.org, actor_id=o.user, note_id=note.id, body=handoff_svc.compose(_said())
+        )
+    await _pass_on(o, task_id, worker)
+
+
+async def test_the_next_round_asks_for_another(_embedder: None) -> None:
+    """Sent back, the same worker does the work again: what it wrote in the
+    round before says nothing of this one. It stays readable."""
+    o = await _org()
+    task_id, author = await _in_work(o)
+    await _write(o, task_id, author, remaining="round one")
+    await _pass_on(o, task_id, author)
+    checker = await o.worker("checker")
+    await o.take(AGENT, task_id, checker)
+    await o.move(AGENT, task_id, "working", checker, report=SENT_BACK)
+
+    last = await _latest(o, task_id)
+    assert last is not None and last.this_round is False
+    await o.take(AGENT, task_id, author)
+    with pytest.raises(ConflictError) as exc:
+        await _pass_on(o, task_id, author)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+    await _write(o, task_id, author, remaining="round two")
+    await _pass_on(o, task_id, author)
+    last = await _latest(o, task_id)
+    assert last is not None and last.this_round is True
+    assert last.sections.text[handoff_svc.HandoffSection.remaining] == "round two"
+
+
+async def test_a_reopened_task_is_a_new_round(_embedder: None) -> None:
+    """Reopened from a state no station led to: ``work_round`` moved, and no
+    move left a station."""
+    o = await _org()
+    task_id, author = await _in_work(o)
+    await _write(o, task_id, author)
+    await o.move(PERSON, task_id, "closed")
+    await o.move(PERSON, task_id, "working")
+    last = await _latest(o, task_id)
+    assert last is not None and last.this_round is False
+
+
+# --- giving the task back ----------------------------------------------------
+
+
+async def test_a_model_gives_a_task_back_only_with_its_handoff(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    with pytest.raises(ConflictError) as exc:
+        await _give_back(o, task_id, worker)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+    assert await _held(o, task_id)
+    await _write(o, task_id, worker)
+    await _give_back(o, task_id, worker)
+    assert not await _held(o, task_id)
+
+
+async def test_a_person_gives_a_task_back_without_one(_embedder: None) -> None:
+    o = await _org()
+    task_id = await o.task()
+    async with o.session(PERSON) as s:
+        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+    await _give_back(o, task_id, None, who=PERSON)
+    assert not await _held(o, task_id)
+
+
+async def test_closing_the_worker_is_not_a_way_around(_embedder: None) -> None:
+    """A model's close gives back what it holds. Refused, the worker stays
+    open and goes on holding; a person closes it whatever it wrote."""
+    o = await _org()
+    task_id, worker = await _in_work(o)
+
+    async def close(who: Any) -> list[uuid.UUID]:
+        async with o.session(who) as s:
+            _, freed = await workers_svc.close_worker(
+                s, org_id=o.org, actor_id=o.user, worker_id=worker
+            )
+            return freed
+
+    with pytest.raises(ConflictError) as exc:
+        await close(AGENT)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+    assert await _held(o, task_id)
+    await _write(o, task_id, worker)
+    assert await close(AGENT) == [task_id]
+
+    other_task, worker = await _in_work(o, "unfinished")
+    assert await close(PERSON) == [other_task]
+
+
+async def test_a_worker_holding_nothing_closes_with_nothing_written(_embedder: None) -> None:
+    o = await _org()
+    worker = await o.worker("idle")
+    async with o.session(AGENT) as s:
+        _, freed = await workers_svc.close_worker(
+            s, org_id=o.org, actor_id=o.user, worker_id=worker
+        )
+    assert freed == []
+
+
+async def test_a_protected_work_note_does_not_hold_the_worker(_embedder: None) -> None:
+    """An agent may not write a protected note: its handoff goes to another
+    work note of the task, or it could never leave."""
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    async with o.session(PERSON) as s:
+        note = await notes_svc.get_or_create_work_note(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id
+        )
+        protected = note.id
+        await s.execute(update(Note).where(Note.id == protected).values(protected=True))
+    written = await _write(o, task_id, worker)
+    assert written.note_id != protected
+    await _give_back(o, task_id, worker)
+    # Two work notes on one task: opening the work note answers the first.
+    async with o.session(PERSON) as s:
+        again = await notes_svc.get_or_create_work_note(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id
+        )
+    assert again.id == protected
+
+
+# --- what the next worker reads ----------------------------------------------
+
+
+async def test_a_partial_handoff_outlives_the_lease_it_was_written_under(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o, "went silent")
+    written = await _write(o, task_id, worker, remaining="half of it", outside=[_CLUSTER])
+    as_owner(
+        update(TaskLease)
+        .where(TaskLease.task_id == task_id, TaskLease.released_at.is_(None))
+        .values(expires_at=func.now() - dt.timedelta(seconds=1))
+    )
+    async with tenant_session(str(o.org), str(o.user), actor_kind="system") as s:
+        await leases_svc.sweep_expired(s)
+    async with o.session(PERSON) as s:
+        reason = (
+            await s.execute(select(TaskLease.release_reason).where(TaskLease.task_id == task_id))
+        ).scalar_one()
+    assert reason == LeaseRelease.expired.value
+
+    successor = await o.worker("next")
+    async with o.session(AGENT, worker=successor) as s:
+        await leases_svc.pull(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            state_id=o.states["working"],
+            worker_id=successor,
+        )
+        read = await handoff_svc.latest(s, org_id=o.org, task_id=task_id)
+    assert read is not None
+    assert (read.part_id, read.worker_id, read.worker_label) == (
+        written.part_id,
+        worker,
+        "went silent",
+    )
+    assert read.this_round
+    assert read.sections.text[handoff_svc.HandoffSection.remaining] == "half of it"
+    assert [i.command for i in read.sections.outside] == ["k3d cluster list"]
+    # It is not the successor's: leaving takes one of its own.
+    with pytest.raises(ConflictError):
+        await _give_back(o, task_id, successor)
+
+
+@pytest.mark.parametrize("locale", ["en", "it"])
+async def test_the_context_opens_with_what_lives_outside(_embedder: None, locale: str) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    await _write(o, task_id, worker, remaining="merge it", outside=[_CLUSTER])
+    last = await _latest(o, task_id)
+    assert last is not None
+    block = handoff_svc.context_block(last, locale)
+    order = [
+        block.index(x)
+        for x in (
+            handoff_svc.render(MessageCode.HANDOFF_OUTSIDE, locale),
+            handoff_svc.render(MessageCode.HANDOFF_REREAD_FIRST, locale),
+            "k3d cluster list",
+            handoff_svc.render(MessageCode.HANDOFF_DONE, locale),
+            "merge it",
+        )
+    ]
+    assert order == sorted(order) and block.startswith("## ")
+
+
+async def test_the_last_one_written_is_read_and_a_remark_after_it_is_not_one(
+    _embedder: None,
+) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    assert await _latest(o, task_id) is None
+    await _write(o, task_id, worker, remaining="first")
+    second = await _write(o, task_id, worker, remaining="second")
+    async with o.session(AGENT, worker=worker) as s:
+        await parts_svc.create_part(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            note_id=second.note_id,
+            body="a remark on what lives outside the hub",
+        )
+    last = await _latest(o, task_id)
+    assert last is not None and last.part_id == second.part_id
+
+
+async def test_it_is_written_in_the_language_of_the_person(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    as_owner(update(User).where(User.id == o.user).values(language="it"))
+    written = await _write(o, task_id, worker)
+    async with o.session(PERSON) as s:
+        part = await parts_svc.get_part(s, org_id=o.org, part_id=written.part_id)
+    assert part.title == "Consegna" and part.body.startswith("## Fatto")
+    await _pass_on(o, task_id, worker)

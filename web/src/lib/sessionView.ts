@@ -66,14 +66,55 @@ export function sessionTone(r: SessionRow): 'blocked' | 'turn' | 'working' | 'qu
   return 'working'
 }
 
-/** The quieter facts: where it runs, what else it is called, when it was
- * last heard from. Only what adds to the name: the project already leads. */
+export type HostCapability = components['schemas']['HostCapability']
+
+/** Human-readable name for the session's agent host. */
+export function sessionHostLabel(agent: SessionRow['agent'], t: TFunction): string {
+  switch (agent) {
+    case 'claude_code':
+      return t('sessions.host.claude_code')
+    case 'codex':
+      return t('sessions.host.codex')
+    case 'gemini_cli':
+      return t('sessions.host.gemini_cli')
+    case 'agy':
+      return t('sessions.host.agy')
+    default:
+      return t('sessions.host.unknown')
+  }
+}
+
+/** Human-readable label for a declared host capability absent on a session. */
+export function missingCapabilityLabel(cap: HostCapability, t: TFunction): string {
+  switch (cap) {
+    case 'live_registry':
+      return t('sessions.missing.live_registry')
+    case 'lifecycle_events':
+      return t('sessions.missing.lifecycle_events')
+    case 'context_injection':
+      return t('sessions.missing.context_injection')
+    case 'wake':
+      return t('sessions.missing.wake')
+    case 'usage_export':
+      return t('sessions.missing.usage_export')
+    case 'hub_session_id':
+      return t('sessions.missing.hub_session_id')
+  }
+}
+
+/** The quieter facts: host, model, where it runs, what else it is called,
+ * declared capabilities missing on this session, and when it was last heard
+ * from. Only what adds to the name: the project already leads. */
 export function sessionMeta(r: SessionRow, nowMs: number, t: TFunction): string[] {
   const name = sessionName(r, t)
-  const parts: string[] = []
+  const parts: string[] = [sessionHostLabel(r.agent, t)]
+  if (r.model) parts.push(r.model)
   if (r.machine && r.machine !== name) parts.push(r.machine)
   const alias = r.title || r.label
   if (alias && alias !== name) parts.push(alias)
+  for (const cap of r.missing_capabilities ?? []) {
+    parts.push(missingCapabilityLabel(cap, t))
+  }
   // A quiet row's state already says how long it has been silent.
   if (r.group !== 'quiet') {
     parts.push(t('sessions.meta.heard', { d: waited(since(r.heard_at, nowMs), t) }))
