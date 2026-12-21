@@ -494,7 +494,7 @@ async def test_a_change_committed_late_is_not_behind_the_cursor() -> None:
     the source reading in between: both reach it.
 
     Observed failing on 2026-12-21 with ``report_feed_touch`` taking its
-    number without the source's lock: the first change never arrived."""
+    number where the change is written: the first change never arrived."""
     w, inst = await _world_and_installation()
     first = await inst.file("first")
     second = await inst.file("second")
@@ -529,6 +529,41 @@ async def test_a_change_committed_late_is_not_behind_the_cursor() -> None:
     after = await inst.changes(between.cursor)
     got = {r.report_id for r in [*between.reports, *after.reports]}
     assert got == {first.report_id, second.report_id}
+
+
+async def test_a_change_waits_for_the_number_of_the_one_before_it() -> None:
+    """A transaction that has its number and has not committed holds the next
+    of the same source, or a cursor could read past it. ``SET CONSTRAINTS``
+    keeps open the instant between the two, which a commit closes at once.
+
+    Observed failing on 2026-12-21 with the lock taken out of
+    ``report_feed_number``: the second change committed first."""
+    w, inst = await _world_and_installation()
+    first = await inst.file("first")
+    second = await inst.file("second")
+    start = (await inst.changes()).cursor
+
+    async def answer(report_id: uuid.UUID, numbered: asyncio.Event | None = None) -> None:
+        task_id = (await w.task_of(report_id)).id
+        async with w.operator() as s:
+            await reports_svc.answer(
+                s, org_id=w.op_org, actor_id=w.op_user, task_id=task_id,
+                body="a", asks_answer=False,
+            )  # fmt: skip
+            if numbered is not None:
+                await s.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+                numbered.set()
+                await asyncio.sleep(1.5)
+
+    numbered = asyncio.Event()
+    slow = asyncio.create_task(answer(first.report_id, numbered))
+    await numbered.wait()
+    quick = asyncio.create_task(answer(second.report_id))
+    await asyncio.wait({quick}, timeout=0.7)
+    assert not quick.done()
+    await asyncio.gather(slow, quick)
+    got = [r.report_id for r in (await inst.changes(start)).reports]
+    assert got == [first.report_id, second.report_id]
 
 
 async def test_a_source_reads_and_writes_only_the_reports_it_filed() -> None:

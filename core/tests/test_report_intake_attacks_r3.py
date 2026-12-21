@@ -20,7 +20,8 @@ from test_verification_record import _embedder  # type: ignore[import-not-found]
 
 from mycelium_core import report_wire as wire
 from mycelium_core.db import admin_session
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import ConflictError, DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services import report_intake as svc
 from mycelium_core.services import user_reports as reports_svc
 
@@ -224,11 +225,11 @@ async def test_one_token_in_every_order() -> None:
 
 async def test_a_token_at_the_edge_of_its_life_many_at_once() -> None:
     inst = await _paired()
-    tok = inst.token(wire.Endpoint.changes, b"{}", now=time.time() - 59, lifetime=1)
+    tok = inst.token(wire.Endpoint.changes, b"{}", now=time.time() - 56, lifetime=1)
     vs = [await svc.verify_header(wire.Endpoint.changes, f"Bearer {tok}") for _ in range(30)]
 
     async def one(i: int, v: svc.Verified) -> bool:
-        await asyncio.sleep(i * 0.1)
+        await asyncio.sleep(i * 0.2)
         try:
             await svc.accept_and_run(v, wire.Endpoint.changes, b"{}")
         except DomainError:
@@ -290,12 +291,18 @@ async def test_what_is_charged_covers_the_row() -> None:
 @pytest.mark.parametrize("first", ["source", "operator"])
 @pytest.mark.parametrize("what", ["answer", "withdraw_question", "move"])
 async def test_both_write_while_the_feed_is_busy(what: str, first: str) -> None:
-    """The feed's lock is held until commit by whoever writes on ANOTHER report
-    of the source. Meanwhile the source answers a question and the operator
-    writes on the same report: neither may be undone."""
+    """A transaction that wrote on ANOTHER report of the source stays open.
+    Meanwhile the source answers a question and the operator writes on the
+    same report: neither may be undone, nor wait for it.
+
+    An answer that came first closes the question, so withdrawing it then is
+    refused by that name. While the open transaction still held the source's
+    lock, the answer waited uncommitted and the operator saw a question that
+    was already answered."""
     w, inst = await _world_and_installation()
     other = (await inst.file("other")).report_id
     bad: list[str] = []
+    answered_first = what == "withdraw_question" and first == "source"
     for i in range(5):
         rid = (await inst.file(f"r{i}")).report_id
         task = await w.task_of(rid)
@@ -333,9 +340,48 @@ async def test_both_write_while_the_feed_is_busy(what: str, first: str) -> None:
         bad += [
             f"{who}: {r!r}"[:130]
             for who, r in zip(("source", "operator", "busy"), res, strict=True)
-            if isinstance(r, BaseException)
+            if isinstance(r, BaseException) and not (who == "operator" and answered_first)
         ]
+        if answered_first:
+            assert isinstance(res[1], ConflictError), res[1]
+            assert res[1].code is MessageCode.REPORT_QUESTION_NOT_OPEN
     assert not bad, (len(bad), bad[:3])
+
+
+async def test_a_question_withdrawn_while_it_is_answered() -> None:
+    """An answer on its way closes the question first: the withdrawal behind
+    it waits and is refused, as one that comes after is. A third transaction
+    holds the question until both are on their way to it. Observed failing on
+    2026-12-21 with the withdrawal taking no row before it read the question:
+    it reported a question withdrawn that the reporter had just answered."""
+    w, inst = await _world_and_installation()
+    rid = (await inst.file("r")).report_id
+    task = await w.task_of(rid)
+    async with w.operator() as s:
+        v = await reports_svc.answer(
+            s, org_id=w.op_org, actor_id=w.op_user, task_id=task.id, body="q", asks_answer=True
+        )
+    mid = v.messages[-1].id
+
+    async def withdraw() -> None:
+        async with w.operator() as s:
+            await reports_svc.withdraw_question(
+                s, org_id=w.op_org, actor_id=w.op_user, task_id=task.id, message_id=mid
+            )
+
+    async with w.operator() as s:
+        await s.execute(
+            text("select 1 from user_report_messages where id = :i for no key update"), {"i": mid}
+        )
+        first = asyncio.create_task(inst.write(rid, "reply"))
+        await asyncio.sleep(0.6)
+        second = asyncio.create_task(withdraw())
+        await asyncio.sleep(0.6)
+        assert not first.done() and not second.done()
+    got = await asyncio.gather(first, second, return_exceptions=True)
+    assert not isinstance(got[0], BaseException), got[0]
+    assert isinstance(got[1], ConflictError), got[1]
+    assert got[1].code is MessageCode.REPORT_QUESTION_NOT_OPEN
 
 
 async def test_a_retitled_task_still_takes_a_message() -> None:

@@ -907,11 +907,11 @@ async def _hold(session: AsyncSession, report: UserReport) -> None:
     hold it.
 
     The task comes first because whoever moves the task takes its row first
-    and, through the trigger that tells the source, the source's place in the
+    and, through the trigger that tells the source, the report's row in the
     feed second. A message written first took them the other way round, and
-    ``still_broken`` then waited for the task: the two deadlocked in 11 rounds
-    of 12, and the move of the person handling the report was the one
-    undone."""
+    ``still_broken`` then waited for the task: the two deadlocked, and the
+    move of the person handling the report was the one undone. The lock that
+    orders a source's changes is taken at the commit, after every row."""
     user_id = await _handler_user(session, report)
     async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
         await session.execute(select(Task.id).where(Task.id == report.task_id).with_for_update())
@@ -1199,6 +1199,7 @@ async def withdraw_question(
     from mycelium_core.services import caller as caller_svc
 
     report = await _handled(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
+    await _hold(session, report)
     message = (
         await session.execute(
             select(UserReportMessage).where(

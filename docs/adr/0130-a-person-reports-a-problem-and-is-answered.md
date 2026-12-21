@@ -202,9 +202,15 @@ made on both sides.
   `report_feed` (each source's changed reports, by sequence: a message, an
   answer, a move of the task, its start, the bin). Editing the workflow so
   that a state means another phase is not among them: the source learns the
-  new phase with the report's next change. Whoever writes on a report takes
-  its task's row before the feed's lock, the order a move of the task takes
-  them in. These tables hold no report content. What keeps one source to its own reports is a clause of the
+  new phase with the report's next change. A change
+  marks its row there, and the commit numbers it, under a lock of the source
+  taken after every other: the numbers follow the order of the commits, so a
+  cursor passes over nothing, and a transaction that moves several tasks holds
+  up nobody who writes on another report of the same source. Taken where the
+  change was written, that lock deadlocked an operator's answer with an
+  assistant turn that moved two tasks, and the answer was lost. Whoever writes
+  on a report takes its task's row before the report's, the order a move of
+  the task takes them in. These tables hold no report content. What keeps one source to its own reports is a clause of the
   `user_reports` and `user_report_messages` policies, read from
   `app.current_report_source`, which is set only after a signature verifies.
 - On the reporting installation, `report_link` holds the address, the key and
