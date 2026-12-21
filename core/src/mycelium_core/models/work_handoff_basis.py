@@ -1,6 +1,7 @@
-"""What a handoff was written on (migration 0105, docs/adr/0126): the
-revision of the work note it closes and the memories it refers to, recorded
-when it is written. Read by ``services.work_handoff.basis``."""
+"""What a handoff was written for and on, recorded when it is written: the
+task it hands off (migration 0110, task 210eddd0), the revision of the note it
+was written in and the memories it refers to (migration 0105, docs/adr/0126).
+Read by ``services.work_handoff``."""
 
 from __future__ import annotations
 
@@ -25,6 +26,13 @@ class WorkHandoffBasis(UUIDPKMixin, OrgScopedMixin, Base):
 
     part_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("note_part.id", ondelete="CASCADE"), nullable=False
+    )
+    # The task the handoff is of. A note may be linked to several tasks, so
+    # the note does not say it. None only on a row written before migration
+    # 0110 whose task no record names (see that migration): nobody's, unless
+    # its note belongs to one task alone. A task purged takes it back to None.
+    task_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
     )
     # ``entity_revision.id``, with no foreign key: the retention deletes
     # revisions, and one that is gone is not one that was never recorded.
