@@ -22,8 +22,8 @@ cannot be recognised either.
 The sealed-row trigger (migration 0010) compares a fixed list of columns and
 this one is not in it, so the backfill and later edits pass it.
 
-Revision ID: 0109
-Revises: 0108
+Revision ID: 0111
+Revises: 0110
 Create Date: 2026-12-21
 """
 
@@ -35,8 +35,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import ENUM
 
-revision: str = "0109"
-down_revision: str | None = "0108"
+revision: str = "0111"
+down_revision: str | None = "0110"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

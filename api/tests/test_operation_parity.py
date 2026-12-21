@@ -60,7 +60,12 @@ KNOWN_GAPS: dict[str, str] = {
 
 #: Arguments a tool declares for its own surface only (they shape the answer,
 #: never which rows come back). Listed so a new one is a visible decision.
-_EXTRAS: dict[str, set[str]] = {"list_notes": {"fields"}}
+_EXTRAS: dict[str, set[str]] = {
+    "list_notes": {"fields"},
+    # Where a reading longer than one answer goes on (read_budget.report).
+    "report_read": {"offset"},
+    "task_report": {"offset"},
+}
 
 
 def _extras(name: str, op: ops.Operation) -> set[str]:
@@ -377,6 +382,23 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/admin/sdi-environment"),
         ("PUT", "/admin/sdi-environment"),
         ("PUT", "/admin/sdi-environment/intermediary"),
+        # The platform administrator's report settings (docs/adr/0130):
+        # global, not a workspace's, like the SdI switch above.
+        ("GET", "/admin/reports"),
+        ("PUT", "/admin/reports"),
+        ("GET", "/admin/report-sources"),
+        ("POST", "/admin/report-sources"),
+        ("POST", "/admin/report-sources/pairing-code"),
+        ("POST", "/admin/report-sources/suspend"),
+        ("POST", "/admin/report-sources/revoke"),
+        # Another installation's calls, signed with its key rather than made
+        # with any principal of this one: nothing to bind to an operation.
+        ("POST", "/report-intake/pair"),
+        ("POST", "/report-intake/reports"),
+        ("POST", "/report-intake/messages"),
+        ("POST", "/report-intake/seen"),
+        ("POST", "/report-intake/changes"),
+        ("GET", "/report-intake/status"),
         ("GET", "/admin/users"),
         ("PATCH", "/admin/users/{user_id}"),
         ("GET", "/advisory/budget/{budget_id}/plan"),

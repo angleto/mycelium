@@ -188,6 +188,7 @@ from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.proposal_check import ProposalCheck
 from mycelium_core.models.push_subscription import PushSubscription
 from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
+from mycelium_core.models.report_source import ReportFeedEntry, ReportSource, ReportSourceToken
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.sdi_mandate import SdiMandate, SdiMandateStatus
 from mycelium_core.models.sdi_notification import InvoiceNotification, ReceivedInvoiceNotification
@@ -220,6 +221,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.telegram import TelegramLink, TelegramLinkCode, TelegramUpdate
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
+from mycelium_core.models.user_report import UserReport, UserReportMessage
 from mycelium_core.models.verification import (
     FailureCause,
     Verification,
@@ -400,6 +402,9 @@ __all__ = [
     "ReferenceMigrationLedger",
     "RefreshToken",
     "RemovedDependency",
+    "ReportFeedEntry",
+    "ReportSource",
+    "ReportSourceToken",
     "RevokedToken",
     "Role",
     "Schedule",
@@ -443,6 +448,8 @@ __all__ = [
     "UsageRecord",
     "User",
     "UserCalendar",
+    "UserReport",
+    "UserReportMessage",
     "Verification",
     "VerificationOutcome",
     "Wallet",

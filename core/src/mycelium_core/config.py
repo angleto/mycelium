@@ -404,6 +404,22 @@ class Settings(BaseSettings):
     # MYCELIUM_ATTACHMENT_STREAM_MAX_BYTES.
     attachment_stream_max_bytes: int = 512 * 1024 * 1024
 
+    # What one person may store in the workspace that handles reports, per
+    # rolling day: the text of their reports and messages and the files they
+    # attach (docs/adr/0130). The cost a report imposes on that workspace is
+    # its bytes, so the limit is stated in bytes and each item is charged its
+    # own size; a count of reports would charge a one-line report and a
+    # screenshot the same. 20 MiB is two full-size screenshots a day and
+    # thousands of text reports. Override via MYCELIUM_USER_REPORT_BYTES_PER_DAY.
+    user_report_bytes_per_day: int = 20 * 1024 * 1024
+    # The same bound for a paired installation, over everything its people
+    # file through it in a rolling day (docs/adr/0130 decision 21): text
+    # only, since files do not travel on the signed channel. 50 MiB is some
+    # five thousand full-length reports a day from one installation, far
+    # above any use, and bounds what one compromised installation can make
+    # this database store. Override via MYCELIUM_REPORT_SOURCE_BYTES_PER_DAY.
+    report_source_bytes_per_day: int = 50 * 1024 * 1024
+
     # Cap on the stored byte size of a note part / note body /
     # task.description (task 4ac39ecf). Every writer is under it:
     # the incremental helpers check the body they would PRODUCE, the
@@ -553,6 +569,17 @@ class Settings(BaseSettings):
     auth_throttle_mail_per_origin: int = Field(default=20, gt=0)
     auth_throttle_password_per_origin: int = Field(default=60, gt=0)
     auth_throttle_token_per_origin: int = Field(default=300, gt=0)
+    # The report intake of another installation (docs/adr/0130 decision 21).
+    # Pairing is a person typing one code: 20 an hour per origin is far above
+    # it, and a guess at a 40-bit code needs some 10^12 tries. Signed calls
+    # are an installation polling its feed every few minutes and filing as
+    # people write: 1200 an hour is far above it, and each is refused after
+    # one header read when its signature fails. Every wrong pairing code
+    # counts against one budget across all origins; past it every pending
+    # code is voided, so a code meets at most that many guesses an hour.
+    auth_throttle_report_pair_per_origin: int = Field(default=20, gt=0)
+    auth_throttle_report_signed_per_origin: int = Field(default=1200, gt=0)
+    report_pairing_failures_per_hour: int = Field(default=30, gt=0)
     # Auth mails one address may be asked for per window (a signup's
     # verification and its resend, password reset), known or not. Past it the
     # request is refused, which tells the owner that no mail is coming.

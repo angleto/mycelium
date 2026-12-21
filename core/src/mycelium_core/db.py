@@ -323,6 +323,9 @@ _HELD_BACK_PREFIX = "task_held_back:"
 # Same SQLSTATE, the other refusal of migration 0088: a model ending a hold
 # on a task that has not started.
 _HOLD_RELEASE_PREFIX = "task_hold_release:"
+# Same SQLSTATE, migration 0109: a model starting a task while a question to
+# its reporter is open.
+_AWAITS_REPORTER_PREFIX = "task_awaits_reporter:"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -335,7 +338,9 @@ def _refusal_from_trigger(context: Any) -> None:
     refusal of a blob in two projects, by trigger or by the unique index,
     becomes ``memory.project_tag_mismatch`` (422), and its refusal of a
     model starting a held-back task becomes ``task.held_back`` (409,
-    migration 0088), and its refusal of a write by a worker that lost the
+    migration 0088) or, held by a question to its reporter,
+    ``task.awaits_reporter`` (409, migration 0109), and its refusal of a
+    write by a worker that lost the
     task becomes ``task.lease.fence_stale`` (409, migration 0098). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
@@ -384,6 +389,10 @@ def _refusal_from_trigger(context: Any) -> None:
                 MessageCode.TASK_HOLD_RELEASE,
                 successors=text_.split(_HOLD_RELEASE_PREFIX, 1)[1].split()[0],
             )
+        if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE and (
+            _AWAITS_REPORTER_PREFIX in str(seen)
+        ):
+            raise ConflictError(MessageCode.TASK_AWAITS_REPORTER)
         if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE:
             text_ = str(seen)
             held = (
@@ -1046,6 +1055,32 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
         seen = session.info.pop(WORKERS_SEEN, None)
         if seen:
             await _stamp_seen(conn, seen)
+
+
+@asynccontextmanager
+async def as_report_source(session: AsyncSession, source_id: uuid.UUID) -> AsyncIterator[None]:
+    """Read and write as the paired installation ``source_id`` for a window
+    of the current transaction: the policies of ``user_reports`` and its
+    messages then admit the reports that installation filed, and nothing
+    else of any workspace (migration 0110).
+
+    Called only by the intake service, after the request's signature has
+    verified against that installation's key: this is the one place the
+    setting is made, as ``tenant_session`` is for ``app.current_org``."""
+    saved = (
+        await session.execute(text("SELECT current_setting('app.current_report_source', true)"))
+    ).scalar_one()
+    await session.execute(
+        text("SELECT set_config('app.current_report_source', :src, true)"),
+        {"src": str(source_id)},
+    )
+    try:
+        yield
+    finally:
+        await session.execute(
+            text("SELECT set_config('app.current_report_source', :src, true)"),
+            {"src": saved or ""},
+        )
 
 
 @asynccontextmanager
