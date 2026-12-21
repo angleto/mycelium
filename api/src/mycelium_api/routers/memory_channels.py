@@ -25,10 +25,11 @@ from mycelium_api.schemas import (
     MemoryChannelOut,
     MemoryChannelPatchIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import taxonomy
 from mycelium_core.services.taxonomy import CANONICAL_MEMORY_CHANNELS, channel_description
 
-router = APIRouter(prefix="/memory/channels", tags=["memory"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/memory/channels", tags=["memory"])
 
 _CANONICAL_KEYS = frozenset(k for k, _ in CANONICAL_MEMORY_CHANNELS)
 

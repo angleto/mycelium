@@ -30,6 +30,7 @@ import pytest
 from _fake_attachment_store import FakeAttachmentStore
 from httpx import ASGITransport, AsyncClient
 from PIL import Image
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
@@ -173,6 +174,7 @@ async def test_an_image_that_cannot_be_cleaned_is_refused_and_not_stored(
 async def test_capability_upload_drops_gps() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
+        await stdio_agent(token, ws)
         tid = await _task(c, h)
         out = await mcp_server.upload_attachment_capability(
             token=token, org_id=ws, parent_kind="task", parent_id=tid, files=["/home/me/IMG_2.jpg"]
@@ -190,6 +192,7 @@ async def test_capability_upload_drops_gps() -> None:
 async def test_mcp_base64_upload_drops_gps() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
+        await stdio_agent(token, ws)
         tid = await _task(c, h)
         out = await mcp_server.upload_attachment(
             token=token,

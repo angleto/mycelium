@@ -52,6 +52,76 @@ class SessionAgent(enum.StrEnum):
     worker opened outside any session is shown, so the page stays complete."""
 
     CLAUDE_CODE = "claude_code"
+    CODEX = "codex"
+    GEMINI_CLI = "gemini_cli"
+    AGY = "agy"
+
+
+class HostCapability(enum.StrEnum):
+    """Declared host capabilities surfaced on the sessions page and ``workers_list``
+    (docs/adr/0078, amendment of 2026-12-17)."""
+
+    LIVE_REGISTRY = "live_registry"
+    LIFECYCLE_EVENTS = "lifecycle_events"
+    CONTEXT_INJECTION = "context_injection"
+    WAKE = "wake"
+    USAGE_EXPORT = "usage_export"
+    HUB_SESSION_ID = "hub_session_id"
+
+
+#: Static capability declarations per host. Kept in parity with the CLI's
+#: discovered host adapters by a contract test.
+HOST_CAPABILITIES: dict[SessionAgent, frozenset[HostCapability]] = {
+    SessionAgent.CLAUDE_CODE: frozenset(
+        {
+            HostCapability.LIVE_REGISTRY,
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.WAKE,
+            HostCapability.USAGE_EXPORT,
+            HostCapability.HUB_SESSION_ID,
+        }
+    ),
+    SessionAgent.CODEX: frozenset(
+        {
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.USAGE_EXPORT,
+        }
+    ),
+    SessionAgent.GEMINI_CLI: frozenset(
+        {
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.USAGE_EXPORT,
+            HostCapability.HUB_SESSION_ID,
+        }
+    ),
+    SessionAgent.AGY: frozenset(
+        {
+            HostCapability.LIFECYCLE_EVENTS,
+            HostCapability.CONTEXT_INJECTION,
+            HostCapability.USAGE_EXPORT,
+        }
+    ),
+}
+
+
+def missing_capabilities_for(
+    agent: str | None, *, accepts_messages: bool | None = None
+) -> list[HostCapability]:
+    """The capabilities absent on a session of ``agent``.
+
+    An unknown host has none. When ``accepts_messages`` is False (no relay
+    delivers messages to this session), ``wake`` is missing even on a host
+    that supports relays. Returned in declaration order."""
+    try:
+        supported = set(HOST_CAPABILITIES[SessionAgent(agent)]) if agent else set()
+    except ValueError:
+        supported = set()
+    if accepts_messages is False:
+        supported.discard(HostCapability.WAKE)
+    return [cap for cap in HostCapability if cap not in supported]
 
 
 class Attention(enum.StrEnum):
@@ -82,10 +152,23 @@ class SessionCloseReason(enum.StrEnum):
     IDLE = "idle"
 
 
+class ResetArm(enum.StrEnum):
+    """The arm of the restart experiment a session was assigned to
+    (docs/adr/0119 section 2). A session outside it has none."""
+
+    #: Sessions go on as they do without the rule.
+    AS_NOW = "A"
+    #: The rule restarts the session at a successful boundary.
+    RESTART = "B"
+
+
 class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
-        CheckConstraint("agent IN ('claude_code')", name="ck_agent_sessions_agent"),
+        CheckConstraint(
+            "agent IN ('claude_code', 'codex', 'gemini_cli', 'agy')",
+            name="ck_agent_sessions_agent",
+        ),
         CheckConstraint(
             "attention IN ('working', 'blocked', 'your_turn')",
             name="ck_agent_sessions_attention",
@@ -105,6 +188,12 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         CheckConstraint(
             "closed_reason IS NULL OR closed_reason IN ('ended', 'gone', 'idle')",
             name="ck_agent_sessions_closed_reason_value",
+        ),
+        CheckConstraint(
+            "reset_arm IS NULL OR reset_arm IN ('A', 'B')", name="ck_agent_sessions_reset_arm"
+        ),
+        CheckConstraint(
+            "person_idle_at IS NULL OR attention <> 'working'", name="person_idle_waits"
         ),
     )
 
@@ -128,10 +217,20 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     project: Mapped[str | None] = mapped_column(String(128), nullable=True)
     machine: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # The model reported by the host's hooks for this session, when available
+    # (migration 0103): surfaced alongside host and missing capabilities even
+    # before any worker joins the session.
+    model: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     attention: Mapped[str] = mapped_column(String(16), nullable=False)
     attention_since: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     blocked_on: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: When the host said its person has not touched the session since the
+    #: current wait began (Claude Code's ``idle_prompt``). Belongs to the
+    #: wait the row shows: a change of attention clears it.
+    person_idle_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # SHA-256 of the join key. The key itself is returned once, by the
     # opening, and never stored: a reader of this table cannot join a worker
@@ -143,6 +242,17 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     # offers a composer only where this is true.
     accepts_messages: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("false")
+    )
+
+    # The arm of the restart experiment, assigned once by the server when it
+    # first opens a session in a project its opener authorized, and kept by
+    # every reopening (docs/adr/0119 section 2). NULL: not in the experiment.
+    reset_arm: Mapped[str | None] = mapped_column(String(1), nullable=True)
+    # The session a reset ended to start this one in its window. At most one
+    # successor per session (a partial unique index), so a reset cannot be
+    # claimed twice by two fresh sessions.
+    succeeds_session_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True
     )
 
     opened_at: Mapped[dt.datetime] = mapped_column(

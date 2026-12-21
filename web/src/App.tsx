@@ -9,6 +9,7 @@ import { VerifyEmailRoute } from './routes/VerifyEmailRoute'
 import { ForgotPasswordRoute } from './routes/ForgotPasswordRoute'
 import { ResetPasswordRoute } from './routes/ResetPasswordRoute'
 import { TasksRoute } from './routes/TasksRoute'
+import { TodayRoute } from './routes/TodayRoute'
 import { SessionsRoute } from './routes/SessionsRoute'
 import { AdminUsersRoute } from './routes/AdminUsersRoute'
 import { AuthLayout } from './components/AuthLayout'
@@ -34,6 +35,7 @@ import { GardenProposalRoute } from './routes/GardenProposalRoute'
 import { GardenReviewRoute } from './routes/GardenReviewRoute'
 import { InvoicesRoute } from './routes/InvoicesRoute'
 import { NotificationsRoute } from './routes/NotificationsRoute'
+import { ConfirmationLink, DecisionRoute, DecisionsRoute } from './routes/DecisionsRoute'
 import { TagManagerRoute } from './routes/TagManagerRoute'
 import { SettingsLayout } from './routes/SettingsLayout'
 import { SettingsAccountRoute } from './routes/SettingsAccountRoute'
@@ -47,7 +49,6 @@ import { PrefixOrUuid, PrefixResolver } from './routes/PrefixResolver'
 function App() {
   return (
     <BrowserRouter>
-      <FocusProvider>
       <Routes>
         <Route element={<AuthLayout />}>
           <Route path="/login" element={<LoginRoute />} />
@@ -57,8 +58,19 @@ function App() {
           <Route path="/reset-password" element={<ResetPasswordRoute />} />
         </Route>
         <Route element={<RequireAuth />}>
-          <Route element={<AppShell />}>
-            <Route path="/" element={<Navigate to="/notes" replace />} />
+          {/* The focus belongs to the workspace and is made anew with it, so
+              it sits inside the guard: above the routes, opening a session
+              remounted the public page that was opening it. */}
+          <Route
+            element={
+              <FocusProvider>
+                <AppShell />
+              </FocusProvider>
+            }
+          >
+            {/* The home is Oggi: what waits for the person (task dae41bb8). */}
+            <Route path="/" element={<Navigate to="/today" replace />} />
+            <Route path="/today" element={<TodayRoute />} />
             <Route path="/tasks" element={<TasksRoute />} />
             <Route
               path="/tasks/:id"
@@ -114,6 +126,10 @@ function App() {
               }
             />
             <Route path="/notifications" element={<NotificationsRoute />} />
+            <Route path="/decisions" element={<DecisionsRoute />} />
+            <Route path="/decisions/:id" element={<DecisionRoute />} />
+            <Route path="/confirmations" element={<Navigate to="/decisions" replace />} />
+            <Route path="/confirmations/:id" element={<ConfirmationLink />} />
             <Route path="/tags" element={<TagManagerRoute />} />
             {/* Settings is a section, not a page: account / workspace /
                 platform are three different SCOPES and the tab you are on
@@ -145,9 +161,8 @@ function App() {
             <Route path="/oauth/consent" element={<OAuthConsentRoute />} />
           </Route>
         </Route>
-        <Route path="*" element={<Navigate to="/notes" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-      </FocusProvider>
     </BrowserRouter>
   )
 }

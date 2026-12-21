@@ -18,7 +18,9 @@ cleaned like any other JPEG:
 
 - JPEG, PNG (APNG included), WebP (animated included) and GIF are rewritten at
   the container level: the segments, chunks or blocks that carry pixels and
-  colour are copied verbatim, everything else is dropped. That drops EXIF (and
+  colour are kept, each held to the form its specification gives it (a label
+  is not evidence of what follows it), and everything else is dropped. That
+  drops EXIF (and
   with it GPS, the MakerNote and the embedded thumbnail, which live inside the
   EXIF block), XMP, IPTC and Photoshop blocks, comments, PNG text chunks
   (``tEXt``, ``zTXt``, ``iTXt``) and ``eXIf``, WebP ``EXIF``/``XMP``, GIF
@@ -50,16 +52,21 @@ What this does not protect against:
 - An ICO whose entries are PNGs with text chunks, and an SVG's ``<metadata>``:
   neither is a camera format, and both are stored as they came.
 - What the pixels show. A street sign in the picture is not metadata.
+- Bytes hidden inside the picture data (after the last coded block of a scan or
+  of a compressed stream) or inside a colour profile. No camera or editor
+  writes metadata there, and finding it needs a full decode.
 - Rows and objects stored before this module existed. They are cleaned when a
   maintenance command moves them (``migrate_attachments``, ``rekey_attachments``),
   not otherwise.
 
-Limits, which protect the memory of the process that decodes:
+Limits, which protect the memory and the time of the process that decodes:
 
 - ``max_pixels`` bounds the canvas (width times height, read from the
   container before anything is decoded) of every image, and the sum over the
   frames when an animated image has to be decoded to be rotated. A decoded
   pixel costs three to four bytes, twice while it is being transposed.
+- ``_MAX_DECODE_PASSES`` and ``_MAX_PIECES`` bound the time, which the canvas
+  does not: a small file can draw the same picture thousands of times.
 - A streamed image is held in memory to be cleaned, so it is bounded by the
   same ceiling as a buffered upload (``attachment_max_bytes_ceiling``).
 """
@@ -69,7 +76,9 @@ from __future__ import annotations
 import asyncio
 import enum
 import io
+import re
 import struct
+import zlib
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -135,12 +144,16 @@ class StorableBytes(bytes):
     is not an image this module rewrites."""
 
     image_mime: str | None
+    _minted: object
 
     def __new__(cls, data: bytes, image_mime: str | None, mint: object) -> StorableBytes:
         if mint is not _MINT:
             raise NotStorable("StorableBytes is minted only by make_storable")
         obj = super().__new__(cls, data)
         obj.image_mime = image_mime
+        # ``bytes.__new__`` skips this constructor: ``ensure_storable`` looks
+        # for the mark as well as for the type.
+        obj._minted = mint
         return obj
 
     def __reduce__(self) -> Any:
@@ -151,7 +164,7 @@ class StorableBytes(bytes):
 
 def ensure_storable(data: object) -> StorableBytes:
     """The check every sink runs on what it is handed."""
-    if type(data) is not StorableBytes:
+    if type(data) is not StorableBytes or getattr(data, "_minted", None) is not _MINT:
         raise NotStorable(f"refusing to store {type(data).__name__}: use make_storable")
     return data
 
@@ -185,10 +198,38 @@ _HEIF_BRANDS = frozenset(
 _AVIF_BRANDS = frozenset({b"avif", b"avis", b"avio"})
 
 
+# How much of a stream is read before deciding whether it is an image, unless
+# it opens with an ``ftyp`` box, which is then read whole.
+DETECT_BYTES = 64
+# The longest ``ftyp`` box read for its brands: a thousand of them, where a
+# camera or a phone writes fewer than ten. A longer one is refused, because a
+# still-image brand could sit in the part that was not read.
+_FTYP_MAX_BYTES = 4096
+
+
+def _ftyp_box(head: bytes) -> tuple[int, int] | None:
+    """Where the brands of an ISO base media file start and where its ``ftyp``
+    box ends, or None when the content does not open with one."""
+    if head[4:8] != b"ftyp":
+        return None
+    size = int.from_bytes(head[:4], "big")
+    if size == 1:  # the size is in the next eight bytes
+        return 16, int.from_bytes(head[8:16], "big")
+    if size == 0:  # the box runs to the end of the file, so it holds no picture
+        return 8, _FTYP_MAX_BYTES
+    return 8, size
+
+
+def detect_length(head: bytes) -> int:
+    """How many bytes :func:`detect` needs, told from the first
+    ``DETECT_BYTES``."""
+    box = _ftyp_box(head)
+    return DETECT_BYTES if box is None else max(DETECT_BYTES, min(box[1], _FTYP_MAX_BYTES))
+
+
 def detect(head: bytes) -> ImageFormat | RefusedFormat | None:
-    """What the content is, from its first bytes (32 are enough for every
-    format here except an ISO base media ``ftyp`` box, whose brand list is
-    read as far as the head goes)."""
+    """What the content is, from its first :func:`detect_length` bytes.
+    Raises ``ImageRefused`` for an ``ftyp`` box too long to be read."""
     if head[:3] == b"\xff\xd8\xff":
         return ImageFormat.JPEG
     if head[:8] == _PNG_SIGNATURE:
@@ -203,19 +244,20 @@ def detect(head: bytes) -> ImageFormat | RefusedFormat | None:
         return RefusedFormat.JPEG_XL
     if head[:12] == b"\x00\x00\x00\x0cjP  \r\n\x87\n" or head[:4] == b"\xff\x4f\xff\x51":
         return RefusedFormat.JPEG_2000
-    if head[4:8] == b"ftyp":
-        box_end = min(int.from_bytes(head[:4], "big"), len(head))
-        brands = {head[8:12]} | {head[i : i + 4] for i in range(16, box_end - 3, 4)}
+    box = _ftyp_box(head)
+    if box is not None:
+        start, end = box
+        # The major brand, its version, then the compatible brands. The
+        # version is read as a brand too: it is a number and matches none.
+        stop = min(end, _FTYP_MAX_BYTES, len(head))
+        brands = {head[i : i + 4] for i in range(start, stop - 3, 4)}
         if brands & _AVIF_BRANDS:
             return RefusedFormat.AVIF
         if brands & _HEIF_BRANDS:
             return RefusedFormat.HEIF
+        if end > _FTYP_MAX_BYTES:
+            raise ImageRefused(RefusalReason.UNREADABLE)
     return None
-
-
-# How much of a stream is read before deciding whether it is an image. The
-# ftyp box of a HEIC names its brands in the first few dozen bytes.
-DETECT_BYTES = 64
 
 
 # --------------------------------------------------------------------------
@@ -236,6 +278,29 @@ class _Walked:
     # kept only to read the orientation; never written anywhere.
     exif: bytes | None
     lossless: bool = False
+    # What decoding costs, in samples written: a progressive JPEG writes the
+    # whole picture again at every scan. None where one pass draws it.
+    decode_samples: int | None = None
+
+
+# How many pieces (segments, chunks, sub-blocks) one image may be made of.
+# Each costs one turn of a Python loop, about 0.2 microseconds for a GIF
+# sub-block and under 2 for a chunk, whatever it holds, so the count is the
+# time. A 100 MB GIF of full sub-blocks has 400,000; without the limit the
+# same file in one-byte sub-blocks took 8 s.
+_MAX_PIECES = 1_000_000
+
+
+class _Pieces:
+    """Counts the pieces of one image, and refuses past ``_MAX_PIECES``."""
+
+    def __init__(self) -> None:
+        self.left = _MAX_PIECES
+
+    def one(self) -> None:
+        self.left -= 1
+        if self.left < 0:
+            raise _Malformed
 
 
 def _u16be(b: bytes, i: int) -> int:
@@ -262,12 +327,95 @@ def _u32le(b: bytes, i: int) -> int:
     return int.from_bytes(b[i : i + 4], "little")
 
 
+# The largest colour profile unpacked from a PNG. A display or camera profile
+# is a few kilobytes, a press profile up to about 2 MB.
+_ICC_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _icc_profile(raw: bytes) -> bytes | None:
+    """The colour profile at the start of ``raw``, cut at the length its own
+    header declares, or None when it is not one: the label of a segment is
+    not evidence of what it carries."""
+    if len(raw) < 132 or raw[36:40] != b"acsp":
+        return None
+    size = int.from_bytes(raw[:4], "big")
+    return raw[:size] if 132 <= size <= len(raw) else None
+
+
 # Start-of-frame markers: every SOFn except DHT (C4), JPG (C8) and DAC (CC).
 _JPEG_SOF = frozenset(
     {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 )
 # Tables and parameters a decoder needs: DHT, DAC, DQT, DNL, DRI.
 _JPEG_TABLES = frozenset({0xC4, 0xCC, 0xDB, 0xDC, 0xDD})
+# The end of entropy-coded data: FF followed by anything but a stuffed zero, a
+# restart marker or a fill byte. Searched a window at a time, because one
+# search holds the interpreter for its whole length.
+_JPEG_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
+_JPEG_SEARCH_WINDOW = 1024 * 1024
+_ICC_LABEL = b"ICC_PROFILE\x00"
+_ICC_SEGMENT_BYTES = 0xFFFF - 2 - len(_ICC_LABEL) - 2
+
+
+def _jpeg_segment(marker: int, payload: bytes) -> bytes:
+    return bytes((0xFF, marker)) + struct.pack(">H", len(payload) + 2) + payload
+
+
+def _jpeg_scan_end(data: bytes, start: int) -> int:
+    n = len(data)
+    while start + 1 < n:
+        stop = min(start + _JPEG_SEARCH_WINDOW, n)
+        found = _JPEG_MARKER.search(data, start, stop)
+        if found is not None:
+            return found.start()
+        start = stop - 1  # an FF closing the window is read with what follows it
+    raise _Malformed
+
+
+def _jpeg_tables_are_exact(marker: int, payload: bytes) -> bool:
+    """Whether the tables fill their segment to the last byte, as a decoder
+    requires: bytes after the last table are not a table."""
+    n = len(payload)
+    p = 0
+    if marker == 0xDB:  # quantisation: 64 values of one or two bytes each
+        while p < n:
+            if payload[p] >> 4 > 1:
+                return False
+            p += 1 + 64 * (1 + (payload[p] >> 4))
+        return p == n
+    if marker == 0xC4:  # Huffman: sixteen counts, then that many symbols
+        while p < n:
+            if p + 17 > n:
+                return False
+            p += 17 + sum(payload[p + 1 : p + 17])
+        return p == n
+    if marker == 0xCC:  # arithmetic conditioning: pairs
+        return n % 2 == 0
+    return n == 2  # DNL, DRI
+
+
+def _jpeg_place_icc(out: list[bytes], parts: list[tuple[int, bytes]]) -> None:
+    """Keep the colour profile whose segments stand in ``out`` at the indexes
+    of ``parts``. Segments that hold exactly one profile stay as they are; a
+    profile with something after it is written again without it; what is not
+    a profile goes."""
+    ordered = sorted(parts, key=lambda part: part[1][0])
+    joined = b"".join(body[2:] for _, body in ordered)
+    in_sequence = [body[0] for _, body in ordered] == list(range(1, len(ordered) + 1))
+    counted = all(body[1] == len(ordered) for _, body in ordered)
+    profile = _icc_profile(joined) if in_sequence and counted else None
+    if profile == joined:
+        return
+    for index, _ in parts:
+        out[index] = b""
+    if profile is not None:
+        pieces = [
+            profile[i : i + _ICC_SEGMENT_BYTES] for i in range(0, len(profile), _ICC_SEGMENT_BYTES)
+        ]
+        out[parts[0][0]] = b"".join(
+            _jpeg_segment(0xE2, _ICC_LABEL + bytes((k, len(pieces))) + piece)
+            for k, piece in enumerate(pieces, start=1)
+        )
 
 
 def _walk_jpeg(data: bytes) -> _Walked:
@@ -276,8 +424,13 @@ def _walk_jpeg(data: bytes) -> _Walked:
     pos = 2
     width = height = 0
     exif: bytes | None = None
-    saw_scan = False
+    icc: list[tuple[int, bytes]] = []
+    # Component id to the share of the picture's samples it holds.
+    components: dict[int, float] = {}
+    samples = 0.0
+    pieces = _Pieces()
     while True:
+        pieces.one()
         if pos + 2 > n or data[pos] != 0xFF:
             raise _Malformed
         marker = data[pos + 1]
@@ -293,42 +446,45 @@ def _walk_jpeg(data: bytes) -> _Walked:
             raise _Malformed
         payload = data[pos + 4 : end]
         if marker == 0xDA:  # start of scan: header, then entropy-coded data up to the next marker
-            p = end
-            while True:
-                p = data.find(b"\xff", p)
-                if p < 0 or p + 1 >= n:
+            count = payload[0] if payload else 0
+            if count == 0 or len(payload) != 4 + 2 * count:
+                raise _Malformed
+            for component in payload[1 : 1 + 2 * count : 2]:
+                if component not in components:
                     raise _Malformed
-                following = data[p + 1]
-                if following == 0x00 or 0xD0 <= following <= 0xD7:
-                    p += 2
-                    continue
-                if following == 0xFF:
-                    p += 1
-                    continue
-                break
-            out.append(data[pos:p])
-            saw_scan = True
-            pos = p
-            continue
-        if marker in _JPEG_SOF:
-            if len(payload) < 5:
+                samples += components[component] * width * height
+            end = _jpeg_scan_end(data, end)
+            out.append(data[pos:end])
+        elif marker in _JPEG_SOF:
+            count = payload[5] if len(payload) > 5 else 0
+            if components or count == 0 or len(payload) != 6 + 3 * count:
                 raise _Malformed
             height, width = _u16be(payload, 1), _u16be(payload, 3)
+            sampling = {payload[i]: payload[i + 1] for i in range(6, len(payload), 3)}
+            widest = max(v >> 4 for v in sampling.values()) * max(v & 15 for v in sampling.values())
+            if widest == 0:
+                raise _Malformed
+            components = {c: (v >> 4) * (v & 15) / widest for c, v in sampling.items()}
             out.append(data[pos:end])
         elif marker in _JPEG_TABLES:
+            if not _jpeg_tables_are_exact(marker, payload):
+                raise _Malformed
             out.append(data[pos:end])
         elif marker == 0xE0:
-            # JFIF without a thumbnail stays; a JFIF thumbnail or a JFXX
-            # extension goes (the density it carries is not worth a parser).
+            # JFIF without a thumbnail stays, its fourteen bytes and no more; a
+            # JFIF thumbnail or a JFXX extension goes (the density it carries
+            # is not worth a parser).
             if payload[:5] == b"JFIF\x00" and len(payload) >= 14 and payload[12:14] == b"\0\0":
-                out.append(data[pos:end])
+                out.append(_jpeg_segment(marker, payload[:14]))
         elif marker == 0xE2:
-            if payload[:12] == b"ICC_PROFILE\x00":
+            if payload[:12] == _ICC_LABEL and len(payload) >= 14:
+                icc.append((len(out), payload[12:]))
                 out.append(data[pos:end])
         elif marker == 0xEE:
-            # Adobe: the colour transform a CMYK or RGB JPEG needs to decode right.
-            if payload[:5] == b"Adobe":
-                out.append(data[pos:end])
+            # Adobe: the colour transform a CMYK or RGB JPEG needs to decode
+            # right, in the last of its twelve bytes.
+            if payload[:5] == b"Adobe" and len(payload) >= 12:
+                out.append(_jpeg_segment(marker, payload[:12]))
         elif marker == 0xE1:
             if payload[:6] == b"Exif\x00\x00" and exif is None:
                 exif = payload
@@ -337,19 +493,65 @@ def _walk_jpeg(data: bytes) -> _Walked:
         else:
             raise _Malformed
         pos = end
-    if not saw_scan or width == 0 or height == 0:
+    if samples == 0:  # no scan, or a frame with no area
         raise _Malformed
-    return _Walked(b"".join(out), width, height, exif)
+    if icc:
+        _jpeg_place_icc(out, icc)
+    return _Walked(b"".join(out), width, height, exif, decode_samples=int(samples))
 
 
-# Chunks that draw the picture or describe its colour. Everything else,
-# text and EXIF included, is dropped. A critical chunk (upper-case first
-# letter) outside this list cannot be dropped without breaking the decode,
-# so it makes the file unreadable rather than silently damaged.
-_PNG_KEEP = frozenset(
-    {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"iCCP", b"sBIT", b"sRGB"}
-    | {b"cICP", b"mDCV", b"cLLI", b"bKGD", b"pHYs", b"acTL", b"fcTL", b"fdAT"}
-)
+# The chunks kept, with the lengths their specification allows them. Everything
+# else, text and EXIF included, is dropped, and so is an ancillary chunk of
+# another length, or a second one of the same type: it is not what its name
+# says. A critical chunk (upper-case first letter) that is unknown or of a
+# wrong length cannot be dropped without breaking the decode, so it makes the
+# file unreadable rather than silently damaged; the same holds for the chunks
+# an animation is made of.
+_PNG_ONCE: dict[bytes, frozenset[int]] = {
+    b"IHDR": frozenset({13}),
+    b"PLTE": frozenset(range(3, 769, 3)),
+    b"IEND": frozenset({0}),
+    b"tRNS": frozenset(range(1, 257)),
+    b"cHRM": frozenset({32}),
+    b"gAMA": frozenset({4}),
+    b"sBIT": frozenset({1, 2, 3, 4}),
+    b"sRGB": frozenset({1}),
+    b"cICP": frozenset({4}),
+    b"mDCV": frozenset({24}),
+    b"cLLI": frozenset({8}),
+    b"bKGD": frozenset({1, 2, 6}),
+    b"pHYs": frozenset({9}),
+    b"acTL": frozenset({8}),
+}
+_PNG_DATA = frozenset({b"IDAT", b"fdAT"})
+_PNG_REQUIRED = frozenset({b"IHDR", b"PLTE", b"IEND", b"acTL", b"fcTL"})
+# What a decoder needs to show the colours as meant, beside the profile.
+_PNG_COLOUR = frozenset({b"cHRM", b"gAMA", b"sRGB", b"cICP", b"mDCV", b"cLLI"})
+
+
+def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
+    crc = zlib.crc32(ctype + payload)
+    return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
+
+
+def _png_icc(chunk: bytes) -> bytes:
+    """An ``iCCP`` chunk that holds one colour profile and nothing else: as it
+    came when it already does, written again when something follows the
+    profile, empty when there is no profile in it."""
+    name, separator, rest = chunk[8:-4].partition(b"\x00")
+    if not separator or not 1 <= len(name) <= 79 or rest[:1] != b"\x00":
+        return b""
+    unpacker = zlib.decompressobj()
+    try:
+        raw = unpacker.decompress(rest[1:], _ICC_MAX_BYTES)
+    except zlib.error:
+        return b""
+    profile = _icc_profile(raw)
+    if profile is None:
+        return b""
+    if unpacker.eof and not unpacker.unused_data and profile == raw:
+        return chunk
+    return _png_chunk(b"iCCP", name + b"\x00\x00" + zlib.compress(profile))
 
 
 def _walk_png(data: bytes) -> _Walked:
@@ -358,28 +560,35 @@ def _walk_png(data: bytes) -> _Walked:
     out = [_PNG_SIGNATURE]
     width = height = 0
     exif: bytes | None = None
-    first = True
+    seen: set[bytes] = set()
+    pieces = _Pieces()
     while True:
+        pieces.one()
         if pos + 12 > n:
             raise _Malformed
         length = int.from_bytes(data[pos : pos + 4], "big")
         ctype = data[pos + 4 : pos + 8]
         end = pos + 12 + length
-        if end > n:
+        if end > n or (ctype == b"IHDR") != (pos == 8):
             raise _Malformed
-        if first:
-            if ctype != b"IHDR" or length < 8:
-                raise _Malformed
+        if ctype == b"IHDR":
             width = int.from_bytes(data[pos + 8 : pos + 12], "big")
             height = int.from_bytes(data[pos + 12 : pos + 16], "big")
-            first = False
-        if ctype in _PNG_KEEP:
+        if ctype in _PNG_DATA:
             out.append(data[pos:end])
         elif ctype == b"eXIf":
             if exif is None:
                 exif = data[pos + 8 : end - 4]
-        elif ctype[:1].isupper():
+        elif ctype == b"iCCP":
+            if ctype not in seen:
+                out.append(_png_icc(data[pos:end]))
+        elif (ctype == b"fcTL" and length == 26) or (
+            ctype not in seen and length in _PNG_ONCE.get(ctype, ())
+        ):
+            out.append(data[pos:end])
+        elif ctype in _PNG_REQUIRED or ctype[:1].isupper():
             raise _Malformed
+        seen.add(ctype)
         pos = end
         if ctype == b"IEND":
             break
@@ -388,9 +597,24 @@ def _walk_png(data: bytes) -> _Walked:
     return _Walked(b"".join(out), width, height, exif)
 
 
-def _gif_skip_subblocks(data: bytes, p: int) -> int:
+def _png_with_colour_of(source: bytes, rotated: bytes) -> bytes:
+    """``rotated`` with the colour chunks of ``source``, both already walked.
+    Pillow's encoder writes the profile and none of these."""
+    colour = []
+    pos = 8
+    while source[pos + 4 : pos + 8] != b"IDAT":
+        end = pos + 12 + int.from_bytes(source[pos : pos + 4], "big")
+        if source[pos + 4 : pos + 8] in _PNG_COLOUR:
+            colour.append(source[pos:end])
+        pos = end
+    after_header = 8 + 12 + 13
+    return rotated[:after_header] + b"".join(colour) + rotated[after_header:]
+
+
+def _gif_skip_subblocks(data: bytes, p: int, pieces: _Pieces) -> int:
     n = len(data)
     while True:
+        pieces.one()
         if p >= n:
             raise _Malformed
         size = data[p]
@@ -401,6 +625,24 @@ def _gif_skip_subblocks(data: bytes, p: int) -> int:
 
 
 _GIF_LOOP_APPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
+
+
+def _gif_extension(block: bytes) -> bytes:
+    """What stays of an extension: the four bytes of a graphic control (timing
+    and transparency) and the loop count, in the one sub-block each is
+    defined as. Dropped: comments (FE), plain text (01), every other
+    application extension, XMP and the GIF ICC extension among them, and any
+    sub-block added to the two that stay."""
+    if block[1] == 0xF9 and block[2] == 4:
+        return block[:7] + b"\x00"
+    if (
+        block[1] == 0xFF
+        and block[2] == 11
+        and block[3:14] in _GIF_LOOP_APPS
+        and block[14:16] == b"\x03\x01"
+    ):
+        return block[:18] + b"\x00"
+    return b""
 
 
 def _walk_gif(data: bytes) -> _Walked:
@@ -416,7 +658,9 @@ def _walk_gif(data: bytes) -> _Walked:
         raise _Malformed
     out = [data[:pos]]
     frames = 0
+    pieces = _Pieces()
     while True:
+        pieces.one()
         if pos >= n:
             raise _Malformed
         block = data[pos]
@@ -430,21 +674,14 @@ def _walk_gif(data: bytes) -> _Walked:
             end = pos + 10
             if local & 0x80:
                 end += 3 * (2 ** ((local & 0x07) + 1))
-            end = _gif_skip_subblocks(data, end + 1)
+            end = _gif_skip_subblocks(data, end + 1, pieces)
             out.append(data[pos:end])
             frames += 1
         elif block == 0x21:  # extension
             if pos + 2 > n:
                 raise _Malformed
-            label = data[pos + 1]
-            end = _gif_skip_subblocks(data, pos + 2)
-            keep = label == 0xF9 or (
-                label == 0xFF and data[pos + 2] == 11 and data[pos + 3 : pos + 14] in _GIF_LOOP_APPS
-            )
-            # Dropped: comments (FE), plain text (01), and every other
-            # application extension, XMP and the GIF ICC extension among them.
-            if keep:
-                out.append(data[pos:end])
+            end = _gif_skip_subblocks(data, pos + 2, pieces)
+            out.append(_gif_extension(data[pos:end]))
         else:
             raise _Malformed
         pos = end
@@ -458,10 +695,11 @@ def _riff_chunk(fourcc: bytes, payload: bytes) -> bytes:
     return fourcc + struct.pack("<I", len(payload)) + payload + pad
 
 
-def _riff_chunks(data: bytes, start: int, stop: int) -> list[tuple[bytes, bytes]]:
+def _riff_chunks(data: bytes, start: int, stop: int, pieces: _Pieces) -> list[tuple[bytes, bytes]]:
     chunks: list[tuple[bytes, bytes]] = []
     pos = start
     while pos < stop:
+        pieces.one()
         if pos + 8 > stop:
             raise _Malformed
         fourcc = data[pos : pos + 4]
@@ -475,7 +713,7 @@ def _riff_chunks(data: bytes, start: int, stop: int) -> list[tuple[bytes, bytes]
 
 
 _WEBP_FRAME_DATA = frozenset({b"ALPH", b"VP8 ", b"VP8L"})
-_WEBP_KEEP = _WEBP_FRAME_DATA | {b"VP8X", b"ANIM", b"ANMF", b"ICCP"}
+_VP8X_ICC = 0x20
 _VP8X_EXIF = 0x08
 _VP8X_XMP = 0x04
 
@@ -501,22 +739,36 @@ def _walk_webp(data: bytes) -> _Walked:
     width = height = 0
     exif: bytes | None = None
     lossless = False
-    for fourcc, payload in _riff_chunks(data, 12, riff_end):
+    header: bytes | None = None
+    has_profile = has_animation = False
+    pieces = _Pieces()
+    for fourcc, payload in _riff_chunks(data, 12, riff_end, pieces):
         if fourcc == b"VP8X":
-            if len(payload) < 10:
+            # First, once, and written last: its flags say what was kept.
+            if len(payload) < 10 or out or header is not None:
                 raise _Malformed
-            flags = payload[0] & ~(_VP8X_EXIF | _VP8X_XMP)
+            header = payload[:10]
             width, height = _u24le(payload, 4) + 1, _u24le(payload, 7) + 1
-            out.append(_riff_chunk(fourcc, bytes([flags]) + payload[1:]))
+        elif fourcc == b"ANIM":
+            if len(payload) < 6:
+                raise _Malformed
+            if not has_animation:
+                out.append(_riff_chunk(fourcc, payload[:6]))
+            has_animation = True
         elif fourcc == b"ANMF":
             if len(payload) < 16:
                 raise _Malformed
-            frame_chunks = _riff_chunks(payload, 16, len(payload))
+            frame_chunks = _riff_chunks(payload, 16, len(payload), pieces)
             # An animation's bitstreams live inside its frames.
             lossless = lossless or any(c == b"VP8L" for c, _ in frame_chunks)
             inner = [_riff_chunk(c, p) for c, p in frame_chunks if c in _WEBP_FRAME_DATA]
             out.append(_riff_chunk(fourcc, payload[:16] + b"".join(inner)))
-        elif fourcc in _WEBP_KEEP:
+        elif fourcc == b"ICCP":
+            profile = _icc_profile(payload)
+            if profile is not None and not has_profile:
+                out.append(_riff_chunk(fourcc, profile))
+                has_profile = True
+        elif fourcc in _WEBP_FRAME_DATA:
             if fourcc == b"VP8 " and not width:
                 width, height = _vp8_size(payload)
             elif fourcc == b"VP8L":
@@ -528,6 +780,9 @@ def _walk_webp(data: bytes) -> _Walked:
             exif = payload
     if width == 0 or height == 0:
         raise _Malformed
+    if header is not None:
+        dropped = _VP8X_EXIF | _VP8X_XMP | (0 if has_profile else _VP8X_ICC)
+        out.insert(0, _riff_chunk(b"VP8X", bytes([header[0] & ~dropped]) + header[1:]))
     body = b"".join(out)
     rebuilt = b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
     return _Walked(rebuilt, width, height, exif, lossless)
@@ -604,6 +859,9 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
             durations = []
             for index in range(n_frames):
                 im.seek(index)
+                # Pillow's WebP reader fills in the duration when it decodes
+                # the frame, not when it seeks to it.
+                im.load()
                 durations.append(int(im.info.get("duration", 0) or 0))
                 frame = im.transpose(method)
                 transparency = im.info.get("transparency")
@@ -635,7 +893,8 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
         raise
     except Exception as exc:
         raise _Malformed from exc
-    return buffer.getvalue()
+    encoded = buffer.getvalue()
+    return _png_with_colour_of(walked.data, encoded) if fmt is ImageFormat.PNG else encoded
 
 
 # --------------------------------------------------------------------------
@@ -643,10 +902,18 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
 # --------------------------------------------------------------------------
 
 
+# How many times the samples of the largest accepted canvas a JPEG's scans may
+# write in all. libjpeg's own progressive script writes a full-resolution
+# colour picture 14 times over in ten scans; one more scan over 49 megapixels
+# costs 50 ms, so the limit is about 1.5 s of decoding. Without it a 0.3 MB
+# file with 2,000 scans took 104 s.
+_MAX_DECODE_PASSES = 24
+
+
 def make_storable(data: bytes, *, max_pixels: int) -> StorableBytes:
     """The bytes to store for ``data``. Synchronous and CPU-bound on images:
     callers in the event loop use :func:`scrub`."""
-    kind = detect(data[:DETECT_BYTES])
+    kind = detect(data)
     if kind is None:
         return StorableBytes(data, None, _MINT)
     if isinstance(kind, RefusedFormat):
@@ -657,6 +924,10 @@ def make_storable(data: bytes, *, max_pixels: int) -> StorableBytes:
     except _Malformed as exc:
         raise ImageRefused(RefusalReason.UNREADABLE) from exc
     if walked.width * walked.height > max_pixels:
+        raise ImageRefused(RefusalReason.TOO_MANY_PIXELS)
+    # Whether or not this module decodes it: a logo is decoded right after,
+    # and every other picture by whoever opens it.
+    if (walked.decode_samples or 0) > max_pixels * _MAX_DECODE_PASSES:
         raise ImageRefused(RefusalReason.TOO_MANY_PIXELS)
     cleaned = walked.data
     orientation = _orientation(walked.exif) if walked.exif is not None else 1
@@ -686,7 +957,7 @@ _SCRUB_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-scrub"
 async def scrub(data: bytes, *, max_pixels: int) -> StorableBytes:
     """:func:`make_storable` off the event loop. Content that is not an image
     is minted inline: there is nothing to compute."""
-    if detect(data[:DETECT_BYTES]) is None:
+    if detect(data) is None:
         return StorableBytes(data, None, _MINT)
     return await asyncio.wrap_future(_SCRUB_POOL.submit(make_storable, data, max_pixels=max_pixels))
 
@@ -707,13 +978,14 @@ class StorableStream:
         self._chunks = chunks
         self.head = head
         self.image_mime = image_mime
+        self._minted = mint
 
     def __aiter__(self) -> AsyncIterator[bytes]:
         return self._chunks
 
 
 def ensure_storable_stream(stream: object) -> StorableStream:
-    if type(stream) is not StorableStream:
+    if type(stream) is not StorableStream or getattr(stream, "_minted", None) is not _MINT:
         raise NotStorable(f"refusing to stream {type(stream).__name__}: use storable_stream")
     return stream
 
@@ -725,13 +997,20 @@ async def storable_stream(
     max_pixels: int,
     head_bytes: int = DETECT_BYTES,
 ) -> StorableStream:
-    """Read the head of ``chunks`` (at least ``head_bytes``) to decide what it
-    is. An image is read whole (refused past ``max_image_bytes``), cleaned and
-    replayed; anything else is replayed as it arrives."""
+    """Read the head of ``chunks`` (at least ``head_bytes``, and the whole of
+    an ``ftyp`` box) to decide what it is. An image is read whole (refused
+    past ``max_image_bytes``), cleaned and replayed; anything else is replayed
+    as it arrives."""
     it = chunks.__aiter__()
     taken: list[bytes] = []
     size = 0
-    while size < max(head_bytes, DETECT_BYTES):
+    wanted = max(head_bytes, DETECT_BYTES)
+    measured = False
+    while size < wanted or not measured:
+        if size >= wanted:
+            wanted = max(wanted, detect_length(b"".join(taken)[:DETECT_BYTES]))
+            measured = True
+            continue
         try:
             chunk = await it.__anext__()
         except StopAsyncIteration:
@@ -739,7 +1018,7 @@ async def storable_stream(
         taken.append(chunk)
         size += len(chunk)
     head = b"".join(taken)
-    if detect(head[:DETECT_BYTES]) is None:
+    if detect(head) is None:
 
         async def passthrough() -> AsyncIterator[bytes]:
             for piece in taken:

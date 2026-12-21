@@ -24,6 +24,7 @@ from mycelium_core.services.mailer import build_system_mailer, set_mailer
 from mycelium_core.services.notification_sender import build_notification_sender
 from mycelium_worker import (
     body_references,
+    decision_deadlines,
     dispatch,
     email_responder,
     email_sync,
@@ -31,6 +32,7 @@ from mycelium_worker import (
     fuel_retention,
     garden,
     google_calendar,
+    ingest_routing,
     note_search_backfill,
     oauth_sweep,
     payment_connectors,
@@ -60,6 +62,9 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
      - reminders + notification-dispatch tick (FR-12);
      - task-lease sweep: reclaims the possession of agent sessions that
        died mid-task, which before it existed left a task held forever;
+     - decision deadlines (task 1aa26d26): tells a person about an
+       escalation or a confirmation past its threshold and a session that
+       has waited for them, and never resolves anything;
      - OAuth sweep (ADR-0069): deletes dynamic client registrations nobody
        completed and long-expired authorization requests, the rows the
        open registration and authorize endpoints write;
@@ -72,7 +77,9 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
        projection does not match the text; no model, so NOT gated either);
      - embedding backfill (both tiers, per-org hosted via resolver);
      - pull connectors (docs/adr/0097): reads the external sources people
-       connected, when due or asked (no-op without a pull connector).
+       connected, when due or asked (no-op without a pull connector);
+     - routing of inbound connectors (docs/adr/0107): decides the notes a
+       connector with routing on queued (no-op when none is queued).
 
     Opt-in:
      - garden seasonal-rule sweep (maturity transitions + garden-health
@@ -89,6 +96,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         email_responder.run_forever,
         reminders.run_forever,
         task_leases.run_forever,
+        decision_deadlines.run_forever,
         oauth_sweep.run_forever,
         task_search_backfill.run_forever,
         note_search_backfill.run_forever,
@@ -99,6 +107,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         body_references.run_forever,
         embedding_migration.run_forever,
         source_sync.run_forever,
+        ingest_routing.run_forever,
         # One-shot, not gated on webhooks_enabled (ADR-0090).
         webhooks.seal_legacy_urls,
     ]

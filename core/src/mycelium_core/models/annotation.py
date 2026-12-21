@@ -87,6 +87,10 @@ class Annotation(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
             "doc_kind IN ('note_part', 'task_description')",
             name="ck_comments_doc_kind",
         ),
+        CheckConstraint(
+            "decision_recorded_at IS NULL OR kind = 'comment'",
+            name="ck_comments_decision_record_is_a_comment",
+        ),
     )
 
     # --- the markdown-document handle (typed FKs + discriminator) ----
@@ -181,6 +185,15 @@ class Annotation(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
         PG_UUID(as_uuid=True),
         ForeignKey("comments.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    # --- a comment that records a decision (migration 0101) -------------
+    # When this comment first became the record of a person's decision that
+    # an agent carried out (``services.annotations.record_decision``), on
+    # whatever it decided: a suggestion, a generated node. Nobody rewrites
+    # or deletes a record (``ChangeRights``). Set once: the database keeps
+    # the first value (``trg_comments_decision_record_kept``).
+    decision_recorded_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
     # --- the instruction a suggestion carries out (migration 0024) -----
     # A person leaves an instruction as a comment assigned to an agent; the

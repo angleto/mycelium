@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from tests_helpers import as_agent
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import AuthError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services import agent_tokens as svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import list_tags
@@ -35,7 +38,8 @@ async def _signup() -> tuple[uuid.UUID, uuid.UUID]:
 async def test_mcp_tenant_accepts_agent_token() -> None:
     """Over HTTP, where an agent token reaches the tools: the bearer
     middleware publishes the principal and the call opens the token's
-    workspace. stdio refuses it (``test_mcp_stdio_person_only``)."""
+    workspace. stdio does the same with the token it reads at start
+    (``test_mcp_stdio_agent_token``)."""
     org, user = await _signup()
     async with tenant_session(str(org), str(user)) as s:
         r = await svc.mint(s, org_id=org, actor_id=user, name="claude")
@@ -66,8 +70,10 @@ async def test_mcp_tenant_rejects_revoked_agent_token() -> None:
     raise AssertionError("an agent token should not open the stdio transport")
 
 
-async def test_mcp_tenant_still_accepts_jwt_unchanged() -> None:
-    # The JWT path (existing behaviour) must keep working.
+async def test_mcp_tenant_refuses_a_persons_jwt() -> None:
+    """A person's session token passed as the argument no longer opens a
+    session (task 6568cd4d, 2026-12-09): with no agent token published as
+    the caller, the call is refused, whatever it passes."""
     async with admin_session() as s:
         r = await signup(
             s,
@@ -76,5 +82,6 @@ async def test_mcp_tenant_still_accepts_jwt_unchanged() -> None:
             org_name="MCP-JWT",
         )
     assert r.token is not None
-    tags = await list_tags(token=r.token, org_id=str(r.org_id))
-    assert tags == []
+    with pytest.raises(AuthError) as refused:
+        await list_tags(token=r.token, org_id=str(r.org_id))
+    assert refused.value.code == MessageCode.AUTH_STDIO_AGENT_TOKEN

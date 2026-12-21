@@ -36,10 +36,15 @@ async def get_role(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID)
     return role
 
 
+def role_at_least(current: Role, minimum: Role) -> bool:
+    """Pure RBAC test (no DB): whether ``current`` reaches ``minimum``."""
+    return _RANK[current] >= _RANK[minimum]
+
+
 def ensure_role(current: Role, minimum: Role) -> None:
     """Pure RBAC check (no DB): raise ForbiddenError if the current
     role is below the minimum."""
-    if _RANK[current] < _RANK[minimum]:
+    if not role_at_least(current, minimum):
         raise ForbiddenError(
             MessageCode.RBAC_ROLE_INSUFFICIENT,
             current=current.value,

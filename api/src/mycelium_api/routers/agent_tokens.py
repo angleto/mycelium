@@ -28,10 +28,11 @@ from mycelium_api.schemas import (
     AgentTokenCreateOut,
     AgentTokenOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.services import agent_tokens as svc
 
-router = APIRouter(prefix="/agent-tokens", tags=["agent-tokens"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/agent-tokens", tags=["agent-tokens"])
 
 
 def _out(t: AgentToken) -> AgentTokenOut:

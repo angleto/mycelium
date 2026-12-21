@@ -9,15 +9,17 @@ import { useFocus } from '../lib/focus'
 import { useWorkflowStates } from '../lib/useWorkflowStates'
 import { formatDueDate } from '../lib/time'
 import type { components } from '../shared'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Toggle } from '../components/Toggle'
+import { EndedWaits } from '../components/EndedWaits'
+import { useEndWait } from '../components/useEndWait'
+import { WaitWhy } from '../components/Waits'
 
 type Task = components['schemas']['TaskOut']
 type Graph = components['schemas']['GraphOut']
-type Dep = components['schemas']['DependencyOut']
-type DepType = components['schemas']['DependencyType']
+type Dep = components['schemas']['Wait']
 type Tag = components['schemas']['TagOut']
 
-const ORDER: DepType[] = ['FS', 'SS', 'FF', 'SF']
 const NW = 170
 const NH = 46
 const GX = 210
@@ -76,6 +78,10 @@ export function GraphRoute() {
   const [zoom, setZoom] = useState(1)
   const [from, setFrom] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  // The wait being set: the two tasks clicked, and why the second waits.
+  const [adding, setAdding] = useState<{ predecessor: string; successor: string } | null>(null)
+  const [reason, setReason] = useState('')
   // Workflow states drive both the per-state filter and the
   // hide-terminal default (a finished task shouldn't clutter the DAG
   // by default — the toggle reveals them, mirrors /tasks).
@@ -96,6 +102,13 @@ export function GraphRoute() {
     if (d.data) setDeps(d.data)
     if (tg.data) setTags(tg.data)
   }, [tagQuery])
+
+  // A wait ended or put back changes the edges and the ended list both.
+  const [waitsRead, setWaitsRead] = useState(0)
+  const { ask, askBack, ui: endWait } = useEndWait(async () => {
+    setWaitsRead((n) => n + 1)
+    await reload()
+  })
 
   useEffect(() => {
     let active = true
@@ -159,72 +172,37 @@ export function GraphRoute() {
     return true
   }
 
-  async function onNodeClick(id: string) {
+  function onNodeClick(id: string) {
     if (from === null) {
       setFrom(id)
       return
     }
-    if (from === id) {
-      setFrom(null)
-      return
+    if (from !== id) {
+      setErr(null)
+      setReason('')
+      setAdding({ predecessor: from, successor: id })
     }
-    setErr(null)
+    setFrom(null)
+  }
+
+  async function add(w: { predecessor: string; successor: string }) {
+    setBusy(true)
     const { error } = await api.POST('/dependencies', {
       params: { header: workspaceHeader() },
       body: {
-        predecessor_id: from,
-        successor_id: id,
+        predecessor_id: w.predecessor,
+        successor_id: w.successor,
         type: 'FS',
         lag_working_minutes: 0,
+        reason: reason.trim(),
       },
     })
-    setFrom(null)
+    setBusy(false)
     if (error) {
       setErr(errMessage(error))
       return
     }
-    await reload()
-  }
-
-  async function cycleType(predId: string, succId: string, cur: string) {
-    const dep = deps.find(
-      (d) => d.predecessor_id === predId && d.successor_id === succId,
-    )
-    if (!dep) return
-    const next = ORDER[(ORDER.indexOf(cur as DepType) + 1) % ORDER.length]
-    setErr(null)
-    const del = await api.DELETE('/dependencies/{dependency_id}', {
-      params: { header: workspaceHeader(), path: { dependency_id: dep.id } },
-    })
-    if (del.error) {
-      setErr(errMessage(del.error))
-      return
-    }
-    const add = await api.POST('/dependencies', {
-      params: { header: workspaceHeader() },
-      body: {
-        predecessor_id: predId,
-        successor_id: succId,
-        type: next,
-        lag_working_minutes: 0,
-      },
-    })
-    if (add.error) {
-      setErr(errMessage(add.error))
-      return
-    }
-    await reload()
-  }
-
-  async function removeDep(depId: string) {
-    setErr(null)
-    const { error } = await api.DELETE('/dependencies/{dependency_id}', {
-      params: { header: workspaceHeader(), path: { dependency_id: depId } },
-    })
-    if (error) {
-      setErr(errMessage(error))
-      return
-    }
+    setAdding(null)
     await reload()
   }
 
@@ -372,7 +350,31 @@ export function GraphRoute() {
           </button>
         )}
       </div>
-      {err && <p className="err">{err}</p>}
+      {err && !adding && <p className="err">{err}</p>}
+      {endWait}
+      {adding && (
+        <ConfirmDialog
+          title={t('waits.newTitle')}
+          intro={t('waits.sentence.FS', {
+            successor: titleOf(adding.successor),
+            predecessor: titleOf(adding.predecessor),
+          })}
+          confirmLabel={t('waits.add')}
+          busy={busy || !reason.trim()}
+          error={err}
+          onConfirm={() => void add(adding)}
+          onClose={() => {
+            setErr(null)
+            setAdding(null)
+          }}
+        >
+          <label>
+            {t('waits.reasonLabel')}
+            <input value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+          </label>
+          <p className="hint">{t('waits.reasonHint')}</p>
+        </ConfirmDialog>
+      )}
 
       {nodes.length === 0 ? (
         <p className="hint">{t('graph.empty')}</p>
@@ -401,8 +403,7 @@ export function GraphRoute() {
             +
           </button>
           <span className="muted dag__legend">
-            FS {t('graph.depFS')} · SS {t('graph.depSS')} · FF{' '}
-            {t('graph.depFF')} · SF {t('graph.depSF')}
+            {t('waits.legend')}
           </span>
         </div>
         <div className="dagwrap">
@@ -430,28 +431,21 @@ export function GraphRoute() {
                   className="dag__edge"
                 />
                 <rect
-                  x={mx - 15}
+                  x={mx - 22}
                   y={my - 17}
-                  width={30}
+                  width={44}
                   height={18}
                   rx={4}
-                  className="dag__lblbg dag__lbl--btn"
-                  onClick={() =>
-                    void cycleType(e.predecessor, e.successor, e.type)
-                  }
-                >
-                  <title>{t(`graph.dep${e.type}`)}</title>
-                </rect>
-                <text
-                  x={mx}
-                  y={my - 8}
-                  className="dag__lbl dag__lbl--btn"
-                  onClick={() =>
-                    void cycleType(e.predecessor, e.successor, e.type)
-                  }
-                >
-                  <title>{t(`graph.dep${e.type}`)}</title>
-                  {e.type}
+                  className="dag__lblbg"
+                />
+                <text x={mx} y={my - 8} className="dag__lbl">
+                  <title>
+                    {t(`waits.sentence.${e.type}`, {
+                      successor: titleOf(e.successor),
+                      predecessor: titleOf(e.predecessor),
+                    })}
+                  </title>
+                  {t(`waits.edge.${e.type}`)}
                 </text>
               </g>
             )
@@ -489,7 +483,7 @@ export function GraphRoute() {
                     'dag__node dag__node--btn' +
                     (sel ? ' dag__node--sel' : n.blocked ? ' dag__node--blocked' : '')
                   }
-                  onClick={() => void onNodeClick(n.id)}
+                  onClick={() => onNodeClick(n.id)}
                 />
                 <text
                   x={p.x + 9}
@@ -519,27 +513,18 @@ export function GraphRoute() {
           )
           .map((d) => (
             <li key={d.id}>
-              {titleOf(d.predecessor_id)}{' '}
-              <button
-                type="button"
-                className="btn--ghost btn--sm"
-                onClick={() =>
-                  void cycleType(d.predecessor_id, d.successor_id, d.type)
-                }
-              >
-                {t(`graph.dep${d.type}`)}
-              </button>{' '}
-              {titleOf(d.successor_id)}
-              <button
-                type="button"
-                className="btn--ghost btn--sm"
-                onClick={() => void removeDep(d.id)}
-              >
-                {t('graph.remove')}
+              {t(`waits.sentence.${d.type}`, {
+                successor: d.successor_title,
+                predecessor: d.predecessor_title,
+              })}{' '}
+              <WaitWhy wait={d} />{' '}
+              <button type="button" className="btn--ghost btn--sm" onClick={() => ask(d)}>
+                {t('waits.end')}
               </button>
             </li>
           ))}
       </ul>
+      <EndedWaits readAgain={waitsRead} askBack={askBack} />
     </section>
   )
 }

@@ -1,0 +1,56 @@
+name: theory
+
+# Every theorem in theory/ is checked by the pinned Symbolum release
+# (theory/symbolum.pin). A theorem that stops being proved fails the run.
+#
+# It runs on a push that touches theory/, where a broken proof is written,
+# and as a job of CI (ci.yml), which gates every release. Before this the
+# check ran only when someone remembered to, so a theorem re-run "after" a
+# change went stale without anyone seeing it (task 74342213).
+#
+# The checker rebuilds Symbolum's chain per document, about two and a half
+# minutes each, so the job is slow and runs only where it can fail.
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "theory/**"
+      - ".github/workflows/theory.yml"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Commit to check (empty: the triggering ref)"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  theory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      # Seconds, so it runs before the proofs. A push that only touches tests
+      # does not start this workflow: a test that stops naming its theorem is
+      # caught when CI runs (ci.yml, which every release needs), not on push.
+      - name: every theorem the README cites is named by a test
+        run: theory/untested.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Only the release's tarball is cached: fetch.sh checks its digest on
+      # every run and unpacks it anew, so a restored cache is never trusted.
+      - name: the pinned Symbolum release tarball, cached by its pin
+        uses: actions/cache@v4
+        with:
+          path: ~/symbolum-tgz
+          key: symbolum-tgz-${{ hashFiles('theory/symbolum.pin') }}
+      - name: every theorem is proved
+        run: |
+          SYMBOLUM_HOME=$(theory/fetch.sh "$HOME/symbolum-tgz")
+          export SYMBOLUM_HOME
+          theory/check.sh

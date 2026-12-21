@@ -23,6 +23,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _words_decide_nothing,
     as_owner,
 )
+from tests_helpers import a_run_nothing_started, contract_passed, handoff_if_owed
 
 from mycelium_core.db import with_actor
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
@@ -63,17 +64,29 @@ async def test_work_an_agent_run_did_makes_its_assistant_an_author(_embedder: No
     bot, _bot_id = await _assistant_session(o, "bot")
     await o.move(PERSON, task_id, "working")
     version = await o.version(task_id)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        async with with_actor(s, actor_kind="agent_run", actor_subject_id=str(uuid.uuid4())):
-            assert (await caller_svc.current(s)).is_model
-            await tasks_svc.set_state(
-                s,
-                org_id=o.org,
-                actor_id=o.user,
-                task_id=task_id,
-                expected_version=version,
-                state_id=o.states["checking"],
-            )
+    # A run with no row: nothing started it, so nothing minted it a worker
+    # either (``tests_helpers.a_run_nothing_started``).
+    with a_run_nothing_started():
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            run_id = str(uuid.uuid4())
+            async with with_actor(s, actor_kind="agent_run", actor_subject_id=run_id):
+                assert (await caller_svc.current(s)).is_model
+                await handoff_if_owed(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    into_state_id=o.states["checking"],
+                )
+                await tasks_svc.set_state(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    task_id=task_id,
+                    expected_version=version,
+                    state_id=o.states["checking"],
+                    report=await contract_passed(s, task_id, o.states["checking"], None),
+                )
     own = await o.worker("own", bot)
     await o.take(bot, task_id, own)
     version = await o.version(task_id)
@@ -87,6 +100,7 @@ async def test_work_an_agent_run_did_makes_its_assistant_an_author(_embedder: No
                 expected_version=version,
                 state_id=o.states["closed"],
                 worker_id=own,
+                report=await contract_passed(s, task_id, o.states["closed"], None),
             )
     # Any refusal: 5ed61229 answered task.close_requires_check (no handoff).
     # The run here has no row (a random subject), so since the sixth
@@ -115,9 +129,13 @@ async def test_work_a_telegram_turn_did_makes_its_principal_an_author(_embedder:
     with pytest.raises(ConflictError) as exc:
         await _close(o, task_id, "closed", late)
     # Any refusal: 5ed61229 answered task.close_requires_check (no handoff).
+    # The workspace's one checking principal is the person, whose turn did the
+    # work: since migration 0104 the round waits for the person
+    # (theory/Close.sym, NO_OTHER_GOES_TO_PERSON), which refuses first.
     assert exc.value.code in (
         MessageCode.LEASE_SELF_VERIFICATION,
         MessageCode.TASK_CLOSE_REQUIRES_CHECK,
+        MessageCode.TASK_CLOSE_NEEDS_PERSON,
     )
 
 

@@ -26,7 +26,7 @@ Resolution (decision 3)
     is carried over like a resolution.
 
     * ``at`` (ADR-0096): resolved against tasks and notes on the same terms
-      as a chip, or against the one kind written in a typed reference
+      as a code, or against the one kind written in a typed reference
       (``@task:``, ``@note:``, ``@tag:``): a typed code that names an
       entity of another kind does not name it. One match resolves, several
       are ambiguous, none is dangling: the ``@`` says it was written as a
@@ -34,19 +34,12 @@ Resolution (decision 3)
     * ``mention``: the kind and the full id are written; resolved when the
       row exists in any state (the read side decides what is shown),
       dangling otherwise.
-    * ``chip`` / ``bare``: resolved against tasks and notes on the terms of
-      the chip renderer and the normaliser (``lookup.resolve_prefix`` with
-      the archive shelf), plus the bin, so that trashing and restoring the
-      target does not change what was written. One match resolves, several
-      are ambiguous. With none, a bare code is not a reference at all (the
-      normaliser's gate), and a chip is recorded as dangling only when it
-      is written the way a code is written (:func:`chip_could_name_an_entity`):
-      eight hex digits, or the dashed layout of a UUID with as many groups as
-      the writer kept. The renderer shows ``1234`` or ``cafe`` in backticks as
-      plain code, and backticks also hold numbers (sizes, phone numbers, VAT
-      numbers) and git shas, none of which a person wrote as a reference.
-      The first production backfill found them among the dangling chips:
-      decimal runs of 8 to 14 digits and hex runs of 9 to 16.
+    * ``chip`` / ``bare``: no longer references (task 17013870 point 6,
+      after the production migration rewrote them as ``@``): the projection
+      never records one. :func:`resolve_reference` still answers for them,
+      on the terms of ``lookup.resolve_prefix`` with the archive shelf and
+      the bin, because the reference migration asks it while it plans or
+      checks a rewrite; a code that names nothing is then not a reference.
 
     Dangling occurrences are looked up again by :func:`recheck_dangling`
     as well as on the next projection of their body, so that a change to
@@ -57,7 +50,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import re
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -87,18 +79,9 @@ TargetKind = Literal["note", "task", "tag"]
 PART_DIRTY_KEY = "body_reference_part_dirty"
 TASK_DIRTY_KEY = "body_reference_task_dirty"
 
-#: The written forms of a code that names nothing (see the module
-#: docstring): the eight-digit code, or a UUID cut after any of its groups,
-#: with the version and variant digits of the ``uuid4`` every row id is.
-_CODE_SHAPE_RE = re.compile(
-    r"^[0-9a-f]{8}(?:-[0-9a-f]{4}(?:-4[0-9a-f]{3}(?:-[89ab][0-9a-f]{3}(?:-[0-9a-f]{12})?)?)?)?$"
-)
-
-
 #: The syntaxes whose dangling occurrences :func:`recheck_dangling` looks
-#: up again: a mention's target is written in full, a bare code that names
-#: nothing is never recorded.
-_RECHECKED = ("chip", "at")
+#: up again: a mention's target is written in full, so only ``at``.
+_RECHECKED = ("at",)
 
 
 def _kind_of_token(syntax: str, token: str) -> Any:
@@ -106,16 +89,6 @@ def _kind_of_token(syntax: str, token: str) -> Any:
     if syntax == "at" and ":" in token:
         return token.split(":", 1)[0]
     return None
-
-
-def chip_could_name_an_entity(token: str) -> bool:
-    """Whether a chip that resolves to nothing is still a reference: written
-    as a code is written, and not a run of decimal digits. An all-decimal
-    code is possible (one id in 43 starts with eight of them), but among the
-    chips that name nothing a number is far likelier than a code, and a
-    dangling chip is only a record, never a backlink."""
-    t = token.lower()
-    return bool(_CODE_SHAPE_RE.match(t)) and not t.replace("-", "").isdigit()
 
 
 # ---------------------------------------------------------------- marking
@@ -370,8 +343,6 @@ async def _resolve_one(session: AsyncSession, ref: Reference) -> _Resolution | N
         return _Resolution("resolved", matches[0].kind, matches[0].id)
     if len(matches) > 1:
         return _Resolution("ambiguous", None, None)
-    if ref.syntax == "chip" and chip_could_name_an_entity(ref.token):
-        return _Resolution("dangling", None, None)
     return None
 
 
@@ -416,9 +387,10 @@ async def recheck_dangling(
     after: uuid.UUID | None = None,
     limit: int | None = None,
 ) -> tuple[int, uuid.UUID | None]:
-    """Look up again the dangling chips of up to ``limit`` sources, in id
-    order after ``after``. One that now resolves takes its target, one the
-    rule no longer counts as a reference is removed, the rest stay. Returns
+    """Look up again the dangling ``@`` references of up to ``limit``
+    sources, in id order after ``after``. One that now resolves takes its
+    target, the rest stay: an ``@`` was written as a reference, so it is
+    recorded whatever it names. Returns
     how many occurrences changed and the last source seen (``None`` once
     there are no more), so a caller can walk the workspace in short
     transactions. Each source is locked as :func:`_project` locks it, so a
@@ -469,10 +441,7 @@ async def recheck_dangling(
                     anchor=None,
                 ),
             )
-            if res is None:
-                await session.delete(row)
-                changed += 1
-            elif res.status != "dangling":
+            if res is not None and res.status != "dangling":
                 row.status = res.status
                 row.target_kind = res.target_kind
                 row.target_id = res.target_id

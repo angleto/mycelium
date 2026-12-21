@@ -78,6 +78,16 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
     ),
     ScopeDef("time:write", "write", "Write time", "Start, stop and edit time entries."),
     ScopeDef(
+        "person:propose",
+        "write",
+        "Propose a person's act",
+        "Ask the person to confirm an act reserved to them: deciding about "
+        "tasks, resolving an escalation, approving generated text, editing a "
+        "workflow, correcting time, erasing a note. Nothing happens until the "
+        "person confirms it in the app, and the request expires; it lets the "
+        "assistant ask, never decide.",
+    ),
+    ScopeDef(
         "tags:write",
         "write",
         "Write taxonomy",
@@ -317,6 +327,24 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
         "Queue a message to the person this credential acts for, on their own "
         "channels (e-mail, linked Telegram, subscribed browsers). Cannot reach "
         "anyone else. At most 30 per channel per hour.",
+    ),
+    # Problem reports with Mycelium (docs/adr/0130): the reporter's side.
+    # Their own keys, because they reach another workspace: a report is
+    # filed into the one the platform administrator chose.
+    ScopeDef(
+        "reports:read",
+        "read",
+        "Read your problem reports",
+        "Read the problem reports this person filed with Mycelium, their phase "
+        "and the replies to them.",
+    ),
+    ScopeDef(
+        "reports:write",
+        "write",
+        "Report problems with Mycelium",
+        "File a problem report with Mycelium on this person's behalf, and write on "
+        "their reports: answer, confirm, say it is still broken, withdraw. The "
+        "report goes to whoever runs this installation.",
     ),
     ScopeDef(
         "agent_runs:write",

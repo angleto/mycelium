@@ -9,6 +9,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_ai import FakeLLM
+from tests_helpers import stdio_agent
 
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session
@@ -45,6 +46,7 @@ async def test_mcp_notes(_llm: None) -> None:
             org_name="MCP6B",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     # Canonical command is deterministic + unmetered (works before billing).
     cmd = await run_command(token=token, org_id=org, text="crea una nuova nota")
@@ -84,6 +86,7 @@ async def test_note_serializers_carry_tags() -> None:
             org_name="MCP6B-tags",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     note = await create_note(token=token, org_id=org, kind="text", text="tagme")
     tag = await create_tag(token=token, org_id=org, kind="generic", name="note-tag")
     await add_note_tag(token=token, org_id=org, note_id=note["id"], tag_id=tag["id"])

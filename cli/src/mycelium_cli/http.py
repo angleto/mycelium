@@ -33,6 +33,62 @@ class MfaRequired(CLIError):
     pass
 
 
+#: The header that names the working session a write is made as
+#: (docs/adr/0115), the REST form of the MCP ``worker_id`` argument.
+WORKER_HEADER = "X-Mycelium-Worker"
+#: The header an executor's step key travels in (docs/executor-contract.md),
+#: the one a create's own key uses.
+STEP_KEY_HEADER = "Idempotency-Key"
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class Client(httpx.Client):
+    """An ``httpx.Client`` that names this shell's worker on every write.
+
+    On writes only: the server validates a worker it is given, and a shell
+    whose variable outlived its worker (closed by hand, or by the server
+    once idle) would otherwise be refused every read too, the read that
+    would show it which workers are open included."""
+
+    worker: str | None = None
+    #: An executor's step key for the one write of this command
+    #: (``mycelium --step-key``). A step key names one call: a second,
+    #: different write of the same command is refused before it is sent,
+    #: rather than refused by the server as another body under the key
+    #: after the first applied. The same write sent again (a resend of an
+    #: unknown outcome) is the same call and carries it again.
+    step_key: str | None = None
+    _keyed: tuple[str, str, bytes | None] | None = None
+
+    def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        if request.method not in _READS:
+            if self.worker:
+                request.headers[WORKER_HEADER] = self.worker
+            if self.step_key:
+                self._key(request, self.step_key)
+        return super().send(request, **kwargs)
+
+    def _key(self, request: httpx.Request, key: str) -> None:
+        own = request.headers.get(STEP_KEY_HEADER)
+        if own is not None and own != key:
+            raise CLIError(
+                "this write carries --idempotency-key and --step-key with different values",
+                hint="pass one of them",
+            )
+        try:
+            content: bytes | None = request.content
+        except httpx.RequestNotRead:
+            content = None  # a streamed upload: told apart by method and URL
+        call = (request.method, str(request.url), content)
+        if self._keyed is not None and self._keyed != call:
+            raise CLIError(
+                "--step-key names one call, and this command makes a second write",
+                hint="run the writes as separate commands, each with its own step key",
+            )
+        self._keyed = call
+        request.headers[STEP_KEY_HEADER] = key
+
+
 def _build_client(
     base_url: str,
     *,
@@ -41,7 +97,7 @@ def _build_client(
     role: str | None = None,
     admin_mode: bool = False,
     timeout: float = 30.0,
-) -> httpx.Client:
+) -> Client:
     headers: dict[str, str] = {
         "Accept": "application/json",
         "User-Agent": f"mycelium-cli/{__version__}",
@@ -54,7 +110,7 @@ def _build_client(
         headers["X-Workspace-Role"] = role
     if admin_mode:
         headers["X-Admin-Mode"] = "1"
-    return httpx.Client(
+    return Client(
         base_url=base_url.rstrip("/"),
         headers=headers,
         timeout=timeout,
@@ -90,7 +146,7 @@ def authed_client(
     role: str | None = None,
     admin_mode: bool = False,
     timeout: float | None = None,
-) -> Iterator[httpx.Client]:
+) -> Iterator[Client]:
     """The default client for all post-login commands."""
     client = _build_client(
         base_url,
@@ -115,16 +171,12 @@ def raise_for_response(resp: httpx.Response) -> None:
     """
     if resp.is_success:
         return
-    try:
-        body: Any = resp.json()
-    except ValueError:
-        body = None
-    code: str | None = None
+    body = _body(resp)
+    code = error_code(resp)
     message: str | None = None
     if isinstance(body, dict):
         detail = body.get("detail")
         if isinstance(detail, dict):
-            code = _opt(detail.get("code"))
             message = _opt(detail.get("message"))
         elif isinstance(detail, list):
             # Pydantic 422 envelope: list of {loc, msg, type, ...}. We
@@ -146,7 +198,6 @@ def raise_for_response(resp: httpx.Response) -> None:
         elif isinstance(detail, str):
             message = detail
         message = message or _opt(body.get("message"))
-        code = code or _opt(body.get("code"))
     text = message or (resp.text.strip() if resp.text else "")
     label = f"{resp.status_code}"
     if code:
@@ -162,6 +213,27 @@ def raise_for_response(resp: httpx.Response) -> None:
     # The server's message says why (an act reserved to a person, a scope,
     # a role) and where to go instead.
     raise CLIError(msg)
+
+
+def error_code(resp: httpx.Response) -> str | None:
+    """The MessageCode of a refused answer, wherever the API put it: top
+    level (``{"code": ..., "detail": "<text>"}``, the domain error envelope)
+    or inside ``detail`` (``{"detail": {"code": ...}}``). The one place an
+    error body is read for its code, so no caller parses it a second way."""
+    body = _body(resp)
+    if not isinstance(body, dict):
+        return None
+    detail = body.get("detail")
+    if isinstance(detail, dict) and _opt(detail.get("code")):
+        return _opt(detail.get("code"))
+    return _opt(body.get("code"))
+
+
+def _body(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError:
+        return None
 
 
 def _opt(v: Any) -> str | None:

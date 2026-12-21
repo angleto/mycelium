@@ -113,7 +113,7 @@ def test_a_move_takes_the_task_for_the_worker_then_names_it(monkeypatch) -> None
     res = runner.invoke(app, ["task", "to", _TASK, "in_progress"])
     assert res.exit_code == 0, res.output
     assert _posts(cap) == [
-        (f"/tasks/{_TASK}/leases", {"worker_id": _ME}),
+        (f"/tasks/{_TASK}/leases", {"worker_id": _ME, "include_context": False, "ttl_seconds": 60}),
         (
             f"/tasks/{_TASK}/state",
             {"state_id": _DOING, "expected_version": 3, "worker_id": _ME},

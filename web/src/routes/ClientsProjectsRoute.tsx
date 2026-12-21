@@ -199,8 +199,15 @@ export function ClientsProjectsRoute() {
       body: {
         name,
         legal_name: rag,
-        hourly_rate: (fd.get('hourly_rate') as string) || null,
-        agent_hourly_rate: (fd.get('agent_hourly_rate') as string) || null,
+        // The rates are the owner's to write (docs/adr/0109): anyone else's
+        // request leaves them out instead of sending a null the server
+        // would refuse.
+        ...(readsMoney
+          ? {
+              hourly_rate: (fd.get('hourly_rate') as string) || null,
+              agent_hourly_rate: (fd.get('agent_hourly_rate') as string) || null,
+            }
+          : {}),
         currency: (fd.get('currency') as string) || 'EUR',
         default_billable: fd.get('default_billable') === 'on',
       },
@@ -346,7 +353,7 @@ export function ClientsProjectsRoute() {
         )}
         <span className="cpitem__name">{p.name}</span>
         <span className="cpmeta">
-          {p.budget != null && (
+          {readsMoney && p.budget != null && (
             <span className="tag">
               {t('cp.budget')}: {p.budget}
             </span>
@@ -392,7 +399,7 @@ export function ClientsProjectsRoute() {
             void saveProject(p, {
               name: fd.get('name'),
               client_tag_id: (fd.get('client_tag_id') as string) || null,
-              budget: (fd.get('budget') as string) || null,
+              ...(readsMoney ? { budget: (fd.get('budget') as string) || null } : {}),
               color: (fd.get('color') as string) || null,
               description: (fd.get('description') as string) || null,
             })
@@ -412,15 +419,17 @@ export function ClientsProjectsRoute() {
               ))}
             </select>
           </label>
-          <label>
-            {t('cp.budget')}
-            <input
-              name="budget"
-              type="number"
-              step="0.01"
-              defaultValue={p.budget ?? ''}
-            />
-          </label>
+          {readsMoney && (
+            <label>
+              {t('cp.budget')}
+              <input
+                name="budget"
+                type="number"
+                step="0.01"
+                defaultValue={p.budget ?? ''}
+              />
+            </label>
+          )}
           <label>
             {t('cp.color')}
             <input
@@ -461,14 +470,18 @@ export function ClientsProjectsRoute() {
             {t('cp.ragioneSociale')}
             <input name="legal_name" required />
           </label>
-          <label>
-            {t('cp.rate')}
-            <input name="hourly_rate" type="number" step="0.01" />
-          </label>
-          <label>
-            {t('cp.agentRate')}
-            <input name="agent_hourly_rate" type="number" step="0.01" />
-          </label>
+          {readsMoney && (
+            <>
+              <label>
+                {t('cp.rate')}
+                <input name="hourly_rate" type="number" step="0.01" />
+              </label>
+              <label>
+                {t('cp.agentRate')}
+                <input name="agent_hourly_rate" type="number" step="0.01" />
+              </label>
+            </>
+          )}
           <label>
             {t('cp.currency')}
             <input name="currency" defaultValue="EUR" />
@@ -539,11 +552,13 @@ export function ClientsProjectsRoute() {
                       {c.name}
                     </button>
                     <span className="cpmeta">
-                      <span className="tag">
-                        {c.hourly_rate
-                          ? `${c.hourly_rate} ${c.currency}/h`
-                          : t('cp.noRate')}
-                      </span>
+                      {readsMoney && (
+                        <span className="tag">
+                          {c.hourly_rate
+                            ? `${c.hourly_rate} ${c.currency}/h`
+                            : t('cp.noRate')}
+                        </span>
+                      )}
                       <span
                         className={
                           c.default_billable ? 'tag' : 'tag tag--muted'
@@ -607,9 +622,14 @@ export function ClientsProjectsRoute() {
                           name: fd.get('name'),
                           default_billable:
                             fd.get('default_billable') === 'on',
-                          hourly_rate: (fd.get('hourly_rate') as string) || null,
-                          agent_hourly_rate:
-                            (fd.get('agent_hourly_rate') as string) || null,
+                          ...(readsMoney
+                            ? {
+                                hourly_rate:
+                                  (fd.get('hourly_rate') as string) || null,
+                                agent_hourly_rate:
+                                  (fd.get('agent_hourly_rate') as string) || null,
+                              }
+                            : {}),
                           currency: (fd.get('currency') as string) || 'EUR',
                         }
                         for (const f of CLIENT_FIELDS) {
@@ -629,24 +649,28 @@ export function ClientsProjectsRoute() {
                         {t('cp.name')}
                         <input name="name" defaultValue={c.name} />
                       </label>
-                      <label>
-                        {t('cp.rate')}
-                        <input
-                          name="hourly_rate"
-                          type="number"
-                          step="0.01"
-                          defaultValue={c.hourly_rate ?? ''}
-                        />
-                      </label>
-                      <label>
-                        {t('cp.agentRate')}
-                        <input
-                          name="agent_hourly_rate"
-                          type="number"
-                          step="0.01"
-                          defaultValue={c.agent_hourly_rate ?? ''}
-                        />
-                      </label>
+                      {readsMoney && (
+                        <>
+                          <label>
+                            {t('cp.rate')}
+                            <input
+                              name="hourly_rate"
+                              type="number"
+                              step="0.01"
+                              defaultValue={c.hourly_rate ?? ''}
+                            />
+                          </label>
+                          <label>
+                            {t('cp.agentRate')}
+                            <input
+                              name="agent_hourly_rate"
+                              type="number"
+                              step="0.01"
+                              defaultValue={c.agent_hourly_rate ?? ''}
+                            />
+                          </label>
+                        </>
+                      )}
                       <label>
                         {t('cp.currency')}
                         <input name="currency" defaultValue={c.currency} />

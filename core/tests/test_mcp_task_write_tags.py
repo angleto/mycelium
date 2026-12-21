@@ -20,6 +20,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.task import Task
 from mycelium_core.services.auth import signup
@@ -51,6 +53,7 @@ async def _org_and_user() -> tuple[str, str, str]:
             org_name="TAGS",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id), str(r.user_id)
 
 

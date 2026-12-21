@@ -15,6 +15,7 @@ import uuid
 from typing import Any
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
@@ -31,6 +32,7 @@ async def _signup() -> tuple[uuid.UUID, uuid.UUID, str]:
             org_name="MCPCAP",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.org_id, r.user_id, r.token
 
 

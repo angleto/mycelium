@@ -31,11 +31,12 @@ from mycelium_api.schemas import (
     TaskIdOut,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.email import EmailAccount, EmailMessage, EmailResponderJob
 from mycelium_core.models.tag import Tag
 from mycelium_core.services import email as svc
 
-router = APIRouter(prefix="/email", tags=["email"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/email", tags=["email"])
 
 
 def _tag_brief(t: Tag) -> TagBrief:

@@ -1,0 +1,657 @@
+"""Contract tests for the multi-harness host interface, presence-based
+adapter discovery, and ``mycelium-hook --host <h>`` payload mapping
+(docs/adr/0078, amendment of 2026-12-17).
+
+Pins:
+- Every built-in host adapter (Claude Code, Codex, Gemini CLI, Antigravity
+  ``agy``) maps recorded lifecycle payloads onto Mycelium attention states.
+- ``agy`` live-measured invariants: strict protojson camelCase ``injectSteps``,
+  subagent filtering via ``rootConversationId``, ``PreInvocation`` prompt
+  deduplication, ``Stop`` ``fullyIdle`` guard, and bounded tail transcript reply
+  extraction.
+- Presence-based discovery loads healthy adapters even when another adapter
+  module raises at import time or violates the contract.
+- A fake host implementing the real :class:`AgentHostAdapter` protocol (with
+  failure modes) exercises the full hook and registry collection seams.
+- Core and CLI agree on the closed set of hosts, capabilities, and per-host
+  capability declarations.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import textwrap
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from mycelium_cli import agent_host, session_hook
+from mycelium_cli import session_sync as sync
+from mycelium_cli.agent_host import (
+    AgentHostAdapter,
+    DiscoveryResult,
+    HookEvent,
+    HookEventKind,
+    HookState,
+    HostCapabilities,
+    HostCapability,
+    HostId,
+    HostRegistryError,
+    LiveSession,
+    StartOutput,
+    UnknownHostError,
+)
+from mycelium_core.models.agent_session import (
+    HOST_CAPABILITIES as CORE_HOST_CAPABILITIES,
+)
+from mycelium_core.models.agent_session import (
+    HostCapability as CoreHostCapability,
+)
+from mycelium_core.models.agent_session import (
+    SessionAgent,
+)
+
+
+@pytest.fixture(autouse=True)
+def _state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("MYCELIUM_STATE_DIR", str(tmp_path / "state"))
+    return tmp_path / "state"
+
+
+def _run_hook(
+    payload: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    argv: list[str],
+) -> tuple[int, str]:
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+    buf = io.StringIO()
+    monkeypatch.setattr("sys.stdout", buf)
+    code = session_hook.main(argv)
+    return code, buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Core <-> CLI parity (single source of host ids and capabilities)
+# ---------------------------------------------------------------------------
+
+
+def test_core_and_cli_agree_on_hosts_and_capabilities() -> None:
+    discovered = agent_host.discover_hosts(entry_points_group=None)
+    assert discovered.errors == []
+    assert set(discovered.adapters) == {h.value for h in SessionAgent}
+    assert {c.value for c in HostCapability} == {c.value for c in CoreHostCapability}
+    for agent in SessionAgent:
+        adapter = discovered.adapters[agent.value]
+        cli_supported = {k for k, v in adapter.capabilities.as_dict().items() if v}
+        core_supported = {c.value for c in CORE_HOST_CAPABILITIES[agent]}
+        assert cli_supported == core_supported, f"capability drift for {agent.value}"
+
+
+def test_unknown_host_fails_explicitly() -> None:
+    with pytest.raises(UnknownHostError) as exc:
+        agent_host.get_host("nonexistent_harness")
+    assert "nonexistent_harness" in str(exc.value)
+    assert "agy" in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# Presence-based discovery and isolated failure
+# ---------------------------------------------------------------------------
+
+
+def test_a_broken_adapter_fails_alone_and_does_not_stop_other_adapters(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "broken_import.py").write_text(
+        "import module_that_does_not_exist_anywhere_xyz\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "broken_syntax.py").write_text(
+        "def oops(:\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "broken_contract.py").write_text(
+        "ADAPTER = object()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "healthy_host.py").write_text(
+        textwrap.dedent(
+            """
+            import shutil
+            from mycelium_cli.agent_host import (
+                HookEvent, HookEventKind, HostCapabilities, StartOutput
+            )
+
+            class HealthyHost:
+                host_id = "healthy"
+                display_name = "Healthy"
+                binary_name = "healthy-bin"
+                capabilities = HostCapabilities(
+                    live_registry=False,
+                    lifecycle_events=True,
+                    context_injection=True,
+                    wake=False,
+                    usage_export=False,
+                    hub_session_id=False,
+                )
+                hook_events = frozenset({"SessionStart"})
+                hooks_key = "hooks"
+                def is_present(self, *, which=shutil.which):
+                    return which(self.binary_name) is not None
+                def parse_hook(self, payload, *, state=None):
+                    return HookEvent(host=self.host_id, kind=HookEventKind.NOOP, host_ref="h1")
+                def format_start_output(self, context):
+                    return StartOutput(stdout_payload={"context": context})
+                def live_sessions(self):
+                    return []
+                def hooks_config(self, command, *, relay=False):
+                    return {}
+
+            ADAPTER = HealthyHost()
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    found = agent_host.discover_hosts(
+        hosts_dir=tmp_path,
+        entry_points_group=None,
+        which=lambda name: "/usr/bin/healthy-bin" if name == "healthy-bin" else None,
+    )
+
+    assert set(found.adapters) == {"healthy"}
+    assert set(found.present) == {"healthy"}
+    failed_sources = {Path(e.source).name for e in found.errors}
+    assert failed_sources == {"broken_import.py", "broken_syntax.py", "broken_contract.py"}
+
+
+# ---------------------------------------------------------------------------
+# Recorded hook payloads across Claude Code, Codex, Gemini CLI, and agy
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("host", "payload", "expected_attention"),
+    [
+        # Claude Code
+        (
+            HostId.CLAUDE_CODE.value,
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "cc-1",
+                "cwd": "/w/mycelium",
+                "prompt": "Fix the bug",
+                "prompt_id": "p-1",
+            },
+            ("working", None),
+        ),
+        (
+            HostId.CLAUDE_CODE.value,
+            {
+                "hook_event_name": "Notification",
+                "session_id": "cc-1",
+                "notification_type": "permission_prompt",
+            },
+            ("blocked", "permission"),
+        ),
+        (
+            HostId.CLAUDE_CODE.value,
+            {
+                "hook_event_name": "Stop",
+                "session_id": "cc-1",
+                "prompt_id": "p-1",
+                "last_assistant_message": "Done.",
+            },
+            ("your_turn", None),
+        ),
+        (
+            HostId.CLAUDE_CODE.value,
+            {
+                "hook_event_name": "StopFailure",
+                "session_id": "cc-1",
+                "prompt_id": "p-1",
+            },
+            ("your_turn", None),
+        ),
+        # Codex (PermissionRequest replaces Claude Code's Notification)
+        (
+            HostId.CODEX.value,
+            {
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "cx-1",
+                "cwd": "/w/mycelium",
+                "prompt": "Run tests",
+                "turn_id": "t-1",
+                "model": "gpt-5-codex",
+            },
+            ("working", None),
+        ),
+        (
+            HostId.CODEX.value,
+            {
+                "hook_event_name": "PermissionRequest",
+                "session_id": "cx-1",
+                "cwd": "/w/mycelium",
+                "tool_name": "shell",
+            },
+            ("blocked", "permission"),
+        ),
+        (
+            HostId.CODEX.value,
+            {
+                "hook_event_name": "Stop",
+                "session_id": "cx-1",
+                "turn_id": "t-1",
+                "last_assistant_message": "Tests passed.",
+            },
+            ("your_turn", None),
+        ),
+        (
+            HostId.CODEX.value,
+            {
+                "hook_event_name": "Interrupt",
+                "session_id": "cx-1",
+                "turn_id": "t-1",
+            },
+            ("your_turn", None),
+        ),
+        # Gemini CLI (BeforeAgent / AfterTool / Notification:ToolPermission / AfterAgent)
+        (
+            HostId.GEMINI_CLI.value,
+            {
+                "hook_event_name": "BeforeAgent",
+                "session_id": "gm-1",
+                "cwd": "/w/mycelium",
+                "prompt": "Explain the module",
+                "model": "gemini-2.5-pro",
+            },
+            ("working", None),
+        ),
+        (
+            HostId.GEMINI_CLI.value,
+            {
+                "hook_event_name": "AfterTool",
+                "session_id": "gm-1",
+                "cwd": "/w/mycelium",
+                "tool_name": "read_file",
+            },
+            ("working", None),
+        ),
+        (
+            HostId.GEMINI_CLI.value,
+            {
+                "hook_event_name": "Notification",
+                "session_id": "gm-1",
+                "notification_type": "ToolPermission",
+            },
+            ("blocked", "permission"),
+        ),
+        (
+            HostId.GEMINI_CLI.value,
+            {
+                "hook_event_name": "AfterAgent",
+                "session_id": "gm-1",
+                "prompt_response": "Here is the summary.",
+            },
+            ("your_turn", None),
+        ),
+        # Antigravity (agy 1.5.32 strict protojson camelCase)
+        (
+            HostId.AGY.value,
+            {
+                "hookEventName": "PreInvocation",
+                "conversationId": "agy-root-1",
+                "rootConversationId": "agy-root-1",
+                "cwd": "/w/mycelium",
+                "invocationNum": 0,
+                "lastUserInput": "Check the tests",
+                "modelName": "gemini-4-neon-high",
+            },
+            ("working", None),
+        ),
+        (
+            HostId.AGY.value,
+            {
+                "hookEventName": "PostToolUse",
+                "conversationId": "agy-root-1",
+                "rootConversationId": "agy-root-1",
+                "cwd": "/w/mycelium",
+                "toolCall": {"id": "c1", "name": "read_file", "args": {"Path": "/w/mycelium/a.py"}},
+            },
+            ("working", None),
+        ),
+        (
+            HostId.AGY.value,
+            {
+                "hookEventName": "Stop",
+                "conversationId": "agy-root-1",
+                "rootConversationId": "agy-root-1",
+                "cwd": "/w/mycelium",
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+            },
+            ("your_turn", None),
+        ),
+    ],
+)
+def test_recorded_payloads_map_to_expected_mycelium_state(
+    monkeypatch: pytest.MonkeyPatch,
+    host: str,
+    payload: dict[str, Any],
+    expected_attention: tuple[str, str | None],
+) -> None:
+    sent: list[tuple[str, str | None, str | None]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(
+        sync,
+        "report",
+        lambda _ref, _cwd, att, blk, **kw: sent.append((att, blk, kw.get("agent"))),
+    )
+    monkeypatch.setattr(sync, "reconcile", lambda **_k: False)
+
+    code, _ = _run_hook(payload, monkeypatch, argv=["--host", host])
+
+    assert code == 0
+    assert sent == [(expected_attention[0], expected_attention[1], host)]
+
+
+def test_agy_session_start_emits_strict_protojson_inject_steps_and_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[dict[str, Any]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+
+    def fake_open(ref: str, cwd: str, **kw: Any) -> tuple[dict[str, Any], str, None]:
+        opened.append({"ref": ref, "cwd": cwd, **kw})
+        return {"id": "sid-agy", "project": "mycelium"}, "agy-join-key", None
+
+    monkeypatch.setattr(sync, "open_session", fake_open)
+    monkeypatch.setattr(session_hook, "_detached", lambda *_a, **_k: None)
+
+    code, out = _run_hook(
+        {
+            "hookEventName": "SessionStart",
+            "conversationId": "conv-123",
+            "rootConversationId": "conv-123",
+            "workspacePaths": ["/w/mycelium"],
+            "modelName": "gemini-4-neon-high",
+            "cwd": "/w/mycelium",
+        },
+        monkeypatch,
+        argv=["--host", "agy"],
+    )
+
+    assert code == 0
+    assert opened == [
+        {
+            "ref": "conv-123",
+            "cwd": "/w/mycelium",
+            "agent": "agy",
+            "model": "gemini-4-neon-high",
+            "accepts_messages": False,
+            "succeeds": None,
+            "succeeds_prompt": None,
+        }
+    ]
+    parsed = json.loads(out)
+    # Strict protojson camelCase: only injectSteps is allowed on agy SessionStart.
+    assert list(parsed.keys()) == ["injectSteps"]
+    msg = parsed["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Antigravity (agy)" in msg
+    assert "join_key='agy-join-key'" in msg
+
+
+def test_agy_subagent_and_preinvocation_dedupe_and_fully_idle_and_transcript_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    reports: list[dict[str, Any]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+
+    def fake_report(ref: str, cwd: str, att: str, blk: str | None, **kw: Any) -> None:
+        reports.append({"ref": ref, "att": att, "blk": blk, **kw})
+        st = agent_host.load_state(ref) or HookState(ref, "sid-1", "", agent="agy")
+        st.sent = f"{att}:{blk or ''}"
+        if kw.get("prompt_hash"):
+            st.last_prompt_hash = kw["prompt_hash"]
+        if kw.get("model"):
+            st.model = kw["model"]
+        agent_host.save_state(st)
+
+    monkeypatch.setattr(sync, "report", fake_report)
+
+    # 1. Subagent event is ignored (does not pollute sessions list).
+    code, _ = _run_hook(
+        {
+            "hookEventName": "SessionStart",
+            "conversationId": "sub-999",
+            "rootConversationId": "root-111",
+            "cwd": "/w/mycelium",
+        },
+        monkeypatch,
+        argv=["--host", "agy"],
+    )
+    assert code == 0
+    assert reports == []
+
+    # 2. First PreInvocation(0) sends prompt; duplicate after subagent reply is skipped.
+    pre_payload = {
+        "hookEventName": "PreInvocation",
+        "conversationId": "root-111",
+        "rootConversationId": "root-111",
+        "cwd": "/w/mycelium",
+        "invocationNum": 0,
+        "lastUserInput": "Run the migration",
+        "modelName": "gemini-4-neon-high",
+    }
+    _run_hook(pre_payload, monkeypatch, argv=["--host", "agy"])
+    _run_hook(pre_payload, monkeypatch, argv=["--host", "agy"])
+    assert len(reports) == 1
+    assert reports[0]["prompt"] == "Run the migration"
+
+    # 3. Stop with fullyIdle=False (waiting on subagent) does not flip to your_turn.
+    _run_hook(
+        {
+            "hookEventName": "Stop",
+            "conversationId": "root-111",
+            "rootConversationId": "root-111",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": False,
+        },
+        monkeypatch,
+        argv=["--host", "agy"],
+    )
+    assert len(reports) == 1
+
+    # 4. Stop with fullyIdle=True reads final PLANNER_RESPONSE from transcriptPath.
+    transcript = tmp_path / "transcript_full.jsonl"
+    transcript.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "USER_INPUT", "content": "Run the migration"}),
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "model": "gemini-4-neon-high",
+                        "content": "Migration 0102 applied cleanly.",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _run_hook(
+        {
+            "hookEventName": "Stop",
+            "conversationId": "root-111",
+            "rootConversationId": "root-111",
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "transcriptPath": str(transcript),
+        },
+        monkeypatch,
+        argv=["--host", "agy"],
+    )
+    assert len(reports) == 2
+    assert reports[1]["att"] == "your_turn"
+    assert reports[1]["reply"] == "Migration 0102 applied cleanly."
+    assert reports[1]["model"] == "gemini-4-neon-high"
+
+
+def test_unknown_host_flag_in_hook_logs_and_never_fails_session(
+    monkeypatch: pytest.MonkeyPatch, _state: Path
+) -> None:
+    code, out = _run_hook(
+        {"hook_event_name": "Stop", "session_id": "s-1"},
+        monkeypatch,
+        argv=["--host", "does_not_exist"],
+    )
+    assert code == 0
+    assert out == ""
+    assert "does_not_exist" in (_state / "hooks.log").read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Fake host implementing the real AgentHostAdapter contract (failures included)
+# ---------------------------------------------------------------------------
+
+
+class FakeAgentHost:
+    """Test double implementing the real :class:`AgentHostAdapter` contract,
+    including registry failure and malformed payload modes."""
+
+    def __init__(
+        self,
+        host_id: str,
+        *,
+        present: bool = True,
+        live_registry: bool = True,
+        sessions: list[LiveSession] | None = None,
+        registry_error: HostRegistryError | None = None,
+        parse_error: Exception | None = None,
+    ) -> None:
+        self.host_id = host_id
+        self.display_name = f"Fake ({host_id})"
+        self.binary_name = f"{host_id}-bin"
+        self.capabilities = HostCapabilities(
+            live_registry=live_registry,
+            lifecycle_events=True,
+            context_injection=True,
+            wake=False,
+            usage_export=False,
+            hub_session_id=False,
+        )
+        self.hook_events = frozenset({"Start", "Wait", "Done"})
+        self.hooks_key = "hooks"
+        self._present = present
+        self._sessions = sessions or []
+        self._registry_error = registry_error
+        self._parse_error = parse_error
+
+    def is_present(self, *, which: Callable[[str], str | None] = lambda _: None) -> bool:
+        del which
+        return self._present
+
+    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+        del state
+        if self._parse_error is not None:
+            raise self._parse_error
+        ev = str(payload.get("ev") or "")
+        ref = str(payload.get("id") or "")
+        if ev == "Start":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.START,
+                host_ref=ref,
+                cwd=str(payload.get("cwd") or ""),
+                model=payload.get("model"),
+                raw_event=ev,
+            )
+        if ev == "Wait":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=ref,
+                attention="blocked",
+                blocked_on="permission",
+                raw_event=ev,
+            )
+        if ev == "Done":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=ref,
+                attention="your_turn",
+                is_turn_end=True,
+                raw_event=ev,
+            )
+        return HookEvent(host=self.host_id, kind=HookEventKind.NOOP, host_ref=ref, raw_event=ev)
+
+    def format_start_output(self, context: str) -> StartOutput:
+        return StartOutput(stdout_payload={"fakeContext": context})
+
+    def live_sessions(self) -> list[LiveSession]:
+        if not self.capabilities.live_registry:
+            return []
+        if self._registry_error is not None:
+            raise self._registry_error
+        return list(self._sessions)
+
+    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
+        del relay
+        return {"Start": [{"command": f"{command} --host {self.host_id}"}]}
+
+
+def test_fake_host_exercises_contract_and_isolated_registry_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    good = FakeAgentHost(
+        "fake_ok",
+        sessions=[
+            LiveSession(
+                host_ref="f-1",
+                pid=42,
+                cwd="/w/mycelium",
+                kind="interactive",
+                status="waiting",
+                waiting_for="permission prompt",
+                name="demo",
+                agent="fake_ok",
+            )
+        ],
+    )
+    failing = FakeAgentHost(
+        "fake_err",
+        registry_error=HostRegistryError("malformed JSON", "fake_err list --json"),
+    )
+    no_reg = FakeAgentHost("fake_noreg", live_registry=False)
+    assert isinstance(good, AgentHostAdapter)
+    assert isinstance(failing, AgentHostAdapter)
+    assert isinstance(no_reg, AgentHostAdapter)
+
+    discovery = DiscoveryResult(
+        adapters={"fake_ok": good, "fake_err": failing, "fake_noreg": no_reg},
+        present={"fake_ok": good, "fake_err": failing, "fake_noreg": no_reg},
+    )
+    sessions, notes = agent_host.collect_live_sessions(discovery=discovery)
+    assert [s.host_ref for s in sessions] == ["f-1"]
+    assert any("fake_err list --json" in n for n in notes)
+
+    # Hook execution against the fake host works without touching Claude Code.
+    sent: list[tuple[str, str | None, str | None]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(
+        sync, "report", lambda _r, _c, att, blk, **kw: sent.append((att, blk, kw.get("agent")))
+    )
+    assert session_hook.handle({"ev": "Wait", "id": "f-1"}, adapter=good) == 0
+    assert sent == [("blocked", "permission", "fake_ok")]
+
+    # A fake host that raises during parse_hook surfaces cleanly when called directly.
+    exploding = FakeAgentHost("fake_boom", parse_error=RuntimeError("bad wire shape"))
+    with pytest.raises(RuntimeError, match="bad wire shape"):
+        session_hook.handle({"ev": "Wait", "id": "f-2"}, adapter=exploding)

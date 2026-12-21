@@ -76,18 +76,34 @@ function applyAuthHeaders(headers: Headers, token: string): void {
 // request transparently; only if refresh fails do we drop the
 // session and let RequireAuth route to /login. The refresh path
 // itself is /auth/refresh (NoAuthMiddleware) so it can't loop.
+
+// Routes that take a credential of their own. Their 401 is about what was
+// sent (a wrong password, a used link), never about the open session.
+const TAKES_CREDENTIALS: ReadonlySet<string> = new Set<keyof paths>([
+  '/auth/login',
+  '/auth/login-mfa',
+  '/auth/verify-email',
+  '/auth/reset-password',
+])
+
+// A copy of each request, made before it is sent: sending reads the body, and
+// a body once read cannot be sent again.
+const replays = new WeakMap<Request, Request>()
+
 const authMiddleware: Middleware = {
-  onRequest({ request }) {
+  onRequest({ request, schemaPath }) {
     const s = getSession()
     if (s) request.headers.set('Authorization', `Bearer ${s.token}`)
     if (s && isAdminMode()) request.headers.set('X-Admin-Mode', '1')
     const wr = s ? getWorkspaceRole() : ''
     if (wr) request.headers.set('X-Workspace-Role', wr)
     request.headers.set('Accept-Language', i18n.language)
+    if (s && !TAKES_CREDENTIALS.has(schemaPath)) replays.set(request, request.clone())
     return request
   },
   async onResponse({ request, response }) {
-    if (response.status !== 401 || !getSession()) return response
+    const replay = replays.get(request)
+    if (response.status !== 401 || !replay || !getSession()) return response
     // Avoid recursion: a 401 on /auth/refresh itself means the
     // refresh token is dead — drop session immediately.
     if (new URL(request.url).pathname.endsWith('/auth/refresh')) {
@@ -99,19 +115,9 @@ const authMiddleware: Middleware = {
       clearSession()
       return response
     }
-    const retryHeaders = new Headers(request.headers)
+    const retryHeaders = new Headers(replay.headers)
     applyAuthHeaders(retryHeaders, fresh)
-    const retry = await fetch(request.url, {
-      method: request.method,
-      headers: retryHeaders,
-      body: request.body,
-      // openapi-fetch reads the body once; clone the request just in
-      // case the original was already consumed.
-      // (Request bodies that are JSON have already been serialized
-      // into request.body, which is a stream the platform supports
-      // replaying via fetch for non-streamed bodies.)
-    })
-    return retry
+    return fetch(new Request(replay, { headers: retryHeaders }))
   },
 }
 
@@ -173,8 +179,8 @@ export function errMessage(e: unknown): string {
 
 /** Unified server-side search (tasks + memory blobs). Returns the
  * subset of TASK ids that match the query, hits for ``kind='task'``
- * only (the SPA composes them with its structured client-side filters
- * via id-set intersection). The endpoint itself is wider and returns
+ * only (the SPA composes them with its structured client-side filters,
+ * see TasksRoute). The endpoint itself is wider and returns
  * both kinds + snippets; this helper is the narrow consumer that
  * TasksRoute needs. Lives here (not in api/search.ts) until the schema
  * is regenerated -- the typed client doesn't expose /search yet.
@@ -191,6 +197,9 @@ export type ServerSearchHit = {
   title: string | null
   snippet: string | null
   score: number
+  // Set when a comment of the task (or an annotation of the note) won the
+  // row; the snippet is then that comment's (docs/adr/0120).
+  comment_id?: string | null
 }
 
 /** Fire-and-forget search-click telemetry (ADR-0035 recall_at_k). The
@@ -208,10 +217,14 @@ export function logSearchClick(ev: SearchClickEvent): void {
   })
 }
 
+/** Rows per /search page; a page this long means the ranking may go on. */
+export const SEARCH_PAGE = 100
+
 export async function searchTasksByText(
   query: string,
   signal?: AbortSignal,
   kinds: string[] = ['task'],
+  offset = 0,
 ): Promise<ServerSearchHit[]> {
   const res = await authFetch('/search', {
     method: 'POST',
@@ -219,7 +232,8 @@ export async function searchTasksByText(
     body: JSON.stringify({
       q: query,
       kinds,
-      limit: 100,
+      limit: SEARCH_PAGE,
+      offset,
       operation_id: 'tasks-route-search',
     }),
     signal,

@@ -22,6 +22,7 @@ from __future__ import annotations
 import io
 import pickle
 import struct
+import zlib
 from collections.abc import AsyncIterator
 
 import _image_fixtures as fx
@@ -464,3 +465,194 @@ async def test_scrub_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) ->
     out = await storable.scrub(fx.jpeg_with_everything(), max_pixels=BIG)
     assert out.image_mime == "image/jpeg"
     assert names and names[0].startswith("image-scrub")
+
+
+# --------------------------------------------------------------------------
+# What is kept is held to its specification, and what is walked is bounded
+# --------------------------------------------------------------------------
+
+
+def _segment(marker: int, payload: bytes) -> bytes:
+    return bytes((0xFF, marker)) + struct.pack(">H", len(payload) + 2) + payload
+
+
+def _icc_segments(jpeg: bytes) -> list[bytes]:
+    found, pos = [], 2
+    while jpeg[pos + 1] != 0xDA:
+        end = pos + 2 + int.from_bytes(jpeg[pos + 2 : pos + 4], "big")
+        if jpeg[pos + 1] == 0xE2:
+            found.append(jpeg[pos + 4 : end])
+        pos = end
+    return found
+
+
+def _plain(fmt: str, **options: object) -> bytes:
+    buffer = io.BytesIO()
+    fx.two_tone().save(buffer, fmt, **options)
+    return buffer.getvalue()
+
+
+def _labelled(k: int, of: int, body: bytes) -> bytes:
+    return _segment(0xE2, b"ICC_PROFILE\x00" + bytes((k, of)) + body)
+
+
+def test_a_jpeg_profile_split_over_segments_stays_as_it_came() -> None:
+    icc, jpeg = fx.srgb_icc(), _plain("JPEG")
+    # Out of order on purpose: the number says the order, not the place.
+    split = jpeg[:2] + _labelled(2, 2, icc[200:]) + _labelled(1, 2, icc[:200]) + jpeg[2:]
+    assert make_storable(split, max_pixels=BIG) == split
+
+
+def test_a_jpeg_profile_loses_what_follows_it_and_an_incomplete_one_goes() -> None:
+    icc, jpeg = fx.srgb_icc(), _plain("JPEG")
+    tail = jpeg[:2] + _labelled(1, 2, icc) + _labelled(2, 2, fx.SENTINEL) + jpeg[2:]
+    out = make_storable(tail, max_pixels=BIG)
+    assert _icc_segments(out) == [b"ICC_PROFILE\x00\x01\x01" + icc]
+    assert make_storable(bytes(out), max_pixels=BIG) == out
+    missing = jpeg[:2] + _labelled(1, 2, icc) + jpeg[2:]
+    assert _icc_segments(make_storable(missing, max_pixels=BIG)) == []
+
+
+def _png_piece(ctype: bytes, payload: bytes) -> bytes:
+    crc = struct.pack(">I", zlib.crc32(ctype + payload))
+    return struct.pack(">I", len(payload)) + ctype + payload + crc
+
+
+@pytest.mark.parametrize("tail", ["after_profile", "after_stream", "no_profile"])
+def test_a_png_profile_loses_what_follows_it(tail: str) -> None:
+    icc, png = fx.srgb_icc(), _plain("PNG")
+    body = {
+        "after_profile": zlib.compress(icc + fx.SENTINEL),
+        "after_stream": zlib.compress(icc) + fx.SENTINEL,
+        "no_profile": zlib.compress(fx.SENTINEL * 20),
+    }[tail]
+    source = png[:33] + _png_piece(b"iCCP", b"name\x00\x00" + body) + png[33:]
+    out = make_storable(source, max_pixels=BIG)
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.info.get("icc_profile") == (None if tail == "no_profile" else icc)
+    assert fx.SENTINEL not in out
+    assert make_storable(bytes(out), max_pixels=BIG) == out
+
+
+def test_a_webp_profile_that_is_not_one_goes_with_its_flag() -> None:
+    out = make_storable(_plain("WEBP", icc_profile=fx.SENTINEL * 20), max_pixels=BIG)
+    assert b"ICCP" not in out and fx.SENTINEL not in out
+    assert not out[20] & 0x20
+    kept = _plain("WEBP", icc_profile=fx.srgb_icc())
+    assert make_storable(kept, max_pixels=BIG) == kept
+
+
+def test_a_second_ancillary_png_chunk_goes_and_a_broken_critical_one_refuses() -> None:
+    png = _plain("PNG")
+    twice = (
+        png[:33] + _png_piece(b"gAMA", b"\0\0\xb1\x8f") + _png_piece(b"gAMA", b"GPS!") + png[33:]
+    )
+    assert _png_chunks(make_storable(twice, max_pixels=BIG)).count(b"gAMA") == 1
+    with pytest.raises(ImageRefused):
+        make_storable(png[:33] + _png_piece(b"PLTE", b"four") + png[33:], max_pixels=BIG)
+
+
+@pytest.mark.parametrize("marker", [0xDB, 0xC4, 0xDD])
+def test_a_jpeg_table_followed_by_something_else_is_unreadable(marker: int) -> None:
+    jpeg = _plain("JPEG")
+    if marker == 0xDD:
+        payload = b"\x00\x00" + fx.SENTINEL
+    else:
+        at = jpeg.index(bytes((0xFF, marker)))
+        payload = jpeg[at + 4 : at + 2 + int.from_bytes(jpeg[at + 2 : at + 4], "big")] + b"GP"
+    with pytest.raises(ImageRefused):
+        make_storable(jpeg[:2] + _segment(marker, payload) + jpeg[2:], max_pixels=BIG)
+
+
+def test_a_rotated_png_keeps_the_chunks_that_give_its_colours() -> None:
+    raw = fx.png_with_everything(orientation=6)
+    gamma, chroma = _png_piece(b"gAMA", b"\0\0\xb1\x8f"), _png_piece(b"cHRM", bytes(range(32)))
+    out = make_storable(raw[:33] + gamma + chroma + raw[33:], max_pixels=BIG)
+    assert gamma in out and chroma in out
+    with Image.open(io.BytesIO(out)) as im:
+        im.load()
+        assert im.info["gamma"] == pytest.approx(0.45455)
+
+
+@pytest.mark.parametrize("subsampling", [0, 2])
+def test_the_richest_ordinary_progressive_jpeg_is_inside_the_decode_limit(
+    subsampling: int,
+) -> None:
+    """At the largest canvas accepted. The count is what the limit's comment
+    rests on: fourteen passes of a full-resolution colour picture."""
+    jpeg = _plain("JPEG", progressive=True, subsampling=subsampling)
+    pixels = fx.two_tone().width * fx.two_tone().height
+    assert make_storable(jpeg, max_pixels=pixels) == jpeg
+    walked = storable._walk_jpeg(jpeg)
+    assert walked.decode_samples is not None
+    passes = walked.decode_samples / pixels
+    assert passes == pytest.approx(14 if subsampling == 0 else 8, abs=0.01)
+
+
+def test_a_jpeg_of_too_many_scans_is_refused_upright_too() -> None:
+    jpeg = _plain("JPEG", progressive=True)
+    last = jpeg[jpeg.rindex(b"\xff\xda") : -2]
+    pixels = fx.two_tone().width * fx.two_tone().height
+    with pytest.raises(ImageRefused) as caught:
+        make_storable(jpeg[:-2] + last * 30 + b"\xff\xd9", max_pixels=pixels)
+    assert caught.value.reason is RefusalReason.TOO_MANY_PIXELS
+
+
+def _many_pieces(kind: str, count: int) -> bytes:
+    match kind:
+        case "gif":
+            gif = _plain("GIF")
+            return gif[:-1] + b"\x21\xfe" + b"\x01G" * count + b"\x00;"
+        case "png":
+            png = _plain("PNG")
+            return png[:33] + _png_piece(b"teXt", b"") * count + png[33:]
+        case "webp":
+            webp = _plain("WEBP")
+            body = webp[8:] + b"JUNK\0\0\0\0" * count
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+        case _:
+            jpeg = _plain("JPEG")
+            return jpeg[:2] + _segment(0xFE, b"") * count + jpeg[2:]
+
+
+@pytest.mark.parametrize("kind", ["gif", "png", "webp", "jpeg"])
+def test_an_image_of_too_many_pieces_is_refused(kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(storable, "_MAX_PIECES", 500)
+    assert make_storable(_many_pieces(kind, 100), max_pixels=BIG)
+    with pytest.raises(ImageRefused) as caught:
+        make_storable(_many_pieces(kind, 600), max_pixels=BIG)
+    assert caught.value.reason is RefusalReason.UNREADABLE
+
+
+def _ftyp(brands: list[bytes], *, wide: bool = False, declared: int | None = None) -> bytes:
+    body = brands[0] + b"\0\0\0\0" + b"".join(brands[1:])
+    size = (16 if wide else 8) + len(body) if declared is None else declared
+    if wide:
+        return b"\0\0\0\x01ftyp" + struct.pack(">Q", size) + body
+    return struct.pack(">I", size) + b"ftyp" + body
+
+
+@pytest.mark.parametrize("wide", [False, True])
+async def test_a_streamed_heif_whose_brand_comes_late_is_refused(wide: bool) -> None:
+    late = _ftyp([b"isom"] + [b"mp41"] * 200 + [b"heic"], wide=wide) + b"\0" * 5000
+    with pytest.raises(ImageRefused) as caught:
+        await storable_stream(_chunks(late, 10), max_image_bytes=1 << 20, max_pixels=BIG)
+    assert caught.value.reason is RefusalReason.UNSUPPORTED_FORMAT
+
+
+async def test_a_streamed_video_is_stored_as_it_came() -> None:
+    video = _ftyp([b"isom", b"iso2", b"avc1", b"mp41"]) + b"\0" * 5000
+    stream = await storable_stream(_chunks(video, 10), max_image_bytes=10, max_pixels=BIG)
+    assert stream.image_mime is None
+    assert await _collect(stream) == video
+
+
+def test_a_brand_list_too_long_to_read_is_refused() -> None:
+    with pytest.raises(ImageRefused):
+        make_storable(_ftyp([b"isom"] + [b"mp41"] * 2000 + [b"heic"]), max_pixels=BIG)
+
+
+def test_a_stream_made_around_its_constructor_is_refused() -> None:
+    forged = object.__new__(storable.StorableStream)
+    with pytest.raises(storable.NotStorable):
+        storable.ensure_storable_stream(forged)

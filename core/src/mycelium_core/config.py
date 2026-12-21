@@ -206,6 +206,28 @@ class Settings(BaseSettings):
     # rollback that does not need a release.
     task_lease_required_for_agents: bool = True
     task_lease_ttl_seconds: int = 3600
+    # What the context a take returns may cost, in tokens estimated from its
+    # text (``services.task_context``). A guess with its bounds written down:
+    # on 2026-12-19 the description of the task that asked for it was about
+    # 2,900 tokens and its last send-back, where there is one, a comment of
+    # the same order, so 8000 holds both with a handoff; and the clients that
+    # cap a tool's answer do it well above. The monthly measurement named in
+    # docs/adr/0126 is what should move it.
+    task_context_budget_tokens: int = Field(default=8000, ge=500)
+    # What the context a session starts with may cost, in the same tokens
+    # (``services.startup_context``). Set by the narrowest reader: Claude Code
+    # keeps the first 10,000 characters of what a SessionStart hook injects.
+    # An estimated token is 2.87 bytes of JSON, and a character is at least
+    # one byte, so 3000 tokens are at most 8,610 characters, which leaves room
+    # for the text that carries the session's join key (about 700). A test
+    # holds the two together. The other hosts' limits are not measured.
+    startup_context_budget_tokens: int = Field(default=3000, ge=1500)
+    # How long a live holder may go without writing on its task before the
+    # lease is shown as idle (``TaskLease.idle_since``). Since migration 0098
+    # a lease lives as long as its worker, so this replaces what the deadline
+    # used to say about a worker that stopped working; it equals the TTL so
+    # the sign appears when the lease would have lapsed before 0098.
+    task_lease_idle_seconds: int = 3600
     # The clamp exists so a caller cannot ask for a lease that outlives
     # the sweep's usefulness, in either direction: one second would make
     # every acquire a race, and a week would make the backstop a
@@ -217,6 +239,11 @@ class Settings(BaseSettings):
     # a workload.
     task_lease_sweep_interval_seconds: int = 60
     task_lease_sweep_batch: int = 200
+    # How often the worker looks for decisions past a deadline and sessions
+    # waiting for their person (``decision_deadlines``, task 1aa26d26). The
+    # shortest wait it serves is a minute (a blocked session, or the host's
+    # idle signal); every 20 s tells the person within 80 s of the prompt.
+    decision_deadline_sweep_interval_seconds: int = 20
     # How long a working session (``agent_workers``) may go unseen, holding
     # nothing, before the sweep closes it. A session that is killed never
     # calls ``worker_close``, and before this the panel counted every one
@@ -300,6 +327,14 @@ class Settings(BaseSettings):
     payment_connector_max_body_bytes: int = 1_048_576
     payment_connector_poll_interval_seconds: int = 10
 
+    # --- routing of inbound connectors (docs/adr/0107) ---
+    # How often the worker decides the queued notes of connectors that route
+    # by content: the wait between a delivery and its move.
+    ingest_routing_poll_interval_seconds: int = 30
+    # Items decided per pass, across workspaces. Each costs one vector query
+    # over the workspace's indexed notes; the rest wait for the next pass.
+    ingest_routing_batch: int = 20
+
     # --- pull connectors (docs/adr/0097) ---
     # How often the worker looks for a pull connector that is due or that a
     # person asked to sync now: the wait a "Sync now" can have.
@@ -377,6 +412,22 @@ class Settings(BaseSettings):
     # it is bounded in bytes by ``attachment_max_bytes_ceiling`` rather than
     # by the streaming cap. Override via MYCELIUM_ATTACHMENT_IMAGE_MAX_PIXELS.
     attachment_image_max_pixels: int = 50_000_000
+
+    # What one person may store in the workspace that handles reports, per
+    # rolling day: the text of their reports and messages and the files they
+    # attach (docs/adr/0130). The cost a report imposes on that workspace is
+    # its bytes, so the limit is stated in bytes and each item is charged its
+    # own size; a count of reports would charge a one-line report and a
+    # screenshot the same. 20 MiB is two full-size screenshots a day and
+    # thousands of text reports. Override via MYCELIUM_USER_REPORT_BYTES_PER_DAY.
+    user_report_bytes_per_day: int = 20 * 1024 * 1024
+    # The same bound for a paired installation, over everything its people
+    # file through it in a rolling day (docs/adr/0130 decision 21): text
+    # only, since files do not travel on the signed channel. 50 MiB is some
+    # five thousand full-length reports a day from one installation, far
+    # above any use, and bounds what one compromised installation can make
+    # this database store. Override via MYCELIUM_REPORT_SOURCE_BYTES_PER_DAY.
+    report_source_bytes_per_day: int = 50 * 1024 * 1024
 
     # Cap on the stored byte size of a note part / note body /
     # task.description (task 4ac39ecf). Every writer is under it:
@@ -464,7 +515,8 @@ class Settings(BaseSettings):
     # the existing test-suite are unaffected; set MYCELIUM_ALLOW_SIGNUP=false
     # for a single-user prod (the admin is provisioned out-of-band by
     # `python -m mycelium_core.bootstrap_admin`, which calls the service
-    # layer, not the gated HTTP endpoint).
+    # layer, not the gated HTTP endpoint). An open signup is bounded per
+    # origin by ``auth_throttle_account_per_origin``.
     allow_signup: bool = True
 
     # System (transactional) mailer transport (W1b; ADR-0024). Pluggable
@@ -483,6 +535,12 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
     smtp_starttls: bool = True
+    # Socket timeout of every SMTP operation (connect, STARTTLS, login, send).
+    # Without one smtplib waits on the kernel: on 15 December 2026 a connect
+    # from the production worker to a relay port dropped on egress took 136 s
+    # to fail, inside a database transaction (task ed06b8ef). A reachable
+    # relay answered the connect in under 0.1 s.
+    smtp_timeout_seconds: float = 20.0
 
     # Auth hardening (W1b, ported from bitvision_phoenix; ADR-0024).
     require_email_verification: bool = False
@@ -491,9 +549,50 @@ class Settings(BaseSettings):
     # TOTP MFA.
     mfa_issuer: str = "Mycelium"
     require_mfa_for_admin: bool = False
-    # Login lockout (failed attempts within the window lock the account).
-    login_max_failures: int = 5
-    login_lockout_seconds: int = 900
+    # Failed logins per claimed identity (task 199d282a, docs/adr/0128,
+    # ``services/auth_throttle``). Counted per address typed, whether or not
+    # an account has it, and per trusted device apart. The first
+    # ``free_failures`` cost nothing; each one after sets a wait before the
+    # next attempt of base x 2^(failures - free), at most ``delay_max``; at
+    # ``failure_limit`` an unrecognised client is refused until the address
+    # signs in from a trusted device or its password is reset. NIST SP
+    # 800-63B 5.2.2 bounds consecutive failures on an account at 100; the
+    # schedule reaches 100 in about a day of an attacker's patience, and the
+    # count is forgotten ``failure_memory`` after the last failure.
+    auth_login_free_failures: int = Field(default=5, gt=0)
+    auth_login_delay_base_seconds: int = Field(default=30, gt=0)
+    auth_login_delay_max_seconds: int = Field(default=900, gt=0)
+    auth_login_failure_limit: int = Field(default=100, gt=0)
+    auth_login_failure_memory_seconds: int = Field(default=30 * 24 * 3600, gt=0)
+    # Origin throttle on the unauthenticated /auth routes (task 00e6eb46,
+    # ``services/auth_throttle``). One fixed window, a budget per route class
+    # and per network origin. Each budget counts requests, admitted because
+    # every request of a class costs the same: one account row (account),
+    # one outbound mail (mail), one password hash check (password), one
+    # token lookup (token). Sized for a household or office behind one
+    # address: a person signs up once, asks for a mail a handful of times,
+    # logs in a few times an hour; an agent fleet on one address refreshes
+    # far below the token budget at a 12 h access TTL.
+    auth_throttle_window_seconds: int = Field(default=3600, gt=0)
+    auth_throttle_account_per_origin: int = Field(default=10, gt=0)
+    auth_throttle_mail_per_origin: int = Field(default=20, gt=0)
+    auth_throttle_password_per_origin: int = Field(default=60, gt=0)
+    auth_throttle_token_per_origin: int = Field(default=300, gt=0)
+    # The report intake of another installation (docs/adr/0130 decision 21).
+    # Pairing is a person typing one code: 20 an hour per origin is far above
+    # it, and a guess at a 40-bit code needs some 10^12 tries. Signed calls
+    # are an installation polling its feed every few minutes and filing as
+    # people write: 1200 an hour is far above it, and each is refused after
+    # one header read when its signature fails. Every wrong pairing code
+    # counts against one budget across all origins; past it every pending
+    # code is voided, so a code meets at most that many guesses an hour.
+    auth_throttle_report_pair_per_origin: int = Field(default=20, gt=0)
+    auth_throttle_report_signed_per_origin: int = Field(default=1200, gt=0)
+    report_pairing_failures_per_hour: int = Field(default=30, gt=0)
+    # Auth mails one address may be asked for per window (a signup's
+    # verification and its resend, password reset), known or not. Past it the
+    # request is refused, which tells the owner that no mail is coming.
+    auth_throttle_mail_per_recipient: int = Field(default=5, gt=0)
     # Base URL the verification/reset links point at (the SPA).
     frontend_base_url: str = "http://localhost:5173"
     # The externally visible origin of this deployment as an OAuth issuer
@@ -971,6 +1070,9 @@ class Settings(BaseSettings):
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = ""
+    # Timeout of one push-service request; ``pywebpush`` sets none by default,
+    # and the send runs in a thread the dispatcher cannot cancel (task ed06b8ef).
+    webpush_timeout_seconds: float = 10.0
 
     # Conversational assistant (ADR-0026). When enabled, a free-text
     # Telegram message is handled by an in-process LLM agent that uses
@@ -1067,6 +1169,20 @@ class Settings(BaseSettings):
         that ``oauth.production`` already handles."""
         self.public_base_url = validate_public_base_url(self.public_base_url)
         self.issuer_key_trusted_proxies = validate_trusted_proxies(self.issuer_key_trusted_proxies)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_login_failures(self) -> Settings:
+        """The schedule must be able to run: a wait longer than the memory
+        of the failures that set it would be forgotten mid-wait, and a limit
+        below the free failures would refuse before any wait."""
+        if self.auth_login_delay_max_seconds >= self.auth_login_failure_memory_seconds:
+            raise ValueError(
+                "auth_login_delay_max_seconds must be shorter than "
+                "auth_login_failure_memory_seconds"
+            )
+        if self.auth_login_failure_limit <= self.auth_login_free_failures:
+            raise ValueError("auth_login_failure_limit must exceed auth_login_free_failures")
         return self
 
     @model_validator(mode="after")

@@ -105,7 +105,7 @@ function answerAll(task: unknown = TASK): void {
     ).pathname.replace(/^\/api/, '')
     // Shape matters, not just status: a panel that reads `data.tags.length`
     // crashes on `[]` exactly as it would on a wrong payload in production,
-    // which is the contract a double owes (TST-01).
+    // which is the contract a double owes: the real one, failure modes included.
     const body = OBJECT_ENDPOINTS.has(url)
       ? url === `/tasks/${TASK.id}`
         ? task

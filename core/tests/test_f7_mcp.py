@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services.auth import signup
 from mycelium_core.services.taxonomy import ClientInput, create_client
@@ -43,6 +45,7 @@ async def test_mcp_invoicing() -> None:
         )
         client_id = client.id
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     await set_issuer_profile(
         token=token,

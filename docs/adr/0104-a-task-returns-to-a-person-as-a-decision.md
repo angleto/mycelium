@@ -68,14 +68,20 @@ The mark carries the reason, the agent's proposal, what the server measured
   that `pull` handed out a task `acquire` refused, and that a pull asking
   for a day was granted a day over a budget of minutes; the fourth, that
   `renew` extended a waiting task that `acquire` refused to extend.
-  `theory/Escalate.sym` proves the overrun zero (`NO_OVERRUN`). A person is
+  The seconds are summed to the microsecond and the sum rounded up to the
+  whole second, once per count (`escalations.spent`,
+  `renewal_over_budget`): rounded down, as they were until the second
+  verification of task df71c84f, a take after 50.5 seconds spent of 120 was
+  granted 70, and a renewal counted 300 + 160 of 300.5 + 160.5 against 460.
+  `theory/Escalate.sym` proves the overrun zero (`NO_OVERRUN`), and
+  `theory/Lease.sym` proves it of the lease rows. A person is
   not bound by the budget, which bounds the agents.
 - `scope`: `tasks.escalate`, the agent's own call with reason `scope` (cut,
   split or drop) or `spec`. It ends the caller's possession.
 
 **What waits for a person is read, not kept.** A task in a round a model
 worked in whose principal nobody could name (ADR-0102,
-`task_leases.round_needs_person`) is closed by no model; the person has to
+`authorship.round_needs_person`) is closed by no model; the person has to
 see it, in whatever state it is but one that closes the work (only a
 person closes the work in such a round, so a task in such a state waits
 for nobody). That is not an escalation and nothing stores it:
@@ -101,16 +107,28 @@ What could still take such a task from in front of the person is a
 delete, an archive, a move into a state that closes the work, or a reopen
 into a new round, and the trigger `tasks_waiting_guard` refuses each to a
 model while the task is in such a round out of a state that closes the
-work (`task_round_needs_person`, a SQL function over the moves: an index
-scan on `task_moves(task_id, work_round)`); its refusal is
+work (`task_round_needs_person`); its refusal is
 `task.close_needs_person`. A model's other moves keep the task in the
-round, and the moves of a round are only ever added to. Measured with
-EXPLAIN ANALYZE on a workspace of 20,000 tasks and 100,000 moves, the
-function costs about 14 microseconds a call and is called for every task
-of the workspace, so a page of the list and its count take about 300 ms
-each (2,000 tasks: about 30 ms). The view is a query, so that it lists
+round, and the moves of a round are only ever added to.
+
+Which rounds only a person may close is defined once, in the database
+(migration 0075): the stored column `task_moves.needs_person` says it of a
+move, the view `task_rounds_needing_person` lists the rounds that hold such
+a move, through a partial index on `task_moves(org_id, task_id,
+work_round)` restricted to them, and the trigger's function and the
+services read that view. The list is two branches, the tasks with an open
+escalation and the others in such a round, each read from its own side, so
+what it costs follows the tasks that wait and the rounds that ever needed a
+person, not the size of the workspace. Measured with EXPLAIN (ANALYZE,
+BUFFERS), 120 tasks waiting, five moves a task: a page or the count took
+about 50 ms at 2,000 tasks, 490 ms at 20,000 and 6.4 s at 200,000 when the
+function was asked of every task (migration 0062), and 4 to 6 ms at each
+size since, reading 1,500 to 2,300 buffers, the difference being the depth
+of the indexes (task c3e6584f). The view is a query, so that it lists
 every such task is the query's definition, tested
-(`core/tests/test_round9_corrections.py`), not a theorem.
+(`core/tests/test_round9_corrections.py`, and against migration 0062's
+definition on generated workspaces, `core/tests/test_waiting_view_scale.py`),
+not a theorem.
 `theory/Escalate.sym` proves what the definition does not give: no step a
 model can take, nor a restore, takes a task in the view out of it
 (`HIDDEN_ONLY_BY_A_PERSON`), and no run of a model's steps, however long,
@@ -302,18 +320,221 @@ many send-backs as that leaves before an escalation stops it.
 - The overrun is zero against the budget a take or a renewal was granted
   under: a person lowering the budget does not shorten a possession already
   granted; its next renewal is refused.
+- The spend rounded up refuses a model's take, and escalates, up to a
+  second before the budget is spent to the microsecond, and grants up to a
+  second less than it leaves. A renewal is not affected: the budget is
+  whole seconds, so the rounded sum is within it exactly when the sum is.
 - A take refused for a spent budget rolls back the escalation with it,
   like any refusal; the sweep, ending the possession that spent it, writes
   it. A possession the sweep ends is counted to the sweep, not to its
   deadline, so the spend it records can exceed what was held.
-- The rule is as good as the caller's class. The MCP stdio transport opens
-  its sessions as a person (`human_api` with no subject), though a model
-  chooses every call made through it, and so does a terminal unlocked with
-  a person's session (ADR-0084): writes through either are not refused.
+- The rule is as good as the caller's class. The MCP stdio transport is a
+  model since migration 0074 (ADR-0066 amendment of 2026-12-08). A
+  terminal unlocked with a person's session (ADR-0084) is still a person,
+  and a model that reaches it is not refused (ADR-0112, proposed).
 - An agent that splits a task by creating new ones, without dropping this
   one, is not detected; `scope` is the agent's to raise.
-- The list of what waits for a person scans every task of the workspace
-  and calls `task_round_needs_person` on each, about 14 microseconds a
-  task: about 300 ms for a page at 20,000 tasks. The function is not
-  inlined by the planner, so no index narrows the scan to the rounds that
-  need a person.
+- The list of what waits for a person reads every round of the workspace
+  that ever held a move of an unattributed model, the rounds a task has
+  left included: a partial index cannot see which round a task is in now.
+  A workspace whose history holds many such rounds pays for them; on the
+  bench, 400 such rounds for 100 tasks waiting by round cost about 400
+  index lookups.
+
+## Amendment (2026-12-13, task 1aa26d26): a decision waiting for a person reaches them, with two deadlines
+
+Accepted by Angelo on 13 December 2026 (escalation 62c01b65 on task 1aa26d26,
+specification in Mycelium note 87dc2b6e): "può andare bene quello che hai
+proposto ma il secondo destinatario non penso sia utile". Migrations 0090
+and 0091.
+
+Until now an escalation was written and waited to be read: nothing told the
+person. A confirmation was announced when proposed (ADR-0066 amendment), and
+nothing else was.
+
+1. **An escalation tells the task's owner when it opens**, on every channel
+   that reaches them (ADR-0082), with the reason, the agent's proposal (its
+   first 600 characters; the whole of it is on the task) and the link. Not
+   when the owner opened it by their own act. The message is linked to the
+   task, so a task closed before it is sent drops it.
+2. **Two deadlines, both to the same person.** An escalation open for
+   `escalation_at_risk_hours` of its task's workflow (24 by default) tells
+   the owner it is at risk; open for `escalation_overdue_hours` (72), that
+   the decision is late. A confirmation still pending past half its life
+   tells the person it will expire; its second deadline is its expiry,
+   which it already had. There is no second recipient: Angelo decided that
+   one is not wanted, and that a second recipient, if ever, is not chosen
+   by role.
+3. **A deadline never decides.** It queues a message and nothing else: an
+   escalation past both deadlines is still open, a confirmation at risk is
+   still pending. The tests assert both.
+4. **The deadlines are the workflow's**, beside `escalate_after_failures`,
+   set by an admin and a person (`tasks.set_escalation_deadlines`, proposed
+   over MCP like the threshold), carried by the workflow's document, and
+   bounded: 1 to 720 hours for the first, more than the first and at most
+   2160 for the second.
+5. **A session waiting for its person tells them once per wait, when they
+   are away**, and not at the change itself: a session reports `your_turn`
+   at the end of every turn and `blocked` at every permission prompt, and
+   the person at the keyboard answers most of them in seconds. The
+   specification said "at the change of state"; Angelo chose this design
+   over a fixed delay on the same day ("andrei con il better design, non
+   con la cosa più comoda", comment f114d725 on the task). "Away" is the
+   best evidence the server has:
+   - the host says so: Claude Code's `idle_prompt`, about a minute after a
+     turn ends with nothing typed, which the hook sends as `person_idle` on
+     the wait it already reported (`agent_sessions.person_idle_at`, cleared
+     when the attention changes; migration 0091);
+   - a session `blocked` for a minute: Claude Code reports a permission
+     prompt only after about six seconds without typing, and says nothing
+     later while it stays open;
+   - a session waiting five minutes with no signal: a host that sends none,
+     or a signal lost on the way.
+
+   A wait the person marked seen after it began is not told. A person
+   silences one session (`sessions.mute`) or chooses, per workspace, which
+   waiting sessions are told to them, all, only the blocked, or none
+   (`sessions.set_alerts`); both are their acts, proposed over MCP, and
+   neither changes what the sessions page lists. A wait older than a day is
+   not announced. The worker looks every 20 seconds, so a blocked session
+   is told within about 80 seconds of its prompt.
+6. **One place sends** every message of this family (`person_notify`): the
+   same cap of ten an hour per person, channel and kind that confirmations
+   had, the same per-key dedupe, a lock per person, channel and kind. The
+   worker's pass (`decision_deadlines`) reads shared rows, so any replica
+   may run it and two running together send each message once.
+7. **Waiting costs nothing.** A task that waits for a person holds no lease
+   (the holder's `escalate` releases it, and no model takes it while it
+   waits), so the wait consumes neither a lease's TTL nor the task's budget
+   of seconds. This was already true; a test now names it.
+
+Not here: when the person saw the message (`seen_at`) and a decision
+"ignored" are task f180a4bb; a possession that writes nothing is task
+1d684424.
+
+## Amendment (2026-12-14, task bbc79ac7): while a task waits, a model writes nothing on it but comments
+
+Decided by Angelo on 12 December 2026, in session, after the adversarial
+attack on option 1 of F2 of task 6568cd4d. Migration 0093.
+
+**Context.** The rule above holds the acts that take a waiting task out of
+the person's hands, and nothing of its content. Measured on 2.6, round 6 of
+task 6568cd4d: an agent escalated with reason `scope`, proposal "drop it",
+then PATCHed the description of the waiting task and was answered 200. With
+reasons `scope` and `spec`, the question the person is asked is about the
+description and the acceptance, so the agent could ask whether to cut the
+task and cut it in the meantime.
+
+**Decision.** While an escalation of the task is open, a model's write on
+its content is refused with `task.escalated` (409), and its comment is not:
+the comment is how the agent answers the person. The content is
+
+- the row of `tasks`, compared whole but for `version`, `updated_at` and
+  `actual_start` (the marker a time entry stamps), so a column added later
+  is held without anyone listing it;
+- its checklist, every tag (no longer only the project), its
+  collaborators;
+- its dependencies with the task at either end, a cascade from a model's
+  hard delete of the other end included.
+
+The rule is in the database, as the rest of this record's (triggers of
+migration 0093). The services do not ask first: the trigger's refusal is
+mapped to the same `task.escalated` for every caller
+(`db._refusal_from_trigger`), so a check in each service would be a second
+copy of the rule giving the same answer. A person and the system are not
+judged: a scope or spec escalation is resolved by the person editing the
+task, from the web app or an unlocked terminal, with no second step
+(ADR-0112). theory/Escalate.sym, `CONTENT_HELD_WHILE_WAITING`.
+
+**Alternatives rejected.**
+
+- *Listing the columns a model may not write* (the shape of the task's
+  first specification). A column added later would be open until someone
+  listed it, which is the door-by-door failure every verification of task
+  f17b0650 found. The agent frameworks this was compared with hold a paused
+  run's whole state until the pause is answered; this holds the whole row in
+  the store, where it binds every writer and not only the run that paused.
+- *A check in each service door in front of the trigger.* Measured: with the
+  trigger's refusal mapped, the readable answer is the same with and without
+  it; removing the mapping turns the REST test red, removing a service check
+  would turn nothing red.
+- *Confirming the person's edits with a step-up*, as the task's
+  specification asked. The passkey was withdrawn on 12 December 2026
+  (ADR-0112): the person's session is the person.
+
+**Consequences and limits.**
+
+- A model may no longer clean up a waiting task's tags, checklist or
+  dependencies; it comments and the person decides.
+- A model deleting a tag, or a task related to a waiting one, is refused
+  through the cascade, though it did not aim at the waiting task.
+- Attachments, links to notes and between tasks, reminders and the time a
+  model records stay open: they add evidence or bookkeeping and do not
+  change what the task asks.
+- The rule is as good as the caller's class, as above.
+
+## Amendment (2026-12-14, task bbc79ac7, round 2): a model neither splits a waiting task nor reschedules it
+
+Decided by Angelo on 14 December 2026 (escalation a097b446 on the task,
+"scelgo la 1, fai un secondo round"). Migration 0095.
+
+**Context.** The verification of the amendment above found four writes a
+model still made on a task with an open escalation, each admitted on 2.6
+at d37414b1: it created a child under the task, moved another task under
+it, made it recurring and pinned a participant on it. A child is how a task
+is split here, so a model could still ask the person whether to split the
+task and split it in the meantime.
+
+**Decision.** The content of a waiting task also holds
+
+- **its children**: a model's write is refused when it changes which live
+  tasks (`deleted_at` NULL) have the waiting task as their parent. That is
+  a child created under it, a task moved in or out, a child put in the bin,
+  restored or deleted. The trigger on `tasks` now also fires on INSERT.
+  Work on a child itself stays open: the child is a task of its own, and
+  only its membership is what the person decides on;
+- **the rule of its recurrence**: inserting or deleting it, and changing
+  its frequency, interval, end or task, or reactivating it;
+- **its participants**, as its collaborators.
+
+**Alternatives rejected.**
+
+- *Holding the recurrence row whole*, as the task's row is held. A spawn
+  advances the template's `next_run`, stamps `last_spawned_at` and ends the
+  recurrence past its `until`. A model's spawn of every due recurrence
+  would then fail on one waiting template, or skip it and spawn its
+  occurrence again at every sweep. So the schedule a spawn moves stays
+  open, and `next_run` only moves forward.
+- *Not spawning the occurrences of a waiting template.* An occurrence is a
+  new task, not a child and not a run of the waiting one, and the person
+  asked about one task, not about the series. Stopping the series is the
+  person's act (`active`), which a model cannot undo while the task waits.
+
+**Limits.** A model may still postpone the next occurrence of a waiting
+recurring task, by moving `next_run` forward without a spawn: the database
+cannot tell that write from a spawn's. An occurrence copies the waiting
+task's content as it stands.
+
+## Amendment (2026-12-15, task 564847f4): the proposal and the resolution are a decision request
+
+[ADR-0122](0122-a-question-to-a-person-is-a-record-answered-from-any-interface.md)
+and its second amendment replace the free text of an escalation:
+
+- `report.proposal`, the `proposal` column and `escalate_task(proposal)`
+  become a decision request (`report.request`, `escalate_task(request)`).
+  The request holds the context, the question, the options with their
+  consequences, and the recommendation.
+- When the server raises the escalation itself (a spent budget, send-backs
+  past the threshold on a person's move or a realignment), it writes the
+  request from its catalogue. A request is never missing.
+- The `resolution` column and `tasks.resolve_escalation` are removed, and
+  with them the binding by task and reason. The person answers the request
+  (`decisions.answer`). The answer closes the escalation through a trigger,
+  and nothing else does.
+- A person's move into a state that ends the work still decides. It is
+  recorded as the answer of every open request, `answered_via` `move`,
+  naming the state. It is no longer recorded as the text "moved to ...".
+- The CLI's `tasks resolve` is removed; the terminal answers through the
+  `decision` commands of task 62cd3c0e. `tasks escalate` and `tasks to`
+  take the request's parts (`--context`, `--question`, `--option`,
+  `--recommend`, `--why`).

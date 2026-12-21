@@ -52,18 +52,26 @@ logos, by reportlab's decode check.
 2. What the bytes are is read from their first bytes, never from the name
    or the declared type. JPEG, PNG (APNG included), WebP (animated included)
    and GIF are rewritten at the container level: the segments, chunks or
-   blocks that carry pixels and colour are copied verbatim and everything
-   else is dropped, which removes EXIF (with GPS, MakerNote and the embedded
+   blocks that carry pixels and colour are kept and everything else is
+   dropped, which removes EXIF (with GPS, MakerNote and the embedded
    thumbnail), XMP, IPTC, comments, PNG text chunks and `eXIf`, WebP
    `EXIF`/`XMP` and their header flags, GIF comment and application
    extensions, JPEG MPF images and anything after the end of the image. The
    pixels are not decoded, so they are unchanged, and a clean file comes
-   back byte for byte.
+   back byte for byte. What is kept is held to the form its specification
+   gives it, because a label is not evidence of what follows it: a JFIF
+   header is fourteen bytes and an Adobe one twelve, a JPEG table fills its
+   segment, a PNG ancillary chunk has its own length and appears once, a GIF
+   loop count is one sub-block, and a colour profile carries its signature
+   and ends where its header says. What exceeds the form is cut; a chunk
+   that is not what its name says is dropped, or the file is refused when it
+   could not be drawn without it.
 3. When EXIF orientation is 2 to 8 the image is decoded, the orientation is
    applied to the pixels and the image is encoded again (JPEG with its own
    quantisation tables, WebP lossless when it was), and the result must pass
    the same container walk with nothing to drop, or the request fails as an
-   internal error.
+   internal error. The timing of an animation and the colour chunks of a PNG
+   are carried over.
 4. The ICC profile is kept: it is colour data, and dropping it shifts the
    colours of a wide-gamut photo.
 5. HEIC/HEIF, AVIF, TIFF (camera raw formats included), JPEG XL and JPEG 2000
@@ -77,7 +85,11 @@ logos, by reportlab's decode check.
    header before anything is decoded) is refused
    (`attachment.image_too_large`), and so is a rotated animation whose frames
    total more. A streamed image is held whole to be cleaned, so it is
-   bounded by `attachment_max_bytes_ceiling`, not by the streaming cap.
+   bounded by `attachment_max_bytes_ceiling`, not by the streaming cap. The
+   pixel limit bounds memory and not work, so two more limits bound that: the
+   scans of a JPEG may write in all 24 times the samples of the largest
+   canvas (an ordinary progressive picture writes 14), and an image may be
+   made of a million segments, chunks or sub-blocks.
 8. The stored type of an image is the type of its content, and the size
    recorded is the size of what was stored.
 9. The maintenance commands write through `storable` like an upload: a
@@ -103,6 +115,9 @@ What this does not protect against, and where it stops holding:
   entries are PNGs with text chunks and an SVG's `<metadata>` are stored as
   they came.
 - What the pixels show.
+- Bytes hidden inside the picture data itself: after the last coded block of a
+  JPEG scan or of a compressed stream, or inside a colour profile. No camera
+  or editor writes metadata there, and finding it needs a full decode.
 - The ICC profile's description, which can name a device model.
 - Rows and objects stored before this record, except those the maintenance
   commands move. Cleaning them in place, and deciding what to do with a
@@ -111,6 +126,10 @@ What this does not protect against, and where it stops holding:
   it is rotated (Pillow decodes it as 8-bit); an upright one is untouched.
 - Past 50 million pixels nothing is stored; the limit is a deployment
   setting.
+
+- An `ftyp` box longer than 4 KiB is refused, because a still-image brand
+  could stand in the part that is not read. A phone's holds fewer than ten
+  brands.
 
 ## Alternatives rejected
 
@@ -150,3 +169,13 @@ a MakerNote and a thumbnail with GPS of its own, read by ImageMagick
 same tool had no EXIF property at all and its dimensions transposed where
 the input was rotated. Decoding and rotating every upload, the rejected
 alternative, would have cost the upright rows the rotated rows' figure.
+
+Cost of files built to be slow, before and after the limits of point 7, on
+the same machine under load, `make_storable` alone:
+
+| file | before | after |
+|---|---|---|
+| JPEG 49 MP, orientation 6, 100 extra scans, 0.2 MB | 5.5 s | refused before any decode |
+| JPEG, 94 MB of stuffed zeros in one scan | 18.2 s | 1.7 s |
+| GIF, 94 MB of one-byte sub-blocks | 8.2 s | refused in 0.4 s |
+| PNG, 94 MB of empty chunks | 6.3 s | refused in 1.9 s |

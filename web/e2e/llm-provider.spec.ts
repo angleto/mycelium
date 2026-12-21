@@ -14,7 +14,7 @@ async function loginAsAdmin(page: Page) {
   await page.locator('input[type=email]').fill(EMAIL)
   await page.locator('input[type=password]').fill(PASSWORD)
   await page.locator('button[type=submit]').click()
-  await page.waitForURL('**/notes', { timeout: 15_000 })
+  await page.waitForURL('**/today', { timeout: 15_000 })
   // Elevate to admin mode (the card is gated on is_admin && adminMode) and
   // assert the owner workspace role (the PUT is admin-gated; the backend
   // clamps X-Workspace-Role to actual membership, so this only works for a

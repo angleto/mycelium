@@ -24,6 +24,7 @@ from __future__ import annotations
 import uuid
 
 from httpx import ASGITransport, AsyncClient
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session
@@ -46,6 +47,7 @@ async def _tenant() -> tuple[str, str]:
     async with admin_session() as s:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="Digest")
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id)
 
 

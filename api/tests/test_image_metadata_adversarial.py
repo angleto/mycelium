@@ -24,6 +24,7 @@ import _image_fixtures as fx
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
 from httpx import ASGITransport, AsyncClient
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
@@ -126,6 +127,7 @@ async def test_multipart_upload_under_a_lying_type_is_cleaned(
 async def test_capability_upload_under_a_lying_type_is_cleaned() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
+        await stdio_agent(token, ws)
         tid = await _parent(c, h, "task")
         out = await mcp_server.upload_attachment_capability(
             token=token, org_id=ws, parent_kind="task", parent_id=tid, files=["/x/readme.txt"]
@@ -155,6 +157,7 @@ async def test_capability_upload_under_a_lying_type_is_cleaned() -> None:
 async def test_mcp_base64_upload_under_a_lying_type_is_cleaned() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
+        await stdio_agent(token, ws)
         nid = await _parent(c, h, "note")
         out = await mcp_server.upload_attachment(
             token=token,
@@ -202,6 +205,7 @@ async def test_heic_declared_as_jpeg_is_refused_on_every_attachment_writer(
 ) -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
+        await stdio_agent(token, ws)
         tid = await _parent(c, h, "task")
         multipart = await c.post(
             f"/tasks/{tid}/attachments", headers=h, files={"file": ("IMG.jpg", HEIC, "image/jpeg")}
@@ -213,7 +217,7 @@ async def test_heic_declared_as_jpeg_is_refused_on_every_attachment_writer(
             content=HEIC,
         )
         assert streamed.status_code == 400, streamed.text
-        with pytest.raises(Exception):  # noqa: B017 - the MCP layer's error type is not the point
+        with pytest.raises(Exception, match="HEIC"):
             await mcp_server.upload_attachment(
                 token=token,
                 org_id=ws,

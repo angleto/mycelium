@@ -2,15 +2,20 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
+import { useReadsEconomics } from '../auth/useReadsEconomics'
+import { DecisionById, QuestionText } from './DecisionRequest'
 import { decideWontfix, revokeDecision } from '../lib/decisions'
 import { fmtDateTime } from '../lib/tz'
 import type { components } from '../shared'
 
 // A task that returned to a person as a decision (docs/adr/0104): why it
-// came back, what the agent proposes, what the server measured, and the
-// send-backs and spend counted against the workflow's threshold and the
-// task's budget. The resolution and the budget are a person's: the server
-// refuses both to an agent, so the page offers them and the server decides.
+// came back, the question it asks a person (docs/adr/0122), what the server
+// measured, and the send-backs and spend counted against the workflow's
+// threshold and the task's budget. The answer and the budget are a
+// person's: the server refuses both to an agent, so the page offers them
+// and the server decides.
+// The budget is the owner's to read and to set (docs/adr/0109): anyone else
+// sees the time spent and no budget form.
 // An escalation is one reason and several may be open: each is decided on
 // its own. A round only the person may close is no escalation: the server
 // reads it from the moves (``round_is_a_persons``) and the page says so.
@@ -18,68 +23,43 @@ import type { components } from '../shared'
 type State = components['schemas']['EscalationStateOut']
 type Budget = components['schemas']['TaskBudgetOut']
 type Escalation = components['schemas']['EscalationOut']
-type Decided = 'rounds' | 'budget' | 'spec' | 'scope'
-type Decision = components['schemas']['DecisionOut']
+type Decision = components['schemas']['mycelium_core__operations__person_decisions__DecisionOut']
 type Waiting = components['schemas']['WaitingTaskOut']
 
-function OpenEscalation({
-  taskId,
-  esc,
-  onResolved,
-}: {
-  taskId: string
-  esc: Escalation
-  onResolved: () => void
-}) {
+// The open escalation's question (docs/adr/0122). It is addressed to one
+// person: the server lets only them read the whole request, and answers
+// anyone else 404, so that read is what says whether the viewer answers it
+// here or reads it as it stands.
+function OpenEscalation({ esc, onResolved }: { esc: Escalation; onResolved: () => void }) {
   const { t } = useTranslation()
-  const [resolution, setResolution] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-
-  async function onResolve(e: FormEvent) {
-    e.preventDefault()
-    setBusy(true)
-    const { error } = await api.POST('/tasks/escalation/resolve', {
-      params: { header: workspaceHeader() },
-      body: { task_id: taskId, resolution: resolution.trim(), reason: esc.reason as Decided },
-    })
-    setBusy(false)
-    if (error) {
-      setErr(errMessage(error))
-      return
-    }
-    setResolution('')
-    onResolved()
-  }
-
+  const q = esc.question
   return (
     <div className="card" data-testid="escalation-open" data-reason={esc.reason}>
-      {err && <p className="error">{err}</p>}
       <p>
         <span className="badge badge--warn">{t('escalation.waiting')}</span>{' '}
         {t(`escalation.reasons.${esc.reason}`, { defaultValue: esc.reason })}
       </p>
       <p className="hint">{fmtDateTime(esc.raised_at)}</p>
-      {esc.proposal && (
-        <>
-          <h3>{t('escalation.proposal')}</h3>
-          <p data-testid="escalation-proposal">{esc.proposal}</p>
-        </>
-      )}
-      <form onSubmit={(e) => void onResolve(e)}>
-        <label>
-          {t('escalation.resolution')}
-          <textarea
-            rows={2}
-            value={resolution}
-            placeholder={t('escalation.resolutionHint')}
-            onChange={(e) => setResolution(e.target.value)}
-          />
-        </label>
-        <button type="submit" disabled={busy || resolution.trim() === ''}>
-          {t('escalation.resolve')}
-        </button>
-      </form>
+      <DecisionById id={q.decision_id} onAnswered={onResolved} absent={<AskedOfAnother q={q} />} />
+    </div>
+  )
+}
+
+function AskedOfAnother({ q }: { q: Escalation['question'] }) {
+  const { t } = useTranslation()
+  return (
+    <div className="decisionrequest" data-testid="escalation-question">
+      <QuestionText
+        id={q.decision_id}
+        context={q.context}
+        question={q.question}
+        options={q.options}
+        recommended={q.recommended}
+        recommendation={q.recommendation}
+        records
+        control={(o) => <strong>{o.label}</strong>}
+      />
+      <p className="hint">{t('decisionRequest.notYours')}</p>
     </div>
   )
 }
@@ -108,6 +88,7 @@ export function TaskEscalation({
   const [budget, setBudget] = useState({ tokens: '', credits: '', seconds: '' })
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
+  const readsMoney = useReadsEconomics() === true
 
   // ``version`` reloads when the task moves: a send-back or an ended
   // possession is what opens an escalation.
@@ -187,7 +168,7 @@ export function TaskEscalation({
         </div>
       )}
       {open.map((x) => (
-        <OpenEscalation key={x.id} taskId={taskId} esc={x} onResolved={onResolved} />
+        <OpenEscalation key={x.id} esc={x} onResolved={onResolved} />
       ))}
       <p data-testid="escalation-count">
         {t('escalation.count', { failures: st.failures, threshold: st.threshold })}
@@ -195,6 +176,8 @@ export function TaskEscalation({
       <p data-testid="escalation-spend">
         {t('escalation.spent', { spent: spend(st.spent), budget: spend(st.budget) })}
       </p>
+      {readsMoney && (
+      <>
       <form className="row" onSubmit={(e) => void onBudget(e)}>
         <label>
           {t('escalation.budgetTokens')}
@@ -225,12 +208,15 @@ export function TaskEscalation({
         </button>
       </form>
       <p className="hint">{t('escalation.budgetHint')}</p>
+      </>
+      )}
       {past.length > 0 && (
         <ul>
           {past.map((x) => (
             <li key={x.id} data-testid="escalation-past">
               {fmtDateTime(x.raised_at)} ·{' '}
-              {t(`escalation.reasons.${x.reason}`, { defaultValue: x.reason })} · {x.resolution}
+              {t(`escalation.reasons.${x.reason}`, { defaultValue: x.reason })}
+              {x.question.answer && <> · {x.question.answer}</>}
             </li>
           ))}
         </ul>
@@ -287,6 +273,78 @@ export function EscalationThreshold({
       </label>
       <button type="submit" className="btn--ghost btn--sm" disabled={String(failures) === value}>
         {t('escalation.saveThreshold')}
+      </button>
+      {err && <span className="error">{err}</span>}
+    </form>
+  )
+}
+
+// How long an escalation of a workflow's task stays open before its owner is
+// told it is at risk, and then late (task 1aa26d26). A deadline only
+// notifies: the decision stays the person's.
+export function EscalationDeadlines({
+  workflowId,
+  atRiskHours,
+  overdueHours,
+  onSaved,
+}: {
+  workflowId: string
+  atRiskHours: number
+  overdueHours: number
+  onSaved: () => void
+}) {
+  const { t } = useTranslation()
+  const [atRisk, setAtRisk] = useState<string | null>(null)
+  const [overdue, setOverdue] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const atRiskValue = atRisk ?? String(atRiskHours)
+  const overdueValue = overdue ?? String(overdueHours)
+  const unchanged = atRiskValue === String(atRiskHours) && overdueValue === String(overdueHours)
+
+  async function onSave(e: FormEvent) {
+    e.preventDefault()
+    const { error } = await api.POST('/tasks/escalation-deadlines', {
+      params: { header: workspaceHeader() },
+      body: {
+        workflow_id: workflowId,
+        at_risk_hours: Number(atRiskValue),
+        overdue_hours: Number(overdueValue),
+      },
+    })
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    setErr(null)
+    setAtRisk(null)
+    setOverdue(null)
+    onSaved()
+  }
+
+  return (
+    <form className="row" onSubmit={(e) => void onSave(e)}>
+      <label>
+        {t('escalation.atRiskHours')}
+        <input
+          type="number"
+          min={1}
+          max={720}
+          value={atRiskValue}
+          onChange={(e) => setAtRisk(e.target.value)}
+        />
+      </label>
+      <label>
+        {t('escalation.overdueHours')}
+        <input
+          type="number"
+          min={2}
+          max={2160}
+          value={overdueValue}
+          onChange={(e) => setOverdue(e.target.value)}
+        />
+      </label>
+      <button type="submit" className="btn--ghost btn--sm" disabled={unchanged}>
+        {t('escalation.saveDeadlines')}
       </button>
       {err && <span className="error">{err}</span>}
     </form>
