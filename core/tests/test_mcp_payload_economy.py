@@ -442,6 +442,9 @@ _NOT_AN_ENTITY_ID = {
     # which resolve_prefix does not reach.
     "from_state_id",
     "into_state_id",
+    # A problem report (docs/adr/0130), not its task: the reporter does not
+    # read the task, and resolve_prefix cannot reach the report.
+    "report_id",
     # An agent session (mute_session): its own kind, which resolve_prefix
     # cannot reach.
     "session_id",

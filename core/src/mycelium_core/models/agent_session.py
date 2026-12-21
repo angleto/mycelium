@@ -246,7 +246,7 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         DateTime(timezone=True), nullable=True
     )
     #: When the person last acted on the session: their prompt, a message
-    #: from the page, the session marked seen (migration 0110). A wait of
+    #: from the page, the session marked seen (migration 0111). A wait of
     #: the person runs from here to their next act, whatever the agent does
     #: in between, and is told once. NULL: no act recorded since the
     #: opening, which stands for one.
