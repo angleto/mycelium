@@ -177,7 +177,11 @@ async def _part(c: AsyncClient, h: dict[str, str]) -> tuple[str, str]:
 
 async def test_a_grant_minted_just_before_the_deactivation_is_refused_just_after() -> None:
     """The defect as measured: the deactivation is a person's PATCH through
-    the API, the use the very next request, with a write capability."""
+    the API, the use the very next request, with a write capability.
+
+    Capability.sym, ``ACCEPTED_MINTER_LIVE`` and
+    ``OLD_CHECK_ADMITS_A_DEAD_MINTER``: observed failing on 2026-12-21 with
+    the assistant taken out of ``agent_token_authority_since``."""
     org, user, human = await _workspace()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = _owner(human, org)
@@ -252,7 +256,11 @@ async def test_a_written_instant_does_not_revive_an_old_grant() -> None:
 async def test_deleting_the_assistant_takes_down_what_it_minted() -> None:
     """The delete cascades to the agent token and empties the grant's
     reference to it. The grant still knows an agent minted it, so it is
-    refused rather than read as a person's."""
+    refused rather than read as a person's.
+
+    Capability.sym, ``ACCEPTED_MINTER_LIVE`` and
+    ``OLD_CHECK_ADMITS_A_DEAD_MINTER``: observed failing on 2026-12-21 with
+    ``capability_usable`` asking for the id where it asks for the flag."""
     org, user, human = await _workspace()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = _owner(human, org)
@@ -536,6 +544,8 @@ async def test_pushing_out_an_expiry_that_has_not_passed_keeps_the_grants() -> N
 
 
 async def test_a_mint_by_a_minter_that_is_off_is_the_credentials_refusal() -> None:
+    """Capability.sym, ``MINT_NEEDS_LIVE``. Observed failing on 2026-12-21
+    with the check taken out of ``capability_tokens_born_usable``."""
     org, user, _human = await _workspace()
     assistant, token_id, _b = await _assistant(org, user)
     await _sql(org, user, "UPDATE ai_assistants SET is_active = false WHERE id = :a", a=assistant)
@@ -611,6 +621,9 @@ async def _authenticated(raw: str) -> cap_svc.AuthenticatedCapability:
 
 
 async def test_a_spend_or_a_revocation_is_not_undone_by_a_write() -> None:
+    """Capability.sym, ``KSTEP_KEEPS``: no step takes a spend back, a
+    revocation included. Observed failing on 2026-12-21 with ``consumed_at``
+    taken out of ``capability_tokens_keep_identity``."""
     org, user, _human = await _workspace()
     # The column names are two literals of this test, never input.
     for column in ("consumed_at", "revoked_at"):

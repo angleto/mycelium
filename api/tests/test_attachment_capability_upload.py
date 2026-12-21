@@ -107,6 +107,9 @@ async def test_a_minted_token_authenticates_one_upload_only() -> None:
 
 
 async def test_a_token_minted_for_one_task_does_not_open_another() -> None:
+    """Capability.sym, ``KSTEP_KEEPS`` (a request holds a grant for the object
+    it asks for). Observed failing on 2026-12-21 with the object's comparison
+    taken out of ``deps._capability_or_bearer``."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
@@ -319,7 +322,8 @@ async def test_a_concurrent_second_use_of_a_streaming_capability_is_refused_at_o
     on the claimed row would hold a database connection for the length of
     the upload. Observed failing (2026-12-02) both ways: with the claim after
     the stream (two objects stored) and with a claim that waits on the row
-    (the refusal arrived only after the first upload's 1.5 s)."""
+    (the refusal arrived only after the first upload's 1.5 s).
+    Capability.sym, ``SECOND_SPEND_REFUSED``, the first still open."""
     import asyncio
     import time
 

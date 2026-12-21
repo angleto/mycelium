@@ -347,6 +347,8 @@ async def _note_with_attachment(c: AsyncClient, h: dict[str, str]) -> tuple[str,
 
 
 async def test_d_a_multi_use_read_works_twice_then_dies_with_the_person() -> None:
+    """Capability.sym, ``ACCEPTED_MINTER_LIVE``, for a read that spends
+    nothing: each use reads the minter."""
     org, owner, human = await _workspace()
     member = await _second_member(org)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:

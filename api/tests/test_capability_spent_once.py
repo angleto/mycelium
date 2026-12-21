@@ -87,7 +87,12 @@ async def test_two_uploads_in_flight_together_with_one_token_land_once(
     """Both uploads are made to meet inside the write: each waits there for
     the other, up to a bound. Under the defect both arrive and both commit;
     now the second is refused before it reaches the write, the first waits
-    out the bound alone and lands."""
+    out the bound alone and lands.
+
+    Capability.sym, ``KSTEP_KEEPS`` at the spend and its commit; the order of
+    steps is that of ``DISCARDED_SPEND_LANDS_TWICE``. Observed failing on
+    2026-12-21 with the refusal of ``spend`` caught and dropped in
+    ``deps._capability_or_bearer``."""
     real = att_svc.add_attachment
     arrived = 0
     both = asyncio.Event()
@@ -233,7 +238,10 @@ _ROUTES = ["attachment:write"] + [
 async def test_a_burst_with_one_token_is_served_once(kind: str) -> None:
     """Every single-use route, the same token sent several times at once and
     then once more: exactly one answer is a success, every other is the
-    capability refused, and nothing lands twice."""
+    capability refused, and nothing lands twice.
+
+    Capability.sym, ``KRUN_KEEPS`` and ``SPENT_ONCE``. Observed failing on
+    2026-12-21, on all ten routes, with the refusal of ``spend`` dropped."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, org, user = await _signup(c)
         raw, fire, effects = await _setup(c, h, org, user, kind)
@@ -251,7 +259,11 @@ async def test_an_upload_that_fails_after_writing_leaves_the_token_for_the_retry
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The row is written, then the request fails: the spend and the row go
-    back together, and the retry with the same token lands exactly one."""
+    back together, and the retry with the same token lands exactly one.
+
+    Capability.sym, ``KSTEP_KEEPS`` at a request that ends with no effect.
+    Observed failing on 2026-12-21 with the spend committed in a session of
+    its own: the retry answers 401."""
     real = att_svc.add_attachment
 
     async def fails_after(*args: Any, **kwargs: Any) -> Any:
@@ -311,7 +323,8 @@ async def test_a_stale_write_leaves_the_token_for_the_retry() -> None:
 
 async def test_the_spend_raises_rather_than_answers() -> None:
     """The shape that makes discarding impossible: a second spend of one
-    token is an exception, there is no result to ignore."""
+    token is an exception, there is no result to ignore. Capability.sym,
+    ``SECOND_SPEND_REFUSED``."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         _h, org, user = await _signup(c)
     async with tenant_session(str(org), str(user)) as s:

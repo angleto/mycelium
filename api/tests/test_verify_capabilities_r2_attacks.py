@@ -377,6 +377,9 @@ async def test_a_clearing_the_minter_flag_does_not_turn_an_agent_grant_into_a_pe
 
 
 async def test_a_an_insert_dated_in_the_future_does_not_outlive_a_lapse() -> None:
+    """Capability.sym, ``KSTEP_KEEPS`` (no grant is dated after the clock).
+    Observed failing on 2026-12-21 with ``created_at`` left to the statement
+    in ``capability_tokens_born_usable``."""
     org, user, _t = await _workspace()
     assistant, token_id, _b = await _assistant(org, user)
     raw = f"{cap_svc.RAW_PREFIX}{uuid.uuid4().hex}"
