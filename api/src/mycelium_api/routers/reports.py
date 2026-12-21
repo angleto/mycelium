@@ -19,6 +19,7 @@ from mycelium_api.op_routes import bind_route
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.db import admin_session
 from mycelium_core.models.user import User
+from mycelium_core.services import report_intake as intake_svc
 from mycelium_core.services import user_reports as svc
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/reports", tags=["reports"])
@@ -95,3 +96,75 @@ async def set_report_settings(
             project_tag_id=row.report_project_tag_id,
             user_id=row.report_user_id,
         )
+
+
+# ---------------------------------------------------------------------------
+# Installations paired to report here (docs/adr/0130 decisions 14-17)
+
+sources_router = APIRouter(route_class=StepKeyRoute, prefix="/admin/report-sources", tags=["admin"])
+
+
+class SourceCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+
+
+class SourceRefIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: uuid.UUID
+
+
+class SourceSuspendIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: uuid.UUID
+    suspended: bool
+
+
+@sources_router.get("", response_model=list[intake_svc.ReportSourceView])
+async def list_report_sources(
+    _admin: Annotated[User, Depends(require_admin)],
+) -> list[intake_svc.ReportSourceView]:
+    async with admin_session() as s:
+        return await intake_svc.list_sources(s)
+
+
+@sources_router.post("", response_model=intake_svc.ReportSourceView)
+async def create_report_source(
+    body: SourceCreateIn,
+    admin: Annotated[User, Depends(require_admin)],
+) -> intake_svc.ReportSourceView:
+    """Register an installation that will report here; it pairs with a code."""
+    async with admin_session() as s:
+        return await intake_svc.create_source(s, name=body.name, actor_id=admin.id)
+
+
+@sources_router.post("/pairing-code", response_model=intake_svc.ReportPairingCode)
+async def issue_report_source_pairing_code(
+    body: SourceRefIn,
+    _admin: Annotated[User, Depends(require_admin)],
+) -> intake_svc.ReportPairingCode:
+    """A one-time code, shown once, for the other installation's
+    administrator to enter there. Pairing again replaces the key."""
+    async with admin_session() as s:
+        return await intake_svc.issue_pairing_code(s, source_id=body.source_id)
+
+
+@sources_router.post("/suspend", response_model=intake_svc.ReportSourceView)
+async def suspend_report_source(
+    body: SourceSuspendIn,
+    _admin: Annotated[User, Depends(require_admin)],
+) -> intake_svc.ReportSourceView:
+    async with admin_session() as s:
+        return await intake_svc.set_suspended(s, source_id=body.source_id, suspended=body.suspended)
+
+
+@sources_router.post("/revoke", response_model=intake_svc.ReportSourceView)
+async def revoke_report_source(
+    body: SourceRefIn,
+    _admin: Annotated[User, Depends(require_admin)],
+) -> intake_svc.ReportSourceView:
+    async with admin_session() as s:
+        return await intake_svc.revoke(s, source_id=body.source_id)

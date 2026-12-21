@@ -116,3 +116,15 @@ condition = "AND"
 paths = ['''^core/tests/test_task_contract\.py$''']
 regexTarget = "line"
 regexes = ['''kind="human_api", subject_id=None''']
+
+[[allowlists]]
+# Inspected on 2026-12-21 (task 856a8766, commit 16372044): the key
+# fingerprint shown by the panel of paired installations, made up for its
+# test. A fingerprint names a public key and authenticates nothing, and this
+# one is of no key. Already in the pushed history, so only an allowlist
+# clears the scan. A fixture of a different value is reported again.
+description = "Made-up public key fingerprint of the paired installations test"
+condition = "AND"
+paths = ['''^web/src/components/ReportSourcesAdmin\.test\.tsx$''']
+regexTarget = "secret"
+regexes = ['''^abcd-ef01-2345-6789$''']

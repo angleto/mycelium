@@ -17,7 +17,10 @@ whole says so:
   (it can be appended to), so it is spent first, the same way;
 - a recalled memory's ``text`` gets the ``text_truncated`` and whole
   ``text_chars`` its snippet cap already speaks, so a reader learns one way
-  to see that a memory was cut.
+  to see that a memory was cut;
+- a problem report is one text in reading order, its body and then its
+  messages, none of which is ever rewritten: ``next_offset`` counts the
+  characters given so far, and the reading tools take it back as ``offset``.
 
 The cut is presentation, not data: the operations still return whole
 bodies, and the web, which renders them, reads them whole.
@@ -99,4 +102,49 @@ def memories(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
-__all__ = ["Budget", "memories", "note", "note_rows", "parts"]
+def report(data: dict[str, Any], *, offset: int = 0) -> dict[str, Any]:
+    """A problem report from ``offset`` characters into its body and
+    messages. A text already given whole is left out; when the budget ends
+    first, ``next_offset`` is where to go on and ``messages_left`` how many
+    messages were not reached at all."""
+    budget = Budget()
+    messages = data.get("messages") or []
+    at = max(offset, 0)
+    kept: list[dict[str, Any]] = []
+    position = 0
+    for index, row in enumerate([data, *messages]):
+        text = row["body"]
+        end = position + len(text)
+        if at and end <= at:
+            if row is data:
+                del data["body"]
+            position = end
+            continue
+        w = text_window.window(text, start=max(at - position, 0), budget=budget.left)
+        if row is not data and text and not w.text:
+            # The budget ended exactly at this message.
+            data["next_offset"], data["messages_left"] = position, len(messages) - index + 1
+            break
+        budget.left -= w.bytes
+        row["body"] = w.text
+        if row is not data:
+            kept.append(row)
+        if w.next_start is not None:
+            row["body_truncated"] = True
+            data["next_offset"] = position + w.next_start
+            data["messages_left"] = len(messages) - index
+            break
+        position = end
+    data["messages"] = kept
+    return data
+
+
+def reports(data: dict[str, Any]) -> dict[str, Any]:
+    """A reporter's list: each body from its start, whole in ``report_read``."""
+    budget = Budget()
+    for row in data["reports"]:
+        budget.text(row, "body")
+    return data
+
+
+__all__ = ["Budget", "memories", "note", "note_rows", "parts", "report", "reports"]

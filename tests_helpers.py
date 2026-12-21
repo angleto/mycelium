@@ -445,6 +445,7 @@ async def leave_handoff(
     in a test about something else. The session is the model's own, so the
     handoff is attributed to it and to ``worker_id`` as any write of its is."""
     from mycelium_core.services import agent_workers as workers_svc
+    from mycelium_core.services import handoff_form
     from mycelium_core.services import work_handoff as handoff_svc
 
     await workers_svc.call_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
@@ -453,7 +454,7 @@ async def leave_handoff(
         org_id=org_id,
         actor_id=actor_id,
         task_id=task_id,
-        handoff=handoff_svc.HandoffIn.model_validate(handoff_body(what)),
+        handoff=handoff_form.HandoffIn.model_validate(handoff_body(what)),
     )
 
 
