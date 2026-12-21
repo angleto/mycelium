@@ -62,6 +62,7 @@ from mycelium_api.routers import (
     payment_connectors,
     public_invoices,
     received_invoices,
+    report_intake,
     reports,
     schedule,
     search,
@@ -89,6 +90,7 @@ from mycelium_core.errors import (
     DomainError,
     ForbiddenError,
     NotFoundError,
+    PayloadTooLargeError,
     QuotaExceededError,
     UnprocessableError,
     jsonable_params,
@@ -108,6 +110,7 @@ _STATUS: dict[type[DomainError], int] = {
     NotFoundError: 404,
     ConflictError: 409,
     UnprocessableError: 422,
+    PayloadTooLargeError: 413,
     QuotaExceededError: 429,
     DomainError: 400,
 }
@@ -499,6 +502,8 @@ def create_app() -> FastAPI:
     app.include_router(notifications.router)
     app.include_router(reports.router)
     app.include_router(reports.admin_router)
+    app.include_router(reports.sources_router)
+    app.include_router(report_intake.router)
     app.include_router(oauth_google.router)
     app.include_router(telegram.router)
     app.include_router(buildinfo.router)

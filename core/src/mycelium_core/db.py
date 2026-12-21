@@ -1058,6 +1058,32 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
 
 
 @asynccontextmanager
+async def as_report_source(session: AsyncSession, source_id: uuid.UUID) -> AsyncIterator[None]:
+    """Read and write as the paired installation ``source_id`` for a window
+    of the current transaction: the policies of ``user_reports`` and its
+    messages then admit the reports that installation filed, and nothing
+    else of any workspace (migration 0110).
+
+    Called only by the intake service, after the request's signature has
+    verified against that installation's key: this is the one place the
+    setting is made, as ``tenant_session`` is for ``app.current_org``."""
+    saved = (
+        await session.execute(text("SELECT current_setting('app.current_report_source', true)"))
+    ).scalar_one()
+    await session.execute(
+        text("SELECT set_config('app.current_report_source', :src, true)"),
+        {"src": str(source_id)},
+    )
+    try:
+        yield
+    finally:
+        await session.execute(
+            text("SELECT set_config('app.current_report_source', :src, true)"),
+            {"src": saved or ""},
+        )
+
+
+@asynccontextmanager
 async def with_actor(
     session: AsyncSession,
     *,

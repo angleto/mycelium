@@ -38,7 +38,7 @@ import enum
 import re
 import unicodedata
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -57,6 +57,7 @@ from mycelium_core.errors import (
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.membership import Role
+from mycelium_core.models.report_source import ReportSource
 from mycelium_core.models.system_settings import SystemSettings
 from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
 from mycelium_core.models.task import Task
@@ -145,6 +146,10 @@ class ReportView(BaseModel):
     interface: ReportInterface
     context: ReportContext
     reporter_handle: str
+    #: For a report a paired installation filed: the reporter's name as it
+    #: declared it, and the installation. None for a person here.
+    reporter_name: str | None = None
+    source_name: str | None = None
     filed_by_agent: str | None
     created_at: dt.datetime
     withdrawn_at: dt.datetime | None
@@ -302,32 +307,49 @@ def quoted(body: str) -> str:
     return f"{fence}text\n{body}\n{fence}"
 
 
-def _bytes(*parts: str | bytes) -> int:
+def byte_size(*parts: str | bytes) -> int:
+    """What text costs against a daily limit: its UTF-8 bytes."""
     return sum(len(p.encode() if isinstance(p, str) else p) for p in parts)
 
 
-async def _charge(session: AsyncSession, *, reporter_id: uuid.UUID, size: int) -> None:
-    """Refuse ``size`` more bytes when the reporter's last 24 hours would
-    pass the daily limit. Read through the reporter's own policy clause, so
-    it counts every report of theirs wherever it is handled."""
+async def charge(
+    session: AsyncSession,
+    *,
+    size: int,
+    reporter_id: uuid.UUID | None = None,
+    source_id: uuid.UUID | None = None,
+) -> None:
+    """Refuse ``size`` more bytes when the last 24 hours of a reporter, or of
+    a paired installation, would pass its daily limit. Read through the
+    policy clause that lets that reporter or that installation read its own
+    reports, so it counts every one of them wherever it is handled."""
     since = func.now() - dt.timedelta(days=1)
+    if source_id is not None:
+        whose_report = UserReport.source_id == source_id
+        limit = get_settings().report_source_bytes_per_day
+    elif reporter_id is not None:
+        whose_report = UserReport.reporter_user_id == reporter_id
+        limit = get_settings().user_report_bytes_per_day
+    else:
+        raise ValueError("charge needs a reporter or a source")
     reports = (
         await session.execute(
             select(func.coalesce(func.sum(UserReport.stored_bytes), 0)).where(
-                UserReport.reporter_user_id == reporter_id, UserReport.created_at >= since
+                whose_report, UserReport.created_at >= since
             )
         )
     ).scalar_one()
     messages = (
         await session.execute(
-            select(func.coalesce(func.sum(UserReportMessage.stored_bytes), 0)).where(
-                UserReportMessage.author_user_id == reporter_id,
+            select(func.coalesce(func.sum(UserReportMessage.stored_bytes), 0))
+            .join(UserReport, UserReport.id == UserReportMessage.report_id)
+            .where(
+                whose_report,
                 UserReportMessage.direction == MessageDirection.from_reporter.value,
                 UserReportMessage.created_at >= since,
             )
         )
     ).scalar_one()
-    limit = get_settings().user_report_bytes_per_day
     if int(reports) + int(messages) + size > limit:
         raise QuotaExceededError(MessageCode.REPORT_BYTES_EXCEEDED, limit=limit)
 
@@ -348,6 +370,63 @@ async def _handle(session: AsyncSession, user_id: uuid.UUID) -> str:
 
 # ---------------------------------------------------------------------------
 # Filing
+
+
+async def file_into_destination(
+    session: AsyncSession,
+    dest: Destination,
+    report: UserReport,
+    *,
+    describe: Callable[[str, str], str],
+) -> UserReport:
+    """Create the task of ``report`` in ``dest`` and write the report, in one
+    transaction, inside the destination's workspace, then tell the person
+    reports are filed under. ``report`` carries who filed it and what they
+    wrote; ``describe(language, date)`` is the task's description in the
+    language of that person. The one place a report becomes a task, whoever
+    filed it."""
+    async with _in_handler(session, org_id=dest.org_id, user_id=dest.user_id):
+        unfit = await _unfit_destination(
+            session,
+            org_id=dest.org_id,
+            project_tag_id=dest.project_tag_id,
+            user_id=dest.user_id,
+        )
+        if unfit is not None:
+            raise ConflictError(MessageCode.REPORT_DESTINATION_UNFIT, reason=unfit)
+        language = await person_notify.language_of(session, dest.user_id)
+        task = await tasks_svc.create_task(
+            session,
+            org_id=dest.org_id,
+            actor_id=dest.user_id,
+            title=title_of(report.body) or report.reporter_handle,
+            description=describe(language, dt.datetime.now(dt.UTC).date().isoformat()),
+            tag_ids=[dest.project_tag_id],
+            # The actor kind says it came from a report; the channel says the
+            # server wrote it, which is what a revision's channel records.
+            channel="system",
+        )
+        report.handler_org_id = dest.org_id
+        report.handler_user_id = dest.user_id
+        report.task_id = task.id
+        session.add(report)
+        await session.flush()
+        await person_notify.tell(
+            session,
+            org_id=dest.org_id,
+            person_id=dest.user_id,
+            kind=NOTIFY_KIND_NEW,
+            title=render(
+                MessageCode.REPORT_NOTIFY_NEW_TITLE,
+                language,
+                handle=report.reporter_handle,
+                title=task.title,
+            ),
+            body=person_notify.task_url(task.id, dest.org_id),
+            dedupe_key=f"user_report:{report.id}:new",
+            task_id=task.id,
+        )
+    return report
 
 
 async def file(
@@ -380,47 +459,27 @@ async def file(
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty report")
     text_ = text_[:BODY_MAX_CHARS]
     dest = await destination(session)
-    size = _bytes(text_)
-    await _charge(session, reporter_id=reporter_id, size=size)
+    size = byte_size(text_)
+    await charge(session, reporter_id=reporter_id, size=size)
     handle = await _handle(session, reporter_id)
     agent = await agent_label(session, agent_token_id)
 
-    async with _in_handler(session, org_id=dest.org_id, user_id=dest.user_id):
-        unfit = await _unfit_destination(
-            session,
-            org_id=dest.org_id,
-            project_tag_id=dest.project_tag_id,
-            user_id=dest.user_id,
-        )
-        if unfit is not None:
-            raise ConflictError(MessageCode.REPORT_DESTINATION_UNFIT, reason=unfit)
-        language = await person_notify.language_of(session, dest.user_id)
-        now = dt.datetime.now(dt.UTC)
-        description = render(
+    def describe(language: str, date: str) -> str:
+        return render(
             MessageCode.REPORT_TASK_DESCRIPTION,
             language,
             handle=handle,
             agent=f" ({agent})" if agent else "",
             interface=interface.value,
-            date=now.date().isoformat(),
+            date=date,
             quoted=quoted(text_),
         )
-        task = await tasks_svc.create_task(
-            session,
-            org_id=dest.org_id,
-            actor_id=dest.user_id,
-            title=title_of(text_) or handle,
-            description=description,
-            tag_ids=[dest.project_tag_id],
-            # The actor kind says it came from a report; the channel says the
-            # server wrote it, which is what a revision's channel records.
-            channel="system",
-        )
-        report = UserReport(
+
+    report = await file_into_destination(
+        session,
+        dest,
+        UserReport(
             id=uuid.uuid4(),
-            handler_org_id=dest.org_id,
-            handler_user_id=dest.user_id,
-            task_id=task.id,
             reporter_user_id=reporter_id,
             reporter_org_id=reporter_org_id,
             reporter_handle=handle,
@@ -430,21 +489,9 @@ async def file(
             context=context.model_dump(mode="json", exclude_none=True),
             stored_bytes=size,
             idempotency_key=idempotency_key,
-        )
-        session.add(report)
-        await session.flush()
-        await person_notify.tell(
-            session,
-            org_id=dest.org_id,
-            person_id=dest.user_id,
-            kind=NOTIFY_KIND_NEW,
-            title=render(
-                MessageCode.REPORT_NOTIFY_NEW_TITLE, language, handle=handle, title=task.title
-            ),
-            body=person_notify.task_url(task.id, dest.org_id),
-            dedupe_key=f"user_report:{report.id}:new",
-            task_id=task.id,
-        )
+        ),
+        describe=describe,
+    )
     return await _view(session, report, as_reporter=True)
 
 
@@ -527,6 +574,14 @@ async def _messages(session: AsyncSession, report_id: uuid.UUID) -> list[UserRep
     )
 
 
+async def _source_name(session: AsyncSession, source_id: uuid.UUID | None) -> str | None:
+    if source_id is None:
+        return None
+    return (
+        await session.execute(select(ReportSource.name).where(ReportSource.id == source_id))
+    ).scalar_one_or_none()
+
+
 async def _view(
     session: AsyncSession,
     report: UserReport,
@@ -552,6 +607,8 @@ async def _view(
         interface=ReportInterface(report.interface),
         context=ReportContext.model_validate(report.context),
         reporter_handle=report.reporter_handle,
+        reporter_name=report.reporter_name,
+        source_name=await _source_name(session, report.source_id),
         filed_by_agent=report.filed_by_agent,
         created_at=report.created_at,
         withdrawn_at=report.withdrawn_at,
@@ -560,6 +617,12 @@ async def _view(
         messages=[_message_view(m) for m in msgs] if with_messages else [],
         unseen=sum(1 for m in msgs if m.direction == incoming.value and m.seen_at is None),
     )
+
+
+async def reporter_view(session: AsyncSession, report: UserReport) -> ReportView:
+    """``report`` as its reporter's side reads it: no task, the phase, the
+    conversation."""
+    return await _view(session, report, as_reporter=True)
 
 
 async def _own(
@@ -686,28 +749,57 @@ async def reply(
     message answers every open question. Each is a request: what happens to
     the task is the handling workspace's."""
     report = await _own(session, reporter_id=reporter_id, report_id=report_id)
+
+    async def charge_reporter(size: int) -> None:
+        await charge(session, reporter_id=reporter_id, size=size)
+
+    await write_from_reporter(
+        session,
+        report,
+        body=body,
+        action=action,
+        author_user_id=reporter_id,
+        author_handle=report.reporter_handle,
+        by_agent=await agent_label(session, agent_token_id),
+        charge_bytes=charge_reporter,
+    )
+    return await _view(session, report, as_reporter=True)
+
+
+async def write_from_reporter(
+    session: AsyncSession,
+    report: UserReport,
+    *,
+    body: str,
+    action: ReporterAction | None,
+    author_user_id: uuid.UUID | None,
+    author_handle: str,
+    by_agent: str | None,
+    charge_bytes: Callable[[int], Awaitable[None]],
+) -> None:
+    """What the reporter's side writes on a report, whoever carries it (a
+    person here, a paired installation): the message, the questions it
+    answers, the action it asks, and the handling workspace told. Withdrawing
+    a withdrawn report again changes nothing, so a retried request is not an
+    error; anything else on a withdrawn report is refused."""
     text_ = clean(body)[:MESSAGE_MAX_CHARS]
     if report.withdrawn_at is not None:
-        # Withdrawing again changes nothing and is answered as done, so a
-        # retried request is not an error; anything else on a withdrawn
-        # report is refused.
         if action is ReporterAction.withdraw and not text_:
-            return await _view(session, report, as_reporter=True)
+            return
         raise ConflictError(MessageCode.REPORT_WITHDRAWN)
     if not text_ and action is None:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
-    size = _bytes(text_)
-    await _charge(session, reporter_id=reporter_id, size=size)
-    agent = await agent_label(session, agent_token_id)
+    size = byte_size(text_)
+    await charge_bytes(size)
     message = UserReportMessage(
         id=uuid.uuid4(),
         report_id=report.id,
         direction=MessageDirection.from_reporter.value,
         body=text_,
         action=action.value if action else None,
-        author_user_id=reporter_id,
-        author_handle=report.reporter_handle,
-        by_agent=agent,
+        author_user_id=author_user_id,
+        author_handle=author_handle,
+        by_agent=by_agent,
         stored_bytes=size,
     )
     session.add(message)
@@ -729,7 +821,6 @@ async def reply(
     report.updated_at = now
     await session.flush()
     await _tell_handler(session, report, message)
-    return await _view(session, report, as_reporter=True)
 
 
 async def _tell_handler(
@@ -835,7 +926,7 @@ async def answer(
         author_user_id=actor_id,
         author_handle=await _handle(session, actor_id),
         by_agent=agent,
-        stored_bytes=_bytes(text_),
+        stored_bytes=byte_size(text_),
     )
     session.add(message)
     report.updated_at = dt.datetime.now(dt.UTC)
@@ -850,7 +941,9 @@ async def _tell_reporter(
     """Tell the reporter, in the workspace they filed from, on the channels
     they proved there. A reporter whose workspace is gone reads the reply
     when they next open their reports."""
-    if report.reporter_org_id is None:
+    if report.reporter_org_id is None or report.reporter_user_id is None:
+        # A paired installation reads the reply in its feed; a reporter whose
+        # workspace is gone reads it when they next open their reports.
         return
     async with as_tenant(session, org_id=report.reporter_org_id, user_id=report.reporter_user_id):
         language = await person_notify.language_of(session, report.reporter_user_id)
@@ -936,17 +1029,25 @@ __all__ = [
     "ReportMode",
     "ReportView",
     "answer",
+    "byte_size",
+    "charge",
+    "clean",
     "configure",
     "destination",
     "file",
+    "file_into_destination",
     "mine",
     "mode",
     "open_question_task_ids",
     "phase",
+    "quoted",
     "read_for_task",
     "read_mine",
     "reply",
+    "reporter_view",
     "settings",
     "tasks_with_report",
+    "title_of",
     "withdraw_question",
+    "write_from_reporter",
 ]

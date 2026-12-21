@@ -386,6 +386,19 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # global, not a workspace's, like the SdI switch above.
         ("GET", "/admin/reports"),
         ("PUT", "/admin/reports"),
+        ("GET", "/admin/report-sources"),
+        ("POST", "/admin/report-sources"),
+        ("POST", "/admin/report-sources/pairing-code"),
+        ("POST", "/admin/report-sources/suspend"),
+        ("POST", "/admin/report-sources/revoke"),
+        # Another installation's calls, signed with its key rather than made
+        # with any principal of this one: nothing to bind to an operation.
+        ("POST", "/report-intake/pair"),
+        ("POST", "/report-intake/reports"),
+        ("POST", "/report-intake/messages"),
+        ("POST", "/report-intake/seen"),
+        ("POST", "/report-intake/changes"),
+        ("GET", "/report-intake/status"),
         ("GET", "/admin/users"),
         ("PATCH", "/admin/users/{user_id}"),
         ("GET", "/advisory/budget/{budget_id}/plan"),
