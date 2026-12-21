@@ -15,15 +15,15 @@ and the rejected alternatives are in the [ADRs](adr/README.md).
 | 6 | Concurrency | Optimistic concurrency via `version` (conflict = 409) + append-only activity log; no last-write-wins |
 | 7 | Notifications | Telegram + email; additional channels prepared |
 | 8 | Migration | None |
-| 9 | Memory | Hierarchical on pgvector; hard isolation per (org, project) |
+| 9 | Memory | Hierarchical on pgvector; hard isolation per workspace (ADR-0101, which supersedes the boundary per project of ADR-0007) |
 | 10 | Mobile | Responsive web now; API-first for future mobile |
 | 11 | Hosting | Cloud, PostgreSQL, ARM node; K8s-ready design |
 | 12 | Name | "Mycelium" |
 | 13 | Tag | A single `tag` concept with `kind`; client/project with typed satellite profiles (FK to `tag.id`), not free JSONB |
 | C | Embedding | Local, pluggable `Embedder` abstraction, re-embedding job |
-| D | Retrieval | Hybrid lexical + semantic baseline, RRF fusion (k ~ 60), (org, project) scope |
+| D | Retrieval | Hybrid lexical + semantic baseline, RRF fusion (k ~ 60), within the workspace; the project is a filter (ADR-0123) |
 | E | LLM/Embedding abstraction | Reuse the bitvision_phoenix pattern; Mycelium adds `EmbedderProvider` |
-| F | Memory isolation | Hard boundary per (org, project): mandatory RLS + partition + predicate; never relevance only |
+| F | Memory isolation | Hard boundary per workspace: mandatory RLS + partition; never relevance only. The boundary per project first decided here is superseded by ADR-0101 |
 | G | No-ubiquity | Appointments unified onto `tasks` via `start_at` + `duration_minutes` (ADR-0008 addendum, migration 0094); per-identity overlap is rejected via the GiST EXCLUDE on `task_participants` (enforced for the assignee + every explicit participant, mig 0095/0096) |
 | H | Executor | `task.executor` = human user (serial) or LLM agent (parallel, off the human timeline) |
 | I | Planning assistant | Advisory layer in the v1 core on top of the scheduler: deterministic core (feasibility + ranking + constrained selection), LLM/MCP as the natural-language frontend |
@@ -48,5 +48,5 @@ and the rejected alternatives are in the [ADRs](adr/README.md).
 4. The advisory planning assistant = v1 core (deterministic core,
    LLM/MCP frontend); personal domain and budget modeled in v1.
 
-Decided on the user's explicit direction: hard per-(org, project)
-memory isolation; no-ubiquity; serial human executor vs parallel LLM.
+Decided on the user's explicit direction: hard
+memory isolation (per project at first, per workspace since ADR-0101); no-ubiquity; serial human executor vs parallel LLM.

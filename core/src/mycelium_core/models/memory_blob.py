@@ -173,7 +173,7 @@ class BlobSource(Base):
 
 class MemoryBlobTag(Base):
     """Structured facet on a memory blob (docs/adr/0003, 0005). Tags
-    narrow retrieval inside the (org, project) boundary, never across
+    narrow retrieval inside the workspace, never across
     it. Composite FK to the hash-partitioned blob (like ``blob_sources``)
     so erasing a blob cascades here.
 

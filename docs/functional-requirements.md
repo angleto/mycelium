@@ -119,8 +119,10 @@ single GUI/REST/MCP choke point).
 
 - Isolation per workspace, by mandatory RLS: every member reads the memory
   of every project (ADR-0101, which supersedes the per-project boundary of
-  ADR-0007). The project a memory is written in decides where it is found
-  first. No retrieval/summarization/consolidation crosses workspaces.
+  ADR-0007). The project is a filter, never a rank (ADR-0123): a search that
+  names one returns its memories and those whose reach is the workspace, and a
+  search that names none reads every project. No
+  retrieval/summarization/consolidation crosses workspaces.
 - Explicit `blob_sources` provenance (N:1). Consolidation only within
   the same (org, project, thread/account), never cross-subject;
   tombstone, not silent delete.
@@ -161,7 +163,8 @@ single GUI/REST/MCP choke point).
   HNSW. `hnsw.iterative_scan = relaxed_order` tuned.
 - RRF: K oversampled per branch (around 100), RRF fusion with k around
   60, deterministic tiebreak (single rank, then received_at, then id),
-  final N; fusion within (org, project).
+  final N; fusion within the workspace and the project the search names, if
+  any.
 - Pluggable Embedder/LLM (bitvision_phoenix pattern: Protocol +
   DB-driven factory + neutral DTOs + env settings + model registry).
   Mycelium adds `EmbedderProvider`. Default a small multilingual CPU/ARM
@@ -397,14 +400,14 @@ the DB; capture is NOT a cost operation (works offline and at zero
 credits, so you do not lose the idea while running). `Note` entity
 (kind voice|text|conversation): transcript, S3 audio_ref, optional LLM
 outputs (title/summary/action item -> Task reusing the email->task
-flow), tags, (org, project) scope, provenance for GDPR erasure.
+flow), tags, one project, provenance for GDPR erasure.
 Pluggable `TranscriptionProvider` (ADR-0012 pattern): default local
 multilingual STT (Whisper/faster-whisper, CPU/ARM, replaceable with
 GPU/large/API); external STT only with per-Org opt-in + audit (audio
 is personal data). Conversation/brainstorming mode (text or voice):
 user/LLM turns (provider ADR-0012, metered ADR-0019), saved as Notes
-and summarized into memory (ADR-0016) within the (org, project)
-isolation. Metering: STT per audio minute, TTS per characters/seconds;
+and summarized into memory (ADR-0016) in the project of the note,
+inside its workspace. Metering: STT per audio minute, TTS per characters/seconds;
 the rate-card unit is first-class
 (token|audio-min|tts-char|GB-month), refines ADR-0019. Configurable
 audio retention, default delete after confirmed transcription (GDPR

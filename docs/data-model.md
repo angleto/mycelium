@@ -159,7 +159,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
   retention (default: delete after confirmed transcription)
 - rate card / `usage_records`: first-class unit
   (token|audio_minutes|tts_chars|gb_month), refines ADR-0019
-- (org, project) isolation + provenance for cascading GDPR erasure
+- workspace isolation + provenance for cascading GDPR erasure
   (S3 audio + transcript + memory blob + generated tasks). See
   ADR-0020.
 

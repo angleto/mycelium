@@ -71,8 +71,8 @@ Conceptual entities. The physical schema is in
 - **EmailAccount / EmailMessage**: Gmail OAuth2, Proton Bridge, generic
   IMAP connector; messages for triage with a link to the created Task.
 - **MemoryBlob + BlobSource**: hierarchical memory (hot/warm/cold
-  tiers) with explicit N:1 provenance for GDPR deletion; (org, project)
-  scope.
+  tiers) with explicit N:1 provenance for GDPR deletion; one
+  workspace, at most one origin project, a reach (ADR-0123).
 - **Invoice**: a state machine (draft, issued/transmitted, SdI
   terminal); immutable after emission; correction only via a TD04
   credit note.

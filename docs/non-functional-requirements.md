@@ -35,9 +35,9 @@
 ## Multi-tenant isolation
 
 Mandatory RLS on every org-scoped entity. Memory partitioned by
-`org_id` with a mandatory (org, project) predicate in every query.
-Explicit test: an unfiltered search must never return data from
-another tenant or another project.
+`org_id`, with the workspace as the boundary (ADR-0101); the project
+is a filter of the search and not a boundary (ADR-0123). Explicit
+test: an unfiltered search must never return data from another tenant.
 
 ## Performance and ARM node
 
