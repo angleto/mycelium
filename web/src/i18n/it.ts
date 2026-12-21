@@ -1940,6 +1940,9 @@ export const it: Catalog = {
     restoredFrom: 'ripristino',
     labelPh: 'Etichetta questa revisione…',
     labelEdit: 'Clic per modificare l\'etichetta',
+    generated: 'generata',
+    generatedTitle:
+      'Scritta da un modello, non da una persona. Un\'etichetta scritta prima che si registrasse l\'autore risulta generata anche se l\'ha scritta una persona.',
     noDiff: 'Nessuna differenza rispetto allo stato attuale.',
     confirmRestore:
       "Ripristinare questa entita allo snapshot di questa revisione? Sara aggiunta una nuova voce 'restore' in cronologia.",

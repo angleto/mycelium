@@ -20172,6 +20172,14 @@ export interface components {
             dependency_id: string;
         };
         /**
+         * RevisionLabelAuthor
+         * @description Who wrote a revision's label: the class of the caller that set it
+         *     (``services.caller``). ``model`` covers an agent and a person's words
+         *     turned into calls by a model (Telegram, stdio).
+         * @enum {string}
+         */
+        RevisionLabelAuthor: "person" | "model" | "system";
+        /**
          * RevisionOut
          * @description One entry of the recovery-history timeline for a task or note.
          *
@@ -20231,6 +20239,7 @@ export interface components {
             restored_from: string | null;
             /** Summary */
             summary?: string | null;
+            summary_author?: components["schemas"]["RevisionLabelAuthor"] | null;
         };
         /**
          * RevisionRestoreIn

@@ -38,12 +38,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
+from mycelium_core.services import caller
 from mycelium_core.services.economics import EconomicGrant
 
 # Coalescing window: an open web revision absorbs further keystrokes
@@ -713,6 +714,14 @@ async def get_revision(
 SUMMARY_MAX_LEN = 200
 
 
+def _label_author(who: caller.Caller) -> RevisionLabelAuthor:
+    if who.is_person:
+        return RevisionLabelAuthor.person
+    if who.is_model:
+        return RevisionLabelAuthor.model
+    return RevisionLabelAuthor.system
+
+
 async def set_summary(
     session: AsyncSession,
     *,
@@ -722,9 +731,14 @@ async def set_summary(
     entity_id: uuid.UUID | None = None,
 ) -> EntityRevision:
     """Set / clear the ``summary`` label on a revision. The sealed
-    immutability trigger has a column allow-list (migration 0010) so
+    immutability trigger (migration 0010) does not guard the label, so
     this UPDATE goes through on sealed rows too. ``None`` clears the
     summary back to its NULL "fallback to changed_fields" default.
+
+    Who wrote it is read from the session's caller, not taken from an
+    argument, so a call site cannot mislabel it: a person's own session is
+    ``person``, an agent or a person's words carried by a model is
+    ``model``, the server acting alone is ``system`` (``services.caller``).
     """
     row = await get_revision(
         session,
@@ -742,6 +756,7 @@ async def set_summary(
         else:
             trimmed = cleaned[:SUMMARY_MAX_LEN]
     row.summary = trimmed
+    row.summary_author = None if trimmed is None else _label_author(await caller.current(session))
     await session.flush()
     return row
 

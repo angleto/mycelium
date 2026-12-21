@@ -20,7 +20,7 @@ from sqlalchemy import select, text
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError
-from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.services import entity_revisions as revs
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -474,10 +474,12 @@ async def test_sealed_row_immutable_trigger() -> None:
 
 
 async def test_summary_settable_on_sealed_row() -> None:
-    """The summary column escapes the sealed-immutability gate so the
-    LLM sweep (and the user, via PATCH) can label sealed revisions
-    after the fact. Empty / whitespace inputs collapse to NULL; long
-    strings get trimmed to ``SUMMARY_MAX_LEN``."""
+    """The summary column escapes the sealed-immutability gate so a
+    person (via PATCH) can label sealed revisions after the fact. Empty /
+    whitespace inputs collapse to NULL; long strings get trimmed to
+    ``SUMMARY_MAX_LEN``. The author follows the caller: this session is the
+    server's own (``human_direct``), so ``system``, and NULL with the
+    label."""
     org, user = await _org("OrgRevisionSummary")
     tid, _v1 = await _make_task(org, user)
     async with tenant_session(str(org), str(user)) as s:
@@ -496,6 +498,7 @@ async def test_summary_settable_on_sealed_row() -> None:
             entity_id=tid,
         )
         assert out.summary == "renamed task, dropped cost"
+        assert out.summary_author is RevisionLabelAuthor.system
 
         # Whitespace / empty -> NULL.
         out = await revs.set_summary(s, revision_id=sealed.id, summary="   ")
@@ -505,6 +508,7 @@ async def test_summary_settable_on_sealed_row() -> None:
         await revs.set_summary(s, revision_id=sealed.id, summary="x")
         out = await revs.set_summary(s, revision_id=sealed.id, summary=None)
         assert out.summary is None
+        assert out.summary_author is None
 
         # Trim to SUMMARY_MAX_LEN.
         long = "a" * (revs.SUMMARY_MAX_LEN + 50)

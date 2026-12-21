@@ -1945,6 +1945,9 @@ export const en = {
     restoredFrom: 'restore',
     labelPh: 'Label this revision…',
     labelEdit: 'Click to edit the label',
+    generated: 'generated',
+    generatedTitle:
+      'Written by a model, not by a person. A label written before authors were recorded reads as generated even when a person wrote it.',
     noDiff: 'No differences against the current state.',
     confirmRestore:
       'Revert this entity to the snapshot of this revision? A new restore entry will be added to the history.',
