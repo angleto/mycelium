@@ -887,6 +887,39 @@ async def _delete_entry(c: _Case, seed: uuid.UUID) -> None:
     c.after(row, "Delete a time entry", "Bill the client")
 
 
+async def test_an_entry_says_only_what_its_correction_does(_embedder: None) -> None:
+    """A timer still running has no time counted to compare, and an entry
+    the person may not read is said with no money and no time of its own."""
+    o, other = await _org(), await _org()
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
+    try:
+        case = _Case(o, "time.entry.update", engine, "en")
+        seed = await _titled(o, "seed")
+        entry = case.make("time_entries", seed)
+        case.write("UPDATE client_profile SET hourly_rate = 40 WHERE org_id = :o", o=o.org)
+        case.write(
+            "UPDATE time_entries SET ended_at = NULL, duration_seconds = NULL, "
+            "resumed_at = started_at, rate_snapshot = 100 WHERE id = :e",
+            e=entry,
+        )
+        version = _version(case, "time_entries", entry)
+        row, page = await case.run(
+            entry_id=str(entry), expected_version=version, started_at="2026-12-01T08:00:00Z"
+        )
+        assert "counted_time" not in page and "EUR" not in row
+
+        case.write("UPDATE memberships SET role = 'member' WHERE user_id = :u", u=o.user)
+        case.write("UPDATE time_entries SET user_id = :u WHERE id = :e", u=other.user, e=entry)
+        change = {"billable": True, "ended_at": "2026-12-01T10:00:00Z"}
+        params = {"entry_id": str(entry), "expected_version": version + 1, **change}
+        asked = str(await _propose(o, "time.entry.update", params))
+        shown = await case.person("decisions.show", {"decision_id": asked})
+    finally:
+        engine.dispose()
+    said = str(shown)
+    assert "Time counted" not in said and "EUR" not in said
+
+
 # ----- workflows --------------------------------------------------------------
 
 

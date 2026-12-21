@@ -491,8 +491,8 @@ async def details(
     *,
     figures: bool = False,
 ) -> list[list[Said]]:
-    """What else the act settles, an argument each: "Model tokens at most:
-    1000". Every argument is here but the object, what the act's label says,
+    """What else the act settles, an argument each: "Credits before it
+    comes back to you: 5". Every argument is here but the object, what the act's label says,
     what changes nothing and the call's own bookkeeping; of the few a line
     cannot hold (``act_words.PAGE_ONLY``) it says that the page has them."""
     op = ops.get(operation)
