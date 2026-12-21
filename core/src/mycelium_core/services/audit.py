@@ -3,7 +3,7 @@
 Insert-only; never update/delete (DB trigger enforces it). The one
 exception is the erasure of a note, which replaces the ``diff`` of the
 rows about it with a marker through ``activity_log_redact_erasure``
-(migration 0112, docs/adr/0106). Reads
+(migration 0113, docs/adr/0106). Reads
 ``actor_kind`` and ``actor_subject_id`` from the session GUCs set by
 ``db.tenant_session`` / ``db.admin_session`` / ``db.with_actor`` and
 persists them on each row. The 121 call sites do not need to know

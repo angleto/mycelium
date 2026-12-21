@@ -3,7 +3,7 @@
 Status: Proposed (2026-12-07, corrected three times on 2026-12-08: after
 the independent verifications of the first and the second delivery, and
 after the review of the third, which left the assistant's tasks and comments
-out; task ef7d062d, project mycelium, branch 2.6; migration 0112).
+out; task ef7d062d, project mycelium, branch 2.6; migration 0113).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -73,7 +73,7 @@ context retrieved from memory. It also observed that inside one transaction
 the application can declare a note it never erased, purge it and redact its
 log rows; that a mailbox whose UIDVALIDITY is reset lists a tombstoned message
 under a new provider id, and the tombstone, having emptied the `Message-ID`,
-could not recognise it; and that a downgrade and upgrade of migration 0112
+could not recognise it; and that a downgrade and upgrade of migration 0113
 loses the tombstone markers.
 
 ## Decision
@@ -159,7 +159,7 @@ found:
   revisions are deleted, and so are the notifications quoting its title (a
   reminder names the task in `task_id`, which dispatch gates on; a
   coordination offer, claim, decline or handoff in `subject_task_id`, which
-  dispatch does not read, backfilled by migration 0112 from the
+  dispatch does not read, backfilled by migration 0113 from the
   `dedupe_key` whose format the code has written unchanged since the history
   began), the message of every handoff from it is emptied, every revision of
   its contract is emptied (a take freezes the description, and the assertions
@@ -401,12 +401,12 @@ point; the turns were not, and are now.
   the person confirms it.
 - A test fixture that stamps `origin_model_id` on a hand-made note must record
   a source (`tests_helpers.written_by_a_model`).
-- Migration 0112 counts the generated notes that record no source (their
+- Migration 0113 counts the generated notes that record no source (their
   source was deleted for good before the derivation was recorded) and declares
   them in its log as a warning, per workspace. They are found again with
   `SELECT id FROM notes n WHERE origin_model_id IS NOT NULL AND NOT EXISTS
   (SELECT 1 FROM note_derivation d WHERE d.derived_note_id = n.id)`.
-- The downgrade of migration 0112 is lossy by design: the code before it has
+- The downgrade of migration 0113 is lossy by design: the code before it has
   no place for what the revision records. The records go with their tables;
   the upgrade rebuilds `note_derivation` only from `hypha_of` links and
   revisions, so a note an agent or the assistant wrote reads, after a round
@@ -507,19 +507,19 @@ What this does not reach, measured or by construction:
   commit, the hold and the reply's record are not, and only the writer's own
   test can show it;
 - Telegram turns and replies, and email drafts, stored before migration
-  0112: they name no source, so an erasure of a note does not reach them.
+  0113: they name no source, so an erasure of a note does not reach them.
   While valid they stay as long as they are valid, as any valid content does
   (point 11): that is the owner's choice. They go when deleted, after at
   most 90 days, and with the account. A reply or conversation of a chat
   already bound to nobody at the migration, and a reply of a user no longer
   a member of its workspace at the migration, counts its 90 days from the
   migration, since the unlink or the removal was never recorded. A draft
-  stored before 0112 does not say whether a person asked for it: the sync
+  stored before 0113 does not say whether a person asked for it: the sync
   and an on-demand request record the same `user_id`. Every such draft
   counts as the mailbox's, the reading that never deletes a valid draft, so
   one a removed member had asked for stays while its message, account and
   workspace stay.
-  A turn stored before 0112
+  A turn stored before 0113
   names no job: it no longer enters a new turn's context, does not go with
   its workspace, and goes with the chat's conversation, by user, by unlink or
   by rotation (twelve turns per chat, two per reply);
@@ -528,7 +528,7 @@ What this does not reach, measured or by construction:
 - revisions of a host taken before revisions recorded their parts (August
   2026, before the migration history was folded into the baseline schema),
   which hold the body only as flat text with no part ids;
-- the title of a proposal removed for good before migration 0112, in its
+- the title of a proposal removed for good before migration 0113, in its
   `garden_review:remove` log row: the proposal is gone, and with it the
   derivation that would lead an erasure of its source to the row;
 - the upstream the note was taken from: the source a connector reads and the
@@ -540,5 +540,5 @@ What this does not reach, measured or by construction:
   its text;
 - the note's own `audio_ref` object, which the erasure returns for the caller
   to delete; a note a model generated has none;
-- a generated note whose source was deleted before migration 0112: what its
+- a generated note whose source was deleted before migration 0113: what its
   source was is recorded nowhere (see Consequences).

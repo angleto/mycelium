@@ -1037,5 +1037,5 @@ async def test_the_upgrade_records_what_it_can_and_declares_what_it_cannot(
         engine.dispose()
     assert rows == [(src, child)]
     warned = [r.getMessage() for r in lines if r.levelno == logging.WARNING]
-    assert any(m.startswith("0112: 1 generated note(s) record no source") for m in warned)
-    assert f"0112: workspace {org}: 1 generated note(s) with no recorded source" in warned
+    assert any(m.startswith("0113: 1 generated note(s) record no source") for m in warned)
+    assert f"0113: workspace {org}: 1 generated note(s) with no recorded source" in warned
