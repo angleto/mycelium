@@ -541,11 +541,21 @@ the parameter's description with "yes" after it.
   of Y". Words written apart from that code said a direction, "from the first
   note to the second", that was the reverse of the hypha stored. A link with
   no direction is given none.
+- **What an act does to money and to time is said, argument or not.** Moving a
+  time entry, or saying again that it is billed, gives it the rate its task
+  has now; correcting its interval counts the pauses it had. The row says so,
+  from the function that writes the entry (`entry_terms.corrected`), with the
+  time counted before and after. The rates before and after are in the row and
+  on the page for who may read them ([ADR-0100](0100-economic-data-is-the-owners.md)), and never in the
+  question, which is stored and sent. A budget is what is spent before the
+  task comes back to the person, not a ceiling: tokens and credits are counted
+  once reported, so the spend can pass it.
 - **Every act does what its row says, and a test runs it.** For each act of
   the registry a person can be asked to run, a test proposes it, reads the
   row and the page, confirms it and compares what the database then holds
   with the words, for every value of a closed argument and every argument at
-  least once. An act with no such case fails.
+  least once, in both languages, whose words the test holds itself. An act
+  with no such case fails.
 - **Arguments that contradict each other are not put to a person.** What the
   service would refuse whatever the stored state is refused while the
   arguments are read, by the service's own check: a work note linked and

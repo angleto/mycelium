@@ -750,6 +750,13 @@ class MessageCode(enum.StrEnum):
     ACT_VALUE_BILLABLE_TRUE = "act_value.billable.true"
     ACT_VALUE_BILLABLE_FALSE = "act_value.billable.false"
     ACT_VALUE_BILLABLE_FOLLOWS = "act_value.billable.follows"
+    ACT_VALUE_BILLABLE_FOLLOWS_TRUE = "act_value.billable.follows_true"
+    ACT_VALUE_BILLABLE_FOLLOWS_FALSE = "act_value.billable.follows_false"
+    ACT_VALUE_BILLABLE_PRICED_ANEW = "act_value.billable.priced_anew"
+    ACT_EFFECT_RATE = "act_effect.rate"
+    ACT_EFFECT_COUNTED_TIME = "act_effect.counted_time"
+    ACT_EFFECT_WAS = "act_effect.was"
+    ACT_EFFECT_NO_RATE = "act_effect.no_rate"
     ACT_VALUE_CLEAR_NOTE_ID_TRUE = "act_value.clear_note_id.true"
     ACT_VALUE_CLEAR_NOTE_ID_FALSE = "act_value.clear_note_id.false"
     ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS = (
@@ -2460,9 +2467,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_GARDEN_PROPOSALS_DECIDE_DECLINE: "Decline a proposal",
         MessageCode.ACT_ARG_TASK_ID: "Task",
         MessageCode.ACT_ARG_TASK_IDS: "Tasks",
-        MessageCode.ACT_ARG_TOKENS: "Model tokens at most",
-        MessageCode.ACT_ARG_CREDITS: "Credits at most",
-        MessageCode.ACT_ARG_SECONDS: "Seconds of work at most",
+        MessageCode.ACT_ARG_TOKENS: "Model tokens before it comes back to you",
+        MessageCode.ACT_ARG_CREDITS: "Credits before it comes back to you",
+        MessageCode.ACT_ARG_SECONDS: "Seconds of work before it comes back to you",
         MessageCode.ACT_ARG_WORKFLOW_ID: "Workflow",
         MessageCode.ACT_ARG_FAILURES: "Send-backs that bring a task back to a person",
         MessageCode.ACT_ARG_AT_RISK_HOURS: "Hours before it is reported at risk",
@@ -2508,7 +2515,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "What is proposed",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: "What was proposed",
         MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID: "Its work note",
-        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: ("Moved, at its rate, to the task"),
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: (
+            "Moved, and priced at that task's rate, to"
+        ),
         MessageCode.ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID: "Its workflow",
         MessageCode.ACT_VALUE_TOKENS_NONE: "no limit",
         MessageCode.ACT_VALUE_CREDITS_NONE: "no limit",
@@ -2528,6 +2537,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_BILLABLE_TRUE: "to be billed",
         MessageCode.ACT_VALUE_BILLABLE_FALSE: "not to be billed",
         MessageCode.ACT_VALUE_BILLABLE_FOLLOWS: "as for that task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_TRUE: "to be billed, as for that task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_FALSE: "not to be billed, as for that task",
+        MessageCode.ACT_VALUE_BILLABLE_PRICED_ANEW: "to be billed, at the rate its task has now",
+        MessageCode.ACT_EFFECT_RATE: "Hourly rate",
+        MessageCode.ACT_EFFECT_COUNTED_TIME: "Time counted",
+        MessageCode.ACT_EFFECT_WAS: "{after} (it was {before})",
+        MessageCode.ACT_EFFECT_NO_RATE: "none",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "unlinked",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "left as it is",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS: "a generated note",
@@ -3204,9 +3220,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_GARDEN_PROPOSALS_DECIDE_DECLINE: "Rifiutare una proposta",
         MessageCode.ACT_ARG_TASK_ID: "Task",
         MessageCode.ACT_ARG_TASK_IDS: "Task",
-        MessageCode.ACT_ARG_TOKENS: "Token di modello al massimo",
-        MessageCode.ACT_ARG_CREDITS: "Crediti al massimo",
-        MessageCode.ACT_ARG_SECONDS: "Secondi di lavoro al massimo",
+        MessageCode.ACT_ARG_TOKENS: "Token di modello prima che torni a te",
+        MessageCode.ACT_ARG_CREDITS: "Crediti prima che torni a te",
+        MessageCode.ACT_ARG_SECONDS: "Secondi di lavoro prima che torni a te",
         MessageCode.ACT_ARG_WORKFLOW_ID: "Workflow",
         MessageCode.ACT_ARG_FAILURES: "Rimandi che riportano un task a una persona",
         MessageCode.ACT_ARG_AT_RISK_HOURS: "Ore prima che sia segnalata a rischio",
@@ -3250,9 +3266,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decisione",
         MessageCode.ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND: "Collegamento",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "Che cosa è proposto",
-        MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: "Che cosa era proposto",
+        MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: ("Che cosa era proposto"),
         MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID: "La sua nota di lavoro",
-        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: ("Spostata, con la sua tariffa, al task"),
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: (
+            "Spostata, e valutata alla tariffa di quel task, su"
+        ),
         MessageCode.ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID: "Il suo workflow",
         MessageCode.ACT_VALUE_TOKENS_NONE: "nessun limite",
         MessageCode.ACT_VALUE_CREDITS_NONE: "nessun limite",
@@ -3272,8 +3290,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_LEVEL_BLOCKED: "solo quelle che senza di te non vanno avanti",
         MessageCode.ACT_VALUE_LEVEL_NONE: "nessuna",
         MessageCode.ACT_VALUE_BILLABLE_TRUE: "da fatturare",
-        MessageCode.ACT_VALUE_BILLABLE_FALSE: "da non fatturare",
+        MessageCode.ACT_VALUE_BILLABLE_FALSE: ("da non fatturare"),
         MessageCode.ACT_VALUE_BILLABLE_FOLLOWS: "come per quel task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_TRUE: "da fatturare, come per quel task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_FALSE: "da non fatturare, come per quel task",
+        MessageCode.ACT_VALUE_BILLABLE_PRICED_ANEW: (
+            "da fatturare, alla tariffa che il suo task ha ora"
+        ),
+        MessageCode.ACT_EFFECT_RATE: "Tariffa oraria",
+        MessageCode.ACT_EFFECT_COUNTED_TIME: "Tempo contato",
+        MessageCode.ACT_EFFECT_WAS: "{after} (era {before})",
+        MessageCode.ACT_EFFECT_NO_RATE: ("nessuna"),
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "scollegata",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "lasciata com'è",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS: "una nota generata",

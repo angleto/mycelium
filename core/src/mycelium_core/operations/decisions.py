@@ -263,7 +263,9 @@ async def _about(ctx: OpCtx, row: DecisionRequest, who: Reader) -> list[SaidOut]
     if row.subject != DecisionSubject.act.value:
         return []
     act = next(o for o in row.options if o["kind"] == OptionKind.act.value)
-    objects, details = await svc.act_about(ctx.session, act["operation"], act["params"], who)
+    objects, details = await svc.act_about(
+        ctx.session, act["operation"], act["params"], who, figures=True
+    )
     return _said(separated(filter(None, (objects, details)), "; "))
 
 

@@ -64,8 +64,17 @@ def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
                 else:
                     need("act_value", op.id, f"{name}.{act_words.key(v)}")
     # Said for no value of one argument: in place of one, or for a missing one.
-    for rest in ("empty", "on_the_page", "billable.follows"):
+    for rest in (
+        "empty",
+        "on_the_page",
+        "billable.follows",
+        "billable.follows_true",
+        "billable.follows_false",
+        "billable.priced_anew",
+    ):
         need("act_value", "", rest)
+    for rest in ("rate", "counted_time", "was", "no_rate"):
+        need("act_effect", "", rest)
     for rest in ("gone", "hypha_of", "related", "supersedes", "contradicts"):
         need("act_link", "", rest)
     return used, missing
@@ -106,7 +115,9 @@ def test_no_label_or_word_is_left_over() -> None:
     used, _ = _needed(table)
     stale = {c.value for c in MessageCode if c.value.startswith("act.")} - _labels()
     stale |= {
-        c.value for c in MessageCode if c.value.startswith(("act_arg.", "act_value.", "act_link."))
+        c.value
+        for c in MessageCode
+        if c.value.startswith(("act_arg.", "act_value.", "act_link.", "act_effect."))
     } - used
     assert not stale, sorted(stale)
 

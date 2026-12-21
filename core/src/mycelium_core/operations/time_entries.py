@@ -22,6 +22,7 @@ from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.services import time_tracking as svc
+from mycelium_core.services.entry_terms import check_interval
 
 TIME = "time"
 
@@ -148,7 +149,7 @@ class EntryUpdateIn(BaseModel):
         if self.clear_note_id and self.note_id is not None:
             raise DomainError(MessageCode.TIME_ENTRY_NOTE_CONTRADICTION)
         if self.started_at is not None:
-            svc.check_interval(self.started_at, self.ended_at)
+            check_interval(self.started_at, self.ended_at)
         return self
 
 

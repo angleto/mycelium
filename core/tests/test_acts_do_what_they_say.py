@@ -13,11 +13,23 @@ fails; so does a value of a closed argument that no case ran, an argument no
 case gave, or a null that clears that no case gave. What a case cannot show
 is on :data:`_NOT_COMPARED`, with its reason.
 
+Every act runs in both languages. The words are written out here, in
+English where they are used and in Italian in :data:`_IT`, never read from
+the catalogue: compared in English alone, the Italian labels of silence, of
+the verdict and of billing could be swapped and everything passed
+(verification of 8028822e). The label of the act and every value of a closed
+argument are compared for each run, whatever its case looks at. Observed
+failing with a pair of labels swapped in the catalogue, in each language, for
+those three.
+
 Observed on b7c931a8, 15 of 38 failing: the two acts that accept a link
 (the reverse of what was stored), those that ignored an argument the row
 said (a reason, a kind of link), the order of the proposals shown, the
 silence lifted, the billing of an entry moved, the states of a workflow made
 and changed, and the seven refusals at the end.
+
+Observed on 8028822e with both languages: a budget ("at most", where reaching
+it brings the task back) and a time entry (the rate not said), 5 of 72 failing.
 """
 
 from __future__ import annotations
@@ -61,6 +73,199 @@ from mycelium_core.services.body_references import BodyReference
 
 __all__ = ["_embedder"]
 
+#: What an act's label says, by the value that picks it where one does.
+_ACTS = {
+    "tasks.set_budget": "Set a task's budget",
+    "tasks.set_escalation_threshold": "Set how many send-backs bring a task back to a person",
+    "tasks.set_escalation_deadlines": "Set when a waiting decision is reported at risk and late",
+    "tasks.decide.wontfix": "Decide that the work will not be done",
+    "tasks.revoke_decision": "Withdraw a decision about tasks",
+    "tasks.release_dependency_hold": (
+        "End the dependency, so the second task no longer waits for the first"
+    ),
+    "garden.review.approve": "Approve a generated note",
+    "garden.review.reject": "Decline a generated note",
+    "garden.review.remove": "Delete a declined note for good",
+    "garden.delegation.revert": "Take back a decision an assistant took",
+    "garden.references.choose": "Choose what an ambiguous code refers to",
+    "garden.link_proposals.shown": "Record that link proposals were shown to you",
+    "garden.link_proposals.accept": "Accept a proposed link",
+    "garden.link_proposals.reject": "Reject a proposed link",
+    "kg.review.approve": "Approve a proposed fact",
+    "kg.review.reject": "Reject a proposed fact",
+    "notes.gdpr_erase": "Erase a note for good, under the GDPR",
+    "garden.proposals.decide.accept": "Accept a proposal",
+    "garden.proposals.decide.decline": "Decline a proposal",
+    "garden.proposals.reopen": "Reopen a decided proposal",
+    "sessions.mute.true": "Silence a session: it stops alerting you",
+    "sessions.mute.false": "Lift a session's silence: it can alert you again",
+    "sessions.set_alerts.all": "Be alerted by every session that waits for you",
+    "sessions.set_alerts.blocked": "Be alerted only by sessions that cannot go on without you",
+    "sessions.set_alerts.none": "Be alerted by no session",
+    "annotations.suggestion.accept": "Accept a suggested change to a text",
+    "annotations.suggestion.reject": "Reject a suggested change to a text",
+    "time.entry.update": "Correct a time entry",
+    "time.entry.delete": "Delete a time entry",
+    "workflows.create": "Create a workflow",
+    "workflows.update": "Change a workflow",
+    "workflows.delete": "Delete a workflow",
+    "workflows.set_default": "Make a workflow the default",
+    "workflows.set_project": "Change a project's workflow",
+}
+
+#: What each value of a closed argument reads as on the page. A link's kind
+#: is compared with the link stored, and what billing adds in its case.
+_VALUES = {
+    "tasks.decide.kind.wontfix": "the work will not be done",
+    "garden.references.choose.target_kind.note": "a note",
+    "garden.references.choose.target_kind.task": "a task",
+    "garden.proposals.decide.kind.synthesis": "a generated note",
+    "garden.proposals.decide.kind.link": "a link between notes",
+    "garden.proposals.decide.kind.fact": "a fact",
+    "garden.proposals.decide.verdict.accept": "accepted",
+    "garden.proposals.decide.verdict.decline": "declined",
+    "garden.proposals.reopen.kind.synthesis": "a generated note",
+    "garden.proposals.reopen.kind.link": "a link between notes",
+    "garden.proposals.reopen.kind.fact": "a fact",
+    "sessions.mute.muted.true": "silenced",
+    "sessions.mute.muted.false": "no longer silenced",
+    "sessions.set_alerts.level.all": "every one that waits for you",
+    "sessions.set_alerts.level.blocked": "only those that cannot go on without you",
+    "sessions.set_alerts.level.none": "none",
+    "time.entry.update.clear_note_id.true": "unlinked",
+}
+_ELSEWHERE = {
+    "garden.link_proposals.accept.kind",
+    "garden.proposals.decide.link_kind",
+    "time.entry.update.billable",
+}
+
+#: The Italian of every phrase this file compares.
+_IT = {
+    "Set a task's budget": "Fissare il budget di un task",
+    "Set how many send-backs bring a task back to a person": (
+        "Fissare dopo quanti rinvii un task torna a una persona"
+    ),
+    "Set when a waiting decision is reported at risk and late": (
+        "Fissare quando una decisione in attesa è segnalata a rischio e in ritardo"
+    ),
+    "Withdraw a decision about tasks": "Ritirare una decisione su dei task",
+    "End the dependency, so the second task no longer waits for the first": (
+        "Togliere la dipendenza, così il secondo task non aspetta più il primo"
+    ),
+    "Approve a generated note": "Approvare una nota generata",
+    "Decline a generated note": "Rifiutare una nota generata",
+    "Delete a declined note for good": "Eliminare per sempre una nota rifiutata",
+    "Take back a decision an assistant took": "Annullare una decisione presa da un assistente",
+    "Choose what an ambiguous code refers to": "Scegliere a cosa si riferisce un codice ambiguo",
+    "Record that link proposals were shown to you": (
+        "Registrare che ti sono state mostrate delle proposte di collegamento"
+    ),
+    "Accept a proposed link": "Accettare un collegamento proposto",
+    "Reject a proposed link": "Rifiutare un collegamento proposto",
+    "Approve a proposed fact": "Approvare un fatto proposto",
+    "Reject a proposed fact": "Rifiutare un fatto proposto",
+    "the work will not be done": "il lavoro non sarà fatto",
+    "a note": "una nota",
+    "a task": "un task",
+    "a generated note": "una nota generata",
+    "a link between notes": "un collegamento fra note",
+    "a fact": "un fatto",
+    "accepted": "accettata",
+    "declined": "rifiutata",
+    "silenced": "silenziati",
+    "no longer silenced": "non più silenziati",
+    "every one that waits for you": "tutte quelle che ti aspettano",
+    "only those that cannot go on without you": "solo quelle che senza di te non vanno avanti",
+    "none": "nessuna",
+    "no limit": "nessun limite",
+    "unlinked": "scollegata",
+    "empty": "vuoto",
+    "become related": "diventano correlate",
+    "to be billed": "da fatturare",
+    "not to be billed": "da non fatturare",
+    "to be billed, as for that task": "da fatturare, come per quel task",
+    "not to be billed, as for that task": "da non fatturare, come per quel task",
+    "to be billed, at the rate its task has now": (
+        "da fatturare, alla tariffa che il suo task ha ora"
+    ),
+    "Moved, and priced at that task's rate, to": (
+        "Spostata, e valutata alla tariffa di quel task, su"
+    ),
+    "Hourly rate": "Tariffa oraria",
+    "Time counted": "Tempo contato",
+    "{after} (it was {before})": "{after} (era {before})",
+    "{after} EUR (it was {before} EUR)": "{after} EUR (era {before} EUR)",
+    "none (it was {before} EUR)": "nessuna (era {before} EUR)",
+    "Its work note": "La sua nota di lavoro",
+    "Its workflow": "Il suo workflow",
+    "the workspace's default one": "quello predefinito del workspace",
+    "Model tokens before it comes back to you": "Token di modello prima che torni a te",
+    "Credits before it comes back to you": "Crediti prima che torni a te",
+    "Seconds of work before it comes back to you": "Secondi di lavoro prima che torni a te",
+    "States": "Stati",
+    "Transitions": "Transizioni",
+    "Description": "Descrizione",
+    "on the request's page": "nella pagina della richiesta",
+    "removed": "tolti",
+    "now": "ora",
+    "no description": "senza descrizione",
+    "described as": "descritto come",
+    "position {n}": "posizione {n}",
+    "work starts here": "il lavoro comincia qui",
+    "work does not start here": "il lavoro non comincia qui",
+    "final": "finale",
+    "not final": "non finale",
+    "hidden": "nascosto",
+    "not hidden": "non nascosto",
+    "closes the work": "chiude il lavoro",
+    "does not close the work": "non chiude il lavoro",
+    "checks the work": "verifica il lavoro",
+    "does not check the work": "non verifica il lavoro",
+    "work here has not started": "qui il lavoro non è iniziato",
+    "work here has started": "qui il lavoro è iniziato",
+    "closing it takes a check": "per chiuderlo serve una verifica",
+    "closing it takes the duplicated task": "per chiuderlo serve il task duplicato",
+    "closing it takes a person's decision": "per chiuderlo serve la decisione di una persona",
+    "Accept a proposal": "Accettare una proposta",
+    "Accept a suggested change to a text": "Accettare una modifica suggerita a un testo",
+    "Be alerted by every session that waits for you": (
+        "Ricevere l'avviso di ogni sessione che ti aspetta"
+    ),
+    "Be alerted by no session": "Non ricevere l'avviso di nessuna sessione",
+    "Be alerted only by sessions that cannot go on without you": (
+        "Ricevere l'avviso solo delle sessioni che senza di te non vanno avanti"
+    ),
+    "Billing": "Fatturazione",
+    "Change a project's workflow": "Cambiare il workflow di un progetto",
+    "Change a workflow": "Modificare un workflow",
+    "Correct a time entry": "Correggere una registrazione di tempo",
+    "Create a workflow": "Creare un workflow",
+    "Decide that the work will not be done": "Decidere che il lavoro non sarà fatto",
+    "Decline a proposal": "Rifiutare una proposta",
+    "Delete a time entry": "Eliminare una registrazione di tempo",
+    "Delete a workflow": "Eliminare un workflow",
+    "End": "Fine",
+    "Erase a note for good, under the GDPR": "Cancellare per sempre una nota, secondo il GDPR",
+    "Hours before it is reported at risk": "Ore prima che sia segnalata a rischio",
+    "Hours before it is reported late": "Ore prima che sia segnalata in ritardo",
+    "It refers to": "Si riferisce a",
+    "Lift a session's silence: it can alert you again": (
+        "Togliere il silenzio a una sessione: può di nuovo avvisarti"
+    ),
+    "Make a workflow the default": "Rendere predefinito un workflow",
+    "Memo": "Promemoria",
+    "Name": "Nome",
+    "Reason": "Motivo",
+    "Reject a suggested change to a text": "Rifiutare una modifica suggerita a un testo",
+    "Reopen a decided proposal": "Riaprire una proposta già decisa",
+    "Send-backs that bring a task back to a person": "Rimandi che riportano un task a una persona",
+    "Shown in": "Mostrate in",
+    "Silence a session: it stops alerting you": "Silenziare una sessione: smette di avvisarti",
+    "Start": "Inizio",
+    "The code names": "Il codice indica",
+}
+
 #: Acts, or arguments of one, whose words nothing here compares, with why.
 _NOT_COMPARED: dict[str, str] = {}
 
@@ -72,6 +277,7 @@ class _Case:
     o: _Org
     op_id: str
     engine: sa.Engine
+    lang: str
     given: list[dict[str, Any]] = field(default_factory=list)
 
     def make(self, maker: str | Callable[[_World], uuid.UUID], seed: uuid.UUID) -> uuid.UUID:
@@ -91,6 +297,22 @@ class _Case:
     def one(self, sql: str, **values: Any) -> Any:
         (row,) = self.rows(sql, **values)
         return row[0] if len(row) == 1 else row
+
+    def t(self, phrase: str) -> str:
+        return phrase if self.lang == "en" else _IT[phrase]
+
+    def arg(self, label: str, value: Any) -> str:
+        return f"{self.t(label)}: {value}"
+
+    def after(self, row: str, *words: str) -> None:
+        """The words are in the row, in this order: a phrase of the server's
+        in the language of the case, any other text as it is."""
+        at = 0
+        for w in words:
+            said = _IT.get(w, w) if self.lang == "it" else w
+            found = row.find(said, at)
+            assert found >= 0, f"{said!r} is not in {row!r} after {row[:at]!r}"
+            at = found + len(said)
 
     async def person(self, op_id: str, raw: dict[str, Any]) -> Any:
         op = ops.get(op_id)
@@ -113,7 +335,18 @@ class _Case:
             {"decision_id": asked, "digest": shown["digest"], "key": option["key"]},
         )
         assert done["status"] == "answered", done
-        return row, {f["name"]: f["value"] for f in option["act"]["fields"]}
+        op = ops.get(self.op_id)
+        by = {f"{self.op_id}.{act_words.key(v)}" for v in raw.values() if v is not None}
+        (label,) = [_ACTS[k] for k in ({self.op_id} | by) if k in _ACTS]
+        assert option["act"]["summary"] == self.t(label)
+        page = {f["name"]: f["value"] for f in option["act"]["fields"]}
+        for name, fi in op.params.model_fields.items():
+            given = f"{self.op_id}.{name}"
+            if act_words.closed_values(fi.annotation) and name in page and given not in _ELSEWHERE:
+                assert page[name] == self.t(_VALUES[f"{given}.{act_words.key(raw[name])}"])
+        # The rates are the owner's, and the question is stored and sent.
+        assert "EUR" not in shown["question"]
+        return row, page
 
 
 _EFFECTS: dict[str, Callable[[_Case, uuid.UUID], Awaitable[None]]] = {}
@@ -128,8 +361,9 @@ def _effect(op_id: str) -> Callable[[Any], Any]:
     return keep
 
 
+@pytest.mark.parametrize("lang", ["en", "it"])
 @pytest.mark.parametrize("op_id", sorted(o.id for o in _proposable()))
-async def test_an_act_does_what_its_row_says(op_id: str, _embedder: None) -> None:
+async def test_an_act_does_what_its_row_says(op_id: str, lang: str, _embedder: None) -> None:
     if op_id in _NOT_COMPARED:
         return
     assert op_id in _EFFECTS, f"{op_id}: no case runs it and compares the result with its words"
@@ -137,7 +371,8 @@ async def test_an_act_does_what_its_row_says(op_id: str, _embedder: None) -> Non
     o = await _org()
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
     try:
-        case = _Case(o, op_id, engine)
+        case = _Case(o, op_id, engine, lang)
+        case.write("UPDATE users SET language = :l WHERE id = :u", l=lang, u=o.user)
         await _EFFECTS[op_id](case, await _titled(o, "seed"))
     finally:
         engine.dispose()
@@ -161,15 +396,6 @@ def test_every_case_is_of_an_act_there_is() -> None:
     assert set(_NOT_COMPARED) <= acts | arguments
 
 
-def _after(row: str, *words: str) -> None:
-    """The words are in the row, in this order."""
-    at = 0
-    for w in words:
-        found = row.find(w, at)
-        assert found >= 0, f"{w!r} is not in {row!r} after {row[:at]!r}"
-        at = found + len(w)
-
-
 # ----- tasks -----------------------------------------------------------------
 
 
@@ -178,11 +404,16 @@ async def _budget(c: _Case, task: uuid.UUID) -> None:
     kept = "SELECT budget_tokens, budget_credits, budget_seconds FROM tasks WHERE id = :t"
     row, _ = await c.run(task_id=str(task), tokens=1000, credits="1.5", seconds=60)
     tokens, credits, seconds = c.one(kept, t=task)
-    _after(row, "“seed”", f"Model tokens at most: {tokens}", f"Credits at most: {credits:.1f}")
-    _after(row, f"Seconds of work at most: {seconds}")
+    c.after(
+        row,
+        "“seed”",
+        c.arg("Model tokens before it comes back to you", f"{tokens}"),
+        c.arg("Credits before it comes back to you", f"{credits:.1f}"),
+    )
+    c.after(row, c.arg("Seconds of work before it comes back to you", f"{seconds}"))
     row, _ = await c.run(task_id=str(task), tokens=None, credits=None, seconds=None)
     assert tuple(c.one(kept, t=task)) == (None, None, None)
-    assert row.count("no limit") == 3, row
+    assert row.count(c.t("no limit")) == 3, row
 
 
 @_effect("tasks.set_escalation_threshold")
@@ -190,7 +421,7 @@ async def _threshold(c: _Case, seed: uuid.UUID) -> None:
     wf = c.make("workflow_defs", seed)
     row, _ = await c.run(workflow_id=str(wf), failures=4)
     n = c.one("SELECT escalate_after_failures FROM workflow_defs WHERE id = :w", w=wf)
-    _after(row, "Review", f"Send-backs that bring a task back to a person: {n}")
+    c.after(row, "Review", c.arg("Send-backs that bring a task back to a person", f"{n}"))
 
 
 @_effect("tasks.set_escalation_deadlines")
@@ -202,7 +433,11 @@ async def _deadlines(c: _Case, seed: uuid.UUID) -> None:
         "FROM workflow_defs WHERE id = :w",
         w=wf,
     )
-    _after(row, f"reported at risk: {risk}", f"reported late: {late}")
+    c.after(
+        row,
+        c.arg("Hours before it is reported at risk", risk),
+        c.arg("Hours before it is reported late", late),
+    )
 
 
 @_effect("tasks.decide")
@@ -215,9 +450,9 @@ async def _decide(c: _Case, seed: uuid.UUID) -> None:
         "WHERE d.decision_id = p.id) FROM person_decisions p WHERE p.org_id = :o",
         o=c.o.org,
     )
-    assert kind == "wontfix" and "Decide that the work will not be done" in row
+    assert kind == "wontfix"
     assert all(f"“{t}”" in row for t in tasks) and len(tasks) == 2
-    _after(row, f"Reason: “{reason}”")
+    c.after(row, c.arg("Reason", f"“{reason}”"))
 
 
 @_effect("tasks.revoke_decision")
@@ -225,7 +460,7 @@ async def _revoke(c: _Case, seed: uuid.UUID) -> None:
     made = c.make("person_decisions", seed)
     row, _ = await c.run(decision_id=str(made))
     assert c.one("SELECT revoked_at IS NOT NULL FROM person_decisions WHERE id = :d", d=made)
-    _after(row, "Withdraw a decision", "superseded")
+    c.after(row, "superseded")
 
 
 @_effect("tasks.release_dependency_hold")
@@ -242,7 +477,7 @@ async def _release(c: _Case, seed: uuid.UUID) -> None:
     assert await waits() == ["held"]
     row, _ = await c.run(dependency_id=str(dep))
     assert await waits() == []
-    _after(row, "the second task no longer waits for the first", "“seed”", "→", "“held”")
+    c.after(row, "“seed”", "→", "“held”")
 
 
 # ----- generated notes, facts and links ---------------------------------------
@@ -274,7 +509,7 @@ async def _approve(c: _Case, seed: uuid.UUID) -> None:
     """The reason it takes is recorded nowhere, and the row said it."""
     note = _proposed_note(c, seed)
     row, page = await c.run(note_id=str(note), reason="zebra")
-    assert c.one(_NOTE, n=note) == "approved" and "Approve a generated note" in row
+    assert c.one(_NOTE, n=note) == "approved"
     recorded = c.rows(
         "SELECT 1 FROM activity_log WHERE org_id = :o AND diff::text LIKE '%zebra%' "
         "AND entity_id = :n",
@@ -288,13 +523,13 @@ async def _approve(c: _Case, seed: uuid.UUID) -> None:
 async def _decline(c: _Case, seed: uuid.UUID) -> None:
     note = _proposed_note(c, seed)
     row, _ = await c.run(note_id=str(note), reason="zebra")
-    assert c.one(_NOTE, n=note) == "declined" and "Decline a generated note" in row
+    assert c.one(_NOTE, n=note) == "declined"
     reason = c.one(
         "SELECT diff->>'reason' FROM activity_log WHERE entity_id = :n "
         "AND action = 'garden_review:reject'",
         n=note,
     )
-    _after(row, f"Reason: “{reason}”")
+    c.after(row, c.arg("Reason", f"“{reason}”"))
 
 
 @_effect("garden.review.remove")
@@ -302,7 +537,7 @@ async def _remove(c: _Case, seed: uuid.UUID) -> None:
     note = _proposed_note(c, seed, "declined")
     row, _ = await c.run(note_id=str(note), expected_version=_version(c, "notes", note))
     assert c.rows(_NOTE, n=note) == []
-    _after(row, "Delete a declined note for good", "Field notes")
+    c.after(row, "Delete a declined note for good", "Field notes")
 
 
 @_effect("garden.delegation.revert")
@@ -321,7 +556,7 @@ async def _revert(c: _Case, seed: uuid.UUID) -> None:
     )
     row, _ = await c.run(decision_id=str(made))
     assert c.one(_NOTE, n=note) == "proposed"
-    _after(row, "Take back a decision an assistant took", "approve")
+    c.after(row, "Take back a decision an assistant took", "approve")
 
 
 @_effect("garden.references.choose")
@@ -334,8 +569,9 @@ async def _choose(c: _Case, seed: uuid.UUID) -> None:
         async with c.o.session(PERSON) as s:  # type: ignore[attr-defined]
             stored = await s.get(BodyReference, ref)
             assert (stored.target_kind, stored.target_id) == (kind, target)
-        _after(row, f"The code names: a {stored.target_kind}", "It refers to:")
-        _after(row, "It refers to: ", f"@{str(stored.target_id)[:8]}")
+        kind_said = c.t(f"a {stored.target_kind}")
+        c.after(row, c.arg("The code names", kind_said), c.t("It refers to"))
+        c.after(row, "It refers to", f"@{str(stored.target_id)[:8]}")
 
 
 @_effect("garden.link_proposals.shown")
@@ -348,8 +584,8 @@ async def _shown(c: _Case, seed: uuid.UUID) -> None:
         "ORDER BY position",
         o=c.o.org,
     )
-    _after(row, "were shown to you", *(f"({i[:8]})" for i, _ in stored))
-    _after(row, f"Shown in: “{stored[0][1]}”")
+    c.after(row, *(f"({i[:8]})" for i, _ in stored))
+    c.after(row, c.arg("Shown in", f"“{stored[0][1]}”"))
 
 
 #: What each kind says of the note stored as the parent and of the child
@@ -365,7 +601,7 @@ _LINK_SAID = {
 }
 
 
-def _link_is_as_said(c: _Case, row: str, kind: str, lang: str) -> None:
+def _link_is_as_said(c: _Case, row: str, kind: str) -> None:
     stored, parent, child = c.one(
         "SELECT l.kind, p.title || '” (@' || left(p.id::text, 8), "
         "c.title || '” (@' || left(c.id::text, 8) FROM note_note_link l "
@@ -378,26 +614,20 @@ def _link_is_as_said(c: _Case, row: str, kind: str, lang: str) -> None:
     if kind == "related":
         # Neither is first, and no word or arrow says one is.
         assert "→" not in row and all(n in row for n in names.values()), row
-        assert ("become related" if lang == "en" else "diventano correlate") in row
+        assert c.t("become related") in row
     else:
-        _after(row, _LINK_SAID[kind, lang].format(**names))
+        c.after(row, _LINK_SAID[kind, c.lang].format(**names))
     c.write("DELETE FROM note_note_link WHERE org_id = :o", o=c.o.org)
-
-
-async def _in(c: _Case, lang: str) -> None:
-    c.write("UPDATE users SET language = :l WHERE id = :u", l=lang, u=c.o.user)
 
 
 @_effect("garden.link_proposals.accept")
 async def _accept_link(c: _Case, seed: uuid.UUID) -> None:
-    for lang in ("en", "it"):
-        await _in(c, lang)
-        for kind in ("hypha_of", "related", "supersedes", "contradicts"):
-            for swap in (False, True):
-                made = c.make("link_proposal", seed)
-                row, page = await c.run(proposal_id=str(made), kind=kind, swap=swap)
-                assert page["kind"] in row.replace("\u2068", "")
-                _link_is_as_said(c, row, kind, lang)
+    for kind in ("hypha_of", "related", "supersedes", "contradicts"):
+        for swap in (False, True):
+            made = c.make("link_proposal", seed)
+            row, page = await c.run(proposal_id=str(made), kind=kind, swap=swap)
+            assert page["kind"] in row
+            _link_is_as_said(c, row, kind)
 
 
 @_effect("garden.link_proposals.reject")
@@ -406,7 +636,7 @@ async def _reject_link(c: _Case, seed: uuid.UUID) -> None:
     row, _ = await c.run(proposal_id=str(made))
     assert c.one("SELECT status FROM link_proposal WHERE id = :i", i=made) == "rejected"
     assert c.rows("SELECT 1 FROM note_note_link WHERE org_id = :o", o=c.o.org) == []
-    _after(row, "Reject a proposed link", "Mosses", "Lichens")
+    c.after(row, "Reject a proposed link", "Mosses", "Lichens")
 
 
 @_effect("kg.review.approve")
@@ -414,14 +644,14 @@ async def _approve_fact(c: _Case, seed: uuid.UUID) -> None:
     fact = _proposed_fact(c, seed)
     row, _ = await c.run(edge_id=str(fact))
     assert c.one(_FACT, n=fact) == "approved"
-    _after(row, "Approve a proposed fact", "Alice", "member_of", "Globex")
+    c.after(row, "Approve a proposed fact", "Alice", "member_of", "Globex")
 
 
 @_effect("kg.review.reject")
 async def _reject_fact(c: _Case, seed: uuid.UUID) -> None:
     fact = _proposed_fact(c, seed)
-    row, _ = await c.run(edge_id=str(fact))
-    assert c.one(_FACT, n=fact) == "rejected" and "Reject a proposed fact" in row
+    await c.run(edge_id=str(fact))
+    assert c.one(_FACT, n=fact) == "rejected"
 
 
 @_effect("notes.gdpr_erase")
@@ -429,12 +659,11 @@ async def _erase(c: _Case, seed: uuid.UUID) -> None:
     note = c.make("notes", seed)
     row, _ = await c.run(note_id=str(note))
     assert c.rows("SELECT 1 FROM notes WHERE id = :n AND title = 'Field notes'", n=note) == []
-    _after(row, "Erase a note for good", "Field notes")
+    c.after(row, "Field notes")
 
 
 @_effect("garden.proposals.decide")
 async def _decide_proposal(c: _Case, seed: uuid.UUID) -> None:
-    label = {"accept": "Accept a proposal", "decline": "Decline a proposal"}
     for verdict, note_state, fact_state in (
         ("accept", "approved", "approved"),
         ("decline", "declined", "rejected"),
@@ -446,39 +675,36 @@ async def _decide_proposal(c: _Case, seed: uuid.UUID) -> None:
             verdict=verdict,
             expected_version=_version(c, "notes", note),
         )
-        assert c.one(_NOTE, n=note) == note_state and label[verdict] in row
+        assert c.one(_NOTE, n=note) == note_state
         fact = _proposed_fact(c, seed)
         # A kind of link says nothing about a fact, and is not said.
         row, page = await c.run(kind="fact", id=str(fact), verdict=verdict, link_kind="hypha_of")
-        assert c.one(_FACT, n=fact) == fact_state and label[verdict] in row
-        assert "link_kind" not in page and "hypha" not in row
+        assert c.one(_FACT, n=fact) == fact_state
+        assert "link_kind" not in page and "hypha" not in row and "ifa di" not in row
     made = c.make("link_proposal", seed)
     row, page = await c.run(kind="link", id=str(made), verdict="decline", link_kind="hypha_of")
     assert c.rows("SELECT 1 FROM note_note_link WHERE org_id = :o", o=c.o.org) == []
-    assert "link_kind" not in page and "hypha" not in row
-    for lang in ("en", "it"):
-        await _in(c, lang)
-        for kind in ("hypha_of", "related", "supersedes", "contradicts"):
-            made = c.make("link_proposal", seed)
-            row, _ = await c.run(kind="link", id=str(made), verdict="accept", link_kind=kind)
-            _link_is_as_said(c, row, kind, lang)
+    assert "link_kind" not in page and "hypha" not in row and "ifa di" not in row
+    for kind in ("hypha_of", "related", "supersedes", "contradicts"):
+        made = c.make("link_proposal", seed)
+        row, _ = await c.run(kind="link", id=str(made), verdict="accept", link_kind=kind)
+        _link_is_as_said(c, row, kind)
 
 
 @_effect("garden.proposals.reopen")
 async def _reopen(c: _Case, seed: uuid.UUID) -> None:
     note = _proposed_note(c, seed, "declined")
-    row, _ = await c.run(kind="synthesis", id=str(note))
-    assert c.one(_NOTE, n=note) == "proposed" and "Reopen a decided proposal" in row
+    await c.run(kind="synthesis", id=str(note))
+    assert c.one(_NOTE, n=note) == "proposed"
     fact = c.make("kg_edge", seed)
     c.write("UPDATE kg_edge SET review_state = 'approved' WHERE id = :n", n=fact)
-    row, _ = await c.run(kind="fact", id=str(fact))
-    assert c.one(_FACT, n=fact) == "proposed" and "Reopen a decided proposal" in row
+    _row, _ = await c.run(kind="fact", id=str(fact))
+    assert c.one(_FACT, n=fact) == "proposed"
     made = c.make("link_proposal", seed)
     await c.person("garden.link_proposals.accept", {"proposal_id": str(made), "kind": "related"})
-    row, _ = await c.run(kind="link", id=str(made))
+    await c.run(kind="link", id=str(made))
     assert c.rows("SELECT 1 FROM note_note_link WHERE org_id = :o", o=c.o.org) == []
     assert c.one("SELECT status FROM link_proposal WHERE id = :i", i=made) == "proposed"
-    assert "Reopen a decided proposal" in row
 
 
 # ----- sessions, suggestions, time --------------------------------------------
@@ -489,27 +715,18 @@ async def _mute(c: _Case, seed: uuid.UUID) -> None:
     """Lifting the silence read "it alerts you again", which the level of
     alerts may still prevent."""
     made = c.make("agent_sessions", seed)
-    for muted, said, value in (
-        (True, "it stops alerting you", "silenced"),
-        (False, "it can alert you again", "no longer silenced"),
-    ):
-        row, page = await c.run(session_id=str(made), muted=muted)
+    for muted in (True, False):
+        await c.run(session_id=str(made), muted=muted)
         found = c.rows("SELECT 1 FROM agent_session_mutes WHERE session_id = :s", s=made)
         assert bool(found) is muted
-        assert said in row and page["muted"] == value
 
 
 @_effect("sessions.set_alerts")
 async def _alerts(c: _Case, seed: uuid.UUID) -> None:
-    said = {
-        "all": "every session that waits for you",
-        "blocked": "only by sessions that cannot go on without you",
-        "none": "Be alerted by no session",
-    }
-    for level in said:
-        row, _ = await c.run(level=level)
+    for level in ("all", "blocked", "none"):
+        await c.run(level=level)
         stored = c.one("SELECT level FROM session_alert_prefs WHERE user_id = :u", u=c.o.user)
-        assert stored == level and said[stored] in row
+        assert stored == level
 
 
 async def _suggest(c: _Case, task: uuid.UUID) -> uuid.UUID:
@@ -534,7 +751,7 @@ async def _accept_suggestion(c: _Case, task: uuid.UUID) -> None:
     row, _ = await c.run(annotation_id=str(made), expected_version=1)
     body = c.one("SELECT description FROM tasks WHERE id = :t", t=task)
     assert body == "use the short form"
-    _after(row, "Accept a suggested change to a text", "“short form”")
+    c.after(row, "Accept a suggested change to a text", "“short form”")
 
 
 @_effect("annotations.suggestion.reject")
@@ -543,14 +760,24 @@ async def _reject_suggestion(c: _Case, task: uuid.UUID) -> None:
     row, _ = await c.run(annotation_id=str(made), expected_version=1)
     assert c.one("SELECT description FROM tasks WHERE id = :t", t=task) == "use the long form"
     assert c.one("SELECT status FROM comments WHERE id = :i", i=made) == "rejected"
-    _after(row, "Reject a suggested change to a text", "“short form”")
+    c.after(row, "Reject a suggested change to a text", "“short form”")
 
 
 @_effect("time.entry.update")
 async def _entry(c: _Case, seed: uuid.UUID) -> None:
-    """Moving an entry bills it as the task it goes to, which the row did
-    not say."""
+    """The money first: moving an entry prices and bills it as the task it
+    goes to, and saying again that it is billed prices it anew. The Italian
+    row said "with its rate" of an entry that went from 100 to 40 an hour,
+    and nothing said the second (verification of 8028822e)."""
     entry = c.make("time_entries", seed)
+    client = c.one(
+        "SELECT t.id FROM task_tags x JOIN tags t ON t.id = x.tag_id "
+        "WHERE x.task_id = :t AND t.kind = 'client'",
+        t=seed,
+    )
+
+    def live_rate(rate: int) -> None:
+        c.write("UPDATE client_profile SET hourly_rate = :r WHERE tag_id = :c", r=rate, c=client)
 
     async def correct(**change: Any) -> tuple[str, dict[str, str]]:
         version = _version(c, "time_entries", entry)
@@ -559,23 +786,51 @@ async def _entry(c: _Case, seed: uuid.UUID) -> None:
     def now(column: str) -> Any:
         return c.one(f"SELECT {column} FROM time_entries WHERE id = :e", e=entry)  # noqa: S608 (this file's)
 
-    row, _ = await correct(memo="wrote the tests")
-    _after(row, "Correct a time entry", f"Memo: “{now('memo')}”")
-    for billable, said in ((True, "to be billed"), (False, "not to be billed")):
-        row, _ = await correct(billable=billable)
-        assert now("billable") is billable
-        _after(row, f"Billing: {said}")
+    def rate_is_as_said(row: str, before: str) -> None:
+        said = c.t("{after} EUR (it was {before} EUR)")
+        c.after(row, c.arg("Hourly rate", said.format(after=now("rate_snapshot"), before=before)))
 
-    for billable in (False, True):
+    c.write("UPDATE time_entries SET rate_snapshot = 100, billable = true WHERE id = :e", e=entry)
+    live_rate(40)
+    before = str(now("rate_snapshot"))
+    row, _ = await correct(memo="wrote the tests")
+    c.after(row, c.arg("Memo", f"“{now('memo')}”"))
+    assert str(now("rate_snapshot")) == before and c.t("Hourly rate") not in row
+
+    row, _ = await correct(billable=True)
+    assert now("billable") is True and now("rate_snapshot") == 40
+    c.after(row, c.arg("Billing", c.t("to be billed, at the rate its task has now")))
+    rate_is_as_said(row, before)
+    row, page = await correct(billable=False)
+    assert now("billable") is False
+    assert page["billable"] == c.t("not to be billed") and "EUR" not in row
+
+    for billable, said in (
+        (False, "not to be billed, as for that task"),
+        (True, "to be billed, as for that task"),
+    ):
+        before = str(now("rate_snapshot"))
+        live_rate(55 if billable else 50)
         task = await _titled(c.o, "Another client")
         c.write("UPDATE tasks SET billable = :b WHERE id = :t", b=billable, t=task)
-        row, _ = await correct(task_id=str(task))
+        row, page = await correct(task_id=str(task))
         assert (now("task_id"), now("billable")) == (task, billable)
-        _after(row, "Billing: as for that task")
-        _after(row, "to the task: “Another client”", f"@{str(now('task_id'))[:8]}")
-    row, _ = await correct(task_id=str(seed), billable=False)
-    assert (now("task_id"), now("billable")) == (seed, False)
-    _after(row, "Billing: not to be billed")
+        assert now("rate_snapshot") == (55 if billable else 50)
+        assert page["billable"] == c.t(said)
+        c.after(row, c.arg("Billing", c.t(said)))
+        moved = c.arg("Moved, and priced at that task's rate, to", "“Another client”")
+        c.after(row, moved, f"@{str(now('task_id'))[:8]}")
+        if billable:
+            rate_is_as_said(row, before)
+        else:
+            assert "EUR" not in row
+    live_rate(0)
+    before = str(now("rate_snapshot"))
+    row, _ = await correct(task_id=str(seed), billable=True)
+    assert (now("task_id"), now("billable")) == (seed, True)
+    c.after(row, c.arg("Billing", c.t("to be billed")))
+    none = c.t("none (it was {before} EUR)").format(before=before)
+    c.after(row, c.arg("Hourly rate", none))
 
     note = c.make("notes", seed)
     c.write(
@@ -586,15 +841,42 @@ async def _entry(c: _Case, seed: uuid.UUID) -> None:
         t=seed,
     )
     row, _ = await correct(note_id=str(note))
-    _after(row, "Its work note: ", f"@{str(now('note_id'))[:8]}")
+    c.after(row, "Its work note", f"@{str(now('note_id'))[:8]}")
     row, _ = await correct(clear_note_id=True)
     assert now("note_id") is None
-    _after(row, "Its work note: unlinked")
+    c.after(row, c.arg("Its work note", c.t("unlinked")))
 
-    row, _ = await correct(started_at="2026-12-01T09:30:00", ended_at="2026-12-01T10:15:00Z")
+    # An hour with a pause in it counts 40 minutes; the interval corrected
+    # counts them all.
+    c.write("UPDATE time_entries SET duration_seconds = 2400 WHERE id = :e", e=entry)
+    row, _ = await correct(started_at="2026-12-01T09:30:00", ended_at="2026-12-01T10:45:00Z")
     start, end = (now(k).astimezone(dt.UTC) for k in ("started_at", "ended_at"))
-    _after(row, f"Start: {start:%Y-%m-%d %H:%M} (UTC)", f"End: {end:%Y-%m-%d %H:%M} (UTC)")
-    assert now("duration_seconds") == 45 * 60
+    c.after(row, c.arg("Start", f"{start:%Y-%m-%d %H:%M} (UTC)"))
+    c.after(row, c.arg("End", f"{end:%Y-%m-%d %H:%M} (UTC)"))
+    counted = dt.timedelta(seconds=now("duration_seconds"))
+    assert counted == end - start
+    said = c.t("{after} (it was {before})").format(after=counted, before="0:40:00")
+    c.after(row, c.arg("Time counted", said))
+
+
+async def test_the_rates_are_the_owners(_embedder: None) -> None:
+    """A member asked about an entry of theirs reads that it is priced anew
+    and no rate."""
+    o = await _org()
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
+    try:
+        case = _Case(o, "time.entry.update", engine, "en")
+        seed = await _titled(o, "seed")
+        entry = case.make("time_entries", seed)
+        case.write("UPDATE time_entries SET rate_snapshot = 100 WHERE id = :e", e=entry)
+        case.write("UPDATE client_profile SET hourly_rate = 40 WHERE org_id = :o", o=o.org)
+        case.write("UPDATE memberships SET role = 'member' WHERE user_id = :u", u=o.user)
+        version = _version(case, "time_entries", entry)
+        row, page = await case.run(entry_id=str(entry), expected_version=version, billable=True)
+    finally:
+        engine.dispose()
+    assert "at the rate its task has now" in row
+    assert "EUR" not in row and "hourly_rate" not in page
 
 
 @_effect("time.entry.delete")
@@ -602,7 +884,7 @@ async def _delete_entry(c: _Case, seed: uuid.UUID) -> None:
     entry = c.make("time_entries", seed)
     row, _ = await c.run(entry_id=str(entry))
     assert c.rows("SELECT 1 FROM time_entries WHERE id = :e", e=entry) == []
-    _after(row, "Delete a time entry", "Bill the client")
+    c.after(row, "Delete a time entry", "Bill the client")
 
 
 # ----- workflows --------------------------------------------------------------
@@ -619,7 +901,7 @@ _FLAGS = {
 _EVIDENCE = {
     "check": "closing it takes a check",
     "duplicate_of": "closing it takes the duplicated task",
-    "person_decision": "closing it takes a person's recorded decision",
+    "person_decision": "closing it takes a person's decision",
 }
 
 
@@ -632,20 +914,20 @@ def _states_are_as_said(c: _Case, workflow: uuid.UUID, said: str) -> None:
         "WHERE workflow_id = :w ORDER BY ord",
         w=workflow,
     )
-    kept = said.split("; removed: ")[0]
+    kept = said.split(f"; {c.t('removed')}: ")[0]
     states = kept.split("; ")
     assert len(states) == len(stored), said
     for s, words in zip(stored, states, strict=True):
         assert words.startswith(f"“{s.name}” ("), words
         told = words.partition(" (")[2].removesuffix(")").split(", ")
-        assert f"position {s.ord}" in told, words
+        assert c.t("position {n}").format(n=s.ord) in told, words
         for flag, (yes, no) in _FLAGS.items():
-            assert (yes if getattr(s, flag) else no) in told, (flag, words)
-        assert (_EVIDENCE[s.close_evidence] in told) is s.closes_work, words
+            assert c.t(yes if getattr(s, flag) else no) in told, (flag, words)
+        assert (c.t(_EVIDENCE[s.close_evidence]) in told) is s.closes_work, words
         if s.description:
-            assert f"described as “{s.description}”" in told, words
+            assert f"{c.t('described as')} “{s.description}”" in told, words
         else:
-            assert "described as" not in words, words
+            assert c.t("described as") not in words, words
 
 
 def _transitions_are_as_said(c: _Case, workflow: uuid.UUID, said: str) -> None:
@@ -676,8 +958,8 @@ async def _create_workflow(c: _Case, seed: uuid.UUID) -> None:
         "SELECT id, description FROM workflow_defs WHERE name = 'Editorial' AND org_id = :o",
         o=c.o.org,
     )
-    _after(row, "Create a workflow", "Name: “Editorial”")
-    _after(row, f"Description: “{about}”")
+    c.after(row, c.arg("Name", "“Editorial”"))
+    c.after(row, c.arg("Description", f"“{about}”"))
     _states_are_as_said(c, wf, page["states"])
     _transitions_are_as_said(c, wf, page["transitions"])
 
@@ -715,14 +997,15 @@ async def _update_workflow(c: _Case, seed: uuid.UUID) -> None:
         transitions=[["waiting", "check"], ["check", "aside"]],
     )
     stored = c.one("SELECT name, description FROM workflow_defs WHERE id = :w", w=wf)
-    _after(row, "Change a workflow", "Editorial", f"Name: “{stored[0]}”")
-    _after(row, "States: on the request's page", "Transitions: on the request's page")
-    _after(row, f"Description: “{stored[1]}”")
+    c.after(row, "Change a workflow", "Editorial", c.arg("Name", f"“{stored[0]}”"))
+    c.after(row, c.arg("States", c.t("on the request's page")))
+    c.after(row, c.arg("Transitions", c.t("on the request's page")))
+    c.after(row, c.arg("Description", f"“{stored[1]}”"))
     _states_are_as_said(c, wf, page["states"])
     _transitions_are_as_said(c, wf, page["transitions"])
     # The state it left out, and the description it cleared.
-    assert page["states"].endswith("; removed: “dropped”"), page["states"]
-    assert "now “queued”" in page["states"] and "no description" in page["states"]
+    assert page["states"].endswith(f"; {c.t('removed')}: “dropped”"), page["states"]
+    assert f"{c.t('now')} “queued”" in page["states"] and c.t("no description") in page["states"]
 
     states = [{"id": ids["queued"], "name": "waiting", "is_initial": True, "is_terminal": True}]
     states[0] |= {"awaits_start": True, "closes_work": False}
@@ -730,8 +1013,8 @@ async def _update_workflow(c: _Case, seed: uuid.UUID) -> None:
         workflow_id=str(wf), name="Press", states=states, transitions=[], description=None
     )
     assert c.one("SELECT description FROM workflow_defs WHERE id = :w", w=wf) is None
-    _after(row, "Description: none")
-    assert page["transitions"] == "empty"
+    c.after(row, c.arg("Description", c.t("none")))
+    assert page["transitions"] == c.t("empty")
     _states_are_as_said(c, wf, page["states"])
 
 
@@ -740,7 +1023,7 @@ async def _delete_workflow(c: _Case, seed: uuid.UUID) -> None:
     wf = c.make("workflow_defs", seed)
     row, _ = await c.run(workflow_id=str(wf))
     assert c.rows("SELECT 1 FROM workflow_defs WHERE id = :w", w=wf) == []
-    _after(row, "Delete a workflow", "Review")
+    c.after(row, "Delete a workflow", "Review")
 
 
 async def _finishable(c: _Case, name: str) -> uuid.UUID:
@@ -763,7 +1046,7 @@ async def _default(c: _Case, seed: uuid.UUID) -> None:
     wf = await _finishable(c, "Press")
     row, _ = await c.run(workflow_id=str(wf))
     name = c.one("SELECT name FROM workflow_defs WHERE org_id = :o AND is_default", o=c.o.org)
-    _after(row, "Make a workflow the default", f"“{name}”")
+    c.after(row, "Make a workflow the default", f"“{name}”")
     assert name == "Press"
 
 
@@ -780,10 +1063,10 @@ async def _project(c: _Case, seed: uuid.UUID) -> None:
     row, _ = await c.run(project_tag_id=str(project), expected_version=version, workflow_id=str(wf))
     stored, version = c.one(held, p=project)
     assert stored == wf
-    _after(row, "Change a project's workflow", "Its workflow: “Press”", str(stored)[:8])
+    c.after(row, "Change a project's workflow", c.arg("Its workflow", "“Press”"), str(stored)[:8])
     row, _ = await c.run(project_tag_id=str(project), expected_version=version, workflow_id=None)
     assert c.one(held, p=project)[0] is None
-    _after(row, "Its workflow: the workspace's default one")
+    c.after(row, c.arg("Its workflow", c.t("the workspace's default one")))
 
 
 # ----- arguments that contradict each other -----------------------------------
@@ -822,6 +1105,20 @@ async def _project(c: _Case, seed: uuid.UUID) -> None:
             {
                 "name": "w",
                 "states": [{"name": "a", "is_initial": True, "is_terminal": True}],
+                "transitions": [["a", "b"]],
+            },
+            MessageCode.WORKFLOW_INVALID,
+        ),
+        (
+            # Both ill-formed, a state that checks and ends, and a dead end:
+            # the cause is named, not what follows from it.
+            "workflows.create",
+            {
+                "name": "w",
+                "states": [
+                    {"name": "a", "is_initial": True},
+                    {"name": "b", "closes_work": True, "checks_work": True},
+                ],
                 "transitions": [["a", "b"]],
             },
             MessageCode.WORKFLOW_INVALID,

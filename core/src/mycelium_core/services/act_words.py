@@ -83,6 +83,7 @@ class Reader:
 
     lang: str
     zone: str = "UTC"
+    user_id: uuid.UUID | None = None
 
 
 async def reader(session: AsyncSession, user_id: uuid.UUID) -> Reader:
@@ -91,7 +92,7 @@ async def reader(session: AsyncSession, user_id: uuid.UUID) -> Reader:
     ).one_or_none()
     if found is None:
         return Reader(DEFAULT_LOCALE)
-    return Reader(found.language or DEFAULT_LOCALE, found.timezone or "UTC")
+    return Reader(found.language or DEFAULT_LOCALE, found.timezone or "UTC", user_id)
 
 
 def _code(prefix: str, op_id: str, rest: str) -> MessageCode | None:
@@ -164,7 +165,7 @@ def left_out(op: Operation, field: str, params: Mapping[str, Any], lang: str) ->
     they are."""
     if ops.null_means(op.params.model_fields[field]) is ops.NullMeans.clears:
         return nothing_left(op.id, field, lang)
-    # Moving an entry prices it anew, and bills it as the task it goes to.
+    # Moving an entry bills it as the task it goes to.
     if (op.id, field) == ("time.entry.update", "billable") and params.get("task_id"):
         return [Said(render(MessageCode.ACT_VALUE_BILLABLE_FOLLOWS, lang))]
     return None

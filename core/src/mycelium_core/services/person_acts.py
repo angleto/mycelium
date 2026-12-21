@@ -28,12 +28,14 @@ not declare as a target is not seen.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel
@@ -45,8 +47,10 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.base import Base
-from mycelium_core.services import act_words, link_ends, workflow
+from mycelium_core.models.time_entry import TimeEntry
+from mycelium_core.services import act_words, economics, link_ends, workflow
 from mycelium_core.services.act_words import Reader
+from mycelium_core.services.entry_terms import corrected, rate_of
 from mycelium_core.services.shown_text import Said, clean, compose, joined, plain, quote, separated
 
 
@@ -398,8 +402,94 @@ async def objects(
     return await _objects(session, op.targets[0], params, who.zone) if op.targets else []
 
 
+@dataclass(frozen=True)
+class _Terms:
+    """What correcting a time entry does to its money and its time."""
+
+    billable: list[Said] | None
+    #: name, label, sentence of each change no argument names.
+    changes: list[tuple[str, str, list[Said]]]
+
+
+async def _terms(
+    session: AsyncSession, op: ops.Operation, params: dict[str, Any], who: Reader, *, figures: bool
+) -> _Terms:
+    """From the columns the correction would write (``entry_terms``). An
+    interval corrected counts the pauses it had, a move prices the entry
+    anew, and so does saying again that it is billed: none is an argument.
+
+    ``figures``: with the rates, for the person reading it now. They are the
+    owner's to read (docs/adr/0100), so nobody else gets them, and the
+    question, which is stored and sent, never has them."""
+    nothing = _Terms(None, [])
+    if op.id != "time.entry.update":
+        return nothing
+    entry = await session.get(TimeEntry, uuid.UUID(str(params["entry_id"])))
+    if entry is None or who.user_id is None:
+        return nothing
+    grant = await economics.grant_if_reader(session, org_id=entry.org_id, actor_id=who.user_id)
+    if grant is None and entry.user_id != who.user_id:
+        return nothing  # answered as a missing one, see ``time_tracking.get_entry``
+    given = op.parse(params)
+    names = ("task_id", "billable", "started_at", "ended_at")
+    change = {n: getattr(given, n) for n in names if getattr(given, n) is not None}
+    try:
+        after = await corrected(session, entry, change)
+    except DomainError:
+        return nothing  # the act would be refused, and says so when it runs
+    lang, billable = who.lang, None
+    changes: list[tuple[str, str, list[Said]]] = []
+
+    def changed(name: str, label: MessageCode, was: str, now: str) -> None:
+        if was != now:
+            said = render(MessageCode.ACT_EFFECT_WAS, lang, after=now, before=was)
+            changes.append((name, render(label, lang), [Said(said)]))
+
+    if "billable" in after:
+        if "billable" not in change:
+            code = (
+                MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_TRUE
+                if after["billable"]
+                else MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_FALSE
+            )
+            billable = [Said(render(code, lang))]
+        elif after["billable"] and "task_id" not in change:
+            billable = [Said(render(MessageCode.ACT_VALUE_BILLABLE_PRICED_ANEW, lang))]
+        if figures and grant is not None and after["billable"]:
+            # An entry with no rate of its own is counted at its task's.
+            stored = entry.rate_snapshot, entry.currency
+            if not entry.rate_snapshot:
+                agent = entry.worker_id is not None
+                stored = (await rate_of(session, entry.task_id, agent=agent))[:2]
+
+            def money(rate: Decimal | None, currency: str) -> str:
+                if not rate:
+                    return render(MessageCode.ACT_EFFECT_NO_RATE, lang)
+                return f"{economics.reveal_str(grant, rate)} {currency}"
+
+            changed(
+                "hourly_rate",
+                MessageCode.ACT_EFFECT_RATE,
+                money(*stored),
+                money(after["rate_snapshot"], after["currency"]),
+            )
+    if after.get("duration_seconds") is not None and entry.duration_seconds is not None:
+        changed(
+            "counted_time",
+            MessageCode.ACT_EFFECT_COUNTED_TIME,
+            str(dt.timedelta(seconds=entry.duration_seconds)),
+            str(dt.timedelta(seconds=after["duration_seconds"])),
+        )
+    return _Terms(billable, changes)
+
+
 async def details(
-    session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
+    session: AsyncSession,
+    operation: str,
+    params: dict[str, Any],
+    who: Reader,
+    *,
+    figures: bool = False,
 ) -> list[list[Said]]:
     """What else the act settles, an argument each: "Model tokens at most:
     1000". Every argument is here but the object, what the act's label says,
@@ -408,11 +498,13 @@ async def details(
     op = ops.get(operation)
     first = op.targets[0].field if op.targets else None
     others = {t.field: t for t in op.targets[1:] if "." not in t.field}
+    terms = await _terms(session, op, params, who, figures=figures)
     out: list[list[Said]] = []
     for name, fi in op.params.model_fields.items():
         if name == first or name in act_words.BOOKKEEPING or act_words.said_by_label(op.id, name):
             continue
         given = params.get(name)
+        billed = terms.billable if name == "billable" else None
         if given is not None and act_words.says_nothing(op.id, name, params):
             continue
         label = act_words.argument(op.id, name, who.lang)
@@ -421,7 +513,9 @@ async def details(
             said = [Said(render(MessageCode.ACT_VALUE_ON_THE_PAGE, who.lang))]
             out.append(compose(MessageCode.DECISION_ACT_DETAIL, who.lang, label=label, value=said))
             continue
-        if given is None:
+        if billed is not None:
+            said = billed
+        elif given is None:
             left = act_words.left_out(op, name, params, who.lang)
             if left is None:
                 continue
@@ -432,6 +526,8 @@ async def details(
             said = await _link(session, op.id, name, params, who)
         else:
             said = act_words.value(op, name, fi, given, who, limit=act_words.IN_ROW)
+        out.append(compose(MessageCode.DECISION_ACT_DETAIL, who.lang, label=label, value=said))
+    for _, label, said in terms.changes:
         out.append(compose(MessageCode.DECISION_ACT_DETAIL, who.lang, label=label, value=said))
     return out
 
@@ -504,6 +600,7 @@ async def describe(
     will be."""
     op = ops.get(operation)
     by_field = {t.field: t for t in op.targets}
+    terms = await _terms(session, op, params, who, figures=True)
     out: list[Field] = []
     for name, fi in op.params.model_fields.items():
         value = params.get(name)
@@ -533,6 +630,8 @@ async def describe(
         # things as they are (``act_words``).
         if value is None:
             left = act_words.left_out(op, name, params, who.lang)
+            if name == "billable" and terms.billable is not None:
+                left = terms.billable
             if left is not None:
                 said = left
                 out.append(
@@ -558,6 +657,8 @@ async def describe(
             said = await _link(session, op.id, name, params, who)
         else:
             said = act_words.value(op, name, fi, value, who, limit=None)
+        if name == "billable" and terms.billable is not None:
+            said = terms.billable
         out.append(
             Field(
                 name=name,
@@ -568,6 +669,9 @@ async def describe(
                 choices=choices,
             )
         )
+    out.extend(
+        Field(name=name, label=label, said=said, objects=[]) for name, label, said in terms.changes
+    )
     return out
 
 

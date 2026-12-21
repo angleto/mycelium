@@ -701,7 +701,12 @@ ACT_OBJECTS_SHOWN = 10
 
 
 async def act_about(
-    session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
+    session: AsyncSession,
+    operation: str,
+    params: dict[str, Any],
+    who: Reader,
+    *,
+    figures: bool = False,
 ) -> tuple[list[Said], list[Said]]:
     """What an act would touch, and what else it settles, as its question and
     its row in the list say it: read by the server from the arguments it will
@@ -710,7 +715,8 @@ async def act_about(
     2026-12-21, task 5f5e8241). Past :data:`ACT_OBJECTS_SHOWN` objects it
     says how many are left and a digest of which, since two long lists may
     share their first names. Either is empty where there is nothing to
-    say."""
+    say. ``figures``: with the rates, for the row the person reads and never
+    for the question, which is stored."""
     named = await person_acts.objects(session, operation, params, who)
     shown, rest = separated(named[:ACT_OBJECTS_SHOWN], ", "), named[ACT_OBJECTS_SHOWN:]
     if rest:
@@ -725,7 +731,9 @@ async def act_about(
         shown = compose_said(
             MessageCode.DECISION_ACT_OBJECTS, who.lang, count=len(named), objects=shown
         )
-    return shown, separated(await person_acts.details(session, operation, params, who), "; ")
+    return shown, separated(
+        await person_acts.details(session, operation, params, who, figures=figures), "; "
+    )
 
 
 async def _act_question(

@@ -58,6 +58,12 @@ from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit, economics
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import note_links as note_links_svc
+from mycelium_core.services.entry_terms import (
+    corrected,
+    effective_billable,
+    rate_of,
+    structural_keys,
+)
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.tasks import get_task
 from mycelium_core.services.users import normalize_timezone
@@ -134,45 +140,6 @@ class ReportRow:
 
 def _now() -> dt.datetime:
     return dt.datetime.now(tz=dt.UTC)
-
-
-async def _rate(
-    session: AsyncSession, task_id: uuid.UUID, *, agent: bool = False
-) -> tuple[Decimal | None, str, bool]:
-    """Rate + currency (from the task's project) + the billable default
-    (from that project's CLIENT — billing is a client relationship).
-    Defaults (no project / no client): no rate, EUR, billable. An agent's
-    entry takes the client's agent rate, or its hourly rate when there is
-    none (docs/adr/0083)."""
-    project = (await _structural_keys(session, [task_id], TagKind.project)).get(task_id)
-    if project is None:
-        return (None, "EUR", True)
-    project_tag_id = project[0]
-    prof = (
-        await session.execute(select(ProjectProfile).where(ProjectProfile.tag_id == project_tag_id))
-    ).scalar_one_or_none()
-    if prof is None or prof.client_tag_id is None:
-        return (None, "EUR", True)
-    # Rate, currency AND billable default all live on the client.
-    cp = (
-        await session.execute(
-            select(ClientProfile).where(ClientProfile.tag_id == prof.client_tag_id)
-        )
-    ).scalar_one_or_none()
-    if cp is None:
-        return (None, "EUR", True)
-    rate = cp.agent_hourly_rate if agent and cp.agent_hourly_rate is not None else cp.hourly_rate
-    return (rate, cp.currency, cp.default_billable)
-
-
-def _effective_billable(explicit: bool | None, task: Task, client_default: bool) -> bool:
-    """Explicit arg wins; else the task override; else the client's
-    default_billable (true with no client)."""
-    if explicit is not None:
-        return explicit
-    if task.billable is not None:
-        return task.billable
-    return client_default
 
 
 async def _touch_actual_start(session: AsyncSession, task_id: uuid.UUID, ts: dt.datetime) -> None:
@@ -442,8 +409,8 @@ async def start_timer(
         current = None
     if current is not None:
         await _stop_entry(session, org_id=org_id, actor_id=actor_id, entry=current)
-    rate, currency, client_billable = await _rate(session, task_id, agent=worker is not None)
-    eff_billable = _effective_billable(billable, task, client_billable)
+    rate, currency, client_billable = await rate_of(session, task_id, agent=worker is not None)
+    eff_billable = effective_billable(billable, task, client_billable)
     started = _now()
     entry = TimeEntry(
         org_id=org_id,
@@ -786,8 +753,8 @@ async def add_manual_entry(
         ended_at = started_at + dt.timedelta(seconds=seconds)
     else:
         raise DomainError(MessageCode.TIME_ENTRY_INVALID)
-    rate, currency, client_billable = await _rate(session, task_id)
-    eff_billable = _effective_billable(billable, task, client_billable)
+    rate, currency, client_billable = await rate_of(session, task_id)
+    eff_billable = effective_billable(billable, task, client_billable)
     entry = TimeEntry(
         org_id=org_id,
         task_id=task_id,
@@ -909,11 +876,6 @@ async def _select_entries(
     return list((await session.execute(stmt)).scalars().all())
 
 
-def check_interval(started_at: dt.datetime, ended_at: dt.datetime | None) -> None:
-    if ended_at is not None and ended_at <= started_at:
-        raise DomainError(MessageCode.TIME_ENTRY_INVALID)
-
-
 async def update_entry(
     session: AsyncSession,
     *,
@@ -950,13 +912,10 @@ async def update_entry(
     entry = await get_entry(session, org_id=org_id, actor_id=actor_id, entry_id=entry_id)
 
     patch = dict(values)
-    touches_interval = "started_at" in patch or "ended_at" in patch
-    new_task: Task | None = None
     if "task_id" in patch:
         # Validates same-tenant existence (RLS scopes the lookup);
-        # raises NotFoundError(TASK_NOT_FOUND) if absent. Hold on to
-        # the resolved Task so we can re-snapshot rate/currency below.
-        new_task = await get_task(session, org_id=org_id, task_id=patch["task_id"])
+        # raises NotFoundError(TASK_NOT_FOUND) if absent.
+        await get_task(session, org_id=org_id, task_id=patch["task_id"])
     # Proposal A invariant after the patch: the *effective* note_id
     # (the new one if set, the stored one if untouched, none if cleared)
     # must be linked to the *effective* billing task (the reassigned one
@@ -971,45 +930,7 @@ async def update_entry(
         note_task = await _task_id_for_note(session, org_id=org_id, note_id=eff_note_id)
         if note_task != final_task_id:
             raise DomainError(MessageCode.DOMAIN_ERROR)
-    if touches_interval:
-        new_started = patch.get("started_at", entry.started_at)
-        # ended_at explicitly in the patch wins (including an explicit
-        # None to "un-stop"); otherwise the stored value is kept.
-        new_ended = patch["ended_at"] if "ended_at" in patch else entry.ended_at
-        check_interval(new_started, new_ended)
-        patch["started_at"] = new_started
-        patch["ended_at"] = new_ended
-        patch["duration_seconds"] = (
-            None if new_ended is None else int((new_ended - new_started).total_seconds())
-        )
-        # A manual interval correction collapses the entry to one
-        # contiguous segment: the explicit [start, end] overrides any
-        # prior pause banking. Un-stopping (ended None) reopens a live
-        # segment running from new_started; finalizing banks the whole
-        # interval (accumulated == duration).
-        patch["accumulated_seconds"] = 0 if new_ended is None else patch["duration_seconds"]
-        patch["resumed_at"] = new_started if new_ended is None else None
-
-    # Re-snapshot billing when the entry moves to a different task OR
-    # when ``billable`` is explicitly toggled. Moving an entry to a task
-    # under a different client must follow the chain (a Kiwi entry
-    # reassigned to a non-billable internal task is now non-billable
-    # and earns 0 EUR; the reverse mistake also self-corrects). The
-    # snapshot is overwritten — this is a correction, not history.
-    if new_task is not None or "billable" in patch:
-        snapshot_task = new_task or await get_task(session, org_id=org_id, task_id=entry.task_id)
-        rate, currency, client_billable = await _rate(
-            session, snapshot_task.id, agent=entry.worker_id is not None
-        )
-        # When the user explicitly toggles billable in this patch, that
-        # value is the override; otherwise let _effective_billable walk
-        # the chain (task.billable -> client.default_billable). Passing
-        # the stored ``entry.billable`` as the explicit would pin the
-        # final value and defeat the whole point of re-snapshotting.
-        explicit = patch["billable"] if "billable" in patch else None
-        patch["rate_snapshot"] = rate
-        patch["currency"] = currency
-        patch["billable"] = _effective_billable(explicit, snapshot_task, client_billable)
+    patch |= await corrected(session, entry, patch)
 
     new_version = await optimistic_update(
         session,
@@ -1124,7 +1045,7 @@ async def _seconds_resolver(
     shares: dict[uuid.UUID, int] = {}
     if agent_mode is AgentMode.elapsed:
         agents = [e for e in entries if e.worker_id is not None]
-        client = await _structural_keys(session, list({e.task_id for e in agents}), TagKind.client)
+        client = await structural_keys(session, list({e.task_id for e in agents}), TagKind.client)
         groups: dict[tuple[uuid.UUID, uuid.UUID | None, bool], list[TimeEntry]] = {}
         for e in agents:
             tag = client.get(e.task_id)
@@ -1145,7 +1066,7 @@ async def _generic_keys(
     """``task_id -> [(tag_id, name)]`` for the free-form facets. Generic
     tags are many-to-many by design, so this fan-out is intentional and
     the axis is deliberately not restricted to one row per task (unlike
-    ``_structural_keys``)."""
+    ``structural_keys``)."""
     if not task_ids:
         return {}
     rows = (
@@ -1159,45 +1080,6 @@ async def _generic_keys(
     out: dict[uuid.UUID, list[tuple[uuid.UUID, str]]] = {}
     for task_id, tag_id, name in rows:
         out.setdefault(task_id, []).append((tag_id, name))
-    return out
-
-
-async def _structural_keys(
-    session: AsyncSession,
-    task_ids: Sequence[uuid.UUID],
-    kind: TagKind,
-) -> dict[uuid.UUID, tuple[uuid.UUID, str]]:
-    """``task_id -> (tag_id, name)`` for the task's ONE tag of a
-    structural kind (docs/adr/0003: a task carries exactly one client
-    and exactly one project). A task with none is simply absent from the
-    mapping and reports under the "unassigned" bucket.
-
-    A second row of the same kind is refused, not narrowed. Money is
-    computed off this: three different tie-breaks used to decide which
-    row was "the" one (``order_by(Tag.id).limit(1)`` here, an unordered
-    ``limit(1)`` in notes, "lowest tag_id" in migration 0016's
-    downgrade), so the same corrupt task could bill to a different
-    client depending on which read you asked. There is exactly one row
-    to read; anything else is data corruption and must surface as such.
-    """
-    if not task_ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(TaskTag.task_id, Tag.id, Tag.name)
-            .join(Tag, Tag.id == TaskTag.tag_id)
-            .where(TaskTag.task_id.in_(list(task_ids)), Tag.kind == kind)
-        )
-    ).all()
-    out: dict[uuid.UUID, tuple[uuid.UUID, str]] = {}
-    for task_id, tag_id, name in rows:
-        if task_id in out:
-            raise DomainError(
-                MessageCode.TAG_MULTIPLE_CLIENTS
-                if kind is TagKind.client
-                else MessageCode.TAG_MULTIPLE_PROJECTS
-            )
-        out[task_id] = (tag_id, name)
     return out
 
 
@@ -1266,7 +1148,7 @@ async def _rate_resolvers(
         if e.billable and (e.rate_snapshot is None or e.rate_snapshot <= 0)
     }
     for tid, agent in needing_live:
-        r, cur, _ = await _rate(session, tid, agent=agent)
+        r, cur, _ = await rate_of(session, tid, agent=agent)
         live_rates[(tid, agent)] = (r, cur)
 
     def rate_for(e: TimeEntry) -> Decimal | None:
@@ -1386,7 +1268,7 @@ async def _bucketer(
     # reported 1,112,725 s / EUR 18,792.14 in production against a
     # ground truth of 1,110,693 s / EUR 18,756.86.
     kind = TagKind.client if group_by is ReportGroup.client else TagKind.project
-    structural_map = await _structural_keys(session, [e.task_id for e in entries], kind)
+    structural_map = await structural_keys(session, [e.task_id for e in entries], kind)
 
     def by_structural(e: TimeEntry) -> list[tuple[str | None, str | None]]:
         tag = structural_map.get(e.task_id)
@@ -1585,8 +1467,8 @@ async def resolve_task_contexts(
 ) -> dict[uuid.UUID, TaskContext]:
     """Batched task -> context resolver: a fixed, small number of
     queries regardless of how many tasks/entries (no N+1). The project
-    tag is the task's one project tag (``_structural_keys``, the same
-    read ``_rate`` bills off), then ProjectProfile.client_tag_id, then
+    tag is the task's one project tag (``structural_keys``, the same
+    read ``rate_of`` bills off), then ProjectProfile.client_tag_id, then
     the client tag's name and ClientProfile.timezone."""
     ids = list({t for t in task_ids})
     if not ids:
@@ -1597,7 +1479,7 @@ async def resolve_task_contexts(
             await session.execute(select(Task.id, Task.title).where(Task.id.in_(ids)))
         ).all()
     }
-    proj_by_task = await _structural_keys(session, ids, TagKind.project)
+    proj_by_task = await structural_keys(session, ids, TagKind.project)
 
     project_tag_ids = list({p[0] for p in proj_by_task.values()})
     client_by_project: dict[uuid.UUID, uuid.UUID] = {}

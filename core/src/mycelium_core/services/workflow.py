@@ -6,7 +6,7 @@ cutover is F2.4. RBAC, optimistic, i18n, audit.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -374,15 +374,30 @@ def settle(spec: _Stated, current: WorkflowState | None = None) -> dict[str, Any
     }
 
 
-def check_shape(states: Sequence[_Stated], transitions: Sequence[tuple[str, str]]) -> None:
+def check_shape(
+    states: Sequence[_Stated],
+    transitions: Sequence[tuple[str, str]],
+    current: Mapping[uuid.UUID, WorkflowState] | None = None,
+) -> None:
     """Refuse states and transitions that are no workflow together: one
-    initial state, transitions between the states given, and from every one
-    a way to an end."""
+    initial state, transitions between the states given, each state one that
+    can be written, and from every one a way to an end.
+
+    The dead end last: a malformed state is reported as such, not as the
+    dead end it may also cause. ``current``: the states the workflow has,
+    by id. Without them (the arguments read, before the database is) a state
+    that has an id and leaves out whether it closes the work is not judged:
+    what it keeps decides."""
     names = {s.name for s in states}
     if sum(1 for s in states if s.is_initial) != 1 or any(
         end not in names for pair in transitions for end in pair
     ):
         raise DomainError(MessageCode.WORKFLOW_INVALID)
+    for s in states:
+        given_id = getattr(s, "id", None)
+        if current is None and given_id is not None and s.closes_work is None:
+            continue
+        settle(s, current.get(given_id) if current and given_id else None)
     _assert_every_state_finishes(states, transitions)
 
 
@@ -595,8 +610,8 @@ async def update_workflow(
     ).scalar_one_or_none()
     if wf is None:
         raise DomainError(MessageCode.WORKFLOW_NOT_FOUND)
-    check_shape(states, transitions)
     existing = {s.id: s for s in await get_states(session, workflow_id)}
+    check_shape(states, transitions, existing)
     keep_ids = {s.id for s in states if s.id is not None}
     # Drop removed states only when no task references them.
     for sid in existing:
