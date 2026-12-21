@@ -95,9 +95,10 @@ class EntityRevision(UUIDPKMixin, OrgScopedMixin, Base):
     # writes one through a model: the worker job that did was removed (task
     # 160c6565, docs/adr/0116 point 3). The column stayed because people
     # write it and the API and the web timeline read it.
-    # Sealed rows: the immutability trigger (migration 0010) compares a fixed
-    # list of columns, and neither this one nor ``summary_author`` is in it,
-    # so a label can be set after the fact.
+    # Sealed rows: the immutability trigger
+    # (``trg_entity_revision_no_update_sealed``) compares a fixed list of
+    # columns, and neither this one nor ``summary_author`` is in it, so a
+    # label can be set after the fact.
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Who wrote ``summary``, NULL exactly when it is NULL (CHECK in the
     # migration that adds it). Set by ``entity_revisions.set_summary`` from the class of the

@@ -454,8 +454,8 @@ async def test_restore_stale_version_conflict() -> None:
 
 async def test_sealed_row_immutable_trigger() -> None:
     """The BEFORE UPDATE trigger forbids touching any column on a
-    sealed row EXCEPT ``summary`` (column allow-list since migration
-    0010). Bypassing the service can't corrupt history.
+    sealed row EXCEPT the label (``summary`` and who wrote it), which are
+    not in the list it compares. Bypassing the service can't corrupt history.
     """
     org, user = await _org("OrgSealedImmutable")
     tid, _v1 = await _make_task(org, user)

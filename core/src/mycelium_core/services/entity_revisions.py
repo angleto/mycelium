@@ -731,7 +731,8 @@ async def set_summary(
     entity_id: uuid.UUID | None = None,
 ) -> EntityRevision:
     """Set / clear the ``summary`` label on a revision. The sealed
-    immutability trigger (migration 0010) does not guard the label, so
+    immutability trigger (``trg_entity_revision_no_update_sealed``)
+    does not guard the label, so
     this UPDATE goes through on sealed rows too. ``None`` clears the
     summary back to its NULL "fallback to changed_fields" default.
 
