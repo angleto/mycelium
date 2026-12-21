@@ -65,7 +65,9 @@ logos, by reportlab's decode check.
    loop count is one sub-block, and a colour profile carries its signature
    and ends where its header says. What exceeds the form is cut; a chunk
    that is not what its name says is dropped, or the file is refused when it
-   could not be drawn without it.
+   could not be drawn without it. A WebP keeps one picture, or one in each
+   frame when its header says it is an animation: a second one is drawn by no
+   decoder, and only its label says what it is.
 3. When EXIF orientation is 2 to 8 the image is decoded, the orientation is
    applied to the pixels and the image is encoded again (JPEG with its own
    quantisation tables, WebP lossless when it was), and the result must pass
@@ -74,8 +76,10 @@ logos, by reportlab's decode check.
    are carried over.
 4. The ICC profile is kept: it is colour data, and dropping it shifts the
    colours of a wide-gamut photo.
-5. HEIC/HEIF, AVIF, TIFF (camera raw formats included), JPEG XL and JPEG 2000
-   are refused with `attachment.image_format_unsupported`. They carry the same
+5. HEIC/HEIF, AVIF, TIFF, JPEG XL, JPEG XR, JPEG 2000, camera raw files (those
+   that open like a TIFF, and Olympus, Panasonic, Fujifilm, Minolta, Canon CRW
+   and Sigma by a signature of their own), Photoshop files and OpenEXR are
+   refused with `attachment.image_format_unsupported`. They carry the same
    metadata, there is no rewriter for them here, and storing them opaque
    would store the position.
 6. An image whose container cannot be walked is refused
@@ -84,7 +88,9 @@ logos, by reportlab's decode check.
 7. A canvas over `attachment_image_max_pixels` (50 million, read from the
    header before anything is decoded) is refused
    (`attachment.image_too_large`), and so is a rotated animation whose frames
-   total more. A streamed image is held whole to be cleaned, so it is
+   total more, each frame
+   counted for at least 16,384 pixels, because a frame costs time whatever its
+   size. A streamed image is held whole to be cleaned, so it is
    bounded by `attachment_max_bytes_ceiling`, not by the streaming cap. The
    pixel limit bounds memory and not work, so two more limits bound that: the
    scans of a JPEG may write in all 24 times the samples of the largest
@@ -114,6 +120,8 @@ What this does not protect against, and where it stops holding:
   or an Office document, a photo embedded in a PDF or a ZIP. An ICO whose
   entries are PNGs with text chunks and an SVG's `<metadata>` are stored as
   they came.
+- A picture format named neither here nor in point 1: a file is told by its
+  first bytes, and one this record does not know is stored as it came.
 - What the pixels show.
 - Bytes hidden inside the picture data itself: after the last coded block of a
   JPEG scan or of a compressed stream, or inside a colour profile. No camera
@@ -179,3 +187,4 @@ the same machine under load, `make_storable` alone:
 | JPEG, 94 MB of stuffed zeros in one scan | 18.2 s | 1.7 s |
 | GIF, 94 MB of one-byte sub-blocks | 8.2 s | refused in 0.4 s |
 | PNG, 94 MB of empty chunks | 6.3 s | refused in 1.9 s |
+| WebP, orientation 6, 4 MB of 1x1 frames | 220 s | refused before any decode |

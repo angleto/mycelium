@@ -37,8 +37,8 @@ cleaned like any other JPEG:
   WebP ``ICCP``): it is colour data, and dropping it shifts the colours of a
   wide-gamut photo. Its description can name a device model; that is the one
   piece of provenance this keeps on purpose.
-- HEIC/HEIF, AVIF, TIFF (and the camera raw formats built on it), JPEG XL and
-  JPEG 2000 are refused. They carry the same metadata and there is no
+- HEIC/HEIF, AVIF, TIFF, JPEG XL, JPEG XR, JPEG 2000, camera raw files,
+  Photoshop files and OpenEXR are refused. They carry the same metadata and there is no
   rewriter for them here; storing them opaque would store the GPS. The other
   types (BMP, ICO, SVG, PDF, audio, video, anything not an image) are stored
   as they came.
@@ -49,6 +49,8 @@ What this does not protect against:
   author in a PDF or an Office document, a photo embedded inside a PDF or a
   ZIP. Only a file whose own first bytes say it is one of the image formats
   above is touched.
+- A picture format this module does not name: it is told by its first bytes,
+  and one that is in neither list above is stored as it came.
 - An ICO whose entries are PNGs with text chunks, and an SVG's ``<metadata>``:
   neither is a camera format, and both are stored as they came.
 - What the pixels show. A street sign in the picture is not metadata.
@@ -63,7 +65,8 @@ Limits, which protect the memory and the time of the process that decodes:
 
 - ``max_pixels`` bounds the canvas (width times height, read from the
   container before anything is decoded) of every image, and the sum over the
-  frames when an animated image has to be decoded to be rotated. A decoded
+  frames when an animated image has to be decoded to be rotated, each frame
+  counted for at least ``_FRAME_MIN_PIXELS``. A decoded
   pixel costs three to four bytes, twice while it is being transposed.
 - ``_MAX_DECODE_PASSES`` and ``_MAX_PIECES`` bound the time, which the canvas
   does not: a small file can draw the same picture thousands of times.
@@ -109,7 +112,11 @@ class RefusedFormat(enum.Enum):
     AVIF = "AVIF"
     TIFF = "TIFF"
     JPEG_XL = "JPEG XL"
+    JPEG_XR = "JPEG XR"
     JPEG_2000 = "JPEG 2000"
+    CAMERA_RAW = "camera RAW"
+    PHOTOSHOP = "Photoshop"
+    OPENEXR = "OpenEXR"
 
 
 class RefusalReason(enum.Enum):
@@ -190,12 +197,28 @@ class StorableBinary(TypeDecorator[bytes]):
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # ISO base media brands of still-image files (HEIF family, AVIF, Canon CR3).
+# ``miaf`` is the profile a still-image file may name alone; avci, avcs, jpeg
+# and j2ki say how its picture is coded.
 # A video's brands (isom, mp41, mp42, qt) are not here, so a video passes.
 _HEIF_BRANDS = frozenset(
     {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"mif2"}
-    | {b"msf1", b"crx "}
+    | {b"msf1", b"crx ", b"miaf", b"avci", b"avcs", b"jpeg", b"jpgs", b"j2ki"}
 )
 _AVIF_BRANDS = frozenset({b"avif", b"avis", b"avio"})
+# Camera raw files that are not a plain TIFF by their first bytes: Olympus and
+# Panasonic write a TIFF behind a magic of their own, the others a container
+# of their own with an EXIF block or a JPEG that has one inside. The rest
+# (CR2, NEF, ARW, DNG, PEF, SRW) open like any TIFF, and CR3 by its brand.
+_RAW_MAGIC = (
+    b"IIRO",  # Olympus ORF
+    b"IIRS",
+    b"MMOR",
+    b"IIU\x00",  # Panasonic RW2, Leica RWL
+    b"FUJIFILMCCD-RAW",  # Fujifilm RAF
+    b"\x00MRM",  # Minolta MRW
+    b"II\x1a\x00\x00\x00HEAPCCDR",  # Canon CRW
+    b"FOVb",  # Sigma X3F
+)
 
 
 # How much of a stream is read before deciding whether it is an image, unless
@@ -240,6 +263,14 @@ def detect(head: bytes) -> ImageFormat | RefusedFormat | None:
         return ImageFormat.WEBP
     if head[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"):
         return RefusedFormat.TIFF
+    if head.startswith(_RAW_MAGIC):
+        return RefusedFormat.CAMERA_RAW
+    if head[:4] in (b"II\xbc\x00", b"II\xbc\x01"):
+        return RefusedFormat.JPEG_XR
+    if head[:6] in (b"8BPS\x00\x01", b"8BPS\x00\x02"):
+        return RefusedFormat.PHOTOSHOP
+    if head[:4] == b"\x76\x2f\x31\x01":
+        return RefusedFormat.OPENEXR
     if head[:2] == b"\xff\x0a" or head[:12] == b"\x00\x00\x00\x0cJXL \r\n\x87\n":
         return RefusedFormat.JPEG_XL
     if head[:12] == b"\x00\x00\x00\x0cjP  \r\n\x87\n" or head[:4] == b"\xff\x4f\xff\x51":
@@ -281,6 +312,8 @@ class _Walked:
     # What decoding costs, in samples written: a progressive JPEG writes the
     # whole picture again at every scan. None where one pass draws it.
     decode_samples: int | None = None
+    # How many frames an animation has, as pieces of the file: 1 for a still.
+    frames: int = 1
 
 
 # How many pieces (segments, chunks, sub-blocks) one image may be made of.
@@ -389,8 +422,8 @@ def _jpeg_tables_are_exact(marker: int, payload: bytes) -> bool:
                 return False
             p += 17 + sum(payload[p + 1 : p + 17])
         return p == n
-    if marker == 0xCC:  # arithmetic conditioning: pairs
-        return n % 2 == 0
+    if marker == 0xCC:  # arithmetic conditioning: a table and its value, 8 tables
+        return n % 2 == 0 and n <= 16 and all(t & 0xEC == 0 for t in payload[::2])
     return n == 2  # DNL, DRI
 
 
@@ -523,7 +556,6 @@ _PNG_ONCE: dict[bytes, frozenset[int]] = {
     b"pHYs": frozenset({9}),
     b"acTL": frozenset({8}),
 }
-_PNG_DATA = frozenset({b"IDAT", b"fdAT"})
 _PNG_REQUIRED = frozenset({b"IHDR", b"PLTE", b"IEND", b"acTL", b"fcTL"})
 # What a decoder needs to show the colours as meant, beside the profile.
 _PNG_COLOUR = frozenset({b"cHRM", b"gAMA", b"sRGB", b"cICP", b"mDCV", b"cLLI"})
@@ -559,6 +591,7 @@ def _walk_png(data: bytes) -> _Walked:
     pos = 8
     out = [_PNG_SIGNATURE]
     width = height = 0
+    frames = 0
     exif: bytes | None = None
     seen: set[bytes] = set()
     pieces = _Pieces()
@@ -574,8 +607,13 @@ def _walk_png(data: bytes) -> _Walked:
         if ctype == b"IHDR":
             width = int.from_bytes(data[pos + 8 : pos + 12], "big")
             height = int.from_bytes(data[pos + 12 : pos + 16], "big")
-        if ctype in _PNG_DATA:
+        if ctype == b"IDAT":
             out.append(data[pos:end])
+        elif ctype == b"fdAT":
+            # A frame's pixels, which only an animation has: in a still
+            # picture no decoder reads them.
+            if b"fcTL" in seen and b"acTL" in seen:
+                out.append(data[pos:end])
         elif ctype == b"eXIf":
             if exif is None:
                 exif = data[pos + 8 : end - 4]
@@ -586,6 +624,7 @@ def _walk_png(data: bytes) -> _Walked:
             ctype not in seen and length in _PNG_ONCE.get(ctype, ())
         ):
             out.append(data[pos:end])
+            frames += ctype == b"fcTL"
         elif ctype in _PNG_REQUIRED or ctype[:1].isupper():
             raise _Malformed
         seen.add(ctype)
@@ -594,7 +633,7 @@ def _walk_png(data: bytes) -> _Walked:
             break
     if width == 0 or height == 0:
         raise _Malformed
-    return _Walked(b"".join(out), width, height, exif)
+    return _Walked(b"".join(out), width, height, exif, frames=max(1, frames))
 
 
 def _png_with_colour_of(source: bytes, rotated: bytes) -> bytes:
@@ -712,7 +751,7 @@ def _riff_chunks(data: bytes, start: int, stop: int, pieces: _Pieces) -> list[tu
     return chunks
 
 
-_WEBP_FRAME_DATA = frozenset({b"ALPH", b"VP8 ", b"VP8L"})
+_VP8X_ANIMATION = 0x02
 _VP8X_ICC = 0x20
 _VP8X_EXIF = 0x08
 _VP8X_XMP = 0x04
@@ -731,6 +770,38 @@ def _vp8l_size(payload: bytes) -> tuple[int, int]:
     return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
 
 
+def _webp_alpha_is_one(payload: bytes, width: int, height: int) -> bool:
+    """Whether an ``ALPH`` chunk is a transparency plane for that size: its
+    reserved bits are zero, its method is known, and a plane stored raw is as
+    long as the picture and no longer."""
+    if not payload or payload[0] >> 6 or payload[0] & 0x03 > 1:
+        return False
+    return payload[0] & 0x03 == 1 or len(payload) == 1 + width * height
+
+
+def _webp_picture(chunks: list[tuple[bytes, bytes]]) -> tuple[bytes, int, int, bool]:
+    """The one picture among ``chunks``, with its size and whether it is
+    lossless: the first bitstream, and for a lossy one the transparency
+    before it. A second one, or a plane with no picture to apply to, is drawn
+    by no decoder, so it is not kept: only its label says it is a picture."""
+    alpha: bytes | None = None
+    for fourcc, payload in chunks:
+        if fourcc == b"ALPH" and alpha is None:
+            alpha = payload
+        elif fourcc == b"VP8L":
+            width, height = _vp8l_size(payload)
+            return _riff_chunk(fourcc, payload), width, height, True
+        elif fourcc == b"VP8 ":
+            width, height = _vp8_size(payload)
+            picture = _riff_chunk(fourcc, payload)
+            if alpha is not None:
+                if not _webp_alpha_is_one(alpha, width, height):
+                    raise _Malformed
+                picture = _riff_chunk(b"ALPH", alpha) + picture
+            return picture, width, height, False
+    raise _Malformed
+
+
 def _walk_webp(data: bytes) -> _Walked:
     riff_end = 8 + _u32le(data, 4)
     if riff_end > len(data):
@@ -741,43 +812,61 @@ def _walk_webp(data: bytes) -> _Walked:
     lossless = False
     header: bytes | None = None
     has_profile = has_animation = False
+    frames = 0
     pieces = _Pieces()
-    for fourcc, payload in _riff_chunks(data, 12, riff_end, pieces):
+    chunks = _riff_chunks(data, 12, riff_end, pieces)
+    # The header says which of the two a file is, a picture or an animation,
+    # and a decoder reads the chunks of that one only.
+    animated = (
+        chunks[0][0] == b"VP8X"
+        and bool(chunks[0][1][:1])
+        and bool(chunks[0][1][0] & _VP8X_ANIMATION)
+        if chunks
+        else False
+    )
+    for index, (fourcc, payload) in enumerate(chunks):
         if fourcc == b"VP8X":
             # First, once, and written last: its flags say what was kept.
-            if len(payload) < 10 or out or header is not None:
+            if len(payload) < 10 or index:
                 raise _Malformed
             header = payload[:10]
             width, height = _u24le(payload, 4) + 1, _u24le(payload, 7) + 1
         elif fourcc == b"ANIM":
-            if len(payload) < 6:
-                raise _Malformed
-            if not has_animation:
+            if animated and not has_animation:
+                if len(payload) < 6:
+                    raise _Malformed
                 out.append(_riff_chunk(fourcc, payload[:6]))
-            has_animation = True
+                has_animation = True
         elif fourcc == b"ANMF":
+            if not animated:
+                continue
             if len(payload) < 16:
                 raise _Malformed
-            frame_chunks = _riff_chunks(payload, 16, len(payload), pieces)
-            # An animation's bitstreams live inside its frames.
-            lossless = lossless or any(c == b"VP8L" for c, _ in frame_chunks)
-            inner = [_riff_chunk(c, p) for c, p in frame_chunks if c in _WEBP_FRAME_DATA]
-            out.append(_riff_chunk(fourcc, payload[:16] + b"".join(inner)))
+            # An animation's bitstreams live inside its frames, one in each.
+            picture, w, h, frame_lossless = _webp_picture(
+                _riff_chunks(payload, 16, len(payload), pieces)
+            )
+            if (w, h) != (_u24le(payload, 6) + 1, _u24le(payload, 9) + 1):
+                raise _Malformed
+            lossless = lossless or frame_lossless
+            frames += 1
+            out.append(_riff_chunk(fourcc, payload[:16] + picture))
         elif fourcc == b"ICCP":
             profile = _icc_profile(payload)
             if profile is not None and not has_profile:
                 out.append(_riff_chunk(fourcc, profile))
                 has_profile = True
-        elif fourcc in _WEBP_FRAME_DATA:
-            if fourcc == b"VP8 " and not width:
-                width, height = _vp8_size(payload)
-            elif fourcc == b"VP8L":
-                lossless = True
-                if not width:
-                    width, height = _vp8l_size(payload)
-            out.append(_riff_chunk(fourcc, payload))
         elif fourcc == b"EXIF" and exif is None:
             exif = payload
+    if animated:
+        if not frames:
+            raise _Malformed
+    else:
+        picture, w, h, lossless = _webp_picture(chunks)
+        if header is not None and (w, h) != (width, height):
+            raise _Malformed
+        width, height = w, h
+        out.append(picture)
     if width == 0 or height == 0:
         raise _Malformed
     if header is not None:
@@ -785,7 +874,7 @@ def _walk_webp(data: bytes) -> _Walked:
         out.insert(0, _riff_chunk(b"VP8X", bytes([header[0] & ~dropped]) + header[1:]))
     body = b"".join(out)
     rebuilt = b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
-    return _Walked(rebuilt, width, height, exif, lossless)
+    return _Walked(rebuilt, width, height, exif, lossless, frames=max(1, frames))
 
 
 _WALKERS: dict[ImageFormat, Callable[[bytes], _Walked]] = {
@@ -838,6 +927,20 @@ def _transpose_method(orientation: int) -> Any:
     }[orientation]
 
 
+# What one frame of an animation costs whatever its size, as pixels: decoding
+# and encoding one takes about 0.1 ms with nothing in it, the time of some
+# 3,000 pixels of a large picture (Pillow 12.2, under load). Counted as five
+# times that because the time of a WebP grows faster than its frames: one of
+# 4 MB in 1x1 frames took 220 s. A rotated animation may so have 3,000 frames
+# at the default limit.
+_FRAME_MIN_PIXELS = 16_384
+
+
+def _refuse_too_many_frames(walked: _Walked, frames: int, max_pixels: int) -> None:
+    if frames > 1 and frames * max(walked.width * walked.height, _FRAME_MIN_PIXELS) > max_pixels:
+        raise ImageRefused(RefusalReason.TOO_MANY_PIXELS)
+
+
 def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int) -> bytes:
     """Decode the already-walked bytes, apply the orientation to the pixels and
     encode them again. Only what is passed explicitly reaches the encoder:
@@ -845,14 +948,18 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
     copies a comment from it (measured with Pillow 12.2)."""
     from PIL import Image, JpegImagePlugin
 
+    # Before the file is opened: a decoder reads every frame's header then.
+    _refuse_too_many_frames(walked, walked.frames, max_pixels)
     method = _transpose_method(orientation)
     try:
         with Image.open(io.BytesIO(walked.data), formats=[_PIL_FORMAT[fmt]]) as im:
             if im.size != (walked.width, walked.height):
                 raise _Malformed
             n_frames = int(getattr(im, "n_frames", 1))
-            if walked.width * walked.height * n_frames > max_pixels:
-                raise ImageRefused(RefusalReason.TOO_MANY_PIXELS)
+            _refuse_too_many_frames(walked, n_frames, max_pixels)
+            # An animated PNG may open with a picture for readers that do not
+            # play it, which is no frame of the animation.
+            apart = bool(getattr(im, "default_image", False))
             icc = im.info.get("icc_profile")
             loop = im.info.get("loop", 0)
             frames = []
@@ -887,6 +994,8 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
                 options.update(
                     save_all=True, append_images=frames[1:], duration=durations, loop=loop
                 )
+                if apart:
+                    options.update(default_image=True, duration=durations[1:])
             buffer = io.BytesIO()
             frames[0].save(buffer, _PIL_FORMAT[fmt], **options)
     except (ImageRefused, _Malformed):

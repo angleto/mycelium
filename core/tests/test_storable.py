@@ -274,6 +274,16 @@ def test_animated_gif_loses_comment_and_xmp_and_keeps_frames_and_loop() -> None:
         (b"\x00\x00\x00\x0cJXL \r\n\x87\n", "JPEG XL"),
         (b"\xff\x0a\xfa\x7f", "JPEG XL"),
         (b"\x00\x00\x00\x0cjP  \r\n\x87\n", "JPEG 2000"),
+        (b"\x00\x00\x00\x14ftypavci\x00\x00\x00\x00avci", "HEIC/HEIF"),
+        (b"\x00\x00\x00\x14ftypmiaf\x00\x00\x00\x00miaf", "HEIC/HEIF"),
+        (b"MMOR\x00\x00\x00\x08", "camera RAW"),
+        (b"FUJIFILMCCD-RAW 0201", "camera RAW"),
+        (b"\x00MRM\x00\x00\x00\x10", "camera RAW"),
+        (b"II\x1a\x00\x00\x00HEAPCCDR", "camera RAW"),
+        (b"FOVb\x00\x00\x02\x00", "camera RAW"),
+        (b"II\xbc\x01\x08\x00\x00\x00", "JPEG XR"),
+        (b"8BPS\x00\x02", "Photoshop"),
+        (b"\x76\x2f\x31\x01\x02\x00\x00\x00", "OpenEXR"),
     ],
 )
 def test_formats_that_cannot_be_cleaned_are_refused(head: bytes, name: str) -> None:
@@ -344,12 +354,88 @@ def test_the_pixel_limit_is_inclusive() -> None:
         make_storable(fx.png_canvas(100, 100), max_pixels=9_999)
 
 
-def test_a_rotated_animation_is_charged_for_every_frame() -> None:
-    raw = fx.png_with_everything(orientation=6, frames=3)  # 3 x 800 pixels
-    assert make_storable(raw, max_pixels=2_400)
+def _rotated_animation_costs(width: int, height: int, frames: int, pixels: int) -> None:
+    stills = [Image.new("RGB", (width, height), (i * 80, 0, 0)) for i in range(frames)]
+    buffer = io.BytesIO()
+    stills[0].save(
+        buffer, "PNG", save_all=True, append_images=stills[1:], exif=fx.build_exif(orientation=6)
+    )
+    raw = buffer.getvalue()
+    assert make_storable(raw, max_pixels=pixels)
     with pytest.raises(ImageRefused) as caught:
-        make_storable(raw, max_pixels=2_399)
+        make_storable(raw, max_pixels=pixels - 1)
     assert caught.value.reason is RefusalReason.TOO_MANY_PIXELS
+
+
+def test_a_rotated_animation_is_charged_for_every_frame() -> None:
+    _rotated_animation_costs(200, 100, 3, 3 * 200 * 100)
+
+
+def test_a_small_frame_is_charged_for_the_time_it_takes() -> None:
+    """A frame costs its decoding whatever its size: one of 1x1 pixels, counted
+    by its pixels, let a 1.5 MB file hold a worker for minutes."""
+    _rotated_animation_costs(20, 10, 3, 3 * storable._FRAME_MIN_PIXELS)
+
+
+# --- a chunk whose label no decoder believes -------------------------------
+
+
+def _webp(*chunks: tuple[bytes, bytes]) -> bytes:
+    body = b"".join(c + struct.pack("<I", len(p)) + p + b"\x00" * (len(p) % 2) for c, p in chunks)
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
+
+
+def _webp_header(flags: int, width: int, height: int) -> tuple[bytes, bytes]:
+    size = (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    return b"VP8X", bytes([flags, 0, 0, 0]) + size
+
+
+def _lossless(width: int, height: int) -> bytes:
+    buffer = io.BytesIO()
+    fx.two_tone((width, height)).save(buffer, "WEBP", lossless=True)
+    data = buffer.getvalue()
+    return data[20 : 20 + struct.unpack("<I", data[16:20])[0]]
+
+
+def test_the_frames_of_a_webp_that_is_no_animation_are_dropped() -> None:
+    frame = b"ANMF", bytes(16) + b"VP8L" + struct.pack("<I", 20) + b"\x2f" + fx.SENTINEL[:19]
+    raw = _webp(_webp_header(0, 40, 20), (b"VP8L", _lossless(40, 20)), frame)
+    assert raw.count(fx.SENTINEL[:19]) == 1
+    out = make_storable(raw, max_pixels=BIG)
+    assert fx.SENTINEL[:19] not in out
+    with Image.open(io.BytesIO(out)) as im:
+        assert im.size == (40, 20)
+
+
+def test_a_transparency_plane_that_is_not_one_is_refused() -> None:
+    buffer = io.BytesIO()
+    fx.two_tone((40, 20)).save(buffer, "WEBP")
+    data = buffer.getvalue()
+    lossy = data[20 : 20 + struct.unpack("<I", data[16:20])[0]]
+    for plane in (b"", b"Exif\x00\x00", b"\x00" + bytes(40 * 20) + b"more"):
+        with pytest.raises(ImageRefused):
+            make_storable(
+                _webp(_webp_header(0x10, 40, 20), (b"ALPH", plane), (b"VP8 ", lossy)),
+                max_pixels=BIG,
+            )
+    whole = _webp(_webp_header(0x10, 40, 20), (b"ALPH", bytes(1 + 800)), (b"VP8 ", lossy))
+    assert make_storable(whole, max_pixels=BIG) == whole
+
+
+def test_frame_pixels_in_a_still_png_are_dropped() -> None:
+    raw = fx.png_canvas(2, 2)
+    at = raw.index(b"IEND") - 4
+    body = b"fdAT" + bytes(4) + fx.SENTINEL
+    chunk = struct.pack(">I", len(body) - 4) + body + struct.pack(">I", zlib.crc32(body))
+    assert make_storable(raw[:at] + chunk + raw[at:], max_pixels=BIG) == raw
+
+
+def test_an_arithmetic_table_that_names_no_table_is_unreadable() -> None:
+    raw = fx.jpeg_with_everything(orientation=1)
+    payload = b"GPS 45.123N 9.1E"
+    dac = b"\xff\xcc" + struct.pack(">H", len(payload) + 2) + payload
+    with pytest.raises(ImageRefused):
+        make_storable(raw[:2] + dac + raw[2:], max_pixels=BIG)
 
 
 # --- the type --------------------------------------------------------------
