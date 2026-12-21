@@ -19,6 +19,7 @@ import socket
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -557,3 +558,29 @@ def peak_connections() -> Iterator[Callable[[], int]]:
     finally:
         event.remove(pool, "checkout", out)
         event.remove(pool, "checkin", back)
+
+
+_ALEMBIC_INI = Path(__file__).resolve().parent / "core" / "alembic.ini"
+
+
+async def step_schema(step: str, revision: str) -> None:
+    """Run ``alembic <step> <revision>`` on the configured database, then
+    close the application's pooled connections.
+
+    A pooled connection keeps the statements it prepared, and a statement
+    prepared over a type a step dropped and created again still names the old
+    type: its next use fails with "cache lookup failed for type". Seen on
+    2026-12-21 once migration 0109 added a type above 0083 (CI run
+    50742021010, a test stepping down to 0083 and back). A server never steps
+    its own schema, so this is the test's state to reset, not the
+    application's. The step runs in a thread because env.py drives its own
+    event loop."""
+    from alembic import command
+    from alembic.config import Config
+
+    from mycelium_core import db as _db
+
+    cfg = Config(str(_ALEMBIC_INI))
+    await asyncio.to_thread(getattr(command, step), cfg, revision)
+    if _db._engine is not None:
+        await _db._engine.dispose()

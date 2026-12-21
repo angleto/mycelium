@@ -8,7 +8,6 @@ boundary that held.
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -16,7 +15,7 @@ from typing import Any
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text, update
-from tests_helpers import as_agent, mcp_handoff
+from tests_helpers import as_agent, mcp_handoff, step_schema
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -417,17 +416,6 @@ def test_the_call_settings_are_transaction_local_everywhere() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _alembic(step: str, revision: str) -> None:
-    from pathlib import Path
-
-    from alembic import command
-    from alembic.config import Config
-
-    getattr(command, step)(
-        Config(str(Path(__file__).resolve().parents[1] / "alembic.ini")), revision
-    )
-
-
 async def _plain_task(org: uuid.UUID, user: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
     """A task of the default workflow and a state it may be moved to."""
     async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
@@ -501,7 +489,7 @@ async def test_0084_steps_down_to_0083_and_back_over_moves_on_record() -> None:
     before = await _rows(
         org, "SELECT id, worker_id FROM task_moves WHERE task_id = :t AND kind = 'move'", t_head
     )
-    await asyncio.to_thread(_alembic, "downgrade", "0083")
+    await step_schema("downgrade", "0083")
     try:
         # The service's move at 0083, written by hand in the session the
         # service opens: the code at head reads columns later migrations
@@ -536,7 +524,7 @@ async def test_0084_steps_down_to_0083_and_back_over_moves_on_record() -> None:
                 text("UPDATE tasks SET state_id = :s WHERE id = :t"), {"s": target, "t": t_hand}
             )
     finally:
-        await asyncio.to_thread(_alembic, "upgrade", "head")
+        await step_schema("upgrade", "head")
     await _agent_move(org, user, token_id, worker, t_up, target)
     after = await _rows(
         org, "SELECT id, worker_id FROM task_moves WHERE task_id = :t AND kind = 'move'", t_head
