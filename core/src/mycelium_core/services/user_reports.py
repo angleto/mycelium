@@ -59,7 +59,7 @@ from mycelium_core.errors import (
 )
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_token import AgentToken
-from mycelium_core.models.membership import Role
+from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.report_source import ReportSource
 from mycelium_core.models.system_settings import SystemSettings
 from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
@@ -89,6 +89,10 @@ TITLE_MAX_CHARS = 120
 NOTIFY_KIND_NEW = "user_report_new"
 NOTIFY_KIND_FROM_REPORTER = "user_report_from_reporter"
 NOTIFY_KIND_TO_REPORTER = "user_report_to_reporter"
+# A kind of its own: the end of a report is one thing to say about each, and
+# neither a talkative operator nor other reports ended in the same hour may
+# use up its place (docs/adr/0130, decision 9).
+NOTIFY_KIND_ENDED = "user_report_ended"
 
 
 class ReportMode(enum.StrEnum):
@@ -843,15 +847,19 @@ async def write_from_reporter(
     a withdrawn report again changes nothing, so a retried request is not an
     error; anything else on a withdrawn report is refused."""
     text_ = clean(body)[:MESSAGE_MAX_CHARS]
-    if report.withdrawn_at is not None:
-        if action is ReporterAction.withdraw and not text_:
-            return
-        raise ConflictError(MessageCode.REPORT_WITHDRAWN)
+    if _already_withdrawn(report, action, text_):
+        return
     if not text_ and action is None:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
     size = stored_size(text_, author_handle, by_agent, idempotency_key)
     await charge_bytes(size)
     await _hold_task(session, report)
+    # Read again under its lock: a withdrawal this one waited for has
+    # committed since, and would otherwise be followed by the reopening of
+    # the task it withdrew.
+    await session.refresh(report, with_for_update={"key_share": True})
+    if _already_withdrawn(report, action, text_):
+        return
     message = UserReportMessage(
         id=uuid.uuid4(),
         report_id=report.id,
@@ -885,6 +893,16 @@ async def write_from_reporter(
     await _tell_handler(session, report, message)
 
 
+def _already_withdrawn(report: UserReport, action: ReporterAction | None, text_: str) -> bool:
+    """True when there is nothing left to write: a withdrawn report withdrawn
+    again. Anything else on it is refused."""
+    if report.withdrawn_at is None:
+        return False
+    if action is ReporterAction.withdraw and not text_:
+        return True
+    raise ConflictError(MessageCode.REPORT_WITHDRAWN)
+
+
 async def _hold_task(session: AsyncSession, report: UserReport) -> None:
     """Take the row of the report's task before anything is written on the
     report. Whoever moves the task takes its row first and, through the
@@ -911,12 +929,34 @@ async def _reporter_named(session: AsyncSession, report: UserReport, language: s
     )
 
 
-async def _asked_back(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> bool:
+async def _accountable(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> uuid.UUID:
+    """Who answers for the task: its owner, or an owner of the workspace when
+    that person is no longer a member. Leaving a workspace does not hand over
+    the tasks one owns, and what a reporter writes must reach somebody who is
+    there, and only them."""
+    members = (
+        await session.execute(
+            select(Membership.user_id, Membership.role)
+            .where(Membership.org_id == org_id)
+            .order_by(Membership.created_at, Membership.user_id)
+        )
+    ).all()
+    if any(user_id == task.owner_id for user_id, _ in members):
+        return task.owner_id
+    owner: uuid.UUID = next(user_id for user_id, role in members if role is Role.owner)
+    return owner
+
+
+async def _asked_back(
+    session: AsyncSession, *, org_id: uuid.UUID, task: Task, actor_id: uuid.UUID
+) -> bool:
     """Move a task whose work has ended back to its workflow's initial state,
-    as its owner, who is accountable for it and a member while they own it.
-    False when something refuses the move; True when it was made or there
-    was nothing to move back."""
-    task_id, owner_id, version, state_id = task.id, task.owner_id, task.version, task.state_id
+    as ``actor_id``, who answers for it. False when something refuses the
+    move, and for a task in the bin; True when it was made or there was
+    nothing to move back."""
+    if task.deleted_at is not None:
+        return False
+    task_id, version, state_id = task.id, task.version, task.state_id
     ended = (
         await session.execute(
             select(or_(WorkflowState.is_terminal, WorkflowState.closes_work)).where(
@@ -934,7 +974,7 @@ async def _asked_back(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -
             await tasks_svc.set_state(
                 session,
                 org_id=org_id,
-                actor_id=owner_id,
+                actor_id=actor_id,
                 task_id=task_id,
                 expected_version=version,
                 state_id=initial.id,
@@ -951,9 +991,9 @@ async def _tell_handler(
     one action that moves the task: ``still_broken`` asks a task whose work
     has ended back to the initial state. A task still being worked stays with
     whoever works it. The reporter's message is kept whatever comes of the
-    move: what refuses it (the workflow, a holder, the bin, a person who left
-    the workspace) is the handling workspace's to settle, so its owner is
-    told and the reporter is not."""
+    move: what refuses it (the workflow, a holder, the bin) is the handling
+    workspace's to settle, so who answers for the task is told and the
+    reporter is not."""
 
     user_id = await _handler_user(session, report)
     async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
@@ -963,7 +1003,11 @@ async def _tell_handler(
         # Told is the task's owner, the person accountable for it, as an
         # escalation is: it follows a transfer of the task, and an assignee
         # may be a model. The person reports were filed under only writes.
-        told = task.owner_id if task is not None else user_id
+        told = (
+            await _accountable(session, org_id=report.handler_org_id, task=task)
+            if task is not None
+            else user_id
+        )
         language = await person_notify.language_of(session, told)
         lines = [message.body] if message.body else []
         action = ReporterAction(message.action) if message.action else None
@@ -981,7 +1025,9 @@ async def _tell_handler(
         if (
             action is ReporterAction.still_broken
             and task is not None
-            and not await _asked_back(session, org_id=report.handler_org_id, task=task)
+            and not await _asked_back(
+                session, org_id=report.handler_org_id, task=task, actor_id=told
+            )
         ):
             lines.append(render(MessageCode.REPORT_NOTIFY_REOPEN_REFUSED, language))
         if task is not None:
@@ -1063,7 +1109,14 @@ async def _tell_reporter(
 
 
 async def _notify_reporter(
-    session: AsyncSession, report: UserReport, *, code: MessageCode, body: str, dedupe_key: str
+    session: AsyncSession,
+    report: UserReport,
+    *,
+    code: MessageCode,
+    body: str,
+    dedupe_key: str,
+    kind: str = NOTIFY_KIND_TO_REPORTER,
+    capped_within: str | None = None,
 ) -> None:
     if report.reporter_org_id is None or report.reporter_user_id is None:
         # A paired installation reads its feed; a reporter whose workspace is
@@ -1077,10 +1130,11 @@ async def _notify_reporter(
             session,
             org_id=report.reporter_org_id,
             person_id=report.reporter_user_id,
-            kind=NOTIFY_KIND_TO_REPORTER,
+            kind=kind,
             title=render(code, language, title=title_of(report.body)),
             body=f"{body}\n{url}" if body else url,
             dedupe_key=dedupe_key,
+            capped_within=capped_within,
         )
 
 
@@ -1119,6 +1173,8 @@ async def tell_ended(
         ),
         body=last,
         dedupe_key=f"user_report:{report.id}:ended:{version}",
+        kind=NOTIFY_KIND_ENDED,
+        capped_within=f"user_report:{report.id}:",
     )
 
 

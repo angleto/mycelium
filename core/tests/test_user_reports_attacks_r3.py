@@ -346,3 +346,19 @@ async def test_refused_after_the_write_keeps_the_message(monkeypatch: pytest.Mon
     assert [m.body for m in after.messages] == ["still"]
     assert (await w.task_of(view.id)).state_id == await w.state("done")
     assert any("could not be put back" in b for b in await _told(w, w.op_user))
+
+
+async def test_still_broken_on_an_unfinished_task_in_the_bin_says_it_stayed_there() -> None:
+    """Its work has not ended, so there is nothing to ask back, but nobody
+    works it from the bin: who answers for it is told to decide."""
+    w = await _world()
+    view = await w.file()
+    task = await w.task_of(view.id)
+    async with w.operator() as s:  # type: ignore[attr-defined]
+        await tasks_svc.soft_delete_task(
+            s, org_id=w.op_org, actor_id=w.op_user, task_id=task.id, expected_version=task.version
+        )
+    before = len(await _told(w, w.op_user))
+    await _reply(w, view.id, "it still fails", ReporterAction.still_broken)
+    (body,) = (await _told(w, w.op_user))[before:]
+    assert "could not be put back" in body

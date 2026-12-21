@@ -87,18 +87,25 @@ made on both sides.
    without exposing the reasoning behind it.
 9. **Resolution is the operator's, confirmation is the reporter's.** When the
    task reaches a terminal state the reporter is notified, in words that say
-   solved or closed without a fix, with the last public message. The reporter
+   solved or closed without a fix, with the last public message. That notice
+   has the cap on repeats counted per report: ten reports ended in one hour
+   do not silence the eleventh. A task put in the bin has not ended, since the
+   bin gives it back: no notice is sent, and the reporter who opens the report
+   reads it as closed without a fix while it is there. The reporter
    may confirm, or say the problem is still there: the second is a message
    that asks a task whose work has ended back to the workflow's initial
    state. A task still being worked stays with whoever works it. When
    something refuses the move (the workflow, a task in the bin) the message
    is kept, the reporter is answered as usual, and the task's owner is told
    and decides. The reporter may withdraw a report; that is a message and a
-   request, never a state change.
+   request, never a state change. What follows a withdrawal that was being
+   written at the same time is refused as what follows one already written.
 10. **The reporter is notified in their own workspace,** through the channels
     they proved there (ADR-0082), and the task's owner in theirs: the
     person accountable for the task, as for an escalation, who follows a
-    transfer of the task where an assignee may be a model. Each
+    transfer of the task where an assignee may be a model. When that person
+    has left the workspace, which hands over none of their tasks, an owner of
+    the workspace is told in their place and asks the task back. Each
     message records when the reporter first read it.
 11. **The task is recognised by its report,** not by a tag that could be
     removed by hand: the task window shows the reporter and the conversation,
