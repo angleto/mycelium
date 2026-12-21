@@ -111,21 +111,42 @@ back the one written last, and a model could leave one task with the other's
 handoff, because the gate asked only whether the worker had written one in
 those notes.
 
-- **The task is recorded with the handoff**, in `work_handoff_bases.task_id`
-  (migration 0110), and the reading asks for it. A part with no task recorded
-  (given the shape by hand, or written before 0110 and not attributable) is
-  the task's handoff only when its note is linked to that task alone;
-  otherwise it is a readable part and nobody's handoff.
+- **The task stands in the activity row of the part's creation**, beside who
+  wrote it and when (decision 2): the task the handoff is written for, or,
+  for a part given the shape with the note tools, the one task its note was
+  linked to as `artifact` when it was added. The reading and the gate ask for
+  that row and for nothing else.
+- **A part whose row names no task is nobody's handoff, for good.** It stays
+  readable as a part. The links of today do not decide: when a task is purged
+  or unlinked, the one left alone on the note would inherit a handoff that
+  was never its own, and leave with it.
 - **A handoff is written into a note of the task alone**, the oldest one the
   caller may write, or a new one: a design note other tasks work from is not
   the place for one task's state.
-- **The rows already there** are attributed by the migration from what was
-  recorded at the time: the note's only task, or the one task of the note
-  whose lease the writing worker held at the write. A worker holding several
-  of the note's tasks at once leaves its handoffs nobody's: the order of its
-  writes against its moves would be a guess.
+- **The parts already there** are attributed by migration 0110, which adds a
+  row to the log, from the records of their writing: the task the note was
+  linked to alone at that instant, or the one of its tasks whose lease the
+  writing worker held. The rest are nobody's: a note then of several tasks
+  whose writer held none or more than one of them; the same where one of them
+  has been purged, its leases with it; a note then linked to no task; and a
+  part with no creation row (the text a note was created with, and what was
+  written before the log named parts). The last two kinds, and a handoff
+  whose note has lost or changed its links since, were read by today's links
+  until now. A link made before links were logged and gone since is not seen.
 
-Rejected: writing handoffs only into the task's own note, without recording
-the task. No note is a task's own for good: linking it to a second task is one
-call and changes nothing in the note, and the work note opened by default is
-the oldest linked, shared or not.
+Rejected, each measured on the purge of a task, an unlink and a part shaped
+by hand (`tests/test_work_handoff.py`):
+
+- **A column on `work_handoff_bases` emptied by the purge** (`ON DELETE SET
+  NULL`), or **the row deleted with the task** (`CASCADE`): a part that had an
+  owner reads as one that never did.
+- **The same column with no foreign key**: holds for a handoff that was
+  written, and not for one shaped by hand, which has no row there.
+- **An explicit state beside the column**: the same limit, and a second value
+  to keep in step with the first.
+- **Only writing into the task's own note**: any note can be linked to a
+  second task afterwards, and the work note opened by default is the oldest
+  linked, shared or not.
+
+The cost of the log: an id in `jsonb` that no constraint checks, and that may
+name a task that is gone. Nothing asks for a task that is gone.

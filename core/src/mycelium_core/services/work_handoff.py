@@ -12,27 +12,43 @@ Who wrote it and when is never the text's word: it is the activity row of the
 part's creation, which the database stamps with the worker of the call
 (docs/adr/0115) and which the application does not rewrite. So a part added
 with the note tools in the same shape is a handoff too, attributed the same
-way, when its note is linked to one task alone: nothing else says whose it is.
+way.
 
 What it was written on is recorded beside it (:func:`write`, migration 0105,
 docs/adr/0126): the revision of the work note and the memories it refers to,
 which :func:`basis` reads back. A part given the shape by hand has none.
 
-Whose it is is recorded beside it too (migration 0110, task 210eddd0), because
-the note does not say it: a note is linked to as many tasks as link it, and a
-design note several tasks work from is one. Written into such a note, the
-handoff of one task was read back as another's, and let a model leave the
-other task with it (:func:`_of_task`; production: note 9a2adb4a, linked to
-4836a6cc and 18fe7bbb, returned the same part for both). Two ways were
-weighed: writing a handoff only into a note of the task's own, and recording
-the task on the handoff. The first alone does not hold, read from the
-schema: the only constraint on ``note_task_link`` is unique on (note, task,
-kind), so any note can be linked as ``artifact`` to a second task at any
-time, with nothing changing in the note; and the work note
-``notes.get_or_create_work_note`` opens is the oldest note linked, shared or
-not. So the task is recorded, and the note is
-chosen among those of the task alone besides (:func:`_note_to_write`), so a
-handoff does not land in a document other tasks work from.
+Whose handoff it is stands in that same activity row (``diff.task_id``, task
+210eddd0; :func:`_of_task`): the task :func:`write` names, or, for a part
+added with the note tools, the one task its note was linked to as
+``artifact`` when it was added. No task there means nobody's handoff, for
+good. The note cannot say it: it is linked to as many tasks as link it, and
+two tasks sharing one read back, and left with, each other's handoff. The
+links of today cannot either: when a task is purged or unlinked, the task
+left alone on the note would inherit what was never its own.
+
+Where to record it was decided by running the tests of a purge, an unlink
+and a part shaped by hand (seven cases) against each candidate, on
+b1469025, where a part with no task recorded still went to the one task
+linked today:
+
+- a column on ``work_handoff_bases``, ``ON DELETE SET NULL``: all seven fail,
+  a purged owner reads as never recorded;
+- the same, ``ON DELETE CASCADE``: all seven fail, the row gone reads the same;
+- the same with no foreign key: five fail, every one of a part shaped by
+  hand, which has no row there. An explicit state beside the column was not
+  run: it holds only for a row, so it leaves the same five;
+- the activity row: none fails. It names the task without a foreign key, no
+  one updates or deletes it (a trigger refuses both, the owner's included),
+  it is there for a part however added, and it outlives the task, the link
+  and the part's own trip to the bin. What it costs: an id in ``jsonb``, that
+  no constraint checks, and that may name a task that is gone, which no
+  reader can ask for.
+
+Writing a handoff only into a note of the task's own is not enough by itself:
+any note can be linked to a second task afterwards. It is done besides
+(:func:`_note_to_write`), so that a handoff does not land in a document other
+tasks work from.
 
 What it does not do. It does not judge the content: a handoff that says
 nothing true passes, and is the checker's to find. It does not know whether
@@ -55,6 +71,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from mycelium_core.errors import ConflictError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, catalogue_texts, render
@@ -413,25 +430,26 @@ def _has_outside_heading() -> ColumnElement[bool]:
     )
 
 
-def _of_task(task_id: uuid.UUID) -> ColumnElement[bool]:
-    """The part is the handoff of ``task_id``: recorded as its, or recorded
-    as nobody's (given the shape by hand, written before the task was
-    recorded) and in a note linked to that task alone.
+#: The activity rows of a part that may name its task: its creation, and the
+#: attribution migration 0110 added for a part created before that was recorded.
+_NAMES_TASK = ("create", "attribute")
 
-    A part with no task recorded in a note linked to several is nobody's,
-    readable as a part and never a handoff: which of them it hands off is
-    not known, and guessing let one task be left with another's."""
-    recorded = select(WorkHandoffBasis.task_id).where(
-        WorkHandoffBasis.part_id == NotePart.id, WorkHandoffBasis.task_id.is_not(None)
-    )
-    another_task = select(NoteTaskLink.id).where(
-        NoteTaskLink.note_id == NotePart.note_id,
-        NoteTaskLink.kind == "artifact",
-        NoteTaskLink.task_id != task_id,
-    )
-    return or_(
-        recorded.where(WorkHandoffBasis.task_id == task_id).exists(),
-        and_(~recorded.exists(), ~another_task.exists()),
+
+def _of_task(task_id: uuid.UUID) -> ColumnElement[bool]:
+    """The part was written for ``task_id``, says the activity log. A part
+    whose rows name no task is nobody's handoff, whatever its note is linked
+    to now; the module docstring says why."""
+    named = aliased(ActivityLog)
+    return (
+        select(named.id)
+        .where(
+            named.org_id == NotePart.org_id,
+            named.entity == "note_part",
+            named.entity_id == NotePart.id,
+            named.action.in_(_NAMES_TASK),
+            named.diff["task_id"].astext == str(task_id),
+        )
+        .exists()
     )
 
 
@@ -453,8 +471,8 @@ async def _find(
         select(NotePart, ActivityLog.worker_id, AgentWorker.label, _of_this_round())
         .select_from(NotePart)
         .join(Task, Task.id == task_id)
-        # A part written before the activity log named a part, or copied with
-        # its note, has no such row: readable, and nobody's.
+        # A part migration 0110 attributed may have a creation row that names
+        # no worker, from before workers: readable, and no worker's.
         .outerjoin(
             ActivityLog,
             and_(
@@ -691,7 +709,11 @@ async def write(
         note_id=await _note_to_write(session, org_id=org_id, actor_id=actor_id, task_id=task_id),
         title=render(MessageCode.HANDOFF_TITLE, locale),
         body=body,
+        for_task_id=task_id,
     )
+    written = await _find(session, org_id=org_id, task_id=task_id, where=NotePart.id == part.id)
+    if written is None:
+        raise UnprocessableError(MessageCode.TASK_HANDOFF_UNREADABLE)
     # The revision the part's creation has just written: the note as it stands
     # with the handoff in it, whatever is edited afterwards.
     revision_id = (
@@ -708,17 +730,10 @@ async def write(
     ).scalar_one()
     session.add(
         WorkHandoffBasis(
-            org_id=org_id,
-            part_id=part.id,
-            task_id=task_id,
-            note_revision_id=revision_id,
-            memory_ids=memory_ids,
+            org_id=org_id, part_id=part.id, note_revision_id=revision_id, memory_ids=memory_ids
         )
     )
     await session.flush()
-    written = await _find(session, org_id=org_id, task_id=task_id, where=NotePart.id == part.id)
-    if written is None:
-        raise UnprocessableError(MessageCode.TASK_HANDOFF_UNREADABLE)
     return written
 
 

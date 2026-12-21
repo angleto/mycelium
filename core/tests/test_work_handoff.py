@@ -20,6 +20,12 @@ was recorded with the handoff (task 210eddd0): each task reads its own from
 a shared note (the first task read the second's part), and another task's
 handoff does not let a model leave (the move into the station did not
 raise).
+
+Observed failing on 2026-12-21 on b1469025, which recorded the task in a
+column a purge emptied and gave a part with none to the task linked today:
+the purged owner (read and gate, written and by hand), nobody's handoff when
+the other link goes (unlinked and purged), and the handoff shaped by hand
+that keeps its task.
 """
 
 from __future__ import annotations
@@ -47,6 +53,7 @@ from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import Note
+from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.services import agent_workers as workers_svc
@@ -56,6 +63,7 @@ from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import trash as trash_svc
 from mycelium_core.services import work_handoff as handoff_svc
 
 _CLUSTER = {
@@ -386,6 +394,122 @@ async def test_another_tasks_handoff_in_a_shared_note_does_not_let_a_model_leave
     assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
     await _pass_on(o, second, worker)
     await _write(o, first, worker)
+    await _pass_on(o, first, worker)
+
+
+async def _two_in_work(o: _Org) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """Two tasks held by one worker."""
+    first, worker = await _in_work(o)
+    second = await o.task()
+    await o.move(PERSON, second, "working")
+    await o.take(AGENT, second, worker)
+    return first, second, worker
+
+
+async def _link(o: _Org, note_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    async with o.session(PERSON) as s:
+        await note_links_svc.ensure_artifact_link(
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=task_id
+        )
+
+
+async def _unlink(o: _Org, note_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    async with o.session(PERSON) as s:
+        assert await note_links_svc.unlink_note_task(
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=task_id, kind="artifact"
+        )
+
+
+async def _purge(o: _Org, task_id: uuid.UUID) -> None:
+    version = await o.version(task_id)
+    async with o.session(PERSON) as s:
+        await tasks_svc.soft_delete_task(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=version
+        )
+    async with o.session(PERSON) as s:
+        await trash_svc.empty_trash(s, org_id=o.org, actor_id=o.user)
+    async with o.session(PERSON) as s:
+        assert await s.get(Task, task_id) is None
+
+
+async def _by_hand(o: _Org, note_id: uuid.UUID, worker: uuid.UUID) -> uuid.UUID:
+    async with o.session(AGENT, worker=worker) as s:
+        part = await parts_svc.create_part(
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, body=handoff_svc.compose(_said())
+        )
+        return part.id
+
+
+async def _reads_none_and_may_not_leave(o: _Org, task_id: uuid.UUID, worker: uuid.UUID) -> None:
+    assert await _latest(o, task_id) is None
+    await _may_not_leave(o, task_id, worker)
+
+
+async def _may_not_leave(o: _Org, task_id: uuid.UUID, worker: uuid.UUID) -> None:
+    with pytest.raises(ConflictError) as exc:
+        await _pass_on(o, task_id, worker)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+async def test_a_purged_tasks_handoff_is_not_read_by_the_task_left(
+    _embedder: None, by_hand: bool
+) -> None:
+    o = await _org()
+    first, second, worker = await _two_in_work(o)
+    if by_hand:
+        note_id = await _shared_note(o, first)
+        await _by_hand(o, note_id, worker)
+    else:
+        note_id = (await _write(o, first, worker)).note_id
+    await _link(o, note_id, second)
+    await _purge(o, first)
+    assert await _latest(o, second) is None
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+async def test_a_purged_tasks_handoff_does_not_let_a_model_leave_the_task_left(
+    _embedder: None, by_hand: bool
+) -> None:
+    o = await _org()
+    first, second, worker = await _two_in_work(o)
+    if by_hand:
+        note_id = await _shared_note(o, first)
+        await _by_hand(o, note_id, worker)
+    else:
+        note_id = (await _write(o, first, worker)).note_id
+    await _link(o, note_id, second)
+    await _purge(o, first)
+    await _may_not_leave(o, second, worker)
+
+
+@pytest.mark.parametrize("gone", ["unlinked", "purged"])
+async def test_nobodys_handoff_stays_nobodys_when_the_other_link_goes(
+    _embedder: None, gone: str
+) -> None:
+    o = await _org()
+    first, second, worker = await _two_in_work(o)
+    shared = await _shared_note(o, first, second)
+    await _by_hand(o, shared, worker)
+    await (_unlink(o, shared, first) if gone == "unlinked" else _purge(o, first))
+    await _reads_none_and_may_not_leave(o, second, worker)
+
+
+async def test_a_handoff_given_the_shape_by_hand_keeps_its_task(_embedder: None) -> None:
+    """Its note is linked to a second task afterwards, and the part goes to
+    the bin and back: it stays the handoff of the task it was written for."""
+    o = await _org()
+    first, second, worker = await _two_in_work(o)
+    note_id = await _shared_note(o, first)
+    part_id = await _by_hand(o, note_id, worker)
+    await _link(o, note_id, second)
+    async with o.session(PERSON) as s:
+        await parts_svc.trash_part(s, org_id=o.org, actor_id=o.user, part_id=part_id)
+    async with o.session(PERSON) as s:
+        await parts_svc.restore_part(s, org_id=o.org, actor_id=o.user, part_id=part_id)
+    read = await _latest(o, first)
+    assert read is not None and read.part_id == part_id
+    await _reads_none_and_may_not_leave(o, second, worker)
     await _pass_on(o, first, worker)
 
 

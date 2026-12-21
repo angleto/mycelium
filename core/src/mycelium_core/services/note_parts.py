@@ -39,6 +39,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
+from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.note_part import NotePart, NotePartTrash, NotePartUIState
 from mycelium_core.services import audit, note_search, text_patch
 from mycelium_core.services.note_effective import effective_note_clause
@@ -352,6 +353,23 @@ async def _actor_identity_id(
     ).scalar_one_or_none()
 
 
+async def _only_task_of(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
+    """The task the note is linked to as ``artifact``, when there is exactly
+    one; a task in the bin counts, being a link like any other."""
+    linked = (
+        (
+            await session.execute(
+                select(NoteTaskLink.task_id)
+                .where(NoteTaskLink.note_id == note_id, NoteTaskLink.kind == "artifact")
+                .limit(2)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return linked[0] if len(linked) == 1 else None
+
+
 async def create_part(
     session: AsyncSession,
     *,
@@ -362,6 +380,7 @@ async def create_part(
     title: str | None = None,
     lang: str | None = None,
     ord: int | None = None,
+    for_task_id: uuid.UUID | None = None,
 ) -> NotePart:
     """Append a new part to the note. When ``ord`` is omitted the
     part lands at the end (max(existing ord) + 1, or 0 if empty);
@@ -370,7 +389,14 @@ async def create_part(
     against the deferred-unique constraint.
 
     ``body`` is capped at ``note_body_max_bytes``, like every other
-    writer of a part."""
+    writer of a part.
+
+    The task the part is written for goes into the activity row of its
+    creation: ``for_task_id`` when the caller names it, otherwise the one
+    task the note is linked to as ``artifact`` at this moment, and none when
+    there are none or several. It is asked here because it cannot be asked
+    later: links come and go, and that row does not (``work_handoff``, which
+    reads whose handoff a part is from it)."""
     await require_role(session, org_id, actor_id, Role.member)
     await _get_note_in_org(session, org_id=org_id, note_id=note_id)
     await _assert_part_writable(session, org_id=org_id, note_id=note_id)
@@ -421,6 +447,10 @@ async def create_part(
         note_id=note_id,
         changed_fields=[f"parts[{target_ord}]._create"],
     )
+    task_id = for_task_id or await _only_task_of(session, note_id=note_id)
+    diff = {"note_id": str(note_id), "ord": str(target_ord)}
+    if task_id is not None:
+        diff["task_id"] = str(task_id)
     await audit.log(
         session,
         org_id=org_id,
@@ -428,7 +458,7 @@ async def create_part(
         entity="note_part",
         entity_id=part.id,
         action="create",
-        diff={"note_id": str(note_id), "ord": str(target_ord)},
+        diff=diff,
     )
     return part
 
