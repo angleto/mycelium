@@ -25,7 +25,7 @@
 
 ## Privacy and GDPR
 
-- Per (org, project) isolation; explicit provenance and propagation of
+- Isolation per workspace (ADR-0101); explicit provenance and propagation of
   erasure to embedding, summary, object storage and consolidated
   blobs; no cross-subject merge.
 - Local embedding: the email body does not leave the perimeter.

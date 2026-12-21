@@ -18,7 +18,7 @@ conserved documents (see FR-9 and ADR-0009).
 
 A single `tag` with `kind`. `client` and `project` have typed satellite
 profiles (constraints, validation, FK), not free JSONB: needed both for
-invoicing (legal data) and for per-project memory isolation. A single
+invoicing (legal data) and for the project a memory is written in. A single
 task-tag association. RBAC and org-scope on all tags.
 
 ## FR-3 Dependencies and workflow graph
@@ -117,10 +117,10 @@ single GUI/REST/MCP choke point).
 
 ## FR-8 Hierarchical memory and retrieval
 
-- Hard isolation per (org, project): `memory_blobs` partitioned by org,
-  mandatory (org, project) predicate, mandatory RLS. Default = current
-  project; cross-project only with explicit, audited authorization. No
-  retrieval/summarization/consolidation crosses projects or tenants.
+- Isolation per workspace, by mandatory RLS: every member reads the memory
+  of every project (ADR-0101, which supersedes the per-project boundary of
+  ADR-0007). The project a memory is written in decides where it is found
+  first. No retrieval/summarization/consolidation crosses workspaces.
 - Explicit `blob_sources` provenance (N:1). Consolidation only within
   the same (org, project, thread/account), never cross-subject;
   tombstone, not silent delete.
@@ -301,11 +301,10 @@ single GUI/REST/MCP choke point).
 ## FR-10 MCP server (co-equal)
 
 Exposes the domain as MCP tools, **the same service layer, RBAC,
-(org, project) isolation** as REST. Auth as a user in an Org + project
+workspace isolation** as REST. Auth as a user in an Org + project
 (scoped token), an idempotency key on the creates (`create_task`,
 `create_note`, `add_comment`, `memory_write`) claimed in the service and
-shared with REST and the CLI, optimistic conflicts = 409. stdio transport (local Claude) and HTTP/SSE (remote). Per-project
-memory isolation matters especially here.
+shared with REST and the CLI, optimistic conflicts = 409. stdio transport (local Claude) and HTTP/SSE (remote).
 
 ## FR-11 Multi-user, auth, RBAC, concurrency
 
