@@ -45,6 +45,7 @@ from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services.economics import EconomicGrant
+from mycelium_core.services.note_part_rows import handoff_rows_in_force
 
 # Coalescing window: an open web revision absorbs further keystrokes
 # only while the last edit lies within this gap. Past the gap, the
@@ -245,7 +246,11 @@ async def snapshot_note(session: AsyncSession, note: Note) -> dict[str, Any]:
     - ``parts`` -- the structural body, one entry per part with its id,
       ord, title, lang, version and body. This is what a restore
       replays, so restoring a multi-part note puts the parts back as
-      parts instead of collapsing them into part(ord=0).
+      parts instead of collapsing them into part(ord=0). ``handoff`` is
+      the id of the activity row that says whose handoff the part is, null
+      when it has none (``note_part_rows``); a snapshot taken before that
+      key existed has no such key, and a handoff put back from one is
+      nobody's.
 
     The duplication costs storage proportional to the body on every
     note revision; the retention sweep and ``coarsen`` bound it. The
@@ -260,6 +265,21 @@ async def snapshot_note(session: AsyncSession, note: Note) -> dict[str, Any]:
         field: _json_safe(getattr(note, field)) for field in _NOTE_SNAPSHOT_ROW_FIELDS
     }
     payload["transcript"] = _json_safe(await _get_body(session, note_id=note.id))
+    # A snapshot photographs whatever is there, on both axes: the
+    # delete revision is written AFTER ``deleted_at`` is set, and a
+    # note can be gated for review too. Either gate applied here would
+    # snapshot an empty body, and restoring that revision would EMPTY
+    # the note (task a186c989).
+    parts = await _list_parts(
+        session,
+        org_id=note.org_id,
+        note_id=note.id,
+        include_deleted=True,
+        include_gated=True,
+    )
+    handoff_rows = await handoff_rows_in_force(
+        session, org_id=note.org_id, part_ids=[p.id for p in parts]
+    )
     payload["parts"] = [
         {
             "id": str(p.id),
@@ -268,19 +288,9 @@ async def snapshot_note(session: AsyncSession, note: Note) -> dict[str, Any]:
             "body": p.body or "",
             "lang": p.lang,
             "version": int(p.version),
+            "handoff": str(handoff_rows[p.id]) if p.id in handoff_rows else None,
         }
-        # A snapshot photographs whatever is there, on both axes: the
-        # delete revision is written AFTER ``deleted_at`` is set, and a
-        # note can be gated for review too. Either gate applied here would
-        # snapshot an empty body, and restoring that revision would EMPTY
-        # the note (task a186c989).
-        for p in await _list_parts(
-            session,
-            org_id=note.org_id,
-            note_id=note.id,
-            include_deleted=True,
-            include_gated=True,
-        )
+        for p in parts
     ]
     payload["tags"] = await _tags_for_note(session, note_id=note.id)
     return payload
