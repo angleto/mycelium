@@ -164,9 +164,19 @@ made on both sides.
 
 - A new actor kind, `user_report`, enters the activity log's CHECK
   constraints.
-- A new hold joins the dependency in `waits.holds`: a question to the reporter.
-- Two platform-level tables without a tenant (`report_sources`,
-  `report_link`) and the report settings in `system_settings`, all edited by
+- A task whose report has an open question to its reporter is held back, as
+  one with an unmet dependency is: `readiness.held_back` reads it, and the
+  start trigger refuses to start it, through `task_awaits_reporter`.
+- On the receiving installation, three platform-level tables without a
+  tenant: `report_sources` (the paired installations and their keys),
+  `report_source_tokens` (the `jti` already spent, until they expire) and
+  `report_feed` (each source's changed reports, by sequence). They hold no
+  report content. What keeps one source to its own reports is a clause of the
+  `user_reports` and `user_report_messages` policies, read from
+  `app.current_report_source`, which is set only after a signature verifies.
+- On the reporting installation, `report_link` holds the address, the key and
+  the cursor of the receiver it reports to.
+- The report settings live in `system_settings`. All of these are edited by
   the platform administrator only.
 - New scopes: `reports:read` and `reports:write` for the reporter's agent;
   the operator's operations use the task scopes.

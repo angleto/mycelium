@@ -7,7 +7,7 @@ the source of truth in this phase; the parts table is the new
 canonical surface that Phase 6 (task 1cd8bc0a) will promote.
 
 Concurrency: ``NotePart`` carries ``VersionMixin``; mutations use
-``optimistic_update`` exactly like ``Note`` / ``Task`` so a SPA
+``optimistic_update`` (through ``note_part_rows``) exactly like ``Note`` / ``Task`` so a SPA
 autosave sees the same ``stale_version`` semantics here.
 
 Reorder: the SPA hands us the desired ordering as a list of
@@ -32,7 +32,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.concurrency import optimistic_update, raise_stale_version
+from mycelium_core.concurrency import raise_stale_version
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -42,6 +42,13 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash, NotePartUIState
 from mycelium_core.services import audit, note_search, text_patch
 from mycelium_core.services.note_effective import effective_note_clause
+from mycelium_core.services.note_part_rows import (
+    FromBin,
+    PartIdentity,
+    WrittenFor,
+    insert_part,
+    update_part_fields,
+)
 from mycelium_core.services.rbac import require_role
 
 
@@ -298,8 +305,8 @@ async def _assert_part_writable(
     credential (task d60bb089). The same rule ``_note_set`` applies to
     the note row; here because the part mutators do not go through it.
     Enumerating the sites by hand does not work: ``append_to_part``,
-    ``prepend_to_part`` and ``replace_in_part`` call ``optimistic_update``
-    directly and never delegate to ``update_part``, so a guard placed
+    ``prepend_to_part`` and ``replace_in_part`` call
+    ``update_part_fields`` directly and never delegate to ``update_part``, so a guard placed
     there would have missed three of them.
 
     A missing note resolves to nothing here and is left to the mutator's
@@ -362,6 +369,7 @@ async def create_part(
     title: str | None = None,
     lang: str | None = None,
     ord: int | None = None,
+    for_task_id: uuid.UUID | None = None,
 ) -> NotePart:
     """Append a new part to the note. When ``ord`` is omitted the
     part lands at the end (max(existing ord) + 1, or 0 if empty);
@@ -370,7 +378,10 @@ async def create_part(
     against the deferred-unique constraint.
 
     ``body`` is capped at ``note_body_max_bytes``, like every other
-    writer of a part."""
+    writer of a part.
+
+    ``for_task_id`` is the task a handoff is written for, when the caller
+    knows it (``note_part_rows``)."""
     await require_role(session, org_id, actor_id, Role.member)
     await _get_note_in_org(session, org_id=org_id, note_id=note_id)
     await _assert_part_writable(session, org_id=org_id, note_id=note_id)
@@ -403,17 +414,18 @@ async def create_part(
     # resolver the note links use; None when the actor has no identity
     # in this workspace, which the column tolerates.
     identity_id = await _actor_identity_id(session, org_id=org_id, actor_id=actor_id)
-    part = NotePart(
+    part = await insert_part(
+        session,
         org_id=org_id,
+        actor_id=actor_id,
         note_id=note_id,
         ord=target_ord,
         title=title,
         body=body,
         lang=lang,
         created_by=identity_id,
+        source=None if for_task_id is None else WrittenFor(for_task_id),
     )
-    session.add(part)
-    await session.flush()
     await _log_parts_revision(
         session,
         org_id=org_id,
@@ -548,10 +560,11 @@ async def update_part(
     # refused, and a clean-up has to land under the cap in one write.
     if body is not None:
         text_patch.assert_body_within_cap(body, max_bytes=get_settings().note_body_max_bytes)
-    new_version = await optimistic_update(
+    new_version = await update_part_fields(
         session,
-        NotePart,
-        pk=part_id,
+        org_id=org_id,
+        actor_id=actor_id,
+        part=part,
         expected_version=expected_version,
         values=values,
     )
@@ -646,10 +659,11 @@ async def append_to_part(
         return part.version, 0
     new_body = body + chunk
     text_patch.assert_body_within_cap(new_body, max_bytes=get_settings().note_body_max_bytes)
-    new_version = await optimistic_update(
+    new_version = await update_part_fields(
         session,
-        NotePart,
-        pk=part_id,
+        org_id=org_id,
+        actor_id=actor_id,
+        part=part,
         expected_version=expected_version,
         values={"body": new_body},
     )
@@ -714,10 +728,11 @@ async def prepend_to_part(
     body = part.body or ""
     new_body = text + body
     text_patch.assert_body_within_cap(new_body, max_bytes=get_settings().note_body_max_bytes)
-    new_version = await optimistic_update(
+    new_version = await update_part_fields(
         session,
-        NotePart,
-        pk=part_id,
+        org_id=org_id,
+        actor_id=actor_id,
+        part=part,
         expected_version=expected_version,
         values={"body": new_body},
     )
@@ -788,10 +803,11 @@ async def replace_in_part(
     n = occurrences if count <= 0 else min(count, occurrences)
     new_body = body.replace(find, replace) if count <= 0 else body.replace(find, replace, count)
     text_patch.assert_body_within_cap(new_body, max_bytes=get_settings().note_body_max_bytes)
-    new_version = await optimistic_update(
+    new_version = await update_part_fields(
         session,
-        NotePart,
-        pk=part_id,
+        org_id=org_id,
+        actor_id=actor_id,
+        part=part,
         expected_version=expected_version,
         values={"body": new_body},
     )
@@ -949,18 +965,19 @@ async def restore_part(
             .values(ord=NotePart.ord + 1)
             .execution_options(synchronize_session=False)
         )
-    part = NotePart(
-        id=entry.id,
+    part = await insert_part(
+        session,
         org_id=org_id,
+        actor_id=actor_id,
         note_id=entry.note_id,
         ord=entry.ord,
         title=entry.title,
         body=entry.body,
         lang=entry.lang,
         merged_from_note_id=entry.merged_from_note_id,
-        version=entry.part_version,
+        source=FromBin(),
+        returning=PartIdentity(entry.id, entry.part_version),
     )
-    session.add(part)
     await session.execute(
         delete(NotePartTrash).where(NotePartTrash.id == part_id, NotePartTrash.org_id == org_id)
     )
