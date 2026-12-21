@@ -1371,7 +1371,7 @@ async def merge_notes(
     # note in the trash ("restore it" would restore a shell), and once the
     # source was purged its ON DELETE SET NULL cleared the link and the next
     # email_to_note made a second note from the same email (task 638b8b73).
-    # The trigger of migration 0111 refuses to move this link except to a
+    # The trigger of migration 0112 refuses to move this link except to a
     # note that supersedes a trashed one, which the flush above wrote.
     repointed = (
         (
