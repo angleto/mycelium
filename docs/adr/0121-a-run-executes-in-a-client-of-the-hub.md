@@ -1,7 +1,8 @@
 # ADR-0121: A run executes in a client of the hub, and the in-process runtime retires
 
 Status: Accepted (2026-12-13, by Angelo in session; proposed the same day;
-task 87721310, project mycelium, branch execution-plane-adr). Amends [ADR-0025](0025-work-orchestration-resource-scheduling.md)
+task 87721310, project mycelium, branch execution-plane-adr). Amended
+2026-12-17 (task da64d473). Amends [ADR-0025](0025-work-orchestration-resource-scheduling.md)
 (scope point 3 and phase P3: a process of the hub as host of agent runs),
 [ADR-0063](0063-possession-is-not-state.md) (possession binds moves only;
 optimistic concurrency arbitrates field writes),
@@ -22,7 +23,10 @@ is a client of the hub, with an identity of its own, never in a process of the
 hub. It names the six primitives the hub must have before any executor it
 hosts can be trusted with work, says how the engine inside an executor is
 chosen and where its code lives, and retires the in-process runtime once an
-executor has replaced it.
+executor has replaced it. Its amendment of 2026-12-17 replaces dispatch
+approval with assignment to an agent identity, retires the runtime at once,
+restricts P5 to calls on the workspace's keys, and says which engines the
+trial compares.
 
 ## Context
 
@@ -157,9 +161,12 @@ running today.
   locked rows, and it replaces the loop's in-process execution: the loop stops
   calling `start_run`, so one approval never runs a task twice. Who may
   approve, and that no identity approves for itself, is decided before P6
-  ships.
+  ships. (Amended 2026-12-17: P6 is assignment, and no approval exists.)
 
 ### 3. The engine is chosen by a measured trial, and lives outside this repository
+
+(Amended 2026-12-17: the candidates are the coding agents the person runs and
+one framework used as a library.)
 
 The engine inside a hosted executor (the loop that plans, calls tools, spawns
 subagents and keeps state) is not chosen in this record. Four candidates run
@@ -212,6 +219,8 @@ closed at the verification station. The second is where a subagent becomes
 work with possession, handoff and verification.
 
 ### 7. The in-process runtime retires after a hosted executor replaces it
+
+(Amended 2026-12-17: it retires now, decoupled from the hosted executor.)
 
 When a hosted executor passes the conformance suite in production, the hub
 stops hosting runs (task 5e163aa7):
@@ -302,10 +311,100 @@ loses its last caller. Until then D1 stands.
 ## What this does not cover
 
 - Which engine: the trial.
-- Who may approve a dispatch: decided before P6.
+- Who may approve a dispatch: no object since the amendment of 2026-12-17.
 - Whether the Telegram assistant's turn justifies the cost of a separate
   deployable before P4 and P5 exist: not measured; D1 stands until then.
 - The model of work (contracts, handoff, context package, liveness): the
   orchestration epic, unchanged by this record.
 - The amendments are recorded as dated notes inside the amended records and
   in the index, the form this folder uses.
+
+## Amendment (2026-12-17, task da64d473): assignment instead of approval, the runtime retires now, P5 only on the workspace's keys, the trial's candidates
+
+Approved by Angelo on 2026-12-17 with the package of a study of
+orchestration across hosts and models (Mycelium note d7ebaab2, §3 and §6,
+answer "1"); written on 2026-12-21.
+
+**Context.** Three things measured after this record was accepted change
+four of its decisions.
+
+- The dispatch approval P6 was built on has never been used: of 367
+  dispatch requests none was approved (Context above). A task already says
+  who is to work it, by its assignee, and the hub already knows each
+  agent's identity (ADR-0115).
+- Decision 7 kept the in-process runtime until a hosted executor replaced
+  it. The runtime has served zero runs and receives no new work, and the
+  hosted executor depends on P1 to P6, the contract and a trial, none of
+  which is the runtime's. Keeping it meanwhile keeps a model loop holding
+  the database credential, 817 lines (`services/agent_runtime.py` on 2.6
+  at c17eadaa), and the local model it was configured with.
+- P5 was written for any caller. Measured in the study: routing a coding
+  agent that runs on a person's subscription through the hub's gateway
+  would turn usage the subscription already includes (about 1 700 USD a
+  week of list price, on the person's own sessions) into metered spend on
+  the workspace's keys. The translation library read in the study also
+  drops request parameters and streaming events it does not model, so a
+  gateway built on it cannot pass a provider's own features through.
+
+**Decision.**
+
+1. **P6 is assignment, not approval.** A task assigned to an agent identity
+   is taken only by that identity: `pull` does not offer it to another, and
+   `task_lease_acquire` refuses it to another. The gesture "approve a
+   dispatch" does not exist; `dispatch_requests` and `executors` go to the
+   archive with their rows kept, and nothing writes them again. The open
+   question "who may approve, and that no identity approves for itself"
+   (decision 2 and What this does not cover) has no object any more.
+2. **The in-process runtime retires now** (task 5e163aa7), decoupled from
+   the hosted executor. The removals are the ones decision 7 lists; the
+   rows of past runs are archived; its open defects close with it, and a
+   requirement it carries for executors moves to the contract, as decision
+   7 already says.
+3. **Handoffs after the retirement.** The take of a task returns its
+   handoffs in its context and marks them consumed in its own transaction
+   ([ADR-0126](0126-a-task-hands-its-context-to-whoever-takes-it.md)), so
+   nothing depends on the runtime for that, and the runtime's own
+   consumption at its start goes with it.
+4. **P5 serves only calls made on the workspace's keys** (task 06811aa5). A
+   coding agent on a person's subscription calls its provider directly and
+   declares its spend through P2. When the caller and the provider speak
+   the same wire format, the hub forwards the bytes, so prompt caching and
+   every parameter pass through; it translates only when they differ. A
+   translation library is adopted only for that case, and then also in the
+   core, so that one place defines how consumption is counted; it is pinned
+   in the lock and tested against fake providers at the HTTP level.
+5. **The trial's candidates** (decision 3, task 931e132c) are the coding
+   agents the person already runs, each driven as it is published, and one
+   agent framework used as a library. The agents that speak the Agent Client
+   Protocol are driven through it; Claude Code is driven through the
+   unmodified `claude` binary, because the provider's terms tie its agent SDK
+   to an API key while a person's subscription admits the binary. Anything
+   that bundles that binary runs as a separate process and never enters
+   Mycelium's images. The candidates are named in the trial's task, not here.
+
+**Consequences.**
+
+- Task 0089eacf (P6) is rewritten from the approval it was built on to
+  assignment; the dispatch loop's step 5 and the approval routes go with
+  the archive.
+- Task 5e163aa7 no longer waits for the hosted executor or for any task of
+  its chain; the runtime-only defects wait on it.
+- ADR-0025's dispatch requests become history; scheduling and admission
+  remain the hub's.
+- ADR-0028 (proposed): dispatch to an `ai_assistant` identity becomes
+  assignment to it.
+- The Telegram assistant (ADR-0026 D1) is unchanged by this amendment: it
+  still becomes an executor once P4 and P5 exist.
+
+**Alternatives rejected.**
+
+- **Keep dispatch approval and decide who approves.** Rejected: a gesture
+  nobody has used in 367 requests, guarding a choice the assignee already
+  expresses.
+- **Keep the runtime until the hosted executor passes the suite.**
+  Rejected: it serves nothing in the meantime and keeps a model loop with
+  the database credential alive.
+- **Route every host through P5 for one place of accounting.** Rejected:
+  the cost above, and P2 already accounts a direct call's declared spend.
+- **Translate every call through a library.** Rejected: what it drops is
+  exactly what forwarding keeps.

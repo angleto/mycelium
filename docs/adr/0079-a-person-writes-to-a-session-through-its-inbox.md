@@ -17,7 +17,9 @@ its hooks, writing into the session's documented inbox socket), the delivery
 states, who may send and who may read, the phases, the alternatives
 rejected, and what the design does not cover. Its amendment of 2026-12-08
 keeps each session's last prompt and answer on its row, and lets the person
-close the session through the same inbox.
+close the session through the same inbox. Its amendment of 2026-12-17 adds a
+`wake` message with no text, enqueued only by the server, never to a session
+waiting for its person or one the person is using.
 
 ## Context
 
@@ -553,3 +555,78 @@ characters 2 096, 2 096 and 1 606.
   reconcile.
 - The tmux pane is the one the session's environment names. A session not
   started in tmux has no second step before `SIGKILL`.
+
+## Amendment (2026-12-17, task da64d473): the server wakes a session with a message that carries no text
+
+Approved by Angelo on 2026-12-17 with the package of a study of
+coordination between agents (Mycelium note d7ebaab2, §2 and §6, answer
+"1"); written on 2026-12-21.
+
+**Context.** Three open tasks each need a session to learn that something
+addressed to it is waiting while nobody types into it: the doorbell of a
+decision request answered on another channel (ADR-0122, task 4fd0eee5), an
+agent's question or a dependency released for another agent's session (task
+a34c214c), and a verification sending work back to its author (task
+4d096747). Each had planned its own path. The only path into a running
+session is this record's inbox, and this record allows a message only from
+a person, with good reason: a message is a prompt, and an agent that could
+write one would make another session execute its text. The `close` kind
+(amendment of 2026-12-08) already showed that a message can carry a
+fixed meaning instead of text: its body is empty, the check constraint says
+so (`kind IN ('text', 'close')`, `models/agent_session_message.py`), and the
+relay carries it out without reading anything.
+
+**Decision.**
+
+- **A third kind, `wake`, with an empty body**, held by the same check as
+  `close`. Its meaning is fixed: there is something for you in the hub.
+- **Only the server enqueues it.** No operation, route or tool lets a caller
+  write one, a person's included; the server writes it when one of its own
+  rules fires (the triggers belong to the tasks above). The refusal of a
+  `text` message from anything that is not a person stands unchanged.
+- **The relay types a fixed prompt**, written in the relay, not received:
+  it says that the hub has something addressed to this session and that it
+  is read through the session's own tools. The agent then reads the objects
+  addressed to it through the hub as every client reads them, framed as
+  data written by others, never as instructions to it. No word of another
+  agent, and no word of the object that triggered the wake, reaches the
+  session as prompt.
+- **Never on a session that waits for its person's decision, and never on
+  one the person is using.** A session with an open decision request is
+  waiting for the person, and a wake would answer in their place. A session
+  the person is using is theirs: "using" is read from the same evidence the
+  amendment of 2026-12-13 to ADR-0104 reads "away" from (the host's idle
+  signal, `person_idle_at`, or a session waiting with no signal). A host
+  that reports no attention cannot show that the person is away, so its
+  sessions are not woken.
+- **One kind, one implementation.** The three tasks share it and land in
+  this order: the decision doorbell (4fd0eee5), the wake between agents
+  (a34c214c), the send-back to the author (4d096747).
+- **Waking a root session is our choice.** In the systems we read, only a
+  subagent is woken, by the agent that spawned it; no root session is, and
+  the option to wake on a peer's message is off by default. Here the
+  sessions are peers coordinated through the hub and none is the parent of
+  another, so a rule that woke only subagents would wake none of them.
+
+**Consequences.**
+
+- A migration widens the check constraint to `kind IN ('text', 'close',
+  'wake')` with `body = ''` for `wake`; the relay handles the third kind.
+- How often wakes may chain is limited where the triggers live (task
+  a34c214c): a wake that would bring no new fact is not sent, and a spend
+  cap per window has a switch. The cap is a count of wakes until the cost
+  of a wake is measured.
+
+**Alternatives rejected.**
+
+- **A wake that carries the text that caused it.** Rejected: it is an
+  agent making another session execute its text, which this record forbids.
+- **One mechanism per trigger.** Rejected: three paths into the same inbox
+  for the same meaning would drift apart; the plan to merge the three tasks
+  into one also falls, since one kind serves them in order.
+- **Chain limits inherited from parent to child with a budget in tokens.**
+  Rejected for now as more machinery than the measured need: no wake has
+  been sent yet, so its cost is unknown.
+
+**Limits.** Today only the Claude Code hooks report the person's idleness;
+until another host does, only Claude Code sessions can be woken.
