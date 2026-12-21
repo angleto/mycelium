@@ -140,6 +140,7 @@ class LeftOut(enum.StrEnum):
     notes_not_readable = "notes_not_readable"
     notes_over_budget = "notes_over_budget"
     no_handoff_this_round = "no_handoff_this_round"
+    handoff_of_no_task = "handoff_of_no_task"
 
 
 _WHY: dict[LeftOut, MessageCode] = {
@@ -153,6 +154,7 @@ _WHY: dict[LeftOut, MessageCode] = {
     LeftOut.notes_not_readable: MessageCode.TASK_CONTEXT_LEFT_NOTES_NOT_READABLE,
     LeftOut.notes_over_budget: MessageCode.TASK_CONTEXT_LEFT_NOTES_OVER_BUDGET,
     LeftOut.no_handoff_this_round: MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND,
+    LeftOut.handoff_of_no_task: MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK,
 }
 _NO_BASIS: dict[handoff_svc.NoBasis, LeftOut] = {
     handoff_svc.NoBasis.unrecorded: LeftOut.no_notes_recorded,
@@ -598,6 +600,11 @@ async def _handoff(
     found = await handoff_svc.latest(session, org_id=org_id, task_id=task.id)
     ask = f"task_handoff_get(task_id='{task.id}')"
     section = ContextSection.handoff
+    stray = await handoff_svc.of_no_task(session, org_id=org_id, task_id=task.id, since=found)
+    if stray is not None:
+        draft.leave(
+            section, LeftOut.handoff_of_no_task, f"get_note_part(part_id='{stray.part_id}')"
+        )
     if found is None or (reader.checking and not found.this_round):
         if reader.checking:
             draft.leave(section, LeftOut.no_handoff_this_round, ask)

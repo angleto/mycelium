@@ -168,7 +168,7 @@ class UserReportMessage(UUIDPKMixin, Base):
     by_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
     stored_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     #: The key a paired installation gave this message, unique in its report,
-    #: so that a retry is not a second message (migration 0112).
+    #: so that a retry is not a second message (migration 0113).
     idempotency_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     #: A question is closed when the reporter answers it or its author
     #: withdraws it; only a question is ever closed.

@@ -106,7 +106,7 @@ class ReportSourceToken(Base):
 
 class ReportFeedEntry(Base):
     """One row per report a source filed; ``seq`` moves on each change the
-    source can read. Kept by the triggers of migrations 0110 and 0112: a change
+    source can read. Kept by the triggers of migrations 0110 and 0113: a change
     leaves it null, and the commit numbers it, so nobody else reads a null."""
 
     __tablename__ = "report_feed"

@@ -63,7 +63,7 @@ async def test_rest_refuses_the_exits_then_lets_them_through() -> None:
         assert "consegna" in it.json()["detail"], it.text
 
         r = await c.get("/tasks/handoff", headers=agent, params={"task_id": tid})
-        assert r.json() == {"handoff": None}
+        assert r.json() == {"handoff": None, "of_no_task": None}
         r = await c.post(
             "/tasks/handoff",
             headers=as_w,
@@ -79,6 +79,49 @@ async def test_rest_refuses_the_exits_then_lets_them_through() -> None:
 
         r = await c.post(f"/tasks/{tid}/state", headers=agent, json=move)
         assert r.status_code == 200, r.text
+
+
+async def test_rest_reads_a_handoff_typed_in_the_work_note_and_names_one_of_no_task() -> None:
+    """What a person does from the web: a work note opened from the task and
+    written in is the task's handoff; one written in before the note was
+    linked is no task's, and the read and the refusal both say where it is.
+
+    The first half observed failing on 2026-12-21 on 2f167276."""
+    handoff = "\n\n".join(
+        f"## {h}\n\ntyped" for h in ("Done", "Remaining", "Decided", "Doubts", "Outside the hub")
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner, raw, tid, _user = await _setup(c)
+        agent = {"Authorization": f"Bearer {raw}", "X-Workspace-Id": owner["X-Workspace-Id"]}
+        w = await _worker(c, agent, "A")
+        await _take(c, agent, tid, w)
+        r = await c.post("/notes", headers=owner, json={"kind": "text", "text": handoff})
+        assert r.status_code in (200, 201), r.text
+        stray = r.json()["id"]
+        r = await c.patch(
+            f"/notes/{stray}",
+            headers=owner,
+            json={"expected_version": r.json()["version"], "task_id": tid},
+        )
+        assert r.status_code == 200, r.text
+        got = (await c.get("/tasks/handoff", headers=agent, params={"task_id": tid})).json()
+        assert got["handoff"] is None and got["of_no_task"]["note_id"] == stray
+        assert stray in got["of_no_task"]["message"]
+        r = await c.post(f"/tasks/{tid}/leases/release", headers=agent, json={"worker_id": w})
+        assert r.status_code == 409 and r.json()["code"] == "task.handoff_missing", r.text
+        assert got["of_no_task"]["part_id"] in r.json()["detail"]
+
+        r = await c.post(f"/tasks/{tid}/notes", headers=owner, json={"title": "work"})
+        assert r.status_code in (200, 201), r.text
+        work = r.json()["id"]
+        r = await c.patch(
+            f"/notes/{work}",
+            headers=owner,
+            json={"expected_version": r.json()["version"], "text": handoff},
+        )
+        assert r.status_code == 200, r.text
+        got = (await c.get("/tasks/handoff", headers=agent, params={"task_id": tid})).json()
+        assert got["handoff"]["note_id"] == work and got["of_no_task"] is None
 
 
 async def test_a_person_over_rest_is_asked_for_nothing() -> None:
