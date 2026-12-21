@@ -70,7 +70,10 @@ logos, by reportlab's decode check.
    decoder, and only its label says what it is. A PNG is held to the order its
    specification gives: one picture, the palette only of a picture that uses
    one, as many frames as the animation declares, and nothing that describes
-   the picture after it. A JPEG table that no scan follows is dropped.
+   the picture after it. A JPEG has the scans its kind of picture has room
+   for (one for each component, or, when it is progressive, one for each bit
+   of a coefficient), and a table that no scan follows is dropped. A GIF frame
+   covers some of the canvas and has one control before it.
 3. When EXIF orientation is 2 to 8 the image is decoded, the orientation is
    applied to the pixels and the image is encoded again (JPEG with its own
    quantisation tables, WebP lossless when it was), and the result must pass
@@ -130,8 +133,10 @@ What this does not protect against, and where it stops holding:
   JPEG scan or of a compressed stream, or inside a colour profile. No camera
   or editor writes metadata there, and finding it needs a full decode.
 - Bytes in a table that is well formed and that the picture does not use: a
-  JPEG quantisation or Huffman table no scan names, the common palette of a
-  GIF whose frames all have their own.
+  JPEG quantisation or Huffman table no scan names or that another replaces
+  before a scan, the common palette of a GIF whose frames all have their own.
+- A picture that decoders draw differently is refused rather than changed: a
+  WebP whose header denies the transparency it holds.
 - The ICC profile's description, which can name a device model.
 - Rows and objects stored before this record, except those the maintenance
   commands move. Cleaning them in place, and deciding what to do with a

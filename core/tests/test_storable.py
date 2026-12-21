@@ -675,13 +675,40 @@ def test_the_richest_ordinary_progressive_jpeg_is_inside_the_decode_limit(
     assert passes == pytest.approx(14 if subsampling == 0 else 8, abs=0.01)
 
 
+def _deepest_progression(jpeg: bytes) -> bytes:
+    """``jpeg``'s tables and frame, then the most scans a progressive picture
+    may have: every coefficient of every component sent at the coarsest
+    precision and refined one bit at a time. The entropy data is one byte."""
+    first = jpeg.index(b"\xff\xda")
+    header = jpeg[first + 4 : first + 2 + struct.unpack(">H", jpeg[first + 2 : first + 4])[0]]
+    selectors = header[1 : 1 + 2 * header[0]]
+
+    def scan(named: bytes, first_k: int, last_k: int, ah: int, al: int) -> bytes:
+        body = bytes([len(named) // 2]) + named + bytes([first_k, last_k, ah << 4 | al])
+        return b"\xff\xda" + struct.pack(">H", len(body) + 2) + body + b"\x00"
+
+    out = [scan(selectors, 0, 0, 0, 13)]
+    out += [scan(selectors, 0, 0, bit + 1, bit) for bit in range(12, -1, -1)]
+    for c in range(0, len(selectors), 2):
+        one = selectors[c : c + 2]
+        out += [scan(one, 1, 63, 0, 13)]
+        out += [scan(one, 1, 63, bit + 1, bit) for bit in range(12, -1, -1)]
+    return jpeg[:first] + b"".join(out) + b"\xff\xd9"
+
+
 def test_a_jpeg_of_too_many_scans_is_refused_upright_too() -> None:
+    """Thirty copies of the last scan once made this case; a picture that has
+    no room for them is now refused as unreadable before its cost is read, so
+    the case is the costliest progression a picture may have."""
     jpeg = _plain("JPEG", progressive=True)
-    last = jpeg[jpeg.rindex(b"\xff\xda") : -2]
     pixels = fx.two_tone().width * fx.two_tone().height
     with pytest.raises(ImageRefused) as caught:
-        make_storable(jpeg[:-2] + last * 30 + b"\xff\xd9", max_pixels=pixels)
+        make_storable(_deepest_progression(jpeg), max_pixels=pixels)
     assert caught.value.reason is RefusalReason.TOO_MANY_PIXELS
+    with pytest.raises(ImageRefused) as caught:
+        last = jpeg[jpeg.rindex(b"\xff\xda") : -2]
+        make_storable(jpeg[:-2] + last * 30 + b"\xff\xd9", max_pixels=pixels)
+    assert caught.value.reason is RefusalReason.UNREADABLE
 
 
 def _many_pieces(kind: str, count: int) -> bytes:

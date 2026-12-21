@@ -379,6 +379,7 @@ def _icc_profile(raw: bytes) -> bytes | None:
 _JPEG_SOF = frozenset(
     {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
 )
+_JPEG_PROGRESSIVE = frozenset({0xC2, 0xC6, 0xCA, 0xCE})
 # Tables and parameters a decoder needs: DHT, DAC, DQT, DNL, DRI.
 _JPEG_TABLES = frozenset({0xC4, 0xCC, 0xDB, 0xDC, 0xDD})
 # The end of entropy-coded data: FF followed by anything but a stuffed zero, a
@@ -451,6 +452,46 @@ def _jpeg_place_icc(out: list[bytes], parts: list[tuple[int, bytes]]) -> None:
         )
 
 
+def _jpeg_relabel(out: list[bytes], labelled: dict[int, int], marker: int) -> None:
+    if marker in labelled:
+        out[labelled[marker]] = b""
+    labelled[marker] = len(out)
+
+
+class _JpegScans:
+    """Which scans a picture still has room for. A scan past them is drawn by
+    no decoder, so it could hold anything.
+
+    A sequential picture gives each component one scan. A progressive one
+    sends each coefficient of a component once at some precision, then one bit
+    more at a time: a scan may only begin what was not begun, or take the next
+    bit of what was."""
+
+    def __init__(self, *, progressive: bool) -> None:
+        self._progressive = progressive
+        self._bits: dict[tuple[int, int], int] = {}
+
+    def admits(self, header: bytes) -> bool:
+        first, last, precision = header[-3:]
+        named = header[1:-3:2]
+        if len(set(named)) != len(named):
+            return False
+        if not self._progressive:
+            first, last, precision = 0, 0, 0
+        elif last > 63 or first > last or (first == 0) != (last == 0):
+            return False
+        elif first and len(named) != 1:
+            return False
+        before, bits = precision >> 4, precision & 15
+        if before and bits != before - 1:
+            return False
+        for key in ((c, k) for c in named for k in range(first, last + 1)):
+            if self._bits.get(key) != (before or None):
+                return False
+            self._bits[key] = bits
+        return True
+
+
 def _walk_jpeg(data: bytes) -> _Walked:
     n = len(data)
     out = [b"\xff\xd8"]
@@ -460,6 +501,10 @@ def _walk_jpeg(data: bytes) -> _Walked:
     icc: list[tuple[int, bytes]] = []
     # Component id to the share of the picture's samples it holds.
     components: dict[int, float] = {}
+    progress = _JpegScans(progressive=False)
+    # A decoder applies the last JFIF and the last Adobe label: where each
+    # stands in ``out``, so that one before it can go.
+    labelled: dict[int, int] = {}
     samples = 0.0
     # Where in ``out`` the tables are that no scan has followed yet.
     unused: list[int] = []
@@ -488,6 +533,8 @@ def _walk_jpeg(data: bytes) -> _Walked:
                 if component not in components:
                     raise _Malformed
                 samples += components[component] * width * height
+            if not progress.admits(payload):
+                raise _Malformed
             end = _jpeg_scan_end(data, end)
             out.append(data[pos:end])
             unused.clear()
@@ -501,6 +548,7 @@ def _walk_jpeg(data: bytes) -> _Walked:
             if widest == 0:
                 raise _Malformed
             components = {c: (v >> 4) * (v & 15) / widest for c, v in sampling.items()}
+            progress = _JpegScans(progressive=marker in _JPEG_PROGRESSIVE)
             out.append(data[pos:end])
         elif marker in _JPEG_TABLES:
             if not _jpeg_tables_are_exact(marker, payload):
@@ -511,7 +559,9 @@ def _walk_jpeg(data: bytes) -> _Walked:
             # JFIF without a thumbnail stays, its fourteen bytes and no more; a
             # JFIF thumbnail or a JFXX extension goes (the density it carries
             # is not worth a parser).
-            if payload[:5] == b"JFIF\x00" and len(payload) >= 14 and payload[12:14] == b"\0\0":
+            jfif = payload[:5] == b"JFIF\x00" and len(payload) >= 14
+            if jfif and payload[12:14] == b"\0\0":
+                _jpeg_relabel(out, labelled, marker)
                 out.append(_jpeg_segment(marker, payload[:14]))
         elif marker == 0xE2:
             if payload[:12] == _ICC_LABEL and len(payload) >= 14:
@@ -521,6 +571,7 @@ def _walk_jpeg(data: bytes) -> _Walked:
             # Adobe: the colour transform a CMYK or RGB JPEG needs to decode
             # right, in the last of its twelve bytes.
             if payload[:5] == b"Adobe" and len(payload) >= 12:
+                _jpeg_relabel(out, labelled, marker)
                 out.append(_jpeg_segment(marker, payload[:12]))
         elif marker == 0xE1:
             if payload[:6] == b"Exif\x00\x00" and exif is None:
@@ -680,10 +731,13 @@ def _walk_png(data: bytes) -> _Walked:
             if broken or not 1 <= colours <= 256:
                 raise _Malformed
             if header.colour == 3:  # elsewhere it is a suggestion, or forbidden
-                if palette or pictured or colours > 1 << header.depth:
+                if palette or pictured:
                     raise _Malformed
-                palette = colours
-                out.append(whole)
+                # Entries past what the depth can name are ignored by libpng.
+                palette = min(colours, 1 << header.depth)
+                out.append(
+                    whole if palette == colours else _png_chunk(ctype, payload[: 3 * palette])
+                )
         elif ctype == b"acTL":
             if len(payload) != 8:
                 raise _Malformed
@@ -720,6 +774,8 @@ def _walk_png(data: bytes) -> _Walked:
         elif not pictured and ctype not in seen:
             if ctype == b"iCCP":
                 out.append(_png_icc(whole))
+            elif ctype == b"tRNS" and header.colour == 3 and palette < len(payload) <= 256:
+                out.append(_png_chunk(ctype, payload[:palette]))
             elif _png_ancillary_fits(ctype, len(payload), header, palette):
                 out.append(whole)
             seen.add(ctype)
@@ -837,6 +893,10 @@ def _walk_gif(data: bytes) -> _Walked:
         raise _Malformed
     out = [data[:pos]]
     frames = 0
+    # Where the control of the next frame stands in ``out``: the last one
+    # before the frame is the one a decoder applies, and stays in its place.
+    control: int | None = None
+    looped = False
     pieces = _Pieces()
     while True:
         pieces.one()
@@ -849,21 +909,35 @@ def _walk_gif(data: bytes) -> _Walked:
         if block == 0x2C:  # image descriptor, optional local colour table, LZW data
             if pos + 10 > n:
                 raise _Malformed
-            local = data[pos + 9]
+            left, top, w, h, local = struct.unpack_from("<HHHHB", data, pos + 1)
+            if w == 0 or h == 0 or left >= width or top >= height:
+                raise _Malformed  # it covers no canvas, so nothing draws it
             end = pos + 10
             if local & 0x80:
                 end += 3 * (2 ** ((local & 0x07) + 1))
             end = _gif_skip_subblocks(data, end + 1, pieces)
             out.append(data[pos:end])
+            control = None
             frames += 1
         elif block == 0x21:  # extension
             if pos + 2 > n:
                 raise _Malformed
             end = _gif_skip_subblocks(data, pos + 2, pieces)
-            out.append(_gif_extension(data[pos:end]))
+            kept = _gif_extension(data[pos:end])
+            if data[pos + 1] in (0xF9, 0x01) and control is not None:
+                out[control] = b""  # replaced, or about plain text, which is dropped
+                control = None
+            if data[pos + 1] == 0xF9:
+                control = len(out)
+                out.append(kept)
+            elif kept and not looped:
+                looped = True
+                out.append(kept)
         else:
             raise _Malformed
         pos = end
+    if control is not None:  # about no frame
+        out[control] = b""
     if frames == 0 or width == 0 or height == 0:
         raise _Malformed
     return _Walked(b"".join(out), width, height, None)
@@ -925,9 +999,10 @@ def _webp_picture(
 ) -> tuple[bytes, int, int, bool]:
     """The one picture among ``chunks``, with its size and whether it is
     lossless: the first bitstream, and for a lossy one the transparency
-    before it, when the file's header declares one. A second picture, or a
-    plane with no picture to apply to or that the header denies, is not kept:
-    only its label says what it is."""
+    before it. A second picture, or a plane with no picture to apply to, is
+    not kept: only its label says what it is. A plane the file's header denies
+    is refused: libwebp's own decoder draws it and Pillow does not, so neither
+    keeping it nor dropping it leaves the picture as it was seen."""
     alpha: bytes | None = None
     for fourcc, payload in chunks:
         if fourcc == b"ALPH" and alpha is None:
@@ -938,8 +1013,8 @@ def _webp_picture(
         elif fourcc == b"VP8 ":
             width, height = _vp8_size(payload)
             picture = _riff_chunk(fourcc, payload)
-            if alpha is not None and transparent:
-                if not _webp_alpha_is_one(alpha, width, height):
+            if alpha is not None:
+                if not transparent or not _webp_alpha_is_one(alpha, width, height):
                     raise _Malformed
                 picture = _riff_chunk(b"ALPH", alpha) + picture
             return picture, width, height, False
@@ -1036,17 +1111,30 @@ _WALKERS: dict[ImageFormat, Callable[[bytes], _Walked]] = {
 def _orientation(exif: bytes) -> int:
     """EXIF orientation (1..8), or 1 when absent or unreadable: a value this
     cannot read is dropped with the rest of the block, as a viewer that
-    cannot read it would ignore it."""
-    from PIL import Image
+    cannot read it would ignore it.
 
+    Only the twelve-byte entries of the first directory are read, and the
+    value stands in its entry. Pillow's reader copies what every entry points
+    at, and entries may all point at the same bytes: 1 MB of EXIF with 2,000
+    of them took 1.9 GB (measured on 2026-12-21)."""
     raw = exif[6:] if exif[:6] == b"Exif\x00\x00" else exif
-    try:
-        parsed = Image.Exif()
-        parsed.load(raw)
-        value = parsed.get(0x0112, 1)
-    except Exception:
+    order = {b"II*\x00": "<", b"MM\x00*": ">"}.get(raw[:4])
+    if order is None or len(raw) < 8:
         return 1
-    return value if isinstance(value, int) and 1 <= value <= 8 else 1
+    start = struct.unpack_from(order + "I", raw, 4)[0]
+    if start + 2 > len(raw):
+        return 1
+    count = struct.unpack_from(order + "H", raw, start)[0]
+    for at in range(start + 2, min(start + 2 + 12 * count, len(raw) - 11), 12):
+        tag, kind, values = struct.unpack_from(order + "HHI", raw, at)
+        if tag != 0x0112:
+            continue
+        size = {3: "H", 4: "I"}.get(kind)  # SHORT by the specification; some writers use LONG
+        if size is None or values != 1:
+            return 1
+        value = int(struct.unpack_from(order + size, raw, at + 8)[0])
+        return value if 1 <= value <= 8 else 1
+    return 1
 
 
 _PIL_FORMAT = {

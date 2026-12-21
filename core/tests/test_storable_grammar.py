@@ -134,3 +134,89 @@ def test_a_webp_frame_whose_transparency_the_header_denies_is_refused() -> None:
     data[20] &= ~0x10
     with pytest.raises(ImageRefused):
         _store(bytes(data))
+
+
+def _exif(entries: list[tuple[int, int, int, bytes]], order: str = "<") -> bytes:
+    head = (b"II*\x00" if order == "<" else b"MM\x00*") + struct.pack(order + "IH", 8, len(entries))
+    body = b"".join(struct.pack(order + "HHI", t, k, n) + v for t, k, n, v in entries)
+    return head + body + bytes(4)
+
+
+@pytest.mark.parametrize("order", ["<", ">"])
+@pytest.mark.parametrize(
+    ("kind", "values", "value", "turned"),
+    [(3, 1, 6, True), (4, 1, 6, True), (3, 1, 9, False), (3, 1, 0, False), (2, 1, 6, False),
+     (3, 2, 6, False)],
+)  # fmt: skip
+def test_the_orientation_is_read_from_its_entry(
+    order: str, kind: int, values: int, value: int, turned: bool
+) -> None:
+    packed = struct.pack(order + ("I" if kind == 4 else "Hxx"), value)
+    block = _exif([(0x010F, 2, 4, b"abc\x00"), (0x0112, kind, values, packed)], order)
+    source = png(chunk(b"eXIf", block), STILL)
+    with Image.open(io.BytesIO(_store(source))) as im:
+        assert im.size == ((6, 8) if turned else (8, 6))
+
+
+@pytest.mark.parametrize("length", range(0, 24))
+def test_a_cut_exif_block_is_read_as_no_orientation(length: int) -> None:
+    whole = _exif([(0x0112, 3, 1, struct.pack("<Hxx", 6))])
+    with Image.open(io.BytesIO(_store(png(chunk(b"eXIf", whole[:length]), STILL)))) as im:
+        assert im.size == ((6, 8) if length >= 22 else (8, 6))
+
+
+def _gif() -> bytes:
+    frames = [Image.new("P", (16, 16), i) for i in (1, 2)]
+    buffer = io.BytesIO()
+    frames[0].save(buffer, "GIF", save_all=True, append_images=frames[1:], duration=70, loop=3)
+    return buffer.getvalue()
+
+
+def test_a_gif_keeps_one_control_for_each_frame_and_one_loop() -> None:
+    clean = _store(_gif())
+    assert clean == _gif()
+    control = b"\x21\xf9\x04GPS!\x00"
+    loop = b"\x21\xff\x0bNETSCAPE2.0\x03\x01GP\x00"
+    text = b"\x21\x01\x0c" + bytes(12) + b"\x02hi\x00"
+    first = clean.index(b"\x21\xf9")
+    crowded = clean[:first] + control * 3 + text + clean[first:-1] + loop * 2 + control + b";"
+    assert _store(crowded) == clean
+
+
+@pytest.mark.parametrize("marker", [b"\xff\xe0\x00\x10JFIF\x00GPS!GPS\x00\x00",
+                                    b"\xff\xee\x00\x0eAdobeGPS!GPS"])  # fmt: skip
+def test_a_jpeg_label_is_kept_once(marker: bytes) -> None:
+    buffer = io.BytesIO()
+    fx.two_tone((40, 24)).save(buffer, "JPEG")
+    clean = _store(buffer.getvalue())
+    stored = _store(clean[:2] + marker * 3 + clean[2:])
+    assert stored.count(marker[4:9]) == clean.count(marker[4:9]) == 1 or (
+        stored.count(marker) == 1 and clean.count(marker[4:9]) == 0
+    )
+
+
+def _scans(data: bytes) -> list[bytes]:
+    """The scans of a JPEG Pillow wrote, each with its header."""
+    out = []
+    at = data.index(b"\xff\xda")
+    while True:
+        end = at + 2
+        while not (data[end] == 0xFF and data[end + 1] not in (0, *range(0xD0, 0xD8))):
+            end += 1
+        if data[at + 1] == 0xDA:
+            out.append(data[at:end])
+        if data[end + 1] == 0xD9:
+            return out
+        at = end
+
+
+@pytest.mark.parametrize("progressive", [False, True])
+def test_a_jpeg_scan_the_picture_has_no_room_for_is_refused(progressive: bool) -> None:
+    buffer = io.BytesIO()
+    fx.two_tone((40, 24)).save(buffer, "JPEG", progressive=progressive)
+    clean = _store(buffer.getvalue())
+    scans = _scans(clean)
+    assert len(scans) == (10 if progressive else 1)
+    for scan in scans:
+        with pytest.raises(ImageRefused):
+            _store(clean[:-2] + scan + clean[-2:])
