@@ -175,14 +175,19 @@ def show(
     with client() as c:
         full = _resolve_task(c, task_id)
         task = get_json(c.get(f"/tasks/{full}"))
-        comments = get_json(c.get(f"/tasks/{full}/comments"))
-        reminders = get_json(c.get(f"/tasks/{full}/reminders"))
-        # The ended waits are their own read (dependencies:read), and a
-        # credential may hold tasks:read without it: the self-service and the
-        # extension scope sets do. Refused, the command still shows the task
-        # and says what it left out, instead of failing on the extra read.
-        ended_resp = c.get("/dependencies/ended", params={"task_id": full, "limit": 5})
-        ended = None if ended_resp.status_code == 403 else get_json(ended_resp)
+        # Comments, reminders and ended waits are each their own read with its
+        # own scope (comments:read, notifications:read, dependencies:read), and
+        # a credential may hold tasks:read without them: the self-service and
+        # the extension scope sets hold none of the three. A read refused for
+        # a missing scope is left out and said; any other failure still fails.
+        left_out: list[dict[str, str]] = []
+        comments = _optional_read(c.get(f"/tasks/{full}/comments"), "comments", left_out)
+        reminders = _optional_read(c.get(f"/tasks/{full}/reminders"), "reminders", left_out)
+        ended = _optional_read(
+            c.get("/dependencies/ended", params={"task_id": full, "limit": 5}),
+            "ended_waits",
+            left_out,
+        )
     if json_mode():
         emit_json(
             {
@@ -190,6 +195,9 @@ def show(
                 "comments": comments,
                 "reminders": reminders,
                 "ended_waits": ended["items"] if ended is not None else None,
+                # Each part that is null above because it was refused, with
+                # the server's code; null with no entry here does not occur.
+                "left_out": left_out,
             }
         )
         return
@@ -208,8 +216,6 @@ def show(
             f"  stop waiting: mycelium task unwait {short_id(task['id'])} "
             f"{short_id(hold['task_id'])}"
         )
-    if ended is None:
-        out().print("[dim]Ended waits not shown: this credential cannot read dependencies.[/dim]")
     for gone in ended["items"] if ended is not None else []:
         out().print(
             f"[bold]Ended:[/bold] {escape(gone['successor_title'])} waited for "
@@ -242,6 +248,31 @@ def show(
         out().print("\n[bold]comments[/bold]")
         for cm in comments:
             out().print(f"  [{short_id(cm.get('id'))}] {cm.get('body')}")
+    for part in left_out:
+        out().print(
+            f"[dim]{_LEFT_OUT[part['part']]} not shown: this credential may not read them "
+            f"({part['code']}).[/dim]"
+        )
+
+
+_SCOPE_DENIED = "agent.scope_denied"
+_LEFT_OUT = {"comments": "Comments", "reminders": "Reminders", "ended_waits": "Ended waits"}
+
+
+def _optional_read(resp: Any, part: str, left_out: list[dict[str, str]]) -> Any:
+    """The body of a read `task show` can do without, or None when the
+    server refused it for a scope the credential lacks, recorded in
+    ``left_out``. Only that refusal: a 403 for a role or a person-only act,
+    or any other failure, raises as every read does."""
+    if resp.status_code == 403:
+        try:
+            detail = resp.json().get("detail")
+        except ValueError:
+            detail = None
+        if isinstance(detail, dict) and detail.get("code") == _SCOPE_DENIED:
+            left_out.append({"part": part, "code": _SCOPE_DENIED})
+            return None
+    return get_json(resp)
 
 
 class _IndexScope(enum.StrEnum):

@@ -13,11 +13,15 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 from typer.testing import CliRunner
 
+import mycelium_api.main  # noqa: F401  (builds the route scopes derived from operations)
+from mycelium_api.route_scopes import scope_permits
 from mycelium_cli.cmds import tasks as tasks_cmd
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.main import app
+from mycelium_core.mcp_scopes import EXTENSION_SCOPES, SELF_SERVICE_SCOPES
 
 runner = CliRunner()
 
@@ -34,12 +38,24 @@ def _stub(
     cap: dict[str, Any],
     *,
     verifier: dict[str, Any] | None = None,
-    ended_refused: bool = False,
+    scopes: list[str] | None = None,
+    refuse: dict[str, str] | None = None,
 ):
+    """``scopes``: the credential's scope list, judged by the API's own
+    route table, so a read is refused exactly when the real API refuses it.
+    ``refuse``: a path refused 403 with that code for another reason."""
+
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         cap.setdefault("calls", []).append((request.method, request.url.path, body))
         path = request.url.path
+        template = path.replace(_TASK, "{task_id}")
+        if scopes is not None and not scope_permits(request.method, template, scopes):
+            return httpx.Response(
+                403, json={"detail": {"code": "agent.scope_denied", "message": "scope denied"}}
+            )
+        if refuse and path in refuse:
+            return httpx.Response(403, json={"detail": {"code": refuse[path], "message": "no"}})
         if path == f"/tasks/{_TASK}" and request.method == "GET":
             return httpx.Response(
                 200,
@@ -61,13 +77,6 @@ def _stub(
             return httpx.Response(200, json=[])
         if path == "/dependencies/ended":
             # `task show` lists the waits ended on the task (task fe7fa7e7).
-            # A credential without dependencies:read is refused as the API
-            # refuses it (api/tests/test_ended_waits.py pins that it is).
-            if ended_refused:
-                return httpx.Response(
-                    403,
-                    json={"detail": {"code": "agent.scope_denied", "message": "scope denied"}},
-                )
             return httpx.Response(200, json={"items": [], "next_cursor": None})
         if path == f"/tasks/{_TASK}/leases" and request.method == "GET":
             return httpx.Response(200, json=[])
@@ -169,14 +178,40 @@ def test_show_prints_the_verifier(monkeypatch) -> None:
     assert "verifier: angelo  (user)" in res.output
 
 
-def test_show_still_shows_the_task_to_a_credential_that_cannot_read_dependencies(
-    monkeypatch,
+@pytest.mark.parametrize(
+    "granted",
+    [sorted(SELF_SERVICE_SCOPES), list(EXTENSION_SCOPES)],
+    ids=["self-service", "extension"],
+)
+def test_show_still_shows_the_task_to_a_credential_that_can_read_only_tasks(
+    monkeypatch, granted: list[str]
 ) -> None:
-    # Seen failing on 637a6c9e: the refused read of the ended waits made the
-    # whole command exit 1 with "403 agent.scope_denied", task not shown.
+    # Seen failing on 7f282351 and before: these scope sets hold tasks:read
+    # and none of comments:read, notifications:read, dependencies:read, so
+    # the command exited 1 with "403 agent.scope_denied" on the comments read
+    # and showed nothing of the task.
+    assert scope_permits("GET", "/tasks/{task_id}", granted)
     cap: dict[str, Any] = {}
-    monkeypatch.setattr(tasks_cmd, "client", _stub(cap, ended_refused=True))
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap, scopes=granted))
     res = runner.invoke(app, ["task", "show", _TASK])
     assert res.exit_code == 0, res.output
     assert "id: " + _TASK in res.output
-    assert "Ended waits not shown: this credential cannot read dependencies." in res.output
+    for part in ("Comments", "Reminders", "Ended waits"):
+        assert f"{part} not shown: this credential may not read them" in res.output, part
+
+    res = runner.invoke(app, ["--json", "task", "show", _TASK])
+    assert res.exit_code == 0, res.output
+    shown = json.loads(res.output)
+    assert shown["task"]["id"] == _TASK
+    assert (shown["comments"], shown["reminders"], shown["ended_waits"]) == (None, None, None)
+    assert {p["part"] for p in shown["left_out"]} == {"comments", "reminders", "ended_waits"}
+
+
+def test_show_fails_on_a_refusal_that_is_not_a_missing_scope(monkeypatch) -> None:
+    # Only a missing scope is left out: a role refusal is a real failure.
+    cap: dict[str, Any] = {}
+    refuse = {f"/tasks/{_TASK}/comments": "rbac.role_insufficient"}
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap, refuse=refuse))
+    res = runner.invoke(app, ["task", "show", _TASK])
+    assert res.exit_code != 0
+    assert "rbac.role_insufficient" in str(res.exception)

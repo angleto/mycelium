@@ -210,19 +210,3 @@ async def test_the_list_is_paged_latest_first_and_kept_to_its_workspace() -> Non
         other = await _ws(c)
         assert (await _ended(other))["items"] == []
         assert (await _ended(other, hub))["items"] == []
-
-
-def test_a_credential_can_read_a_task_and_not_its_ended_waits() -> None:
-    # Why `mycelium task show` must survive a refused read of the ended
-    # waits (cli/tests/test_verification_cmds.py): the scope sets a member
-    # grants themselves and the extension asks for hold tasks:read without
-    # dependencies:read, so the second read is refused while the first is not.
-    from mycelium_api.main import app as _app  # noqa: F401  (builds the derived route scopes)
-    from mycelium_api.route_scopes import required_scope, scope_permits
-    from mycelium_core.mcp_scopes import EXTENSION_SCOPES, SELF_SERVICE_SCOPES
-
-    # Refused for the missing key, not because the route is unmapped.
-    assert required_scope("GET", "/dependencies/ended") == "dependencies:read"
-    for granted in (sorted(SELF_SERVICE_SCOPES), list(EXTENSION_SCOPES)):
-        assert scope_permits("GET", "/tasks/{task_id}", granted)
-        assert not scope_permits("GET", "/dependencies/ended", granted)
