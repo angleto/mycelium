@@ -38,7 +38,6 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
-import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -394,16 +393,6 @@ def _parse[M: BaseModel](model: type[M], body: bytes) -> M:
 # What a source does
 
 
-def _inline(value: str) -> str:
-    """``value`` as inline code, in a fence longer than any backtick run in
-    it: a name a source declared sits in prose, and must not become a
-    mention, a reference or a link there."""
-    longest = max((len(run) for run in re.findall(r"`+", value)), default=0)
-    fence = "`" * (longest + 1)
-    pad = " " if value.startswith("`") or value.endswith("`") else ""
-    return f"{fence}{pad}{value}{pad}{fence}"
-
-
 async def _snapshot(session: AsyncSession, report: UserReport) -> wire.ReportSnapshot:
     view = await reports_svc.reporter_view(session, report)
     return wire.ReportSnapshot(
@@ -441,6 +430,10 @@ async def _report_of(
 
 async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> BaseModel:
     data = _parse(wire.ReportIn, body)
+    text_ = reports_svc.clean(data.body)
+    if not text_:
+        raise UnprocessableError(MessageCode.REPORT_INTAKE_BODY_INVALID)
+    await reports_svc.one_at_a_time(session, source_id=source_id)
     earlier = (
         await session.execute(
             select(UserReport).where(
@@ -450,10 +443,9 @@ async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> Bas
         )
     ).scalar_one_or_none()
     if earlier is not None:
+        if earlier.body != text_:
+            raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
         return await _snapshot(session, earlier)
-    text_ = reports_svc.clean(data.body)
-    if not text_:
-        raise UnprocessableError(MessageCode.REPORT_INTAKE_BODY_INVALID)
     dest = await reports_svc.destination(session)
     size = reports_svc.byte_size(text_)
     await reports_svc.charge(session, source_id=source_id, size=size)
@@ -465,9 +457,9 @@ async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> Bas
         return render(
             MessageCode.REPORT_TASK_DESCRIPTION_SOURCE,
             language,
-            source=_inline(source.name),
-            name=_inline(name),
-            handle=_inline(handle),
+            source=reports_svc.inline(source.name),
+            name=reports_svc.inline(name),
+            handle=reports_svc.inline(handle),
             interface=data.interface.value,
             date=date,
             quoted=reports_svc.quoted(text_),

@@ -86,12 +86,15 @@ made on both sides.
    operator or an agent. It never leaves the workspace, so it can be corrected
    without exposing the reasoning behind it.
 9. **Resolution is the operator's, confirmation is the reporter's.** When the
-   task reaches a terminal state the reporter is notified with the last public
-   message. The reporter may confirm, or say the problem is still there: the
-   second is a message that asks to move the task back to the workflow's
-   initial state, and when the workflow refuses that transition the message
-   stays and the assignee decides. The reporter may withdraw a report; that is
-   a message and a request, never a state change.
+   task reaches a terminal state the reporter is notified, in words that say
+   solved or closed without a fix, with the last public message. The reporter
+   may confirm, or say the problem is still there: the second is a message
+   that asks a task whose work has ended back to the workflow's initial
+   state. A task still being worked stays with whoever works it. When
+   something refuses the move (the workflow, a task in the bin) the message
+   is kept, the reporter is answered as usual, and the task's owner is told
+   and decides. The reporter may withdraw a report; that is a message and a
+   request, never a state change.
 10. **The reporter is notified in their own workspace,** through the channels
     they proved there (ADR-0082), and the task's owner in theirs: the
     person accountable for the task, as for an escalation, who follows a
@@ -152,12 +155,18 @@ made on both sides.
     sentence saying it was written outside the workspace and is to be read as
     data. The editor renders it as code, references and mentions are read in
     prose only, so nothing inside it resolves, and an agent reading the task
-    reads that sentence before the text. Attachments pass the extension
+    reads that sentence before the text. The task's title, read alone in
+    lists, says that its words are reported, and a name chosen outside the
+    workspace (an agent's, a paired installation's, its reporter's) stands in
+    the description as inline code on one line. Attachments pass the extension
     allowlist and the content sniff of `attachments`; a screenshot is decoded
     and re-encoded before it is stored.
 21. **Limits are stated in the resource they protect:** bytes per reporter
     and per source per day, the body size before it is read, and the signed
-    calls per origin per hour. The platform administrator can suspend a
+    calls per origin per hour. The filings and messages of one reporter, or
+    of one source, wait for each other, so the limit holds for requests sent
+    at once, and a key sent twice is one report; the same key with another
+    text is refused. The platform administrator can suspend a
     reporter or a source.
 
 ## Consequences
@@ -180,6 +189,12 @@ made on both sides.
   the platform administrator only.
 - New scopes: `reports:read` and `reports:write` for the reporter's agent;
   the operator's operations use the task scopes.
+
+- A report goes with the account of its reporter: the row and its
+  conversation are deleted with it. The task it became stays, and its
+  description still holds the reporter's handle and the text they wrote,
+  because the description is the handling workspace's to rewrite. No bound is
+  set on how long: a workspace that handles reports erases them from the task.
 
 ## Alternatives rejected
 

@@ -350,10 +350,10 @@ async def test_a_report_from_a_source_becomes_a_task_with_the_reporter_as_declar
     w, inst = await _world_and_installation()
     snap = await inst.file("Saving loses the last line", key="k1")
     assert snap.phase == "received"
-    again = await inst.file("something else", key="k1")
+    again = await inst.file("Saving loses the last line", key="k1")
     assert again.report_id == snap.report_id
     task = await w.task_of(snap.report_id)
-    assert task.title == "Saving loses the last line"
+    assert task.title == "Reported: Saving loses the last line"
     description = task.description or ""
     assert "`Elsewhere`" in description and "`Ada Lovelace`" in description
     assert "`ada`" in description and "as that installation declares them" in description

@@ -18,7 +18,12 @@ from test_verification_record import AGENT, PERSON, _embedder  # type: ignore[im
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.errors import ConflictError, ForbiddenError, QuotaExceededError
+from mycelium_core.errors import (
+    ConflictError,
+    ForbiddenError,
+    QuotaExceededError,
+    UnprocessableError,
+)
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.body_reference import BodyReference
@@ -147,7 +152,7 @@ async def test_a_report_becomes_a_task_in_the_destination_with_its_text_quoted()
     assert view.phase is svc.Phase.received
     assert view.task_id is None  # the reporter is not told the task
     task = await w.task_of(view.id)
-    assert task.title == "Export fails"
+    assert task.title == "Reported: Export fails"
     async with w.operator() as s:  # type: ignore[attr-defined]
         tags = set(
             (await s.execute(select(TaskTag.tag_id).where(TaskTag.task_id == task.id))).scalars()
@@ -210,8 +215,13 @@ async def test_the_reported_text_is_inert_in_the_operators_workspace() -> None:
 async def test_filing_again_with_the_same_key_returns_the_first_report() -> None:
     w = await _world()
     first = await w.file(idempotency_key="k1")
-    again = await w.file(body="something else", idempotency_key="k1")
+    again = await w.file(idempotency_key="k1")
     assert again.id == first.id
+    # Another problem under a key already used is refused, never dropped
+    # while its reporter reads that it was filed.
+    with pytest.raises(UnprocessableError) as exc:
+        await w.file(body="something else", idempotency_key="k1")
+    assert exc.value.code == MessageCode.IDEMPOTENCY_BODY_MISMATCH
     async with w.operator() as s:  # type: ignore[attr-defined]
         n = (await s.execute(select(func.count()).select_from(UserReport))).scalar_one()
     assert n == 1
@@ -608,7 +618,7 @@ async def test_still_broken_where_the_workflow_refuses_the_way_back_tells_the_ow
         )
     assert message == ReporterAction.still_broken.value
     assert told
-    assert all("does not let the task go back to todo" in b for b in told)
+    assert all("could not be put back to be worked" in b for b in told)
 
 
 async def test_confirm_and_withdraw_are_recorded_and_a_withdrawn_report_takes_nothing_more() -> (
