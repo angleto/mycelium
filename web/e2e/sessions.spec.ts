@@ -23,6 +23,9 @@ async function login(page: Page) {
 }
 
 interface Host {
+  id: string
+  project: string
+  workspaceId: string
   report: (attention: string, blockedOn?: string) => Promise<void>
   /** What the hooks send on UserPromptSubmit and on Stop (docs/adr/0079,
    *  amendment of 2026-12-08): the prompt with working, the answer with
@@ -67,6 +70,9 @@ async function hostSession(project: string, acceptsMessages = false): Promise<Ho
   const openedBody = (await opened.json()) as { session: { id: string }; join_key: string }
   const id = openedBody.session.id
   return {
+    id,
+    project,
+    workspaceId: headers['X-Workspace-Id'],
     hold: async (title) => {
       const worker = await ctx.post('/tasks/workers', {
         headers: hooks,
@@ -314,5 +320,55 @@ test('the row lists a task its session holds, not marked stale while it is fresh
     await expect(item).not.toContainText(/(nothing written|niente scritto)/)
   } finally {
     await host.close()
+  }
+})
+
+test("a message's link opens the page on its session, and opening it is the person's act", async ({
+  page,
+}) => {
+  // Task 8559f395: the link of "a session is waiting for you" opened the
+  // whole list, and the person could not tell which row was theirs. Seen
+  // failing before the change: the page ignored `session=`, no row was
+  // current, and the session stayed among the finished unseen.
+  const others = await Promise.all(
+    [1, 2, 3].map((n) => hostSession(`e2e-other-${n}-${Date.now()}`)),
+  )
+  const project = `e2e-link-${Date.now()}`
+  const host = await hostSession(project)
+  try {
+    for (const o of others) await o.turn({ reply: 'Something else, done.' })
+    await host.turn({ prompt: 'split the parser' })
+    await host.turn({ reply: 'Split in two.\n\nShall I move the lexer too?' })
+    await login(page)
+
+    await page.goto(`/sessions?workspace=${host.workspaceId}&session=${host.id}`)
+    const row = page.getByRole('listitem', { name: new RegExp(project) })
+    await expect(row).toHaveAttribute('aria-current', 'true', { timeout: 20_000 })
+    await expect(row).toBeInViewport()
+    await expect(row).toBeFocused()
+    // The only one: no other session is current.
+    for (const o of others) {
+      await expect(page.getByRole('listitem', { name: new RegExp(o.project) })).not.toHaveAttribute(
+        'aria-current',
+        'true',
+      )
+    }
+
+    // Opening it from the link marked it seen: it leaves the finished unseen.
+    const { ctx, headers } = await authedApi()
+    await expect
+      .poll(
+        async () => {
+          const r = await ctx.get('/sessions', { headers })
+          const body = (await r.json()) as { sessions: { session_id: string; group: string }[] }
+          return body.sessions.find((x) => x.session_id === host.id)?.group
+        },
+        { timeout: 15_000 },
+      )
+      .toBe('seen')
+    await ctx.dispose()
+  } finally {
+    await host.close()
+    for (const o of others) await o.close()
   }
 })

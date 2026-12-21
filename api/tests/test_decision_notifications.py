@@ -408,9 +408,9 @@ async def test_a_blocked_session_is_told_after_a_minute_once_per_wait(
     told = await _pass_at(monkeypatch, p, dt.timedelta(seconds=70))
     assert told.sessions >= 1
     (note,) = await _session_alerts(p)
-    assert note.title == "A session is waiting for you: Refactor the parser"
+    assert note.title == "Refactor the parser · lab is waiting for you"
     assert note.body.startswith("It asks for a permission and cannot go on without you.")
-    assert f"/sessions?workspace={p['workspace_id']}" in note.body
+    assert note.body.endswith(f"/sessions?workspace={p['workspace_id']}&session={sid}")
 
     # The same wait, later: nothing new.
     await _pass_at(monkeypatch, p, dt.timedelta(minutes=30))

@@ -169,6 +169,7 @@ async def send(
     )
     session.add(msg)
     await session.flush()
+    await sessions_svc.note_person_act(session, session_id=session_id, person_id=actor_id, at=at)
     # The text stays out of the log: it may hold anything the person typed.
     await audit.log(
         session,

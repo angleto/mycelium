@@ -37,10 +37,12 @@ def task_url(task_id: uuid.UUID, org_id: uuid.UUID) -> str:
     return f"{base}/tasks/{task_id}?workspace={org_id}"
 
 
-def sessions_url(org_id: uuid.UUID) -> str:
-    """The sessions page, in the workspace."""
+def sessions_url(org_id: uuid.UUID, session_id: uuid.UUID | None = None) -> str:
+    """The sessions page, in the workspace; with ``session_id``, opened on
+    that session's row, which the page selects and marks seen."""
     base = get_settings().frontend_base_url.rstrip("/")
-    return f"{base}/sessions?workspace={org_id}"
+    url = f"{base}/sessions?workspace={org_id}"
+    return url if session_id is None else f"{url}&session={session_id}"
 
 
 async def language_of(session: AsyncSession, user_id: uuid.UUID) -> str:

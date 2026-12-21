@@ -8786,6 +8786,10 @@ button.btn--danger:hover {
 .sessionrow--working {
   --session-tone: var(--ok);
 }
+/* The session a message's link opened the page on. */
+.sessionrow--focused {
+  box-shadow: 0 0 0 var(--sp-2) var(--accent);
+}
 .sessionrow__mark {
   flex: none;
   width: 3px;
