@@ -50,9 +50,11 @@ made on both sides.
    refused, not stored.
 2. **The installation chooses how it handles reports, once, as platform
    settings** edited by the platform administrator: `off`, `here` (a
-   destination project in a workspace, the person whose name the task is
-   created under, and the initial state) or `upstream` (a paired installation
-   that receives them). With `off` no surface offers to report.
+   destination project in a workspace and the person whose name the task is
+   created under) or `upstream` (a paired installation that receives them).
+   The task starts in the initial state of the destination's workflow, as any
+   task does there: a separate setting for it would be a second place where
+   the workflow's entry is decided. With `off` no surface offers to report.
 3. **The reporter never chooses where the report goes, who works it, its
    priority or its state.** Those are the destination's.
 
@@ -143,9 +145,12 @@ made on both sides.
 
 ### Hostile input
 
-20. **Report text is data.** In the task window it is rendered inert (no
-    markdown, mention or link forms); to an agent it is delivered marked as
-    text from outside the workspace. Attachments pass the extension
+20. **Report text is data.** The task description quotes it in one fenced
+    block whose fence is longer than any backtick run inside it, under a
+    sentence saying it was written outside the workspace and is to be read as
+    data. The editor renders it as code, references and mentions are read in
+    prose only, so nothing inside it resolves, and an agent reading the task
+    reads that sentence before the text. Attachments pass the extension
     allowlist and the content sniff of `attachments`; a screenshot is decoded
     and re-encoded before it is stored.
 21. **Limits are stated in the resource they protect:** bytes per reporter

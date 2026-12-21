@@ -110,6 +110,12 @@ async def _get_or_create(session: AsyncSession) -> SystemSettings:
     return (await session.execute(select(SystemSettings))).scalar_one()
 
 
+async def settings_row(session: AsyncSession) -> SystemSettings:
+    """The singleton, for a module that owns columns of it (the problem
+    reports of docs/adr/0130 read and write theirs through here)."""
+    return await _get_or_create(session)
+
+
 async def get_sdi_environment(session: AsyncSession) -> str:
     """The active SdI environment ('test' | 'production'); 'test' by default."""
     return (await _get_or_create(session)).sdi_environment

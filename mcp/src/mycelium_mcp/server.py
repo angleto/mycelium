@@ -10702,6 +10702,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_notes,
     tools_notifications,
     tools_person_acts,
+    tools_reports,
     tools_sessions,
     tools_tasks,
     tools_time,

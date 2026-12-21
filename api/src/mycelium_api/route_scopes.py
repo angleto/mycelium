@@ -170,6 +170,9 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("GET", "/admin/sdi-environment"): HUMAN_ONLY,
     ("PUT", "/admin/sdi-environment"): HUMAN_ONLY,
     ("PUT", "/admin/sdi-environment/intermediary"): HUMAN_ONLY,
+    # --- reports (the platform administrator's settings, docs/adr/0130) ---
+    ("GET", "/admin/reports"): HUMAN_ONLY,
+    ("PUT", "/admin/reports"): HUMAN_ONLY,
     # --- admin_users ---
     ("GET", "/admin/users"): HUMAN_ONLY,
     ("PATCH", "/admin/users/{user_id}"): HUMAN_ONLY,
