@@ -573,6 +573,9 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("decisions", ("decision_",)),
     ("annotations", ()),
     ("workflows", ()),
+    # Problem reports with Mycelium (docs/adr/0130): registry-bound, domain
+    # from the declaration.
+    ("reports", ()),
     # Navigation/relations must come next: link/relation/resolve tools
     # also contain "note"/"task" in their names, so they would otherwise
     # be swallowed by the notes/tasks rules below.
