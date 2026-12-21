@@ -34,13 +34,19 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import importlib.util
 import uuid
 from collections.abc import Awaitable, Callable
+from pathlib import Path
+from types import ModuleType
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.email_connector import FetchedMessage, OutgoingMessage
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
@@ -55,6 +61,7 @@ from mycelium_core.models.task_collaborator import TaskCollaborator
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import email as svc
 from mycelium_core.services import note_links, taxonomy
+from mycelium_core.services import note_parts as note_parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
@@ -422,6 +429,78 @@ async def test_the_database_moves_a_note_link_only_to_what_supersedes_a_trashed_
     assert await _link(org, user, mid, "note") == other
 
 
+def _migration() -> ModuleType:
+    versions = Path(__file__).resolve().parents[1] / "migrations" / "versions"
+    path = next(versions.glob("*_one_derivation_per_source.py"))
+    spec = importlib.util.spec_from_file_location("one_derivation", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+async def _bare_note(s: AsyncSession, org: uuid.UUID, user: uuid.UUID, text: str) -> uuid.UUID:
+    note = await notes_svc.create_note(
+        s, org_id=org, actor_id=user, kind=NoteKind.text, title=text, text=text
+    )
+    return note.id
+
+
+async def test_the_migration_follows_the_merges_made_before_it() -> None:
+    """Observed failing on 2026-12-21, when the revision moved no link: an
+    email merged before it kept answering "in the trash" with an empty note."""
+    follow = _migration().FOLLOW_MERGES
+    org, user = await _workspace()
+    twice, split, kept, own = [await _message(org, user, _subject()) for _ in range(4)]
+    source = {m: await _call("note", org, user, m) for m in (twice, split, kept, own)}
+    async with tenant_session(str(org), str(user)) as s:
+        first, last, wrong, right, other = [
+            await _bare_note(s, org, user, f"n{i}") for i in range(5)
+        ]
+        for a, b in (
+            (source[twice], first),
+            (first, last),
+            (source[split], right),
+            (source[own], other),
+        ):
+            await note_parts_svc.merge_notes(
+                s, org_id=org, actor_id=user, source_note_id=a, target_note_id=b
+            )
+        # The race: a second target superseded the source, later, with no text.
+        s.add(
+            NoteNoteLink(
+                org_id=org, parent_note_id=wrong, child_note_id=source[split], kind="supersedes"
+            )
+        )
+        # A superseded note in the trash that still holds its text is not a merge.
+        s.add(
+            NoteNoteLink(
+                org_id=org, parent_note_id=wrong, child_note_id=source[kept], kind="supersedes"
+            )
+        )
+        await notes_svc.soft_delete_note(
+            s, org_id=org, actor_id=user, note_id=source[kept], expected_version=1
+        )
+    disable, enable = (
+        f"ALTER TABLE email_messages {w} TRIGGER USER" for w in ("DISABLE", "ENABLE")
+    )
+    back = "UPDATE email_messages SET linked_note_id = :n WHERE id = :m"
+    engine = sa.create_engine(get_settings().database_url_sync)
+    try:
+        with engine.begin() as conn:
+            # As a merge before the revision left them: on the emptied source.
+            conn.execute(sa.text(disable))
+            for m in (twice, split):
+                conn.execute(sa.text(back), {"n": source[m], "m": m})
+            conn.execute(sa.text(follow))
+            conn.execute(sa.text(follow))  # the second finds nothing to do
+            conn.execute(sa.text(enable))
+    finally:
+        engine.dispose()
+    got = {m: await _link(org, user, m, "note") for m in (twice, split, kept, own)}
+    assert got == {twice: last, split: right, kept: source[kept], own: other}
+
+
 async def test_two_concurrent_promotions_of_a_note_make_one_task() -> None:
     """The same defect found by the inventory, in ``promote_note_to_task``:
     a repeated promotion was refused only once the first had committed, so
@@ -474,3 +553,65 @@ async def test_the_database_holds_one_promotion_per_note() -> None:
             other = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="second")
             s.add(NoteTaskLink(org_id=org, note_id=nid, task_id=other.id, kind="promoted_from"))
             await s.flush()
+
+
+@pytest.mark.parametrize("merged_before", [True, False])
+async def test_a_source_in_the_trash_is_not_answered_as_merged_elsewhere(
+    merged_before: bool,
+) -> None:
+    """Observed failing on 2026-12-21: a merge of a trashed source into any
+    note answered with that note, as if its text were there."""
+    org, user = await _workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        source, first, second = [await _bare_note(s, org, user, f"n{i}") for i in range(3)]
+        if merged_before:
+            for _ in range(2):  # the repeat into the same target is answered
+                got = await note_parts_svc.merge_notes(
+                    s, org_id=org, actor_id=user, source_note_id=source, target_note_id=first
+                )
+                assert got.id == first
+        else:
+            await notes_svc.soft_delete_note(
+                s, org_id=org, actor_id=user, note_id=source, expected_version=1
+            )
+        with pytest.raises(NotFoundError):
+            await note_parts_svc.merge_notes(
+                s, org_id=org, actor_id=user, source_note_id=source, target_note_id=second
+            )
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+@pytest.mark.parametrize("elsewhere", [False, True])
+async def test_an_assignee_who_is_not_a_member_is_refused(repeat: bool, elsewhere: bool) -> None:
+    """The first call answered with a database error or, for a member of
+    another workspace, assigned them; the repeat dropped both in silence."""
+    org, user = await _workspace()
+    stranger = (await _workspace())[1] if elsewhere else uuid.uuid4()
+    mid = await _message(org, user, _subject())
+    if repeat:
+        await _call("task", org, user, mid)
+    async with tenant_session(str(org), str(user)) as s:
+        with pytest.raises(DomainError) as refused:
+            await svc.email_to_task(
+                s, org_id=org, actor_id=user, message_id=mid, assignee_ids=[user, stranger]
+            )
+    assert refused.value.code is MessageCode.TASK_ASSIGNEE_NOT_MEMBER
+    assert refused.value.params["user_id"] == str(stranger)
+
+
+async def test_a_repeat_refuses_a_tag_that_is_not_a_project_as_the_first_call_does() -> None:
+    org, user = await _workspace()
+    mid = await _message(org, user, _subject())
+    async with tenant_session(str(org), str(user)) as s:
+        tag = await taxonomy.create_tag(
+            s, org_id=org, actor_id=user, kind=TagKind.generic, name="g"
+        )
+        generic = tag.id
+    for _ in range(2):
+        async with tenant_session(str(org), str(user)) as s:
+            with pytest.raises(DomainError) as refused:
+                await svc.email_to_task(
+                    s, org_id=org, actor_id=user, message_id=mid, project_tag_id=generic
+                )
+        assert refused.value.code is MessageCode.TAG_KIND_MISMATCH
+        await _call("task", org, user, mid)

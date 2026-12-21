@@ -317,6 +317,7 @@ class MessageCode(enum.StrEnum):
     TASK_ALREADY_CLAIMED = "task.already_claimed"
     TASK_OFFER_NO_RECIPIENTS = "task.offer_no_recipients"
     TASK_OWNER_NOT_MEMBER = "task.owner_not_member"
+    TASK_ASSIGNEE_NOT_MEMBER = "task.assignee_not_member"
     # Possession (migration 0017). Four codes, and they are four because
     # they imply four different next actions for an agent that reads
     # them: take it, wait, re-read, or pick a different task.
@@ -1355,6 +1356,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_OWNER_NOT_MEMBER: (
             "The owner of a task must be an active member of this workspace."
+        ),
+        MessageCode.TASK_ASSIGNEE_NOT_MEMBER: (
+            "{user_id} is not a member of this workspace and cannot be assigned a task."
         ),
         MessageCode.TASK_ALREADY_CLAIMED: ("Task has already been claimed by a member"),
         # Each of these names what the caller should do next, because an

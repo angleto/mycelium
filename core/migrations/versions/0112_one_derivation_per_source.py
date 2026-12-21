@@ -33,7 +33,16 @@
     the query that lists them, because which of the two tasks is the
     promotion is a person's decision, not a migration's.
 
-What this does NOT cover: a writer that clears a link and sets another in
+The links that merges left behind
+    A merge made before this revision left the email on the emptied source in
+    the trash. Such a link is moved to the note that superseded it, through
+    as many merges as there were, stopping at the first note that is out of
+    the trash or that holds text. Two targets of one source (a race the
+    service now closes) resolve to the one that holds a part of it. The
+    downgrade leaves them moved: they name the note that holds the text.
+
+What this does NOT cover: a merge whose source was purged, which cleared the
+link and left nothing to follow; a writer that clears a link and sets another in
 two statements (the trigger sees two allowed moves; only the service's
 lock and its reading of the link keep that from happening), and a note made
 from an email by any path other than these two calls (``create_note`` with
@@ -84,6 +93,40 @@ END
 $fn$
 """
 
+# Its own name so a test runs it against real rows.
+FOLLOW_MERGES = """
+WITH RECURSIVE moved AS (
+    SELECT e.id AS email_id, e.linked_note_id AS note_id, ARRAY[e.linked_note_id] AS seen
+    FROM email_messages e
+    WHERE e.linked_note_id IS NOT NULL
+    UNION ALL
+    SELECT m.email_id, t.note_id, m.seen || t.note_id
+    FROM moved m
+    JOIN notes n ON n.id = m.note_id AND n.deleted_at IS NOT NULL
+    CROSS JOIN LATERAL (
+        SELECT l.parent_note_id AS note_id
+        FROM note_note_link l
+        WHERE l.child_note_id = m.note_id AND l.kind = 'supersedes'
+        ORDER BY EXISTS (
+                     SELECT 1 FROM note_part p
+                     WHERE p.note_id = l.parent_note_id AND p.merged_from_note_id = m.note_id
+                 ) DESC,
+                 l.created_at DESC, l.id
+        LIMIT 1
+    ) t
+    WHERE NOT EXISTS (SELECT 1 FROM note_part p WHERE p.note_id = m.note_id)
+      AND t.note_id <> ALL (m.seen)
+)
+UPDATE email_messages e
+SET linked_note_id = last.note_id, version = e.version + 1
+FROM (
+    SELECT DISTINCT ON (email_id) email_id, note_id
+    FROM moved
+    ORDER BY email_id, cardinality(seen) DESC
+) last
+WHERE e.id = last.email_id AND e.linked_note_id <> last.note_id
+"""
+
 _DUPLICATED_NOTES = (
     "SELECT note_id FROM note_task_link WHERE kind = 'promoted_from' "
     "GROUP BY note_id HAVING count(*) > 1"
@@ -92,6 +135,8 @@ _DUPLICATED_NOTES = (
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    # Before the trigger, which admits one step of a chain and not two.
+    op.execute(FOLLOW_MERGES)
     op.execute(_LINK_WRITTEN_ONCE)
     op.execute(
         "CREATE TRIGGER trg_email_messages_link_written_once "

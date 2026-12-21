@@ -670,28 +670,50 @@ async def get_thread_for_message(
     return await get_thread(session, org_id=org_id, thread_id=msg.thread_id)
 
 
-async def _lock_message(session: AsyncSession, *, message_id: uuid.UUID) -> EmailMessage:
-    """The message, locked until the transaction ends.
+async def _claim(
+    session: AsyncSession, *, message_id: uuid.UUID, model: type[Note] | type[Task]
+) -> tuple[EmailMessage, uuid.UUID | None]:
+    """The message, and the note or the task it already became, one of the two
+    locked until the transaction ends.
 
-    The lock is what makes "read the link, create only if it is empty"
-    one step: a concurrent call for the same message waits here and then
-    reads the link the first call wrote, instead of creating a second
-    target and failing on the version. ``populate_existing`` because a
-    message already in the session would otherwise keep the link it was
-    loaded with. The trigger of migration 0112 holds the same rule for a
-    writer that skips this.
+    With a target, the target is what is locked: a merge or a purge of a note
+    locks the note and then writes the message's link, so locking the message
+    first and then the note to tag it would wait for the merge that waits for
+    us (seen as a deadlock answered with a 500 on 2026-12-21). While the target
+    is held its link cannot move, and the link is read again once it is held.
+
+    Without one, the message is what is locked, which makes "read the link,
+    create only if it is empty" one step. A concurrent call that wrote the
+    link while this one waited leaves the first case, so the lock is given
+    back (a savepoint rolled back releases it) and the target is locked
+    instead. The trigger of migration 0112 holds the same rule for a writer
+    that skips this.
     """
-    m = (
+    column = EmailMessage.linked_note_id if model is Note else EmailMessage.linked_task_id
+    read = select(EmailMessage).where(EmailMessage.id == message_id)
+    read = read.execution_options(populate_existing=True)
+    while True:
+        target_id = (
+            await session.execute(select(column).where(EmailMessage.id == message_id))
+        ).scalar_one_or_none()
+        if target_id is None:
+            attempt = await session.begin_nested()
+            message = (await session.execute(read.with_for_update())).scalar_one_or_none()
+            if message is None:
+                raise NotFoundError(MessageCode.EMAIL_MESSAGE_NOT_FOUND)
+            if getattr(message, column.key) is None:
+                await attempt.commit()
+                return message, None
+            await attempt.rollback()
+            continue
         await session.execute(
-            select(EmailMessage)
-            .where(EmailMessage.id == message_id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
+            select(model.id).where(model.id == target_id).with_for_update(key_share=True)
         )
-    ).scalar_one_or_none()
-    if m is None:
-        raise NotFoundError(MessageCode.EMAIL_MESSAGE_NOT_FOUND)
-    return m
+        message = (await session.execute(read)).scalar_one_or_none()
+        if message is None:
+            raise NotFoundError(MessageCode.EMAIL_MESSAGE_NOT_FOUND)
+        if getattr(message, column.key) == target_id:
+            return message, target_id
 
 
 async def _refuse_trashed(
@@ -715,6 +737,7 @@ async def _apply_to_existing(
     model: type[Note] | type[Task],
     target_id: uuid.UUID,
     tag_ids: Sequence[uuid.UUID],
+    project_tag_id: uuid.UUID | None = None,
     assignee_ids: Sequence[uuid.UUID] = (),
 ) -> None:
     """Apply a repeat's request to the target the first call made.
@@ -732,17 +755,10 @@ async def _apply_to_existing(
     target's own operation, never a side effect of asking the email again.
     """
     entity: Literal["note", "task"] = "note" if model is Note else "task"
-    requested = list(dict.fromkeys(tag_ids))
-    if not requested and not assignee_ids:
-        return
-    kinds = dict(
-        (await session.execute(select(Tag.id, Tag.kind).where(Tag.id.in_(requested))))
-        .tuples()
-        .all()
+    named = await tag_assignment.read_named(
+        session, requested=tag_ids, project_tag_id=project_tag_id
     )
-    if any(t not in kinds for t in requested):
-        raise NotFoundError(MessageCode.TAG_NOT_FOUND)
-    structural = [t for t in requested if kinds[t] in (TagKind.client, TagKind.project)]
+    structural = [t for t in (named.client_tag_id, named.project_tag_id) if t is not None]
     if structural:
         junction = (
             select(NoteTag.tag_id).where(NoteTag.note_id == target_id)
@@ -759,9 +775,7 @@ async def _apply_to_existing(
             raise ConflictError(
                 MessageCode.EMAIL_TASK_EXISTS, task_id=str(target_id), tag_ids=foreign
             )
-    for tag_id in requested:
-        if tag_id in structural:
-            continue
+    for tag_id in named.generic_ids:
         await tag_assignment.attach_generic(
             session,
             org_id=org_id,
@@ -802,19 +816,20 @@ async def email_to_task(
     ``EMAIL_TASK_EXISTS`` rather than moving the task.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    msg = await _lock_message(session, message_id=message_id)
-    if msg.linked_task_id is not None:
-        await _refuse_trashed(session, Task, msg.linked_task_id)
+    msg, made = await _claim(session, message_id=message_id, model=Task)
+    if made is not None:
+        await _refuse_trashed(session, Task, made)
         await _apply_to_existing(
             session,
             org_id=org_id,
             actor_id=actor_id,
             model=Task,
-            target_id=msg.linked_task_id,
-            tag_ids=[*tag_ids, *([project_tag_id] if project_tag_id else [])],
+            target_id=made,
+            tag_ids=tag_ids,
+            project_tag_id=project_tag_id,
             assignee_ids=assignee_ids,
         )
-        return msg.linked_task_id
+        return made
     structural = await tag_assignment.resolve_structural(
         session,
         org_id=org_id,
@@ -887,7 +902,10 @@ async def email_to_note(
     duplicate the moment the first is restored. A purged note leaves the
     link NULL (``ON DELETE SET NULL``), and the next call makes a new one.
     A note merged into another is no longer the email's note: the merge
-    re-points the link at the target, and the email answers with that.
+    re-points the link at the target, and the email answers with that. Undoing
+    a merge by hand (the source out of the trash, and an earlier revision of
+    each note) does not bring the link back: the email keeps answering with
+    the note it was merged into, and makes no second one.
 
     The identity is the message row, (account, provider message id), not
     the RFC ``Message-ID`` header: that header is optional and written by
@@ -897,18 +915,18 @@ async def email_to_note(
     deleted and re-added, is two messages and may become two notes.
     """
     await require_role(session, org_id, actor_id, Role.member)
-    msg = await _lock_message(session, message_id=message_id)
-    if msg.linked_note_id is not None:
-        await _refuse_trashed(session, Note, msg.linked_note_id)
+    msg, made = await _claim(session, message_id=message_id, model=Note)
+    if made is not None:
+        await _refuse_trashed(session, Note, made)
         await _apply_to_existing(
             session,
             org_id=org_id,
             actor_id=actor_id,
             model=Note,
-            target_id=msg.linked_note_id,
+            target_id=made,
             tag_ids=tag_ids,
         )
-        return msg.linked_note_id
+        return made
     structural = await tag_assignment.resolve_structural(
         session,
         org_id=org_id,
