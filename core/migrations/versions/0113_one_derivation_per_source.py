@@ -48,8 +48,8 @@ lock and its reading of the link keep that from happening), and a note made
 from an email by any path other than these two calls (``create_note`` with
 the email's text pasted in is a new note, as it should be).
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0113
+Revises: 0112
 Create Date: 2026-12-08
 """
 
@@ -60,8 +60,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0113"
+down_revision: str | None = "0112"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

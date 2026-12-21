@@ -994,7 +994,7 @@ async def promote_note_to_task(
     # Locked: the refusal below is read from ``promoted_at``, and without
     # the lock two concurrent promotions both read it empty and each made a
     # task (task 638b8b73). The second now waits and is refused like a later
-    # call; ``uq_note_task_link_one_promotion`` (migration 0112) holds it in
+    # call; ``uq_note_task_link_one_promotion`` (migration 0113) holds it in
     # the database.
     note = await _get_note(session, org_id=org_id, note_id=note_id, for_update=True)
     if note.promoted_at is not None:

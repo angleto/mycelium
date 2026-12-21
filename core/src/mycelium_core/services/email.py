@@ -686,7 +686,7 @@ async def _claim(
     create only if it is empty" one step. A concurrent call that wrote the
     link while this one waited leaves the first case, so the lock is given
     back (a savepoint rolled back releases it) and the target is locked
-    instead. The trigger of migration 0112 holds the same rule for a writer
+    instead. The trigger of migration 0113 holds the same rule for a writer
     that skips this.
     """
     column = EmailMessage.linked_note_id if model is Note else EmailMessage.linked_task_id

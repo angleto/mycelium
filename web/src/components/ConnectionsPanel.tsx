@@ -210,25 +210,38 @@ export function ConnectionsPanel({
             </h3>
             <ul className="connections__list">
               {g.rows.map((c) => (
-                <li key={c.handle} className="connections__row">
+                <li
+                  key={c.handle}
+                  className={`connections__row${c.wait ? ' connections__row--wait' : ''}`}
+                >
                   <span className="chip">{t(`itemConnections.kind.${c.other_kind}`)}</span>
-                  <Link
-                    to={c.other_kind === 'note' ? `/notes/${c.other_id}` : `/tasks/${c.other_id}`}
-                    className="connections__name"
-                  >
-                    {c.other_title || t('itemConnections.untitled')}
-                  </Link>
-                  {c.wait && (
-                    <span className="muted">
-                      {t(`itemConnections.depType.${c.wait.type}`)}
-                      {c.wait.lag_working_minutes
-                        ? ` · ${t('itemConnections.lag', { minutes: c.wait.lag_working_minutes })}`
-                        : ''}
-                      {c.wait.holding &&
-                        ` · ${t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`)}`}
-                    </span>
-                  )}
-                  {c.wait && <WaitWhy wait={c.wait} />}
+                  <div className="connections__body">
+                    <Link
+                      to={c.other_kind === 'note' ? `/notes/${c.other_id}` : `/tasks/${c.other_id}`}
+                    >
+                      {c.other_title || t('itemConnections.untitled')}
+                    </Link>
+                    {c.wait && (
+                      <span className="muted">
+                        {t(`itemConnections.depType.${c.wait.type}`)}
+                        {c.wait.lag_working_minutes
+                          ? ` · ${t('itemConnections.lag', { minutes: c.wait.lag_working_minutes })}`
+                          : ''}
+                        {c.wait.holding &&
+                          ` · ${t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`)}`}
+                      </span>
+                    )}
+                    {c.wait && <WaitWhy wait={c.wait} />}
+                    {!c.wait && !c.removable && (
+                      <span className="hint">
+                        {t(
+                          c.relation === 'mentions'
+                            ? 'itemConnections.fixed.mentions'
+                            : 'itemConnections.fixed.promoted',
+                        )}
+                      </span>
+                    )}
+                  </div>
                   {c.wait ? (
                     <button
                       type="button"
@@ -247,15 +260,7 @@ export function ConnectionsPanel({
                     >
                       {t('itemConnections.disconnect')}
                     </button>
-                  ) : (
-                    <span className="hint">
-                      {t(
-                        c.relation === 'mentions'
-                          ? 'itemConnections.fixed.mentions'
-                          : 'itemConnections.fixed.promoted',
-                      )}
-                    </span>
-                  )}
+                  ) : null}
                 </li>
               ))}
             </ul>
