@@ -12,11 +12,10 @@ every writer, and nothing stored.
 from __future__ import annotations
 
 import base64
-import os
+import re
 import struct
-import subprocess
-import tempfile
 import uuid
+import zlib
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
@@ -316,16 +315,23 @@ async def test_invoice_pdf_carries_no_exif_from_the_logo() -> None:
 
 
 def _pdf_images(pdf: bytes) -> dict[str, bytes]:
-    """Every image embedded in ``pdf``, as poppler's pdfimages extracts it
-    (``-all``: a JPEG comes out as the DCT stream reportlab wrote)."""
-    with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "inv.pdf")
-        with open(path, "wb") as f:
-            f.write(pdf)
-        subprocess.run(["pdfimages", "-all", path, os.path.join(d, "img")], check=True)  # noqa: S603, S607
-        out = {}
-        for name in os.listdir(d):
-            if name.startswith("img"):
-                with open(os.path.join(d, name), "rb") as f:
-                    out[name] = f.read()
-        return out
+    """Every image stream embedded in ``pdf``, with the text encoding and the
+    compression around it undone: a JPEG comes out as the file that was put
+    in. Read here and not by poppler's pdfimages, which the CI host lacks."""
+    out = {}
+    for n, m in enumerate(
+        re.finditer(rb"<<((?:(?!>>|stream).)*?/Subtype\s*/Image.*?)>>\s*stream\r?\n", pdf, re.S)
+    ):
+        data = pdf[m.end() : pdf.index(b"endstream", m.end())].strip()
+        filters = re.search(rb"/Filter\s*(\[[^\]]*\]|/\w+)", m.group(1))
+        for name in re.findall(rb"/(\w+)", filters.group(1)) if filters else []:
+            if name in (b"ASCII85Decode", b"A85"):
+                data = base64.a85decode(data.removesuffix(b"~>"))
+            elif name in (b"FlateDecode", b"Fl"):
+                data = zlib.decompress(data)
+            else:
+                assert name == b"DCTDecode", name
+                assert data.startswith(b"\xff\xd8"), "not the JPEG the filter says"
+        out[f"img-{n}"] = data
+    assert len(out) == len(re.findall(rb"/Subtype\s*/Image", pdf)), "an image was not read"
+    return out
