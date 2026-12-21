@@ -584,9 +584,9 @@ relay carries it out without reading anything.
   write one, a person's included; the server writes it when one of its own
   rules fires (the triggers belong to the tasks above). The refusal of a
   `text` message from anything that is not a person stands unchanged.
-- **The relay types a fixed prompt**, written in the relay, not received:
-  it says that the hub has something addressed to this session and that it
-  is read through the session's own tools. The agent then reads the objects
+- **The relay writes a fixed prompt into the inbox**, held in the relay, not
+  received: it says that the hub has something addressed to this session and
+  that it is read through the session's own tools. The agent then reads the objects
   addressed to it through the hub as every client reads them, framed as
   data written by others, never as instructions to it. No word of another
   agent, and no word of the object that triggered the wake, reaches the
@@ -599,20 +599,22 @@ relay carries it out without reading anything.
   (`agent_sessions.person_idle_at`) permits a wake. This is narrower than
   "away" in ADR-0104 (amendment of 2026-12-13), which also counts a session
   that has waited five minutes with no signal: there a wrong guess costs a
-  notification, here it types into a prompt the person may be writing. A
+  notification, here it starts a turn in a session the person is working
+  in. A
   host that reports its turns but sends no idle signal is therefore never
   woken.
 - **One kind, one implementation.** The three tasks share it and land in
   this order: the decision doorbell (4fd0eee5), the wake between agents
   (a34c214c), the send-back to the author (4d096747).
-- **Waking a root session is our choice.** The systems we read wake an
-  agent inside a runtime of their own, along the line between an agent and
-  the ones it spawned: one wakes only its subagents, with waking on a peer's
-  message off by default, and another wakes the parent when a child ends.
-  None gives a precedent for a server waking independent sessions on
-  separate hosts. Here the sessions are peers coordinated through the hub
-  and none is the parent of another, so a rule that followed that line would
-  wake none of them.
+- **Waking a root session with no text is our choice.** What we
+  read in other systems is a runtime waking its own subagents, a child's end
+  waking its parent, and an agent's message to another conversation starting
+  a turn there with that message as the prompt. This record takes none of
+  the three: its sessions are peers and none is the parent of
+  another, so the first two would wake none of them, and the third is an
+  agent writing another session's prompt, which it forbids. A wake with no
+  text, enqueued only by the server, rests on our reasons and not on a
+  precedent.
 
 **Consequences.**
 
@@ -621,6 +623,8 @@ relay carries it out without reading anything.
 - A `wake` has no author. `author_user_id` is NOT NULL today; the migration
   makes it nullable and a check holds it null exactly when the kind is
   `wake`, so the row never names a person for something the server wrote.
+  The code that claims a message and records its outcome reads the author
+  and the body of every kind but `close`, so it gains a case for `wake`.
 - How often wakes may chain is limited where the triggers live (task
   a34c214c): a wake that would bring no new fact is not sent, and a spend
   cap per window has a switch. The cap is a count of wakes until the cost
