@@ -313,7 +313,7 @@ async def _deliver_one(
             user_id=uid,
             channel=_HANDOFF_CHANNEL,
             kind="task_handoff",
-            title=f"Handoff: {predecessor.title}"[:300],
+            title=f"Handoff: {predecessor.title}",
             body=message,
             dedupe_key=f"task_handoff:{ho.id}:{uid}",
         )
@@ -636,7 +636,7 @@ async def offer_task(
             user_id=uid,
             channel=_HANDOFF_CHANNEL,
             kind="task_offer",
-            title=f"Task offered: {task.title}"[:300],
+            title=f"Task offered: {task.title}",
             body=f"'{task.title}' is open to claim.",
             dedupe_key=f"task_offer:{task.id}:{task.version}:{uid}",
         )
@@ -764,7 +764,7 @@ async def claim_task(
         user_id=task.owner_id,
         channel=_HANDOFF_CHANNEL,
         kind="task_claimed",
-        title=f"Task claimed: {task.title}"[:300],
+        title=f"Task claimed: {task.title}",
         body=f"'{task.title}' was claimed.",
         dedupe_key=f"task_claim:{task.id}:{actor_id}",
     )
@@ -805,7 +805,7 @@ async def decline_task(
         user_id=task.owner_id,
         channel=_HANDOFF_CHANNEL,
         kind="task_declined",
-        title=f"Task declined: {task.title}"[:300],
+        title=f"Task declined: {task.title}",
         body=f"'{task.title}' was declined by a member.",
         dedupe_key=f"task_decline:{task.id}:{actor_id}",
     )
