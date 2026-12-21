@@ -14,6 +14,12 @@ Observed failing on 2026-12-18, one change at a time, in a copy of the tree:
 - the round left out of ``assert_written``: the next round;
 - the worker left out of it: somebody else's handoff and the partial one;
 - a person asked as a model is: both tests of a person, and the one over REST.
+
+Observed failing on 2026-12-21 on f16e6ea5 (origin/2.6), before the task
+was recorded with the handoff (task 210eddd0): each task reads its own from
+a shared note (the first task read the second's part), and another task's
+handoff does not let a model leave (the move into the station did not
+raise).
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import contracts as contracts_svc
+from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_leases as leases_svc
@@ -316,6 +323,70 @@ async def test_a_part_in_the_same_form_is_a_handoff_however_it_was_added(_embedd
             s, org_id=o.org, actor_id=o.user, note_id=note.id, body=handoff_svc.compose(_said())
         )
     await _pass_on(o, task_id, worker)
+
+
+async def _shared_note(o: _Org, *task_ids: uuid.UUID) -> uuid.UUID:
+    """A note linked as ``artifact`` to every one of ``task_ids``, as a
+    design note several tasks work from is."""
+    async with o.session(PERSON) as s:
+        note = await notes_svc.create_note_for_task(
+            s, org_id=o.org, actor_id=o.user, task_id=task_ids[0], title="design"
+        )
+        for task_id in task_ids[1:]:
+            await note_links_svc.ensure_artifact_link(
+                s, org_id=o.org, actor_id=o.user, note_id=note.id, task_id=task_id
+            )
+        return note.id
+
+
+async def test_each_task_reads_its_own_handoff_from_a_shared_note(_embedder: None) -> None:
+    """Task 210eddd0: both handoffs went into the design note the two tasks
+    share, and each task read back whichever was written last."""
+    o = await _org()
+    first, worker = await _in_work(o)
+    second = await o.task()
+    await o.move(PERSON, second, "working")
+    await o.take(AGENT, second, worker)
+    shared = await _shared_note(o, first, second)
+
+    mine = await _write(o, first, worker, remaining="the first task's")
+    theirs = await _write(o, second, worker, remaining="the second task's")
+
+    remaining = handoff_svc.HandoffSection.remaining
+    for task_id, written, said in (
+        (first, mine, "the first task's"),
+        (second, theirs, "the second task's"),
+    ):
+        read = await _latest(o, task_id)
+        assert read is not None and read.part_id == written.part_id
+        assert read.sections.text[remaining] == said
+        # Not into the note another task works from either.
+        assert written.note_id != shared
+
+
+async def test_another_tasks_handoff_in_a_shared_note_does_not_let_a_model_leave(
+    _embedder: None,
+) -> None:
+    o = await _org()
+    first, worker = await _in_work(o)
+    second = await o.task()
+    await o.move(PERSON, second, "working")
+    await o.take(AGENT, second, worker)
+    shared = await _shared_note(o, first, second)
+    # Given the shape by hand in the shared note: whose it is, nothing says.
+    async with o.session(AGENT, worker=worker) as s:
+        await parts_svc.create_part(
+            s, org_id=o.org, actor_id=o.user, note_id=shared, body=handoff_svc.compose(_said())
+        )
+    await _write(o, second, worker)
+
+    assert await _latest(o, first) is None
+    with pytest.raises(ConflictError) as exc:
+        await _pass_on(o, first, worker)
+    assert exc.value.code is MessageCode.TASK_HANDOFF_MISSING
+    await _pass_on(o, second, worker)
+    await _write(o, first, worker)
+    await _pass_on(o, first, worker)
 
 
 async def test_the_next_round_asks_for_another(_embedder: None) -> None:

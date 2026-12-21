@@ -1,9 +1,9 @@
 """The handoff of a task's work: what whoever leaves it says to whoever
 takes it next (docs/adr/0125).
 
-It is a part of the task's work note (``notes.get_or_create_work_note``), not
-a record of its own: a part whose body has the five headings, done,
-remaining, decided, doubts and outside the hub. This module is the one place
+It is a part of a note linked to the task as ``artifact``, not a record of its
+own: a part whose body has the five headings, done, remaining, decided,
+doubts and outside the hub. This module is the one place
 that writes that shape (:func:`write`), recognises it (:func:`parse`), reads
 the last one back (:func:`latest`) and asks a model for one before it leaves a
 task (:func:`assert_written`).
@@ -12,11 +12,27 @@ Who wrote it and when is never the text's word: it is the activity row of the
 part's creation, which the database stamps with the worker of the call
 (docs/adr/0115) and which the application does not rewrite. So a part added
 with the note tools in the same shape is a handoff too, attributed the same
-way.
+way, when its note is linked to one task alone: nothing else says whose it is.
 
 What it was written on is recorded beside it (:func:`write`, migration 0105,
 docs/adr/0126): the revision of the work note and the memories it refers to,
 which :func:`basis` reads back. A part given the shape by hand has none.
+
+Whose it is is recorded beside it too (migration 0110, task 210eddd0), because
+the note does not say it: a note is linked to as many tasks as link it, and a
+design note several tasks work from is one. Written into such a note, the
+handoff of one task was read back as another's, and let a model leave the
+other task with it (:func:`_of_task`; production: note 9a2adb4a, linked to
+4836a6cc and 18fe7bbb, returned the same part for both). Two ways were
+weighed: writing a handoff only into a note of the task's own, and recording
+the task on the handoff. The first alone does not hold, read from the
+schema: the only constraint on ``note_task_link`` is unique on (note, task,
+kind), so any note can be linked as ``artifact`` to a second task at any
+time, with nothing changing in the note; and the work note
+``notes.get_or_create_work_note`` opens is the oldest note linked, shared or
+not. So the task is recorded, and the note is
+chosen among those of the task alone besides (:func:`_note_to_write`), so a
+handoff does not land in a document other tasks work from.
 
 What it does not do. It does not judge the content: a handoff that says
 nothing true passes, and is the checker's to find. It does not know whether
@@ -47,6 +63,7 @@ from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note
+from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_move import TaskMove
@@ -396,6 +413,28 @@ def _has_outside_heading() -> ColumnElement[bool]:
     )
 
 
+def _of_task(task_id: uuid.UUID) -> ColumnElement[bool]:
+    """The part is the handoff of ``task_id``: recorded as its, or recorded
+    as nobody's (given the shape by hand, written before the task was
+    recorded) and in a note linked to that task alone.
+
+    A part with no task recorded in a note linked to several is nobody's,
+    readable as a part and never a handoff: which of them it hands off is
+    not known, and guessing let one task be left with another's."""
+    recorded = select(WorkHandoffBasis.task_id).where(
+        WorkHandoffBasis.part_id == NotePart.id, WorkHandoffBasis.task_id.is_not(None)
+    )
+    another_task = select(NoteTaskLink.id).where(
+        NoteTaskLink.note_id == NotePart.note_id,
+        NoteTaskLink.kind == "artifact",
+        NoteTaskLink.task_id != task_id,
+    )
+    return or_(
+        recorded.where(WorkHandoffBasis.task_id == task_id).exists(),
+        and_(~recorded.exists(), ~another_task.exists()),
+    )
+
+
 async def _find(
     session: AsyncSession,
     *,
@@ -403,8 +442,8 @@ async def _find(
     task_id: uuid.UUID,
     where: ColumnElement[bool] | None = None,
 ) -> WorkHandoff | None:
-    """The last part of the task's work note that is a handoff, by when it
-    was written."""
+    """The last handoff of the task in the notes linked to it, by when it was
+    written."""
     note_ids = await note_links_svc.notes_for_task(
         session, org_id=org_id, task_id=task_id, kinds=("artifact",)
     )
@@ -425,7 +464,7 @@ async def _find(
             ),
         )
         .outerjoin(AgentWorker, AgentWorker.id == ActivityLog.worker_id)
-        .where(NotePart.note_id.in_(note_ids), _has_outside_heading())
+        .where(NotePart.note_id.in_(note_ids), _of_task(task_id), _has_outside_heading())
         .order_by(NotePart.created_at.desc(), NotePart.ord.desc(), NotePart.id)
     )
     if where is not None:
@@ -564,10 +603,11 @@ async def basis(session: AsyncSession, *, handoff: WorkHandoff) -> Basis | NoBas
 async def _note_to_write(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
 ) -> uuid.UUID:
-    """The task's work note, created when it has none. One the caller may not
-    write (promoted, or protected from an agent) is passed over for another
-    of the task's, or a new one: a model that could not write its handoff
-    could not leave the task."""
+    """The oldest note linked to the task alone, created when it has none. One
+    the caller may not write (promoted, or protected from an agent) is passed
+    over for another of the task's, or a new one: a model that could not
+    write its handoff could not leave the task. One linked to another task as
+    well is passed over the same way: it is the other task's document too."""
     linked = await note_links_svc.notes_for_task(
         session, org_id=org_id, task_id=task_id, kinds=("artifact",)
     )
@@ -578,7 +618,17 @@ async def _note_to_write(
         return note.id
     stmt = (
         select(Note.id)
-        .where(Note.id.in_(linked), Note.promoted_at.is_(None))
+        .where(
+            Note.id.in_(linked),
+            Note.promoted_at.is_(None),
+            ~select(NoteTaskLink.id)
+            .where(
+                NoteTaskLink.note_id == Note.id,
+                NoteTaskLink.kind == "artifact",
+                NoteTaskLink.task_id != task_id,
+            )
+            .exists(),
+        )
         .order_by(Note.created_at, Note.id)
         .limit(1)
     )
@@ -642,9 +692,6 @@ async def write(
         title=render(MessageCode.HANDOFF_TITLE, locale),
         body=body,
     )
-    written = await _find(session, org_id=org_id, task_id=task_id, where=NotePart.id == part.id)
-    if written is None:
-        raise UnprocessableError(MessageCode.TASK_HANDOFF_UNREADABLE)
     # The revision the part's creation has just written: the note as it stands
     # with the handoff in it, whatever is edited afterwards.
     revision_id = (
@@ -661,10 +708,17 @@ async def write(
     ).scalar_one()
     session.add(
         WorkHandoffBasis(
-            org_id=org_id, part_id=part.id, note_revision_id=revision_id, memory_ids=memory_ids
+            org_id=org_id,
+            part_id=part.id,
+            task_id=task_id,
+            note_revision_id=revision_id,
+            memory_ids=memory_ids,
         )
     )
     await session.flush()
+    written = await _find(session, org_id=org_id, task_id=task_id, where=NotePart.id == part.id)
+    if written is None:
+        raise UnprocessableError(MessageCode.TASK_HANDOFF_UNREADABLE)
     return written
 
 

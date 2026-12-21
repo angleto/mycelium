@@ -100,3 +100,32 @@ read.
   which this section names and whose crash is the limit above.
 - **Exempting a possession in which nothing was written.** It is the one the
   next worker can tell least about, and "nothing done" is one line.
+
+## Amendment (2026-12-21, task 210eddd0): a handoff records its task
+
+Decision 2 said every fact the rule reads was already recorded. One was not:
+whose handoff a part is. A handoff was found by looking in every note linked
+to the task, and a note is linked to as many tasks as link it. Two tasks
+working from one design note both wrote their handoffs into it; each read
+back the one written last, and a model could leave one task with the other's
+handoff, because the gate asked only whether the worker had written one in
+those notes.
+
+- **The task is recorded with the handoff**, in `work_handoff_bases.task_id`
+  (migration 0110), and the reading asks for it. A part with no task recorded
+  (given the shape by hand, or written before 0110 and not attributable) is
+  the task's handoff only when its note is linked to that task alone;
+  otherwise it is a readable part and nobody's handoff.
+- **A handoff is written into a note of the task alone**, the oldest one the
+  caller may write, or a new one: a design note other tasks work from is not
+  the place for one task's state.
+- **The rows already there** are attributed by the migration from what was
+  recorded at the time: the note's only task, or the one task of the note
+  whose lease the writing worker held at the write. A worker holding several
+  of the note's tasks at once leaves its handoffs nobody's: the order of its
+  writes against its moves would be a guess.
+
+Rejected: writing handoffs only into the task's own note, without recording
+the task. No note is a task's own for good: linking it to a second task is one
+call and changes nothing in the note, and the work note opened by default is
+the oldest linked, shared or not.
