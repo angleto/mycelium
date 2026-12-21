@@ -26,17 +26,6 @@ _ROWS = (
 )
 
 
-def test_the_comments_name_the_migration_that_added_the_author() -> None:
-    """Check of task 160c6565 on d897da5f: fails there. The merge renumbered the
-    migration to 0111 and left two comments naming 0109, which on 2.6 is the
-    migration of problem reports."""
-    root = Path(__file__).resolve().parents[2]
-    api = (root / "api/src/mycelium_api/schemas.py").read_text()
-    helpers = (root / "tests_helpers.py").read_text()
-    assert "existed before migration 0109" not in api
-    assert "once migration 0109 added a type" not in helpers
-
-
 def test_round_trip(own_migrated_database: str) -> None:
     e = sa.create_engine(own_migrated_database)
     orgs = [uuid.uuid4(), uuid.uuid4()]

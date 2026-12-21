@@ -99,10 +99,10 @@ class EntityRevision(UUIDPKMixin, OrgScopedMixin, Base):
     # list of columns, and neither this one nor ``summary_author`` is in it,
     # so a label can be set after the fact.
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # Who wrote ``summary``, NULL exactly when it is NULL (CHECK in migration
-    # 0111). Set by ``entity_revisions.set_summary`` from the class of the
+    # Who wrote ``summary``, NULL exactly when it is NULL (CHECK in the
+    # migration that adds it). Set by ``entity_revisions.set_summary`` from the class of the
     # session's caller, never from an argument. LIMIT: every label that
-    # existed when migration 0111 ran is ``model``, except the two fixed
+    # existed when that migration ran is ``model``, except the two fixed
     # texts of ``migrate_references`` (``system``): until then the column
     # did not exist and the labeller and a person wrote the same field, so a
     # person's label written before it reads as generated (14,646 of 14,650

@@ -499,8 +499,8 @@ class RevisionOut(BaseModel):
     # falls back to the ``changed_fields`` list.
     summary: str | None = None
     # Who wrote ``summary`` (person, model or system), NULL with it. A label
-    # that existed before migration 0109 reads ``model`` even when a person
-    # wrote it: nothing recorded the difference until then.
+    # older than this column reads ``model`` even when a person wrote it:
+    # nothing recorded the difference until then.
     summary_author: RevisionLabelAuthor | None = None
 
 
