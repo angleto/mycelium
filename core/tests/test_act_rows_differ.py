@@ -21,8 +21,10 @@ from __future__ import annotations
 import datetime as dt
 import itertools
 import os
+import typing
 import uuid
 from collections.abc import Callable
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
@@ -41,7 +43,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
 
 from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.services import person_acts
+from mycelium_core.services import act_words, person_acts
 
 __all__ = ["_embedder"]
 
@@ -251,10 +253,6 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     "workflows.set_project": {"expected_version": 1},
 }
 
-#: Acts with nothing to tell apart: they set one thing of the person's own,
-#: and two proposals differ by what they set it to, which the page shows.
-_NO_OBJECT = {"sessions.set_alerts"}
-
 
 def _proposable() -> list[ops.Operation]:
     return [o for o in ops.load_all().values() if o.access is HUMAN_ONLY and o.only != "rest"]
@@ -293,10 +291,112 @@ def test_an_act_on_items_inside_an_object_names_the_object_too() -> None:
             assert _cases(op), op.id
 
 
-def test_an_act_with_no_target_is_named_by_what_it_creates() -> None:
+def _text(pieces: list[dict[str, Any]]) -> str:
+    return "".join(p["text"] for p in pieces)
+
+
+#: Two values of an argument that is not a closed set, by its type.
+_PAIRS: dict[type, tuple[Any, Any]] = {
+    int: (3, 5),
+    str: ("alpha", "beta"),
+    Decimal: ("1.5", "2"),
+    dt.datetime: ("2026-12-01T09:00:00Z", "2026-12-01T10:00:00Z"),
+}
+
+#: The same for the arguments made of items.
+_ITEMS: dict[str, tuple[Any, Any]] = {
+    "states": (_STATES, [{**_STATES[0], "checks_work": True}, _STATES[1]]),
+    "transitions": ([["queued", "over"]], [["over", "queued"]]),
+}
+
+
+def _two_or_more(name: str, annotation: Any) -> tuple[Any, ...]:
+    closed = act_words.closed_values(annotation)
+    if closed:
+        return closed
+    if name in _ITEMS:
+        return _ITEMS[name]
+    kinds = [k for k in _PAIRS if annotation is k or k in typing.get_args(annotation)]
+    assert len(kinds) == 1, f"no two values for {name!r}: {annotation}"
+    return _PAIRS[kinds[0]]
+
+
+async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: None) -> None:
+    """Silencing a session and lifting the silence were one row, and so were
+    accepting and declining a proposal: the row said the act and its object,
+    never what the argument made of them. For every argument of every act
+    that can be proposed, but the object and the call's own bookkeeping, two
+    proposals that differ in it alone differ in the list, in the words the
+    page draws and in the question the message carries; those the row leaves
+    to the page (``act_words.PAGE_ONLY``, each with its reason) differ there.
+
+    Observed failing on 05cd6c8d."""
+    o = await _org()
+    show = ops.get("decisions.show")
+    asked: list[tuple[str, str, list[uuid.UUID]]] = []
     for op in _proposable():
-        if not op.targets and op.id not in _NO_OBJECT:
-            assert "name" in op.params.model_fields, op.id
+        ids = {
+            f.split(".")[0]: str(uuid.uuid4())
+            for f, _, _ in _cases(op)
+            if op.params.model_fields[f].is_required()
+        }
+        many = {f: [v] for f, v in ids.items() if f.endswith("_ids")}
+        base = {**ids, **many, **_ARGUMENTS.get(op.id, {})}
+        touched = {t.field for t in op.targets} | {t.by for t in op.targets}
+        for name, fi in op.params.model_fields.items():
+            if name in touched or name in act_words.BOOKKEEPING:
+                continue
+            values = list(_two_or_more(name, fi.annotation))
+            if ops.null_means(fi) is not None:
+                values.append(None)
+            if len(values) == 1:
+                continue  # a set of one value: nothing can differ
+            asked.append(
+                (op.id, name, [await _propose(o, op.id, {**base, name: v}) for v in values])
+            )
+    assert {("sessions.mute", "muted"), ("garden.proposals.decide", "verdict")} <= {
+        (op_id, name) for op_id, name, _ in asked
+    }
+    alike = []
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        ctx = ops.OpCtx(session=s, org_id=o.org, actor_id=o.user)
+        for op_id, name, requests in asked:
+            seen: list[tuple[str, ...]] = []
+            for r in requests:
+                row = show.dump(await show(ctx, show.parse({"decision_id": str(r)})))
+                act = next(x["act"] for x in row["options"] if x["act"])
+                if (op_id, name) in act_words.PAGE_ONLY:
+                    field = next((f for f in act["fields"] if f["name"] == name), None)
+                    seen.append((field["value"] if field else "",))
+                else:
+                    seen.append((row["question"], act["summary"] + _text(row["about"])))
+            for spelling in zip(*seen, strict=True):
+                if len(set(spelling)) != len(spelling):
+                    alike.append((op_id, name, spelling))
+    assert not alike, alike
+    # The list of what the row leaves out names arguments that exist.
+    for op_id, name in act_words.PAGE_ONLY:
+        assert name in ops.get(op_id).params.model_fields, (op_id, name)
+
+
+async def test_the_page_says_what_the_silence_will_be(_embedder: None) -> None:
+    """ "False lifts it. yes" stood beside Confirm for the act that silences."""
+    o = await _org()
+    show = ops.get("decisions.show")
+    target = str(uuid.uuid4())
+    said = {}
+    for muted in (True, False):
+        r = await _propose(o, "sessions.mute", {"session_id": target, "muted": muted})
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            ctx = ops.OpCtx(session=s, org_id=o.org, actor_id=o.user)
+            row = show.dump(await show(ctx, show.parse({"decision_id": str(r)})))
+        act = next(x["act"] for x in row["options"] if x["act"])
+        field = next(f for f in act["fields"] if f["name"] == "muted")
+        said[muted] = (act["summary"], field["label"], field["value"])
+    assert said == {
+        True: ("Silence a session: it stops alerting you", "Its alerts", "silenced"),
+        False: ("Lift a session's silence: it alerts you again", "Its alerts", "on again"),
+    }
 
 
 async def test_two_targets_give_two_rows_for_every_act(_embedder: None) -> None:
@@ -342,6 +442,8 @@ async def test_two_targets_give_two_rows_for_every_act(_embedder: None) -> None:
             for i in (first, second):
                 rows[str(i)] = op.dump(await op(ctx, op.parse({"decision_id": str(i)})))
     alike, unnamed = [], []
+    for row in rows.values():
+        row["about"] = _text(row["about"])
     for case, first, second, known_by in asked:
         a, b = rows[str(first)], rows[str(second)]
         if a["question"] == b["question"] or a["about"] == b["about"]:

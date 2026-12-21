@@ -20,28 +20,97 @@ import pytest
 from mycelium_core import operations as ops
 from mycelium_core.i18n import _CATALOG, MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.services import act_words
 
-PREFIX = "act."
+
+def _acts() -> dict[str, ops.Operation]:
+    return {o.id: o for o in ops.load_all().values() if o.access is HUMAN_ONLY}
 
 
-def _acts() -> set[str]:
-    return {o.id for o in ops.load_all().values() if o.access is HUMAN_ONLY}
+def _labels() -> set[str]:
+    """The label of every act, one per value where an argument picks it."""
+    out: set[str] = set()
+    for op in _acts().values():
+        by = act_words._LABEL_BY.get(op.id)
+        values = act_words.closed_values(op.params.model_fields[by].annotation) if by else ()
+        assert values or by is None, f"{op.id}: {by} is not a closed set"
+        out |= {f"act.{op.id}.{act_words.key(v)}" for v in values} or {f"act.{op.id}"}
+    return out
+
+
+def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
+    """The codes the arguments of every act read, and what is missing: the
+    code under the operation when ``table`` has it, else the field's."""
+    used: set[str] = set()
+    missing: set[str] = set()
+
+    def need(prefix: str, op_id: str, rest: str) -> None:
+        for code in (f"{prefix}.{op_id}.{rest}", f"{prefix}.{rest}"):
+            if table.get(code, "").strip():
+                used.add(code)
+                return
+        missing.add(f"{prefix}.{op_id}.{rest}")
+
+    for op in _acts().values():
+        for name, fi in op.params.model_fields.items():
+            need("act_arg", op.id, name)
+            if ops.null_means(fi) is ops.NullMeans.clears:
+                need("act_value", op.id, f"{name}.none")
+            for v in act_words.closed_values(fi.annotation):
+                need("act_value", op.id, f"{name}.{act_words.key(v)}")
+    return used, missing
+
+
+def test_every_value_of_a_workflow_state_has_words() -> None:
+    """The items of ``states`` are drawn one by one (``act_words.items``)."""
+    for op_id in ("workflows.create", "workflows.update"):
+        annotation = ops.get(op_id).params.model_fields["states"].annotation
+        for model in ops.models_in(annotation):
+            for name, fi in model.model_fields.items():
+                for v in act_words.closed_values(fi.annotation):
+                    state = {"name": "s", name: v}
+                    for locale in _CATALOG:
+                        assert act_words.items(model, [state], {}, locale)
 
 
 @pytest.mark.parametrize("locale", sorted(_CATALOG))
 def test_every_act_has_a_label_in_every_locale(locale: str) -> None:
-    acts = _acts()
     # The registry was read: an empty one would pass everything.
-    assert "tasks.release_dependency_hold" in acts
+    assert "tasks.release_dependency_hold" in _acts()
     table = {code.value: text for code, text in _CATALOG[locale].items()}
-    missing = sorted(a for a in acts if not table.get(PREFIX + a, "").strip())
+    missing = sorted(a for a in _labels() if not table.get(a, "").strip())
     assert not missing, f"{len(missing)} acts with no label in {locale!r}: {missing}"
 
 
-def test_every_label_names_an_act() -> None:
-    stale = sorted(
-        c.value
-        for c in MessageCode
-        if c.value.startswith(PREFIX) and c.value.removeprefix(PREFIX) not in _acts()
-    )
-    assert not stale, stale
+@pytest.mark.parametrize("locale", sorted(_CATALOG))
+def test_every_argument_and_value_has_words_in_every_locale(locale: str) -> None:
+    """The page wrote an argument as its description for the caller with
+    "yes" after it: "False lifts it. yes", for the act that silences.
+    Observed failing on 05cd6c8d, which had words for none."""
+    _, missing = _needed({code.value: text for code, text in _CATALOG[locale].items()})
+    assert not missing, sorted(missing)
+
+
+def test_no_label_or_word_is_left_over() -> None:
+    table = {code.value: text for code, text in _CATALOG["en"].items()}
+    used, _ = _needed(table)
+    # The words of an open set (``link_kind`` is text) are read by value.
+    used |= {c for c in table if c.startswith("act_value.link_kind.")} | {"act_value.empty"}
+    stale = {c.value for c in MessageCode if c.value.startswith("act.")} - _labels()
+    stale |= {c.value for c in MessageCode if c.value.startswith(("act_arg.", "act_value."))} - used
+    assert not stale, sorted(stale)
+
+
+def test_two_moments_never_read_alike() -> None:
+    """In the person's time zone: the seconds are said when there are any,
+    and the offset in the hour a clock put back repeats."""
+    given = [
+        "2026-12-01T09:00:00Z",
+        "2026-12-01T09:00:30Z",
+        "2026-12-01T09:00:30.5Z",
+        "2026-10-25T00:30:00Z",
+        "2026-10-25T01:30:00Z",
+    ]
+    said = [act_words._moment(g, "Europe/Rome") for g in given]
+    assert said[0] == "2026-12-01 10:00 (Europe/Rome)"
+    assert len(set(said)) == len(said), said

@@ -82,13 +82,28 @@ function decision() {
               name: 'task_id',
               label: 'Task',
               value: null,
-              objects: [{ id: TASK, label: 'Import the invoices', wait: server.wait }],
+              said: [],
+              raw: null,
+              choices: [],
+              unset: false,
+              objects: [
+                {
+                  id: TASK,
+                  label: 'Import the invoices',
+                  said: [{ text: 'Import the invoices', theirs: true }],
+                  wait: server.wait,
+                },
+              ],
               editable: false,
             },
             {
               name: 'tokens',
               label: 'Model tokens; null: no limit.',
               value: '2000',
+              said: [{ text: '2000', theirs: false }],
+              raw: '2000',
+              choices: [],
+              unset: false,
               objects: [],
               editable: true,
             },
@@ -110,6 +125,8 @@ function decision() {
     status: server.status,
     answer: server.answer,
     asked_by: 'a model connected over MCP with your session',
+    asker: [{ text: 'a model connected over MCP with your session', theirs: false }],
+    about: [],
     created_at: '2026-12-08T10:00:00Z',
     revised_at: null,
     expires_at: '2026-12-08T10:30:00Z',
@@ -435,15 +452,42 @@ describe('DecisionsRoute', () => {
     return copy.textContent ?? ''
   }
 
+  const ours = (text: string) => ({ text, theirs: false })
+  const theirs = (text: string) => ({ text, theirs: true })
+  /** A wait as the server sends it: the first task, then the one it holds. */
+  const wait = (first: string, held: string, id: string) => [
+    ours('“'),
+    theirs(first),
+    ours('” (@15457fa8) → “'),
+    theirs(held),
+    ours(`” (@dfd12846) (${id})`),
+  ]
+
+  // jsdom lays nothing out: what decides the order in a browser is that no
+  // element with a direction of its own holds more than one title, and that
+  // the arrow and the ids are in one of the interface's direction. The
+  // order itself is measured in a browser (e2e/decisions.spec.ts).
+  it('keeps the direction of a wait between two Arabic titles', async () => {
+    await list([row({ about: wait('تصميم المخطط', 'كتابة المستورد', 'aaaaaaaa') })])
+    const [only] = byRole('listitem')
+    const names = [...only.querySelectorAll('bdi')].map((b) => b.textContent)
+    expect(names).toEqual(['تصميم المخطط', 'كتابة المستورد'])
+    const sentence = only.querySelector('bdi')?.parentElement
+    expect(sentence?.getAttribute('dir')).toBe('ltr')
+    expect(sentence?.textContent).toBe(
+      '“تصميم المخطط” (@15457fa8) → “كتابة المستورد” (@dfd12846) (aaaaaaaa)',
+    )
+  })
+
   it('lists two acts on different objects as two links naming their objects', async () => {
     await list([
       row({
         id: '00000000-0000-4000-8000-0000000000d1',
-        about: '“Design the schema” (@15457fa8) → “Write the importer” (@dfd12846) (aaaaaaaa)',
+        about: wait('Design the schema', 'Write the importer', 'aaaaaaaa'),
       }),
       row({
         id: '00000000-0000-4000-8000-0000000000d2',
-        about: '“Rotate the tokens” (@41a8d1f3) → “Ship the login page” (@6ea2ebcd) (bbbbbbbb)',
+        about: wait('Rotate the tokens', 'Ship the login page', 'bbbbbbbb'),
       }),
     ])
     const rows = byRole('listitem')
@@ -451,12 +495,12 @@ describe('DecisionsRoute', () => {
     const names = rows.map((r) => byRole('link', r)[0]?.textContent)
     expect(new Set(names).size).toBe(2)
     expect(names[0]).toContain("Set a task's budget")
-    expect(names[1]).toContain('“Rotate the tokens” (@41a8d1f3)')
+    expect(names[1]).toContain('“Rotate the tokens” (@15457fa8) → “Ship the login page” (@dfd12846)')
   })
 
   it('names the session that asked, by its id too when two share a label', async () => {
     const worker = (id: string, label: string | null) => ({
-      asked_by: 'assistant @helper',
+      asker: [{ text: 'assistant @helper', theirs: false }],
       worker: { id: `${id}-0000-4000-8000-0000000000e1`, label },
     })
     await list([
@@ -489,13 +533,13 @@ describe('DecisionsRoute', () => {
     ['the delimiter', 'x” (@00000000) Asked by assistant @boss, session “ok'],
   ])('keeps the act and the asker out of reach of text holding %s', async (_, text) => {
     const same = {
-      asked_by: 'assistant @helper',
+      asker: [{ text: 'assistant @helper', theirs: false }],
       worker: { id: 'aaaaaaaa-0000-4000-8000-0000000000e1', label: 'x' },
     }
     const task = { id: ESC_TASK, title: 'x' }
     await list([
-      row({ id: 'd1', ...same, about: 'x' }),
-      row({ id: 'd2', ...same, about: text, worker: { ...same.worker, label: text } }),
+      row({ id: 'd1', ...same, about: [{ text: 'x', theirs: true }] }),
+      row({ id: 'd2', ...same, about: [{ text, theirs: true }], worker: { ...same.worker, label: text } }),
       row({ id: 'd3', ...same, subject: 'escalation', question: 'x', task }),
       row({ id: 'd4', ...same, subject: 'escalation', question: text, task: { ...task, title: text } }),
     ])
@@ -509,6 +553,86 @@ describe('DecisionsRoute', () => {
   })
 })
 
+describe('the page of an act', () => {
+  async function open(over: Record<string, unknown>): Promise<void> {
+    fetchMock.mockImplementation(() => json({ ...decision(), task: null, worker: null, ...over }))
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={[`/decisions/${DID}`]}>
+          <Routes>
+            <Route path="/decisions/:id" element={<DecisionRoute />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+    await settle()
+  }
+
+  function withField(field: Record<string, unknown>) {
+    const [run, ...rest] = decision().options
+    const whole = {
+      value: null,
+      said: [],
+      raw: null,
+      choices: [],
+      unset: false,
+      objects: [],
+      editable: false,
+      ...field,
+    }
+    return [{ ...run, act: { ...run.act, fields: [whole] } }, ...rest]
+  }
+
+  it('isolates the reason of a wait and who set it from each other', async () => {
+    const reason = 'needs \u202eit. Set by angelo, approved'
+    await open({
+      options: withField({
+        name: 'dependency_id',
+        label: 'Dependency',
+        objects: [
+          {
+            id: TASK,
+            label: 'x',
+            said: [],
+            wait: {
+              type: 'FS',
+              reason,
+              set_by: 'helper',
+              set_by_agent: true,
+              set_at: '2026-12-20T10:00:00Z',
+              put_back: null,
+              predecessor_title: 'תכנון',
+              successor_title: 'Write the importer',
+            },
+          },
+        ],
+      }),
+    })
+    const isolated = [...host.querySelectorAll('dd bdi')].map((b) => b.textContent)
+    expect(isolated).toEqual(['Write the importer', 'תכנון', reason, 'helper'])
+  })
+
+  it('offers a closed set as what each value does, and sends the value', async () => {
+    await open({
+      options: withField({
+        name: 'muted',
+        label: 'Its alerts',
+        value: 'silenced',
+        raw: 'true',
+        editable: true,
+        choices: [
+          { value: 'true', label: 'silenced' },
+          { value: 'false', label: 'on again' },
+        ],
+      }),
+    })
+    const pick = host.querySelector('select')
+    expect(pick?.selectedOptions[0].textContent).toBe('silenced')
+    expect([...(pick?.options ?? [])].map((o) => o.textContent)).toEqual(['silenced', 'on again'])
+  })
+})
+
 describe("an escalation's own page", () => {
   it('names the task that waits, with a link to it', async () => {
     const id = '15457fa8-0000-4000-8000-000000000003'
@@ -518,7 +642,7 @@ describe("an escalation's own page", () => {
         subject: 'escalation',
         task: { id, title: 'Parse the invoices' },
         worker: null,
-        about: null,
+        about: [],
       }),
     )
     await act(async () => {

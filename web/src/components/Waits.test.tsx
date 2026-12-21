@@ -143,6 +143,11 @@ describe('a wait, where it is met', () => {
     await click(button('Non aspettare più')[0])
     const dialog = document.querySelector('[role=dialog]')!
     expect(dialog.textContent).toContain('«second» aspetta che finisca «first 1».')
+    // Each title is an element of its own, so none can turn the sentence.
+    expect([...dialog.querySelectorAll('bdi')].slice(0, 2).map((b) => b.textContent)).toEqual([
+      'second',
+      'first 1',
+    ])
     expect(dialog.textContent).toContain('«second» potrà iniziare subito.')
     expect(calls).toEqual([])
 

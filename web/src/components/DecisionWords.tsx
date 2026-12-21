@@ -2,18 +2,19 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
 import type { Decision } from '../lib/useDecision'
+import { Said, Worded } from './Said'
 
 // The parts of a decision request that say what it is about and who asked,
 // for the list, Oggi's requests and the request itself.
 //
-// Each part agents write (a title, a session's label, a question) is an
-// element of its own, apart from the words of the server and of the
-// catalogue, and a <bdi>: a title holding U+202E mirrored the act and the
-// asker of its row, and one written like a row read as another act by
-// another asker (task 5f5e8241). Never join them into one sentence.
+// Each text agents write (a title, a session's label, a question) is an
+// element of its own (Said.tsx), apart from the words of the server and of
+// the catalogue: a title holding U+202E mirrored the act and the asker of
+// its row, and one written like a row read as another act by another asker
+// (task 5f5e8241). Never join them into one string.
 
-/** What the request asks, as its row's name: the act and the objects it
- *  would touch, or the question somebody wrote. */
+/** What the request asks, as its row's name: the act with what it would
+ *  touch and settle, or the question somebody wrote. */
 export function DecisionAsks({ d }: { d: Decision }) {
   const { t } = useTranslation()
   const run = d.subject === 'act' ? d.options.find((o) => o.act)?.act : undefined
@@ -29,10 +30,10 @@ export function DecisionAsks({ d }: { d: Decision }) {
       <span>
         {t('decisionRequest.runAct')} {run.summary}
       </span>
-      {d.about && (
+      {d.about.length > 0 && (
         <>
           {' '}
-          <bdi>{d.about}</bdi>
+          <Said pieces={d.about} />
         </>
       )}
     </>
@@ -46,7 +47,7 @@ export function DecisionTask({ d }: { d: Decision }) {
   return (
     <Link to={`/tasks/${d.task.id}`}>
       {t('decisionRequest.aboutTask')}{' '}
-      <bdi>{t('decisionRequest.quoted', { text: d.task.title })}</bdi>{' '}
+      <Worded say={(m) => t('decisionRequest.quoted', m)} theirs={{ text: d.task.title }} />{' '}
       <span>(@{d.task.id.slice(0, 8)})</span>
     </Link>
   )
@@ -60,13 +61,16 @@ export function DecisionAsker({ d }: { d: Decision }) {
   const { t } = useTranslation()
   return (
     <>
-      <bdi>{t('decisionRequest.askedBy', { who: d.asked_by })}</bdi>
+      {t('decisionRequest.askedBy')} <Said pieces={d.asker} />
       {d.worker && (
         <>
           <span>{t('decisionRequest.askedBySession')}</span>{' '}
           {d.worker.label && (
             <>
-              <bdi>{t('decisionRequest.quoted', { text: d.worker.label })}</bdi>{' '}
+              <Worded
+                say={(m) => t('decisionRequest.quoted', m)}
+                theirs={{ text: d.worker.label }}
+              />{' '}
             </>
           )}
           <span>({d.worker.id.slice(0, 8)})</span>

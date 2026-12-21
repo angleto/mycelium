@@ -61,8 +61,9 @@ from mycelium_core.models.agent_session_exchange import (
 from mycelium_core.models.decision_request import DecisionRequest, DecisionState, OptionKind
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.task import Task
-from mycelium_core.services import decision_requests, person_acts, person_notify
+from mycelium_core.services import decision_requests, person_notify
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.act_words import act_label
 from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
 from mycelium_core.services.shown_text import IN_TITLE, quoted
 
@@ -180,13 +181,18 @@ async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID
             title=render(
                 MessageCode.CONFIRM_AT_RISK_TITLE,
                 lang,
-                summary=person_acts.act_label(act["operation"], lang),
+                summary=act_label(act["operation"], act["params"], lang),
             ),
-            body=render(
-                MessageCode.CONFIRM_AT_RISK_BODY,
-                lang,
-                minutes=minutes,
-                url=decision_requests.url(row.id, org_id),
+            body="\n".join(
+                [
+                    *await decision_requests.act_message(session, row, lang),
+                    render(
+                        MessageCode.CONFIRM_AT_RISK_BODY,
+                        lang,
+                        minutes=minutes,
+                        url=decision_requests.url(row.id, org_id),
+                    ),
+                ]
             ),
             dedupe_key=f"confirm:{row.id}:at_risk",
         )

@@ -33,7 +33,7 @@ import json
 import re
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import BaseModel
@@ -45,7 +45,9 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.base import Base
-from mycelium_core.services.shown_text import clean, quoted
+from mycelium_core.services import act_words
+from mycelium_core.services.act_words import Reader
+from mycelium_core.services.shown_text import Said, clean, compose, joined, plain, quote, separated
 
 
 def _cut(expr: str, limit: int = 200) -> str:
@@ -93,7 +95,7 @@ _NAMES: dict[str, _Name] = {
         (
             _cut("nullif(t.memo, '')"),
             _title_of("tasks", "t.task_id"),
-            "to_char(t.started_at, 'YYYY-MM-DD HH24:MI')",
+            "to_char(t.started_at AT TIME ZONE :zone, 'YYYY-MM-DD HH24:MI')",
         ),
         cites=("NULL", "t.task_id", "NULL"),
     ),
@@ -287,57 +289,28 @@ async def run(
 class Field:
     name: str
     label: str
-    value: str | None
-    objects: list[tuple[str, str | None]]
+    #: What the argument will be, in the person's words; empty for one naming
+    #: objects.
+    said: list[Said]
+    objects: list[tuple[str, list[Said]]]
+    #: The value as the operation takes it, for an input to start from.
+    raw: str | None = None
+    #: Every value of a closed set, with its words, for the person to pick.
+    choices: list[tuple[str, str]] = field(default_factory=list)
     #: The act removes this value: the argument is null and the operation
     #: declares that a null clears it (``tasks.set_budget``: no limit).
     unset: bool = False
+
+    @property
+    def value(self) -> str | None:
+        return plain(self.said) if self.said else None
 
 
 # ----- what the person reads ------------------------------------------------
 
 
-def _humanize(name: str) -> str:
-    words = name.removesuffix("_ids").removesuffix("_id").replace("_", " ")
-    return words[:1].upper() + words[1:]
-
-
-def _render(value: Any, names: dict[str, dict[str, str | None]] | None = None) -> str | None:
-    """``value`` as the person reads it. ``names`` holds, per key of an item,
-    the title of each object an id there names (``states.id`` gives the
-    ``id`` of each state its name): such an id is shown by its title, or by
-    its first eight hex digits when the object is gone, never whole."""
-    names = names or {}
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    if isinstance(value, str) and not value.strip():
-        # Text that is empty or only spaces is shown quoted: an act that
-        # clears a memo shows ``""``, not a label over an empty cell, which
-        # reads as "nothing changes" (second verification of 6568cd4d).
-        return json.dumps(value)
-    if isinstance(value, list):
-        if value and all(isinstance(v, dict) for v in value):
-            return "; ".join(
-                ", ".join(
-                    f"{k}: {_object(v, names[k]) if k in names else _render(v)}"
-                    for k, v in item.items()
-                    if v is not None
-                )
-                for item in value
-            )
-        return ", ".join(str(_render(v)) for v in value)
-    return str(value)
-
-
-def _object(value: Any, titles: dict[str, str | None]) -> str:
-    title = titles.get(str(value))
-    return title if title is not None else str(value)[:8]
-
-
 async def _read_names(
-    session: AsyncSession, table: str, ids: list[str]
+    session: AsyncSession, table: str, ids: list[str], zone: str
 ) -> dict[str, list[tuple[str | None, str | None]]]:
     """Per object found, each part of its name with the id it cites, as
     stored."""
@@ -354,86 +327,120 @@ async def _read_names(
                 f"SELECT t.id::text, ARRAY[{parts}], ARRAY[{cited}] "  # noqa: S608
                 f"FROM {table} t WHERE t.id = ANY(:ids)"
             ),
-            {"ids": [uuid.UUID(i) for i in ids]},
+            {"ids": [uuid.UUID(i) for i in ids]} | ({"zone": zone} if ":zone" in parts else {}),
         )
     ).all()
     return {r[0]: list(zip(r[1], r[2], strict=True)) for r in rows}
 
 
-async def _labels(session: AsyncSession, table: str, ids: list[str]) -> dict[str, str | None]:
+async def _labels(
+    session: AsyncSession, table: str, ids: list[str], zone: str
+) -> dict[str, list[Said]]:
     """The name alone, for the page, which gives it a place of its own beside
-    the id."""
-    found = await _read_names(session, table, ids)
-    return {
-        i: _NAMES[table].between.join(clean(p) for p, _ in parts if p is not None) or None
-        for i, parts in found.items()
-    }
+    the id: between quotation marks only where it is made of several."""
+    out: dict[str, list[Said]] = {}
+    for i, parts in (await _read_names(session, table, ids, zone)).items():
+        texts = [p for p, _ in parts if p is not None and clean(p)]
+        out[i] = (
+            [Said(clean(texts[0]), theirs=True)]
+            if len(texts) == 1
+            else separated((quote(p) for p in texts), _NAMES[table].between)
+        )
+    return out
 
 
-def act_label(operation: str, lang: str) -> str:
-    """What the act does, in a few words of the person's language. Not the
-    operation's docstring, which is written for the caller, in English, and
-    whose first line may stop mid-sentence. An act with no label fails here
-    rather than read as its id."""
-    return render(MessageCode(f"act.{operation}"), lang)
-
-
-def _named(table: str, object_id: str, parts: list[tuple[str | None, str | None]]) -> str:
+def _named(table: str, object_id: str, parts: list[tuple[str | None, str | None]]) -> list[Said]:
     """One object in a sentence: each part of its name between quotation
     marks it cannot contain (``shown_text``), and always its short id, so two
     objects of any kind read apart whatever they are called."""
-    words = []
+    words: list[list[Said]] = []
     for value, cites in parts:
-        cited = f"(@{cites[:8]})" if cites else ""
-        said = " ".join(x for x in (quoted(value) if value is not None else "", cited) if x)
-        if said:
-            words.append(said)
+        cited = [Said(f"(@{cites[:8]})")] if cites else []
+        if value is not None or cited:
+            words.append(separated(filter(None, (quote(value) if value else [], cited)), " "))
     short = f"@{object_id[:8]}" if table in _CITED else object_id[:8]
-    return f"{_NAMES[table].between.join(words)} ({short})" if words else short
+    if not words:
+        return [Said(short)]
+    return joined([*separated(words, _NAMES[table].between), Said(f" ({short})")])
 
 
-async def objects(session: AsyncSession, operation: str, params: dict[str, Any]) -> list[str]:
-    """Every object the act would touch with ``params``, as a person tells it
-    from another: what they know it by, and its short id. Read from the
-    operation's targets, so an act names what its arguments name and nothing
-    the proposer wrote about it. An object gone, or not visible to this
-    session, is its short id alone. An act that creates its object has no
-    target: the name it gives the object is what tells it.
+async def _objects(
+    session: AsyncSession, target: ops.Target, params: dict[str, Any], zone: str
+) -> list[list[Said]]:
+    ids = _ids(params, target.field)
+    if not ids:
+        return []
+    table = _table(target, params)
+    found = await _read_names(session, table, ids, zone)
+    return [_named(table, i, found.get(i, [])) for i in ids]
+
+
+async def objects(
+    session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
+) -> list[list[Said]]:
+    """What the act is on, as a person tells it from another: what they know
+    it by, and its short id. Read from the first of the operation's targets
+    (the others are arguments of the act, :func:`details`), so an act names
+    what its arguments name and nothing the proposer wrote about it. An
+    object gone, or not visible to this session, is its short id alone.
 
     Eight hex digits of a random id: two objects of one name read alike once
     in four billion pairs."""
     op = ops.get(operation)
-    out: list[str] = []
-    for target in op.targets:
-        ids = _ids(params, target.field)
-        if not ids:
+    return await _objects(session, op.targets[0], params, who.zone) if op.targets else []
+
+
+async def details(
+    session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
+) -> list[list[Said]]:
+    """What else the act settles, an argument each: "Model tokens at most:
+    1000". Every argument is here but the object, what the act's label says,
+    what changes nothing, the call's own bookkeeping, and the few a line
+    cannot hold (``act_words.PAGE_ONLY``)."""
+    op = ops.get(operation)
+    first = op.targets[0].field if op.targets else None
+    others = {t.field: t for t in op.targets[1:] if "." not in t.field}
+    out: list[list[Said]] = []
+    for name, fi in op.params.model_fields.items():
+        if (
+            name == first
+            or name in act_words.BOOKKEEPING
+            or act_words.said_by_label(op.id, name)
+            or (op.id, name) in act_words.PAGE_ONLY
+        ):
             continue
-        table = _table(target, params)
-        found = await _read_names(session, table, ids)
-        out.extend(_named(table, i, found.get(i, [])) for i in ids)
-    if not op.targets and isinstance(params.get("name"), str):
-        out.append(quoted(params["name"]))
+        given = params.get(name)
+        if given is None:
+            if ops.null_means(fi) is not ops.NullMeans.clears:
+                continue
+            said = act_words.nothing_left(op.id, name, who.lang)
+        elif name in others:
+            said = separated(await _objects(session, others[name], params, who.zone), ", ")
+        elif act_words.says_nothing(op.id, name, given):
+            continue
+        else:
+            said = act_words.value(op, name, fi, given, who, limit=act_words.IN_ROW)
+        label = act_words.argument(op.id, name, who.lang)
+        out.append(compose(MessageCode.DECISION_ACT_DETAIL, who.lang, label=label, value=said))
     return out
 
 
-async def describe(session: AsyncSession, operation: str, params: dict[str, Any]) -> list[Field]:
-    """The arguments of the act in the person's words: each field named and
-    described as the operation declares it, each object it touches by its
-    title or name."""
+async def describe(
+    session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
+) -> list[Field]:
+    """The arguments of the act in the person's words (``act_words``): each
+    named, each object it touches by its title or name, each value as what
+    will be."""
     op = ops.get(operation)
     by_field = {t.field: t for t in op.targets}
-    # The objects named inside an argument's items (``states.id``), by the
-    # argument and then by the key in each item.
-    inner: dict[str, dict[str, dict[str, str | None]]] = {}
-    for t in op.targets:
-        if "." in t.field:
-            outer, _, key = t.field.partition(".")
-            ids = _ids(params, t.field)
-            labels = await _labels(session, _table(t, params), ids) if ids else {}
-            inner.setdefault(outer, {})[key] = labels
     out: list[Field] = []
     for name, fi in op.params.model_fields.items():
         value = params.get(name)
+        label = act_words.argument(op.id, name, who.lang)
+        choices = [
+            (act_words.key(v), plain(act_words.value(op, name, fi, v, who, limit=None)))
+            for v in act_words.closed_values(fi.annotation)
+        ]
         # A null is shown when it removes a value and left out when it keeps
         # one, as the operation declares (``operations.NullMeans``, required
         # of every optional argument of a person's act), an id included.
@@ -442,39 +449,46 @@ async def describe(session: AsyncSession, operation: str, params: dict[str, Any]
         # clears that limit, and the page showed the tokens alone (measured
         # on 2026-12-15, task 564847f4). Showing every null instead lists
         # "memo: removed" for an entry update that keeps the memo. False, 0
-        # and "" are values the act runs with, always shown
-        # (``update_time_entry``).
+        # and "" are values the act runs with, shown unless they leave
+        # things as they are (``act_words``).
         if value is None:
             if ops.null_means(fi) is ops.NullMeans.clears:
+                said = act_words.nothing_left(op.id, name, who.lang)
                 out.append(
                     Field(
-                        name=name,
-                        label=fi.description or _humanize(name),
-                        value=None,
-                        objects=[],
-                        unset=True,
+                        name=name, label=label, said=said, objects=[], choices=choices, unset=True
                     )
                 )
+            continue
+        if act_words.says_nothing(op.id, name, value):
             continue
         target = by_field.get(name)
         if target is not None:
             ids = _ids(params, name)
-            labels = await _labels(session, _table(target, params), ids) if ids else {}
+            labels = await _labels(session, _table(target, params), ids, who.zone) if ids else {}
             out.append(
                 Field(
-                    name=name,
-                    label=fi.description or _humanize(name),
-                    value=None,
-                    objects=[(i, labels.get(i)) for i in ids],
+                    name=name, label=label, said=[], objects=[(i, labels.get(i, [])) for i in ids]
                 )
             )
             continue
+        inner = by_field.get(f"{name}.id")
+        models = ops.models_in(fi.annotation)
+        if models:
+            ids = _ids(params, inner.field) if inner else []
+            was = await _labels(session, _table(inner, params), ids, who.zone) if inner else {}
+            names = {i: "".join(p.text for p in label_) for i, label_ in was.items()}
+            said = act_words.items(models[0], value, names, who.lang)
+        else:
+            said = act_words.value(op, name, fi, value, who, limit=None)
         out.append(
             Field(
                 name=name,
-                label=fi.description or _humanize(name),
-                value=_render(value, inner.get(name)),
+                label=label,
+                said=said,
                 objects=[],
+                raw=act_words.key(value),
+                choices=choices,
             )
         )
     return out
@@ -486,9 +500,10 @@ async def proposer(
     kind: str,
     subject: uuid.UUID | None,
     identity_id: uuid.UUID | None,
-) -> str:
+    lang: str,
+) -> list[Said]:
     """Who wrote a request down, as the person reads it."""
-    who: list[str] = []
+    who: list[list[Said]] = []
     if identity_id is not None:
         handle = (
             await session.execute(
@@ -496,8 +511,10 @@ async def proposer(
             )
         ).scalar_one_or_none()
         if handle:
-            plain = re.fullmatch(r"[\w.-]+", handle)
-            who.append(f"assistant @{handle if plain else quoted(handle)}")
+            named = (
+                [Said(handle, theirs=True)] if re.fullmatch(r"[\w.-]+", handle) else quote(handle)
+            )
+            who.append(compose(MessageCode.DECISION_BY_ASSISTANT, lang, handle=named))
     if subject is not None:
         name = (
             await session.execute(
@@ -505,7 +522,7 @@ async def proposer(
             )
         ).scalar_one_or_none()
         if name:
-            who.append(f"agent token {quoted(name)}")
+            who.append(compose(MessageCode.DECISION_BY_AGENT, lang, name=quote(name)))
     if kind == "mcp_token" and not who:
-        who.append("an agent token")
-    return ", ".join(who) or kind
+        who.append([Said(render(MessageCode.DECISION_BY_UNNAMED_AGENT, lang))])
+    return separated(who, ", ") or [Said(kind)]

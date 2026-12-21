@@ -506,68 +506,82 @@ and the digest changes with it.
   English text of their proposal, with two options (accept, reject). A
   confirmation pending at the migration keeps its act and its expiry.
 
-## Amendment (2026-12-21, task 5f5e8241): a request says what it is about and which session asked
+## Amendment (2026-12-21, task 5f5e8241): a request says what it does, to what, and which session asked
 
 **Context.** Three proposals of one operation on different dependencies read
 word for word the same in the person's list. The question was the
 operation's description, and the asker was the identity, which every session
-on one agent token shares. An escalation's row did not name its task.
+on one agent token shares. An escalation's row did not name its task. The
+arguments that decide what an act does (silence or lift the silence, accept
+or decline) were not in the list at all, and on the request's page they were
+the parameter's description with "yes" after it.
 
 **Decision.**
 
-- The question of a proposed act names the objects its arguments name, read
-  by the server from the operation's declared targets. Every object has a
-  name for each kind an act can touch (a fact by subject, relation and
-  object; a time entry by its task and start; a decision by its reason and
-  task) and always its short id, whatever its kind. Two different targets
-  never read alike: a test makes two objects with the same text for every
-  target of every proposable act, enumerated from the registry, and fails
-  for a new act whose objects have no name. An act that creates its object is
-  told by the name it gives it. Past ten objects the question says how many
-  are left, with a digest of which. Being in the question, it reaches the
-  list, the notification's body and the asker's status alike.
-- The act comes first, in the server's words, and everything somebody wrote
-  after it, each text between quotation marks (`services/shown_text.py`). The
-  text cannot contain those marks, a line break or a control or format
-  character: they are removed or replaced before it enters a sentence. The
-  same holds for a session's label, an agent token's name and the titles in
-  the messages about decisions and waiting sessions.
-- The API gives the objects of an act apart from the question (`about`), and
-  the web page draws the act, the objects, the task, the asker and the
-  session's label as separate elements, isolated from one another. Two
-  sessions may choose one label, so the session's short id is always shown.
-- The question says what the act does with a short label from the catalogue,
-  in the person's language (`act.<operation id>`), as do the messages and the
-  page. The first line of the operation's docstring was English everywhere
-  and could stop mid-sentence. A test reads the registry and fails when an
-  act a person can be asked to run has no label in some locale.
-- `worker_id` records the working session that asked, stamped by the database
-  from the transaction's worker (migration 0110, as ADR-0115 does for
-  revisions). The application cannot rewrite it.
-- A request read back carries its escalation's task and its worker's label.
+- **The act has a label per value.** The question says what the act does with
+  a short label from the catalogue, in the person's language
+  (`act.<operation id>`). Where one argument picks between acts, there is a
+  label for each of its values (`act.sessions.mute.true` and `.false`).
+- **The objects are named by the server**, from the operation's declared
+  targets, and always with their short id. Past ten the question says how
+  many are left, with a digest of which.
+- **Every other argument is in the row**, by a name and in words that say
+  what will be (`act_arg.*`, `act_value.*`): a level, a budget, a threshold, a
+  time in the person's time zone, and what a removed value leaves. An
+  argument given as null that keeps things as they are is not said. Left to
+  the request's page are the version the call was made on, the states and
+  transitions of a workflow, and a text past its first 80 characters
+  (`services/act_words.py` lists them with the reason).
+- **Two acts that do different things never read alike.** One test makes two
+  objects with the same text for every target of every act that can be
+  proposed, another two proposals that differ in one argument, for every
+  argument; both read the registry, so a new act fails until it has its
+  words. A third fails when an argument or a value has none in some locale.
+- **A sentence travels in pieces.** Each piece says whether somebody else
+  wrote it (`services/shown_text.py`). The page draws each of those in an
+  element isolated from the rest, and the sentence around them has the
+  direction of the interface's language. In plain text (the question, a
+  message) a piece that could reorder what is around it is enclosed in
+  isolate marks. One string isolated as a whole took the direction of its
+  first letter: a Hebrew title drew the two ends of a dependency in reverse.
+- **A text somebody wrote is cleaned before it is shown beside a
+  confirmation**: control characters, bidirectional embeddings and overrides,
+  isolates left open and characters with no appearance are removed. The
+  joiners a script or a joined emoji needs stay, and so do characters this
+  version of Unicode does not know. A title is on one line between quotation
+  marks it cannot contain; a reason or a context keeps its lines.
+- **Who asked** is in the row, on the page and in the message: the identity,
+  the session's label and its short id, because two sessions may choose one
+  label. `worker_id` records the session, stamped by the database from the
+  transaction's worker (migration 0111, as ADR-0115 does for revisions). The
+  application cannot rewrite it.
 
 **Alternatives rejected.** Isolating the titles with bidirectional marks
 alone: they stop a title from reordering the row, not from ending its
-sentence with words of its own. Isolating them in the web page alone: the
-same sentence goes out in notifications. Composing the object in the web
-page: every other surface would still read the bare operation. Letting the
-proposing agent describe the object: the person would confirm on the word of
-the proposer, not on the arguments that run.
+sentence with words of its own. Taking the sentence apart in the page: the
+page would have to guess where a title ends, which is what a title written
+like a sentence exploits. Removing every format character: isolation already
+contains the direction of a text, and removal broke Persian words and joined
+emoji. Leaving opposite acts to the request's page: the list is where a
+person tells one request from another. Letting the proposing agent describe
+the act: the person would confirm on the word of the proposer, not on the
+arguments that run.
 
 **Limits.**
 
-- Nothing is backfilled. An act proposed before this change keeps its text,
-  which a trigger forbids rewriting, and expires within 30 minutes. An open
-  escalation names its task at once, because the task is read when the row
-  is. The session behind an older request was never recorded.
-- The titles in the question are those of the moment of the proposal; the
-  objects the list shows are read with it.
+- The page's context paragraph holds the operation's own description, in
+  English in every language. What the act does and settles is said beside it
+  in the person's language.
+- The question is written once, in the language the person has when it is
+  asked, with the names of that moment; the row and the page's fields are
+  read when they are shown.
 - Letters of one script that look like another's stay as written: such texts
-  are told apart by the short id. An option's label and an escalation's own
-  question and context are the agent's words by nature; the page says the
-  question is a question and keeps it apart from the server's words, and the
-  message carries it on lines of its own.
-- An act with no object (the level of session alerts) reads the same twice:
-  what differs is its value, which the request's page shows.
-- The full description on the request's page, and the one inside its context,
-  are still the operation's docstring, in English in every language.
+  are told apart by the short id. A double quotation mark inside a title is
+  shown as a single one.
+- The question, the options and the reasons an agent writes for an escalation
+  are its words by nature: they are cleaned and isolated, not checked.
+- Two texts that share their first 80 characters differ on the request's page
+  and not in the row.
+- Nothing is backfilled. An act proposed before this change keeps its
+  question, which a trigger forbids rewriting, and expires within 30 minutes;
+  the session behind an older request was never recorded.

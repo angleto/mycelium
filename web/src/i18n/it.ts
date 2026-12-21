@@ -633,11 +633,10 @@ export const it: Catalog = {
     intro:
       'Domande che un agente o il sistema ti ha posto, e atti che un modello ha proposto via MCP. Non viene eseguito niente finché non rispondi qui; un atto che scegli viene eseguito come tuo.',
     none: 'Niente aspetta la tua decisione.',
-    unset: 'tolto (l’etichetta dice cosa significa)',
     back: '← Decisioni',
     missing: 'Questa richiesta non esiste qui, oppure non è rivolta a te.',
     notYours: 'Questa domanda è rivolta a un\'altra persona: risponde solo lei.',
-    askedBy: 'Chiesto da {{who}}',
+    askedBy: 'Chiesto da',
     askedBySession: ', sessione',
     aboutTask: 'Task:',
     runAct: 'Eseguire questo atto:',

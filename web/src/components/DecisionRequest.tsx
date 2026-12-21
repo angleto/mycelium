@@ -6,6 +6,7 @@ import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } fr
 import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
 import { DecisionAsker, DecisionTask } from './DecisionWords'
+import { Said, Worded } from './Said'
 import { WaitWhy } from './Waits'
 
 // A question to a person is a record, answered once, from the person's own
@@ -143,27 +144,61 @@ function useWhen() {
 
 function FieldValue({ f }: { f: Field }) {
   const { t } = useTranslation()
-  if (f.unset) return <em>{t('decisionRequest.unset')}</em>
-  if (f.objects.length === 0) return <>{f.value}</>
+  if (f.objects.length === 0) return <Said pieces={f.said} />
   return (
     <ul>
-      {f.objects.map((o) => (
-        <li key={o.id}>
-          {o.wait ? (
-            <>
-              {t(`waits.sentence.${o.wait.type}`, {
-                successor: o.wait.successor_title,
-                predecessor: o.wait.predecessor_title,
-              })}{' '}
-              <WaitWhy wait={o.wait} />
-            </>
-          ) : (
-            (o.label ? <bdi>{o.label}</bdi> : <em>{t('decisionRequest.gone')}</em>)
-          )}{' '}
-          <span className="hint">{o.id.slice(0, 8)}</span>
-        </li>
-      ))}
+      {f.objects.map((o) => {
+        const wait = o.wait
+        return (
+          <li key={o.id}>
+            {wait ? (
+              <>
+                <Worded
+                  say={(m) => t(`waits.sentence.${wait.type}`, m)}
+                  theirs={{ successor: wait.successor_title, predecessor: wait.predecessor_title }}
+                />{' '}
+                <WaitWhy wait={wait} />
+              </>
+            ) : o.said.length > 0 ? (
+              <Said pieces={o.said} />
+            ) : (
+              <em>{t('decisionRequest.gone')}</em>
+            )}{' '}
+            <span className="hint">{o.id.slice(0, 8)}</span>
+          </li>
+        )
+      })}
     </ul>
+  )
+}
+
+/** The control of an argument the person may change. A closed set is
+ *  picked by what each value does, not typed. */
+function FieldInput({
+  id,
+  f,
+  value,
+  disabled,
+  onEdit,
+}: {
+  id: string
+  f: Field
+  value: string
+  disabled: boolean
+  onEdit: (value: string) => void
+}) {
+  if (f.choices.length === 0) {
+    return <input id={id} value={value} disabled={disabled} onChange={(e) => onEdit(e.target.value)} />
+  }
+  return (
+    <select id={id} value={value} disabled={disabled} onChange={(e) => onEdit(e.target.value)}>
+      {f.raw === null && <option value="">{f.value ?? ''}</option>}
+      {f.choices.map((c) => (
+        <option key={c.value} value={c.value}>
+          {c.label}
+        </option>
+      ))}
+    </select>
   )
 }
 
@@ -195,11 +230,12 @@ function ActFields({
                   <label htmlFor={`${option.key}-${f.name}`}>{f.label}</label>
                 </dt>
                 <dd>
-                  <input
+                  <FieldInput
                     id={`${option.key}-${f.name}`}
-                    value={edits[f.name] ?? f.value ?? ''}
+                    f={f}
+                    value={edits[f.name] ?? f.raw ?? ''}
                     disabled={disabled}
-                    onChange={(e) => onEdit(f.name, e.target.value)}
+                    onEdit={(v) => onEdit(f.name, v)}
                   />
                 </dd>
               </div>
@@ -277,7 +313,12 @@ export function QuestionText<O extends OptionText>({
                 <p className="hint">{t('decisionRequest.recordsOnly')}</p>
               )}
               {isRecommended && recommendation && (
-                <p className="hint">{t('decisionRequest.recommendation', { why: recommendation })}</p>
+                <p className="hint">
+                  <Worded
+                    say={(m) => t('decisionRequest.recommendation', m)}
+                    theirs={{ why: recommendation }}
+                  />
+                </p>
               )}
             </li>
           )
@@ -295,7 +336,7 @@ function changedParams(option: Option, edits: Record<string, string>): Record<st
   for (const f of option.act?.fields ?? []) {
     if (!f.editable || !(f.name in edits)) continue
     const v = edits[f.name].trim()
-    if (v === (f.value ?? '')) continue
+    if (v === (f.raw ?? '')) continue
     out[f.name] = v === '' ? null : v
   }
   return Object.keys(out).length > 0 ? out : null
@@ -398,11 +439,16 @@ export function DecisionRequest({
         )}
         {d.answer && (
           <p className="decisionrequest__answer" data-testid="decision-answer">
-            {t('decisionRequest.answered', {
-              answer: d.answer.label ?? '',
-              via: viaText(t, d.answer.via),
-              channel: channelText(t, d.answer.channel),
-            })}
+            <Worded
+              say={(m) =>
+                t('decisionRequest.answered', {
+                  ...m,
+                  via: viaText(t, d.answer?.via),
+                  channel: channelText(t, d.answer?.channel),
+                })
+              }
+              theirs={{ answer: d.answer.label ?? '' }}
+            />
           </p>
         )}
         {notice && (

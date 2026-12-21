@@ -754,7 +754,10 @@ button.running__n {
       0 max(var(--sp-12), env(safe-area-inset-left, 0px));
   }
   .topbar__brand { min-width: 0; overflow: hidden; }
-  .topbar__actions { gap: var(--sp-6); min-width: 0; }
+  /* The name gives way, never the controls: with something waiting for
+     the person they ran past the edge and the page scrolled sideways, 412
+     px in a window of 390 (task 5f5e8241). */
+  .topbar__actions { gap: var(--sp-6); flex-shrink: 0; }
   .running__title { max-width: 6rem; }
 
   /* Sidebar becomes an off-canvas drawer; ``.app--sidebar-open`` slides
@@ -9180,6 +9183,14 @@ button.btn--danger:hover {
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
+  min-width: 0;
+}
+/* A title with no spaces breaks where it must: it made the page 3135 px
+   wide in a window of 1280 (task 5f5e8241). */
+.decisionrequest,
+.decisions__list,
+.todayrow__title {
+  overflow-wrap: anywhere;
 }
 .decisionrequest__question {
   margin: 0;
@@ -9219,7 +9230,7 @@ button.btn--danger:hover {
 }
 .decisionrequest__fields {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: var(--sp-4) var(--sp-12);
   margin: var(--sp-8) 0 0;
 }

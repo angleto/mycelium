@@ -16,11 +16,10 @@ import datetime as dt
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.decision_request import (
     DecisionRequest,
     DecisionSubject,
@@ -31,9 +30,10 @@ from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.task import Task
 from mycelium_core.operations import Kind, OpCtx, Operation, get, operation
 from mycelium_core.services import decision_requests as svc
-from mycelium_core.services import person_acts, person_notify
+from mycelium_core.services import person_acts
 from mycelium_core.services import waits as waits_svc
-from mycelium_core.services.shown_text import clean
+from mycelium_core.services.act_words import Reader, act_label, reader
+from mycelium_core.services.shown_text import Said, clean, plain, separated
 from mycelium_core.services.waits import Wait
 
 DECISIONS = "decisions"
@@ -51,9 +51,26 @@ class DecisionIn(BaseModel):
     decision_id: uuid.UUID
 
 
+class SaidOut(BaseModel):
+    """A piece of a sentence. Draw each piece that is ``theirs`` apart from
+    the words around it (an isolated element): somebody else wrote it, and
+    its direction and its words are its own."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    text: str
+    theirs: bool = Field(description="Written by somebody else: a title, a name, a reason.")
+
+
+class ChoiceOut(BaseModel):
+    value: str = Field(description="What to send.")
+    label: str = Field(description="What it does, in the person's words.")
+
+
 class ObjectOut(BaseModel):
     id: uuid.UUID
     label: str | None = Field(description="Its title or name; null if it is gone.")
+    said: list[SaidOut] = Field(description="The same in pieces.")
     wait: Wait | None = Field(
         None, description="For a dependency: both tasks, why the one waits, and who said so."
     )
@@ -63,9 +80,17 @@ class FieldOut(BaseModel):
     name: str
     label: str
     value: str | None = Field(
-        description="The value as text; null for a field naming objects, or removed."
+        description="What it will be, in the person's words; null for a field naming objects."
     )
-    unset: bool = Field(description="The act removes this value; the label says what that means.")
+    said: list[SaidOut] = Field(description="The same in pieces; empty for objects.")
+    raw: str | None = Field(
+        description="The value as the act takes it, for an input to start from; null for "
+        "objects and for a value the act removes."
+    )
+    choices: list[ChoiceOut] = Field(
+        description="Every value it can take, when they are few; empty otherwise."
+    )
+    unset: bool = Field(description="The act removes this value; ``value`` says what is left.")
     objects: list[ObjectOut] = Field(description="The objects this field names.")
     editable: bool = Field(description="Whether the person may change it when answering.")
 
@@ -121,9 +146,9 @@ class DecisionOut(BaseModel):
     context: str
     question: str
     options: list[OptionOut]
-    about: str | None = Field(
-        description="For a proposed act, the objects it would touch, as its question names "
-        "them: apart from the act and from who asked, which are the server's words."
+    about: list[SaidOut] = Field(
+        description="For a proposed act, what it would touch and settle, as its question says "
+        "it, in pieces: its row in a list. Empty for any other request."
     )
     recommended: str = Field(description="The label of the recommended option.")
     recommendation: str = Field(description="Why it is recommended.")
@@ -132,6 +157,7 @@ class DecisionOut(BaseModel):
     status: Status
     answer: AnswerOut | None
     asked_by: str = Field(description="Who asked.")
+    asker: list[SaidOut] = Field(description="The same in pieces.")
     worker: WorkerRefOut | None = Field(
         description="The working session that asked, which tells apart sessions sharing "
         "one agent token; null when no worker wrote the request."
@@ -154,7 +180,9 @@ def _answer(row: DecisionRequest) -> AnswerOut | None:
     )
 
 
-async def _waits(ctx: OpCtx, op: Operation, params: dict[str, Any]) -> dict[str, tuple[str, Wait]]:
+async def _waits(
+    ctx: OpCtx, op: Operation, params: dict[str, Any], language: str
+) -> dict[str, tuple[str, Wait]]:
     """The dependencies the act names, by id, each with its sentence in the
     language the person chose: the same reader every other surface has."""
     ids = [
@@ -164,14 +192,16 @@ async def _waits(ctx: OpCtx, op: Operation, params: dict[str, Any]) -> dict[str,
     ]
     if not ids:
         return {}
-    language = await person_notify.language_of(ctx.session, ctx.actor_id)
     found = await waits_svc.read(ctx.session, org_id=ctx.org_id, where=TaskDependency.id.in_(ids))
-    # Titles somebody else wrote, on the page a person decides from.
+    # What somebody else wrote, on the page a person decides from.
     shown = [
         w.model_copy(
             update={
                 "predecessor_title": clean(w.predecessor_title),
                 "successor_title": clean(w.successor_title),
+                "predecessor_state": clean(w.predecessor_state),
+                "successor_state": clean(w.successor_state),
+                "reason": clean(w.reason) if w.reason else w.reason,
             }
         )
         for w in found
@@ -179,31 +209,39 @@ async def _waits(ctx: OpCtx, op: Operation, params: dict[str, Any]) -> dict[str,
     return {str(w.id): (waits_svc.sentence(w, language), w) for w in shown}
 
 
-async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
+def _said(pieces: list[Said]) -> list[SaidOut]:
+    return [SaidOut.model_validate(p) for p in pieces]
+
+
+async def _act(ctx: OpCtx, option: dict[str, Any], who: Reader) -> ActOut:
     op = get(option["operation"])
-    waits = await _waits(ctx, op, option["params"])
+    waits = await _waits(ctx, op, option["params"], who.lang)
     editable = set(option.get("editable") or ())
     return ActOut(
         operation=op.id,
-        summary=person_acts.act_label(
-            op.id, await person_notify.language_of(ctx.session, ctx.actor_id)
-        ),
+        summary=act_label(op.id, option["params"], who.lang),
         description=op.doc,
         fields=[
             FieldOut(
                 name=f.name,
                 label=f.label,
                 value=f.value,
+                said=_said(f.said),
+                raw=f.raw,
+                choices=[ChoiceOut(value=v, label=words) for v, words in f.choices],
                 objects=[
-                    ObjectOut(id=uuid.UUID(i), label=waits[i][0], wait=waits[i][1])
-                    if i in waits
-                    else ObjectOut(id=uuid.UUID(i), label=label)
+                    ObjectOut(
+                        id=uuid.UUID(i),
+                        label=waits[i][0] if i in waits else plain(label) or None,
+                        said=_said(label),
+                        wait=waits[i][1] if i in waits else None,
+                    )
                     for i, label in f.objects
                 ],
                 editable=f.name in editable,
                 unset=f.unset,
             )
-            for f in await person_acts.describe(ctx.session, op.id, option["params"])
+            for f in await person_acts.describe(ctx.session, op.id, option["params"], who)
         ],
     )
 
@@ -221,27 +259,26 @@ async def _escalated_task(ctx: OpCtx, row: DecisionRequest) -> TaskRefOut | None
     return TaskRefOut(id=found.id, title=clean(found.title)) if found is not None else None
 
 
-async def _about(ctx: OpCtx, row: DecisionRequest) -> str | None:
+async def _about(ctx: OpCtx, row: DecisionRequest, who: Reader) -> list[SaidOut]:
     if row.subject != DecisionSubject.act.value:
-        return None
+        return []
     act = next(o for o in row.options if o["kind"] == OptionKind.act.value)
-    lang = await person_notify.language_of(ctx.session, ctx.actor_id)
-    return await svc.act_objects(ctx.session, act["operation"], act["params"], lang)
+    objects, details = await svc.act_about(ctx.session, act["operation"], act["params"], who)
+    return _said(separated(filter(None, (objects, details)), "; "))
 
 
 async def _worker(ctx: OpCtx, row: DecisionRequest) -> WorkerRefOut | None:
     if row.worker_id is None:
         return None
-    label = (
-        await ctx.session.execute(select(AgentWorker.label).where(AgentWorker.id == row.worker_id))
-    ).scalar_one_or_none()
-    return WorkerRefOut(id=row.worker_id, label=clean(label or "") or None)
+    return WorkerRefOut(id=row.worker_id, label=await svc.worker_label(ctx.session, row))
 
 
 async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
     """The whole request, as the person it asks reads it: the arguments of
     an act included, which are theirs (a budget's tokens and credits among
     them, docs/adr/0109)."""
+    who = await reader(ctx.session, ctx.actor_id)
+    asker = await svc.asked_by(ctx.session, row, who.lang)
     return DecisionOut(
         id=row.id,
         subject=row.subject,
@@ -256,23 +293,19 @@ async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
                 kind=o["kind"],
                 label=o["label"],
                 consequence=o["consequence"],
-                act=await _act(ctx, o) if o["kind"] == OptionKind.act.value else None,
+                act=await _act(ctx, o, who) if o["kind"] == OptionKind.act.value else None,
             )
             for o in row.options
         ],
-        about=await _about(ctx, row),
+        about=await _about(ctx, row, who),
         recommended=(svc.option(row, row.recommended_key) or {}).get("label", ""),
         recommendation=row.recommendation,
         admits_other=row.admits_other,
         digest=svc.text_digest(row),
         status=await svc.status(ctx.session, row),
         answer=_answer(row),
-        asked_by=await person_acts.proposer(
-            ctx.session,
-            kind=row.created_by_kind,
-            subject=row.created_by_subject,
-            identity_id=row.created_by_identity_id,
-        ),
+        asked_by=plain(asker),
+        asker=_said(asker),
         worker=await _worker(ctx, row),
         created_at=row.created_at,
         revised_at=row.revised_at,
