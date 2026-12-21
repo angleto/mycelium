@@ -571,8 +571,10 @@ only after that hook has run.
 4. The message names the session by the host's name for it when there is
    one, then project and machine, says what it asks (the task its workers
    hold, or the question of the agent's last answer, at most 200
-   characters) and links to `/sessions?workspace=…&session=<id>`. The page
-   brings that row into view and marks it seen through its own
+   characters) and links to `/sessions?workspace=…&session=<id>`. The app
+   opens every link that names a workspace in that workspace, before any
+   page reads, and drops the name from the address, so the person can then
+   pick another. The page brings the row into view and marks it seen through its own
    authenticated call, never through the link's GET.
 
 **Consequences.** Replaying the rule on one machine's transcripts from 7 to

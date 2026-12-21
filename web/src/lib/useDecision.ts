@@ -28,13 +28,11 @@ export async function fetchDecision(id: string): Promise<DecisionRead> {
   return { state: 'ready', decision: data }
 }
 
-/** The request ``id`` as the server holds it. ``null`` reads nothing and
- *  stays loading (a page that is about to switch workspace). */
-export function useDecision(id: string | null): DecisionRead {
+/** The request ``id`` as the server holds it. */
+export function useDecision(id: string): DecisionRead {
   const [read, setRead] = useState<DecisionRead>({ state: 'loading' })
   useEffect(() => {
     let live = true
-    if (!id) return
     void fetchDecision(id).then((r) => {
       if (live) setRead(r)
     })

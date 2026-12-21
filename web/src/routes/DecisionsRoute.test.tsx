@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { ConfirmationLink, DecisionRoute } from './DecisionsRoute'
+import { RequireAuth } from '../components/RequireAuth'
 import { clearSession, getSession, setSession } from '../auth/session'
 import i18n from '../i18n'
 
@@ -126,6 +127,10 @@ function serve(): void {
       if (server.missing) return json({ code: 'decision.not_found', detail: 'Not found.' }, 404)
       return json(decision())
     }
+    // The person belongs to both: a link into the other one stays there.
+    if (req.method === 'GET' && path === '/workspaces') {
+      return json([WS, OTHER_WS].map((id) => ({ id, name: id, status: 'active', role: 'owner' })))
+    }
     if (req.method === 'POST' && path === '/decisions/answer') {
       const body = (await req.json()) as Record<string, unknown>
       writes.push(body)
@@ -165,8 +170,10 @@ async function mount(workspace = WS, at = 'decisions'): Promise<void> {
     root.render(
       <MemoryRouter initialEntries={[`/${at}/${DID}?workspace=${workspace}`]}>
         <Routes>
-          <Route path="/decisions/:id" element={<DecisionRoute />} />
-          <Route path="/confirmations/:id" element={<ConfirmationLink />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/decisions/:id" element={<DecisionRoute />} />
+            <Route path="/confirmations/:id" element={<ConfirmationLink />} />
+          </Route>
         </Routes>
       </MemoryRouter>,
     )

@@ -42,9 +42,16 @@ interface Host {
   close: () => Promise<void>
 }
 
-async function hostSession(project: string, acceptsMessages = false): Promise<Host> {
+async function hostSession(
+  project: string,
+  acceptsMessages = false,
+  workspaceId?: string,
+): Promise<Host> {
   // Minting a credential is an owner's act, taken explicitly (roles are sudo-style).
-  const { ctx, headers } = await authedApi({ 'X-Workspace-Role': 'owner' })
+  const { ctx, headers } = await authedApi({
+    'X-Workspace-Role': 'owner',
+    ...(workspaceId ? { 'X-Workspace-Id': workspaceId } : {}),
+  })
   const minted = await ctx.post('/agent-tokens', {
     headers,
     data: { name: `e2e-hooks-${project}`, scope: 'cli' },
@@ -407,5 +414,45 @@ test('the linked session changing group does not take the focus from where the p
   } finally {
     await linked.close()
     await other.close()
+  }
+})
+
+test("a message's link opens its session when another workspace is active", async ({ page }) => {
+  // The check of 072986a5 measured it: the page listed the active workspace's
+  // sessions, the linked one was not among them and stayed unseen.
+  // Named last: a login opens the first workspace by name.
+  const { ctx, headers } = await authedApi()
+  const made = await ctx.post('/workspaces', {
+    headers,
+    data: { name: `zz-e2e-link-${Date.now()}` },
+  })
+  expect(made.ok(), await made.text()).toBeTruthy()
+  const elsewhere = ((await made.json()) as { id: string }).id
+  const there = { ...headers, 'X-Workspace-Id': elsewhere, 'X-Workspace-Role': 'owner' }
+  const host = await hostSession(`e2e-elsewhere-${Date.now()}`, false, elsewhere)
+  try {
+    await host.turn({ prompt: 'split the parser' })
+    await host.turn({ reply: 'Shall I move the lexer too?' })
+    await login(page)
+    const active = await page.evaluate(
+      () => (JSON.parse(localStorage.getItem('mycelium.session') ?? '{}') as { workspaceId?: string }).workspaceId,
+    )
+    expect(active).not.toBe(elsewhere)
+
+    await page.goto(`/sessions?workspace=${elsewhere}&session=${host.id}`)
+    const row = page.getByRole('listitem', { name: new RegExp(host.project) })
+    await expect(row).toHaveAttribute('aria-current', 'true', { timeout: 20_000 })
+    await expect(row).toBeFocused()
+    await expect
+      .poll(async () => {
+        const r = await ctx.get('/sessions', { headers: there })
+        const body = (await r.json()) as { sessions: { session_id: string; group: string }[] }
+        return body.sessions.find((x) => x.session_id === host.id)?.group
+      })
+      .toBe('seen')
+  } finally {
+    await host.close()
+    await ctx.post(`/workspaces/${elsewhere}/archive`, { headers: there })
+    await ctx.dispose()
   }
 })
