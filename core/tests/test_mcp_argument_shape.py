@@ -98,15 +98,25 @@ async def test_misplaced_keys_join_the_arguments_already_given() -> None:
     with pytest.raises(ToolError) as caught:
         await gateway.call_tool(
             "execute_tool",
+            {"name": "list_tasks", "arguments": {"limit": 5}, "open_only": True},
+        )
+    assert _envelope(caught.value)["example"] == (
+        "execute_tool(name='list_tasks', arguments={'limit': 5, 'open_only': True})"
+    )
+
+
+async def test_a_misplaced_key_no_level_takes_leaves_no_example() -> None:
+    """``project`` is not an argument of ``list_tasks`` either: moved into the
+    example it would be refused again, and left out the example would be a
+    wider call than the one made."""
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool(
+            "execute_tool",
             {"name": "list_tasks", "arguments": {"limit": 5}, "open_only": True, "project": "x"},
         )
     err = _envelope(caught.value)
     assert err["unknown"] == ["open_only", "project"]
-    # ``project`` is not an argument of ``list_tasks`` either: moved into the
-    # example, it would be refused again.
-    assert err["example"] == (
-        "execute_tool(name='list_tasks', arguments={'limit': 5, 'open_only': True})"
-    )
+    assert "example" not in err
     assert "'project' is not an argument of list_tasks" in err["detail"]
 
 
@@ -170,7 +180,7 @@ async def test_a_tool_with_no_arguments_refuses_any() -> None:
     res = await execute_tool(name="memory_status", arguments={"verbose": True})
     err = res["error"]
     assert err["unknown"] == ["verbose"] and err["accepted"] == []
-    assert err["example"] == "execute_tool(name='memory_status', arguments={})"
+    assert "example" not in err
 
 
 async def test_credential_arguments_are_refused_where_they_would_be_ignored() -> None:

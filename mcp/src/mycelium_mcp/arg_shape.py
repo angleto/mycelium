@@ -148,6 +148,17 @@ def _corrected(
     return fixed, reasons, strays
 
 
+def _object(value: Any) -> Mapping[str, Any] | None:
+    """``value`` as the object it is or, written as JSON text, that it holds:
+    a tool takes its object arguments in both forms."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, Mapping) else None
+
+
 def unknown_argument_error(
     given: Mapping[str, Any],
     shape: Shape,
@@ -173,12 +184,24 @@ def unknown_argument_error(
     if not reasons:
         return None
     unknown = list(reasons)
+    lost = len(fixed) + len(strays) < sum(k not in shape.injected for k in given)
     if nested is not None and strays:
         into = nested.parameter
-        already = fixed.get(into)
-        inner, inner_reasons, _ = _corrected(
-            {**(already if isinstance(already, Mapping) else {}), **strays}, nested.shape(fixed)
-        )
+        already = _object(fixed.get(into))
+        if already is None and len(strays) == 1:
+            # ``args={...}`` with no ``arguments``: an object where one is
+            # missing is that object under another name, not a value to put
+            # inside it.
+            ((k, v),) = strays.items()
+            if (whole := _object(v)) is not None and into not in given:
+                reasons[k] = f"'{k}' is not an argument of {shape.tool}: did you mean '{into}'?"
+                already, strays = whole, {}
+        target = nested.shape(fixed)
+        moved = {**(already or {}), **strays}
+        inner, inner_reasons, _ = _corrected(moved, target)
+        lost = lost or (into in given and already is None)
+        lost = lost or bool(set(already or {}) & set(strays))
+        lost = lost or len(inner) < sum(k not in target.injected for k in moved)
         for k in strays:
             reasons[k] = inner_reasons.get(
                 k,
@@ -186,6 +209,8 @@ def unknown_argument_error(
                 f"tool you are running, it goes inside '{into}'",
             )
         fixed[into] = inner
+    else:
+        lost = lost or bool(strays)
     accepted = list(shape.accepted or ())
     takes = ", ".join(accepted) if accepted else "no arguments"
     error: dict[str, Any] = {
@@ -194,8 +219,13 @@ def unknown_argument_error(
         "unknown": unknown,
         "accepted": accepted,
         "detail": f"{'; '.join(reasons.values())}. {shape.tool} takes: {takes}.",
-        "example": (render or (lambda a: render_call(shape.tool, a)))(fixed),
     }
+    # An example is the caller's own call, so it is given only when it says
+    # everything the call said, a credential aside. One that left a value out
+    # was a different call that runs: with the filter gone it answered the
+    # unfiltered total, 3 for 0 (check of 21 December 2026).
+    if not lost:
+        error["example"] = (render or (lambda a: render_call(shape.tool, a)))(fixed)
     if hint is not None:
         error["hint"] = hint
     return {"error": error}
