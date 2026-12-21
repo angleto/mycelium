@@ -127,7 +127,7 @@ BEGIN
   IF NOT NEW.is_active THEN
     NEW.authority_since := NULL;
   ELSIF TG_OP = 'INSERT' OR NOT OLD.is_active THEN
-    NEW.authority_since := now();
+    NEW.authority_since := clock_timestamp();
   ELSE
     NEW.authority_since := OLD.authority_since;
   END IF;
@@ -151,7 +151,7 @@ BEGIN
         -- A key taken away: what was minted under the wider scope goes.
         -- A key added takes nothing away, so the instant is kept.
         OR NOT (NEW.scope @> OLD.scope) THEN
-    NEW.authority_since := now();
+    NEW.authority_since := clock_timestamp();
   ELSE
     NEW.authority_since := OLD.authority_since;
   END IF;
@@ -172,7 +172,7 @@ BEGIN
         OR OLD.role = 'guest'
         OR NEW.org_id IS DISTINCT FROM OLD.org_id
         OR NEW.user_id IS DISTINCT FROM OLD.user_id THEN
-    NEW.authority_since := now();
+    NEW.authority_since := clock_timestamp();
   ELSE
     NEW.authority_since := OLD.authority_since;
   END IF;
@@ -210,7 +210,7 @@ BEGIN
         OR NEW.assistant_id IS DISTINCT FROM OLD.assistant_id
         OR NEW.scope IS DISTINCT FROM OLD.scope
         OR NEW.workspace_binding IS DISTINCT FROM OLD.workspace_binding THEN
-    NEW.authority_since := now();
+    NEW.authority_since := clock_timestamp();
   ELSE
     NEW.authority_since := OLD.authority_since;
   END IF;

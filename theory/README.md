@@ -1020,24 +1020,20 @@ and only while its id was on the row: it passes a grant whose assistant was
 just deactivated or whose credential was just deleted
 (`OLD_CHECK_ADMITS_A_DEAD_MINTER`).
 
-**The code does not keep a grant down through every lapse.** ADR-0108 and
-the migration say more than claim 2: the minter live *without a break* since
-the mint, so that a reactivation or a narrowing ends every grant made before
-it. That is a theorem when a restarted source is dated at the instant its row
-is written (`UNBROKEN_SINCE_MINT`, `RESTART_ENDS_GRANTS`, both with `P` true).
-The code dates it with `now()`, the start of the transaction that writes it,
-except for an expiry pushed out, which it dates with `clock_timestamp()`. So
-a transaction that began before a mint, and writes after the mint committed,
-dates the restart before the grant: a grant refused while its assistant was
-off is usable again after the reactivation (`START_STAMP_REVIVES`), and a
-grant minted before a scope key was taken away is still usable after
+**The code keeps a grant down through every lapse.** ADR-0108 and the
+migration say more than claim 2: the minter live *without a break* since the
+mint, so that a reactivation or a narrowing ends every grant made before it.
+That is a theorem when a restarted source is dated at the instant its row is
+written (`UNBROKEN_SINCE_MINT`, `RESTART_ENDS_GRANTS`, both with `P` true),
+and the code dates it so, with `clock_timestamp()`. It used to date it with
+`now()`, the start of the transaction that writes it: a transaction that
+began before a mint and wrote after the mint committed dated the restart
+before the grant, so a grant refused while its assistant was off was usable
+again after the reactivation (`START_STAMP_REVIVES`), and a grant minted
+before a scope key was taken away was still usable after
 (`START_STAMP_OUTLIVES_NARROWING`). Both were reproduced on the database on
-2026-12-21, and are the two strict expected failures of
-`test_capability_theory.py`. With `clock_timestamp()` in place of `now()` in
-the four triggers that keep `authority_since`, both pass, and so do the 91
-other tests of the three files on the minter's authority (measured on
-2026-12-21 at 5d3e4e0e, on a database whose functions were replaced by hand).
-Claim 2 does not depend on it: it holds for either date.
+2026-12-21 at 5d3e4e0e by the two tests of `test_capability_theory.py` named
+below, which pass since the triggers read the wall clock. Claim 2 does not depend on it: it holds for either date.
 
 | operation | code (2.6, tasks 70138d5e and e80237da) | the invariant, or the theorem | test |
 |---|---|---|---|
@@ -1060,8 +1056,8 @@ Claim 2 does not depend on it: it holds for either date.
 | `ACCEPTED_MINTER_LIVE`, `OLD_CHECK_ADMITS_A_DEAD_MINTER` | `capability_usable`, `member_authority_since`, `agent_token_authority_since` | `test_capability_lives_on_minters_authority.py::test_a_grant_minted_just_before_the_deactivation_is_refused_just_after`, `test_capability_lives_on_minters_authority.py::test_deleting_the_assistant_takes_down_what_it_minted` |
 | `EFFECT_PASSED_LIVE` | the same, read by `spend` in the transaction of the effect | `test_capability_theory.py::test_a_spend_reads_the_minter_again_after_the_bearer_was_accepted` |
 | `MINT_NEEDS_LIVE` | trigger `capability_tokens_born_usable` | `test_capability_lives_on_minters_authority.py::test_a_mint_by_a_minter_that_is_off_is_the_credentials_refusal` |
-| `UNBROKEN_SINCE_MINT`, `START_STAMP_REVIVES` | not satisfied by the code: see above | `test_capability_theory.py::test_a_reactivation_opened_before_the_mint_does_not_bring_the_grant_back`, expected to fail |
-| `RESTART_ENDS_GRANTS`, `START_STAMP_OUTLIVES_NARROWING` | not satisfied by the code: see above | `test_capability_theory.py::test_a_narrowing_opened_before_the_mint_takes_the_grant_down`, expected to fail |
+| `UNBROKEN_SINCE_MINT`, `START_STAMP_REVIVES` | the four `*_authority_since` triggers, dated by `clock_timestamp()` | `test_capability_theory.py::test_a_reactivation_opened_before_the_mint_does_not_bring_the_grant_back` |
+| `RESTART_ENDS_GRANTS`, `START_STAMP_OUTLIVES_NARROWING` | the same | `test_capability_theory.py::test_a_narrowing_opened_before_the_mint_takes_the_grant_down` |
 | `RESERVED_ACT_COVERED`, `AGENT_GRANT_COVERS_NOTHING`, `DELEGATED_ACT_LANDS` | none yet: contracts for task cfde7634, declared in `untested.sh` | |
 
 **The contract for a delegation.** What the code of task cfde7634 has to

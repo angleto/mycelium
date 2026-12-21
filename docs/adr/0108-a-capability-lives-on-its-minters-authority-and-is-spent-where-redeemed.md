@@ -190,11 +190,15 @@ streaming route (ADR-0087) and the text downloads checked the answer.
 - An agent credential's authority is read at the mint and at the use. A use
   already in its transaction when the authority lapses completes: a
   streamed upload claimed before a deactivation lands after it.
-- Instants are the database's `now()`, the start of each transaction. A
-  mint whose transaction started before a reactivation and that runs after
-  it is dated before the reactivation, and is refused by its own check: a
-  long transaction can be refused a mint it would have been granted in a
-  fresh one. Refused, never admitted.
+- A source restarts at the wall clock of the write that restarts it
+  (`clock_timestamp()`), not at the start of its transaction: a
+  reactivation or a narrowing that began before a mint and wrote after it
+  was dated before the grant, and the grant outlived it (found by the
+  capability theory, 2026-12-21). A grant is dated at the start of its own
+  transaction, so a mint whose transaction started before a restart and that
+  runs after it is dated before the restart, and is refused by its own
+  check: a long transaction can be refused a mint it would have been granted
+  in a fresh one. Refused, never admitted.
 - The mint holds FOR SHARE on its person, membership, assistant and token
   until its transaction commits: an update of those rows (a deactivation, a
   role change, the token's `last_used_at`, written at most once a minute)
@@ -207,7 +211,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
   against such a caller.
 - An agent token's expiry pushed out after it passed is read on the wall
   clock, so an expiry that passes inside the extending transaction counts
-  as a lapse. Every other instant is the start of a transaction, as above.
+  as a lapse, and dated by the same clock.
 - A grant minted before migration 0112 by an agent token deleted before it,
   whose mint record in the audit log does not name that token as its actor
   subject, is read as a person's grant. It lives at most an hour after the
