@@ -184,7 +184,9 @@ async def test_rest_writes_and_reads_the_record() -> None:
             ("todo", "implementation", "model-b"),
             ("done", None, "model-b"),
         ]
-        assert rows[0]["commands"] == [{"command": "make test", "exit_code": 2}]
+        assert rows[0]["commands"] == [
+            {"command": "make test", "exit_code": 2, "checked_count": None}
+        ]
         assert (rows[0]["cost_tokens"], rows[0]["sha"]) == (900, SHA)
         assert rows[1]["reopened_at"] is not None
         rates = (await c.get("/tasks/escape-rates", headers=owner)).json()
@@ -326,7 +328,7 @@ async def test_the_cli_writes_and_reads_the_record(
         ("todo", "gate", 42),
         ("done", None, None),
     ]
-    assert rows[0]["commands"] == [{"command": "make test", "exit_code": 1}]
+    assert rows[0]["commands"] == [{"command": "make test", "exit_code": 1, "checked_count": None}]
 
 
 async def _checks(owner: dict[str, str], tid: str) -> list[dict[str, Any]]:
@@ -346,3 +348,130 @@ async def _call(fn: Any, **kwargs: Any) -> str:
     error = got.get("error") if isinstance(got, dict) else None
     assert error is not None, got
     return str(error["code"])
+
+
+# ----- a check that examined nothing (task 24fd10b4) ----------------------
+
+
+async def test_every_surface_carries_checked_count_and_refuses_a_close_that_counted_nothing(
+    monkeypatch: pytest.MonkeyPatch, _runner: CliRunner
+) -> None:
+    """Close.sym, ``ZERO_COUNT_NEVER_CLOSES``, on each door: REST, MCP and
+    the CLI each refuse a close carrying a command that examined nothing
+    with ``task.check_counted_nothing``, and each writes and reads back the
+    count of a close that examined something, from the one definition
+    (``AcceptanceCommand``)."""
+    from mycelium_mcp import tools_tasks
+    from mycelium_mcp.server import get_task, set_task_state, task_lease_acquire, worker_open
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner = await _owner(c)
+        states = await _station_workflow(c, owner)
+        cli = await _cli_token(c, owner)
+        worker = (
+            await c.post("/tasks/workers", headers=cli, json={"label": "rest", "model": "m"})
+        ).json()["id"]
+
+        # REST
+        tid = await _task(c, owner)
+        await _into_station(c, owner, states, tid)
+        assert (
+            await c.post(f"/tasks/{tid}/leases", headers=cli, json={"worker_id": worker})
+        ).is_success
+        zero = {"command": "pytest -k gone", "exit_code": 5}
+        r = await _to(
+            c, cli, tid, states["done"]["id"], worker_id=worker, report={"commands": [zero]}
+        )
+        assert r.status_code == 400, r.text
+        assert r.json()["code"] == "task.check_counted_nothing"
+        r = await _to(
+            c,
+            cli,
+            tid,
+            states["done"]["id"],
+            worker_id=worker,
+            report={"commands": [{**zero, "checked_count": -1}]},
+        )
+        assert r.status_code == 422, r.text
+        counted = {"command": "pytest core/tests", "exit_code": 0, "checked_count": 412}
+        r = await _to(
+            c, cli, tid, states["done"]["id"], worker_id=worker, report={"commands": [counted]}
+        )
+        assert r.status_code == 200, r.text
+        rows = (await c.get("/tasks/checks", headers=owner, params={"task_id": tid})).json()
+        assert [x["commands"] for x in rows] == [[counted]]
+
+        # MCP
+        mcp_tid = await _task(c, owner)
+        await _into_station(c, owner, states, mcp_tid)
+        raw = (
+            await c.post("/agent-tokens", headers=owner, json={"name": "mcp", "scope": "agent"})
+        ).json()["raw"]
+
+        # CLI
+        cli_tid = await _task(c, owner)
+        await _into_station(c, owner, states, cli_tid)
+        loop = asyncio.get_running_loop()
+
+        @contextlib.contextmanager
+        def _client(*_a: Any, **_k: Any) -> Iterator[httpx.Client]:
+            with httpx.Client(transport=_Bridge(loop, c), base_url="http://t", headers=cli) as sc:
+                yield sc
+
+        monkeypatch.setattr(tasks_cmd, "client", _client)
+
+        def run(*args: str) -> Any:
+            return _runner.invoke(tasks_cmd.app, list(args), catch_exceptions=False)
+
+        def refuse(*args: str) -> str:
+            got = _runner.invoke(tasks_cmd.app, list(args), catch_exceptions=True)
+            assert got.exit_code != 0
+            return str(got.exception) + got.output
+
+        assert (
+            await c.post(f"/tasks/{cli_tid}/leases", headers=cli, json={"worker_id": worker})
+        ).is_success
+        refused = await asyncio.to_thread(
+            refuse, "done", cli_tid, "--worker", worker, "--ran", "0/0:pytest core/tests"
+        )
+        assert "task.check_counted_nothing" in refused
+        malformed = await asyncio.to_thread(
+            refuse, "done", cli_tid, "--worker", worker, "--ran", "0/many:pytest"
+        )
+        assert "EXIT/COUNT:COMMAND" in malformed
+        closed = await asyncio.to_thread(
+            run, "done", cli_tid, "--worker", worker, "--ran", "0/412:pytest core/tests"
+        )
+        assert closed.exit_code == 0, closed.output
+        shown = await asyncio.to_thread(run, "checks", cli_tid)
+        assert "[0, 412 checked] pytest core/tests" in shown.stdout
+        rows = (await c.get("/tasks/checks", headers=owner, params={"task_id": cli_tid})).json()
+        assert [x["commands"] for x in rows] == [[counted]]
+
+    async with as_agent(raw):
+        opened = await worker_open(token="", org_id="", model="m", provider="p")
+        mw = opened["worker_id"]
+        await task_lease_acquire(token="", org_id="", task_id=mcp_tid, worker_id=mw)
+        task = await get_task(token="", org_id="", task_id=mcp_tid)
+        refused_code = await _call(
+            set_task_state,
+            token="",
+            org_id="",
+            task_id=mcp_tid,
+            expected_version=task["version"],
+            state_id=states["done"]["id"],
+            worker_id=mw,
+            report={"commands": [{"command": "pytest", "exit_code": 0, "checked_count": 0}]},
+        )
+        assert refused_code == "task.check_counted_nothing"
+        await set_task_state(
+            token="",
+            org_id="",
+            task_id=mcp_tid,
+            expected_version=task["version"],
+            state_id=states["done"]["id"],
+            worker_id=mw,
+            report={"commands": [counted]},
+        )
+        rows = await tools_tasks.TOOLS["task_checks"](token="", org_id="", task_id=mcp_tid)
+    assert [x["commands"] for x in rows] == [[counted]]

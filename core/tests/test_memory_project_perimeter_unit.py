@@ -40,12 +40,25 @@ def _sql(clause) -> str:  # type: ignore[no-untyped-def]
     )
 
 
-def test_a_named_project_restricts_to_that_project() -> None:
+def test_a_named_project_admits_its_members_and_only_them() -> None:
+    """ADR-0114. The scalar naming the project, or the project's tag: never
+    the NULL perimeter on its own, which is every task of the workspace.
+
+    Until 2026-12-09 the tag clause was ``project_id IS NULL AND EXISTS(tag)``
+    and this test pinned that shape. The guard is redundant since the
+    database refuses a project tag against a scalar (migration 0081), and
+    dropping it lets the planner OR the tag members, read once as an array,
+    into the scalar's bitmap: 65-80 ms back to 4.5 ms on the exact lexical
+    branch with 20 000 blobs (``_project_pred``). What the test still
+    guards: no clause admits a blob by ``IS NULL``, and the tag clause names
+    this project's tag and nothing broader."""
     project = uuid.uuid4()
     sql = _sql(_project_pred(project))
 
-    assert str(project) in sql
+    assert f"memory_blobs.project_id = '{project}'" in sql
+    assert f"memory_blob_tags.tag_id = '{project}'" in sql
     assert "IS NULL" not in sql
+    assert "memory_blobs.id = ANY (CAST((SELECT array_agg(memory_blob_tags.blob_id)" in sql
 
 
 def test_none_still_means_the_null_perimeter() -> None:

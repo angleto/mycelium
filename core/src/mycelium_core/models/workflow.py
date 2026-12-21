@@ -44,6 +44,10 @@ class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMix
     __table_args__ = (
         UniqueConstraint("org_id", "name"),
         CheckConstraint("escalate_after_failures >= 1", name="escalate_after_failures_positive"),
+        CheckConstraint(
+            "escalation_at_risk_hours >= 1 AND escalation_overdue_hours > escalation_at_risk_hours",
+            name="escalation_deadlines_ordered",
+        ),
     )
 
     name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -58,6 +62,16 @@ class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMix
     # prompt: the server counts, not the agent.
     escalate_after_failures: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("3")
+    )
+    # How long an escalation of a task of this workflow may stay open before
+    # its person is told it is at risk, and then that it is overdue
+    # (migration 0090, ``decision_deadlines``). A deadline only notifies: it
+    # never resolves the decision.
+    escalation_at_risk_hours: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("24")
+    )
+    escalation_overdue_hours: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("72")
     )
 
 
@@ -74,6 +88,10 @@ class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
             "close_evidence IN ('check', 'duplicate_of', 'person_decision')",
             name="close_evidence_known",
         ),
+        # Migration 0088: a task is born not started, and a state where it
+        # waits for its start never ends the work (theory, AWAITS_NEVER_CLOSES).
+        CheckConstraint("NOT is_initial OR awaits_start", name="initial_awaits_start"),
+        CheckConstraint("NOT (awaits_start AND closes_work)", name="awaiting_never_closes"),
     )
 
     workflow_id: Mapped[uuid.UUID] = mapped_column(
@@ -86,6 +104,13 @@ class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     ord: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     is_initial: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     is_terminal: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+    # A task in this state has not been started yet (migration 0088,
+    # docs/adr/0113). What the readiness gate reads, never ``is_initial``,
+    # which says only where a task is born: the pull applies the gate when it
+    # pulls from such a state, ``set_state`` refuses a model that moves a
+    # held-back task out of one into work, and a start-to-start predecessor
+    # counts as started once it is in none. The initial state always is one.
+    awaits_start: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     # Entering this state ends the work (migration 0029): a model enters it
     # only from a checking station, as a worker that did not author the
     # round, and with what ``close_evidence`` asks (``task_leases.
@@ -94,7 +119,7 @@ class WorkflowState(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     closes_work: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     # A checking station (migration 0030): the only state a model closes
     # work from, and a lease held in it is a check, not authorship
-    # (``task_leases.round_author``). Never terminal and never closing; the
+    # (``authorship.round_author``). Never terminal and never closing; the
     # workflow says which state it is, the schema does not guess from a name.
     checks_work: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
     # What a model names to enter this state when it closes the work

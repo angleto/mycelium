@@ -49,6 +49,9 @@ export function MemoryRoute() {
   const [channels, setChannels] = useState<Channel[]>([])
   const [sem, setSem] = useState<boolean | null>(null)
   const [wCh, setWCh] = useState('')
+  // How far a written memory is recalled from (ADR-0123); stated on every
+  // write, since the agent channel refuses a write without it.
+  const [wReach, setWReach] = useState<'project' | 'workspace'>('project')
   const [fCh, setFCh] = useState('')
   const [wTags, setWTags] = useState<string[]>([])
   const [fTags, setFTags] = useState<string[]>([])
@@ -142,6 +145,7 @@ export function MemoryRoute() {
         importance: 0,
         channel_tag_id: wCh || undefined,
         tag_ids: wTags,
+        reach: wReach,
       },
     })
     setWriting(false)
@@ -168,6 +172,28 @@ export function MemoryRoute() {
               ? { ...h, blob: { ...h.blob, tags: fn(h.blob.tags ?? []) } }
               : h,
           )
+        : hs,
+    )
+  }
+
+  // Widen or narrow in place (ADR-0123): the server refuses a reach that
+  // changed since it was read, and the refusal says which it is now.
+  async function changeReach(blobId: string, current: 'project' | 'workspace') {
+    const next = current === 'workspace' ? 'project' : 'workspace'
+    setErr(null)
+    setBusyBlob(blobId)
+    const { error } = await api.POST('/memory/reach', {
+      params: { header: workspaceHeader() },
+      body: { blob_id: blobId, reach: next, expected_reach: current },
+    })
+    setBusyBlob(null)
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    setHits((hs) =>
+      hs
+        ? hs.map((h) => (h.blob.id === blobId ? { ...h, blob: { ...h.blob, reach: next } } : h))
         : hs,
     )
   }
@@ -292,6 +318,18 @@ export function MemoryRoute() {
             {channels.filter((c) => c.enabled).length === 0 && (
               <span className="hint">{t('memory.ch.noneConfigured')}</span>
             )}
+            <label>
+              {t('memory.reach.label')}
+              <select
+                value={wReach}
+                onChange={(e) =>
+                  setWReach(e.target.value === 'workspace' ? 'workspace' : 'project')
+                }
+              >
+                <option value="project">{t('memory.reach.project')}</option>
+                <option value="workspace">{t('memory.reach.workspace')}</option>
+              </select>
+            </label>
           </div>
           {tags.length > 0 && (
             <div className="row">
@@ -416,6 +454,14 @@ export function MemoryRoute() {
                           {' · '}
                           {t('memory.tier')} {h.blob.tier}
                           {' · '}
+                          {h.origin_project
+                            ? t('memory.reach.from', { project: h.origin_project })
+                            : t('memory.reach.noProject')}
+                          {' · '}
+                          {h.blob.reach === 'workspace'
+                            ? t('memory.reach.workspace')
+                            : t('memory.reach.project')}
+                          {' · '}
                           {t('memory.ch.score')} {h.rrf.toFixed(4)}
                           {' · '}
                           <span className="tag tag--muted">
@@ -435,6 +481,16 @@ export function MemoryRoute() {
                             </>
                           )}
                         </span>
+                        <button
+                          type="button"
+                          className="btn--sm btn--ghost"
+                          disabled={rowBusy}
+                          onClick={() => void changeReach(h.blob.id, h.blob.reach ?? 'project')}
+                        >
+                          {h.blob.reach === 'workspace'
+                            ? t('memory.reach.narrow')
+                            : t('memory.reach.widen')}
+                        </button>
                         <button
                           type="button"
                           className="btn--sm btn--danger"

@@ -42,6 +42,8 @@ os.environ["MYCELIUM_TELEGRAM_BOT_TOKEN"] = "test:token"
 os.environ["MYCELIUM_TELEGRAM_BOT_USERNAME"] = "mycelium_test_bot"
 os.environ["MYCELIUM_TELEGRAM_WEBHOOK_SECRET"] = "wh-secret-1234"
 
+from tests_helpers import stdio_agent
+
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
 from mycelium_core.db import tenant_session
@@ -235,6 +237,7 @@ async def test_mcp_writes_only_the_callers_own_pref() -> None:
                 email=b_email,
                 role="member",
             )
+        await stdio_agent(b["token"], org)
         out = await set_notification_pref(
             token=b["token"], org_id=org, channel="email", enabled=False
         )

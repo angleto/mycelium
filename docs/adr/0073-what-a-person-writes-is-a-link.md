@@ -288,7 +288,9 @@ corpus-wide measurement that replaces the sample in the context.
   without thinking about the graph, and it enters ranking only after the
   evaluation says it helps.
 - `normalize_note_uuids` is no longer needed to make bare codes
-  navigable. Retiring it is a separate change.
+  navigable. Retiring it is a separate change (done 2026-12-13, task
+  17013870: it backticked bare codes, which ADR-0096 replaced with the `@`
+  migration).
 - Two recognisers exist (core and renderer), held together by a test of
   agreement rather than by care.
 - The write path carries one more step before commit; it is a parse and

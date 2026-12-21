@@ -38,6 +38,7 @@ from mycelium_api.schemas import (
     OAuthConsentDenyIn,
     OAuthConsentOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.errors import NotFoundError, UnprocessableError
@@ -49,7 +50,7 @@ from mycelium_core.oauth.strategies import default_registry
 from mycelium_core.services import oauth_clients as clients_svc
 from mycelium_core.services import oauth_consent as consent_svc
 
-router = APIRouter(prefix="/oauth", tags=["oauth"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/oauth", tags=["oauth"])
 
 
 def _client_enabled(client_id: str) -> bool:

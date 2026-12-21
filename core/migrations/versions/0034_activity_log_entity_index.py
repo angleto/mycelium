@@ -71,9 +71,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.get_context().autocommit_block():
-        op.execute("SET lock_timeout = '10s'")
-        try:
-            op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {_INDEX}")
-        finally:
-            op.execute("RESET lock_timeout")
+    # Inside the migration's transaction, not CONCURRENTLY: a drop holds the
+    # lock only for the catalog change, and an autocommit block would commit
+    # every revision downgraded before this one, leaving a downgrade refused
+    # further down half-way (migration 0079's downgrade says the same).
+    op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute(f"DROP INDEX IF EXISTS {_INDEX}")

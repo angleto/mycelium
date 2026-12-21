@@ -56,15 +56,51 @@ app = typer.Typer(
 _KEYS = "123456789abcdefghijklmnopqrstuvwxyz"
 
 _GROUP_TITLES = {
-    "needs_you": "NEEDS YOU",
+    "asks_you": "ASKS YOU",
+    "finished_unseen": "FINISHED, NOT SEEN",
     "working": "WORKING",
+    "seen": "SEEN",
     "quiet": "GONE QUIET",
 }
+
+#: The server's groups, in its order (``services/agent_sessions.GROUPS`` in
+#: the core); a test holds the two together, so a group the server adds is
+#: not dropped from this view without a failure.
+GROUPS = tuple(_GROUP_TITLES)
 
 
 # ---------------------------------------------------------------------------
 # Words
 # ---------------------------------------------------------------------------
+
+
+def tasks_words(row: dict[str, Any], now: dt.datetime) -> str:
+    """The tasks of a row: what it touched in its last turn, with the state
+    each is in now (a task it delivered to verify is no longer held), then
+    what it holds and did not touch. A hold the server reads as stale (no
+    write of its holder on the task past the limit, docs/adr/0078,
+    amendment of 2026-12-13) says for how long, wherever the task is."""
+    held = row.get("held") or []
+    stale = {h["task_id"]: h["idle_since"] for h in held if h.get("stale")}
+
+    def mark(task_id: str) -> str:
+        since = stale.get(task_id)
+        if since is None:
+            return ""
+        return f", nothing written {duration((now - _ts(since)).total_seconds())}"
+
+    touched = row.get("touched") or []
+    seen = {t["task_id"] for t in touched}
+    parts = [f"{t['title']} ({t['state']}{mark(t['task_id'])})" for t in touched]
+    parts += [
+        f"{h['title']} (held{mark(h['task_id'])})" if h["task_id"] in stale else h["title"]
+        for h in held
+        if h["task_id"] not in seen
+    ]
+    more = int(row.get("touched_more") or 0)
+    if more:
+        parts.append(f"+{more}")
+    return ", ".join(parts)
 
 
 def duration(seconds: float) -> str:
@@ -93,6 +129,10 @@ def state_words(row: dict[str, Any], now: dt.datetime) -> str:
             else "waiting for an answer"
         )
         return what + for_
+    if row.get("successor_waiting"):
+        # A reset's successor no prompt has reached (docs/adr/0119 section 6):
+        # it finished nothing, and waits for the person to start it.
+        return "successor waiting for a prompt" + for_
     if attention == "your_turn":
         return "finished, your turn" + for_
     heard = f"{duration((now - _ts(row['heard_at'])).total_seconds())}"
@@ -131,32 +171,30 @@ class View:
 def _correct(
     live: list[agent_host.LiveSession], states: dict[str, agent_host.HookState], notes: list[str]
 ) -> None:
-    """Bring the server in line with the registry for this machine: open
+    """Bring the server in line with the live registries for this machine: open
     the live sessions the hooks never opened (hooks installed after they
     started), send the state the registry sees where it differs from what
-    was last sent, and close what is no longer alive."""
+    was last sent, and close what is no longer alive, per host."""
+    by_host: dict[str, list[agent_host.LiveSession]] = {}
     for s in live:
+        by_host.setdefault(s.agent, []).append(s)
         want = agent_host.attention_of(s)
         st = states.get(s.host_ref)
         if st is not None and st.sent == f"{want[0]}:{want[1] or ''}":
             continue
         try:
-            sync.report(s.host_ref, s.cwd, want[0], want[1], title=s.name)
+            sync.report(s.host_ref, s.cwd, want[0], want[1], agent=s.agent, title=s.name)
         except CLIError as exc:
             notes.append(f"could not update {agent_host.project_name(s.cwd)}: {exc}")
-    try:
-        sync.reconcile(force=True, live=live)
-    except CLIError as exc:
-        notes.append(f"could not tell the server which sessions are alive: {exc}")
+    for host_id, host_live in by_host.items():
+        try:
+            sync.reconcile(force=True, live=host_live, host=host_id)
+        except CLIError as exc:
+            notes.append(f"could not tell the server which {host_id} sessions are alive: {exc}")
 
 
 def gather(*, correct: bool = True) -> View:
-    notes: list[str] = []
-    try:
-        live = agent_host.live_sessions()
-    except agent_host.HostRegistryError as exc:
-        live = []
-        notes.append(f"this machine's sessions could not be read: {exc}")
+    live, notes = agent_host.collect_live_sessions()
     panes_by_ref = agent_host.panes_of(live)
     logged_in = sync.logged_in()
     if correct and logged_in and live:
@@ -199,6 +237,7 @@ def _local_view(
         rows.append(
             {
                 "session_id": key,
+                "agent": s.agent,
                 "project": agent_host.project_name(s.cwd),
                 "title": s.name,
                 "machine": agent_host.machine_label(),
@@ -206,7 +245,13 @@ def _local_view(
                 "blocked_on": blocked_on,
                 "attention_since": None,
                 "heard_at": dt.datetime.now(dt.UTC).isoformat(),
-                "group": "working" if attention == "working" else "needs_you",
+                # Without the server there is no last answer to read a
+                # question from: a blocked session asks, a finished one is
+                # only finished.
+                "group": {
+                    "blocked": "asks_you",
+                    "your_turn": "finished_unseen",
+                }.get(attention, "working"),
                 "held": [],
             }
         )
@@ -222,14 +267,23 @@ def _local_view(
 
 
 def _where(row: dict[str, Any], view: View, *, wide: bool = True) -> str:
+    bits: list[str] = []
     pane = view.panes.get(str(row.get("session_id")))
     if pane is not None:
-        return f"{pane.target} {pane.window_name}".strip() if wide else pane.target
-    machine = row.get("machine")
-    here = agent_host.machine_label()
-    if machine and machine != here:
-        return f"on {machine}"
-    return ""
+        bits.append(f"{pane.target} {pane.window_name}".strip() if wide else pane.target)
+    else:
+        machine = row.get("machine")
+        here = agent_host.machine_label()
+        if machine and machine != here:
+            bits.append(f"on {machine}")
+    agent = row.get("agent")
+    if agent and agent != "unknown":
+        model = row.get("model")
+        bits.append(f"{agent} ({model})" if model else str(agent))
+    missing = row.get("missing_capabilities") or []
+    if "wake" in missing and wide:
+        bits.append("wake unavailable")
+    return " · ".join(bits)
 
 
 def render(view: View, *, keys: bool) -> RichGroup:
@@ -243,7 +297,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
         parts.append(
             Text(
                 "No agent sessions are open. Run `mycelium session install-hooks` to have "
-                "your Claude Code sessions show here.",
+                "your agent sessions show here.",
                 style="dim",
             )
         )
@@ -264,11 +318,17 @@ def render(view: View, *, keys: bool) -> RichGroup:
     )
     index = 0
     width = 5 if keys else 4
-    for group in ("needs_you", "working", "quiet"):
+    for group in GROUPS:
         rows = [r for r in view.rows if r.get("group") == group]
         if not rows:
             continue
-        style = {"needs_you": "bold yellow", "working": "bold", "quiet": "bold dim"}[group]
+        style = {
+            "asks_you": "bold yellow",
+            "finished_unseen": "bold green",
+            "working": "bold",
+            "seen": "bold dim",
+            "quiet": "bold dim",
+        }[group]
         title = Text(f"{_GROUP_TITLES[group]} ({len(rows)})", style=style)
         if index:
             t.add_row(*([""] * width))
@@ -278,7 +338,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
             word_style = {"blocked": "yellow", "your_turn": "green"}.get(attention or "", "")
             if r.get("group") == "quiet":
                 word_style = "dim"
-            held = ", ".join(h["title"] for h in r.get("held") or [])
+            held = tasks_words(r, view.now)
             cells: list[Any] = []
             if keys:
                 cells.append(_KEYS[index] if index < len(_KEYS) else "")
@@ -298,7 +358,7 @@ def render(view: View, *, keys: bool) -> RichGroup:
 
 
 def _pickable(view: View) -> list[dict[str, Any]]:
-    return [r for g in ("needs_you", "working", "quiet") for r in view.rows if r.get("group") == g]
+    return [r for g in GROUPS for r in view.rows if r.get("group") == g]
 
 
 # ---------------------------------------------------------------------------
@@ -373,46 +433,38 @@ def sessions(
 
 
 @app.command("hook", hidden=True)
-def hook() -> None:
-    """What every Claude Code hook runs (installed as ``mycelium-hook``,
+def hook(
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Agent host identifier (claude_code, codex, gemini_cli, agy)."),
+    ] = agent_host.HostId.CLAUDE_CODE.value,
+) -> None:
+    """What every agent host's hook runs (installed as ``mycelium-hook``,
     which starts faster). Reads the hook's payload on stdin."""
     from mycelium_cli.session_hook import main
 
-    raise typer.Exit(main([]))
+    raise typer.Exit(main(["--host", host]))
 
 
 # ---------------------------------------------------------------------------
 # install-hooks
 # ---------------------------------------------------------------------------
 
-#: The events and how each hook runs. SessionStart is synchronous because it
-#: hands the agent its join key in the session's context, which an async hook
-#: cannot; SessionEnd because the process is exiting and an async child can
-#: be killed with it. Every other event is async: it must never make the
-#: person wait.
-_EVENTS: tuple[tuple[str, bool, int], ...] = (
-    ("SessionStart", False, 10),
-    ("UserPromptSubmit", True, 15),
-    ("PostToolUse", True, 15),
-    # A tool call that failed fires this instead of PostToolUse: the session
-    # is still working, and the reset shadow marks the next prompt as one
-    # that follows a failure.
-    ("PostToolUseFailure", True, 15),
-    ("Notification", True, 15),
-    ("Stop", True, 30),
-    ("StopFailure", True, 15),
-    ("SessionEnd", False, 5),
-    # Only the reset shadow reads it (docs/adr/0081): the payload's
-    # ``trigger`` is the one place a manual compaction is told from an
-    # automatic one.
-    ("PreCompact", True, 5),
-)
-
 _MARK = "mycelium-hook"
 
 #: On ``SessionStart`` only: start the relay that writes messages from the
 #: sessions page into the session (docs/adr/0079).
 RELAY_FLAG = "--with-relay"
+
+#: The modes a hook entry of ours runs in besides the default one. An entry
+#: is the same entry as a desired one when it runs the same mode: the
+#: boundary hook beside the attention hook on Stop is a second entry, not a
+#: duplicate of the first.
+_MODES = ("--boundary",)
+
+
+def _mode_of(command: str) -> str | None:
+    return next((m for m in _MODES if m in command.split()), None)
 
 
 def _hook_command() -> str:
@@ -423,22 +475,10 @@ def _hook_command() -> str:
     return str(beside) if beside.exists() else _MARK
 
 
-def _command_for(event: str, command: str, *, relay: bool) -> str:
-    return f"{command} {RELAY_FLAG}" if relay and event == "SessionStart" else command
-
-
 def hooks_block(command: str, *, relay: bool = False) -> dict[str, list[dict[str, Any]]]:
-    block: dict[str, list[dict[str, Any]]] = {}
-    for event, is_async, timeout in _EVENTS:
-        h: dict[str, Any] = {
-            "type": "command",
-            "command": _command_for(event, command, relay=relay),
-            "timeout": timeout,
-        }
-        if is_async:
-            h["async"] = True
-        block[event] = [{"hooks": [h]}]
-    return block
+    """The Claude Code hooks, from the one table its adapter holds."""
+    claude = agent_host.get_host(agent_host.HostId.CLAUDE_CODE.value)
+    return claude.hooks_config(command, relay=relay)
 
 
 def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = None) -> list[str]:
@@ -449,27 +489,38 @@ def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = 
     of another tool are left exactly as they are."""
     hooks = settings.setdefault("hooks", {})
     changed: list[str] = []
-    for event, groups in hooks_block(command, relay=bool(relay)).items():
+    for event, wanted in hooks_block(command, relay=bool(relay)).items():
         current = hooks.setdefault(event, [])
-        ours = [
+        for group in wanted:
+            mode = _mode_of(str(group["hooks"][0]["command"]))
+            ours = [
+                h
+                for g in current
+                if isinstance(g, dict)
+                for h in g.get("hooks", [])
+                if isinstance(h, dict)
+                and _MARK in str(h.get("command", ""))
+                and _mode_of(str(h.get("command", ""))) == mode
+            ]
+            if not ours:
+                current.append(group)
+                if event not in changed:
+                    changed.append(event)
+        if relay is None or event != "SessionStart":
+            continue
+        for h in (
             h
             for g in current
             if isinstance(g, dict)
             for h in g.get("hooks", [])
             if isinstance(h, dict) and _MARK in str(h.get("command", ""))
-        ]
-        if not ours:
-            current.extend(groups)
-            changed.append(event)
-            continue
-        if relay is None or event != "SessionStart":
-            continue
-        for h in ours:
+        ):
             base = str(h["command"]).removesuffix(f" {RELAY_FLAG}")
-            want = _command_for(event, base, relay=relay)
+            want = f"{base} {RELAY_FLAG}" if relay else base
             if h["command"] != want:
                 h["command"] = want
-                changed.append(event)
+                if event not in changed:
+                    changed.append(event)
     return changed
 
 
@@ -485,10 +536,20 @@ def install_hooks(
             help="Merge the hooks into the settings file, keeping a copy of the previous one.",
         ),
     ] = False,
+    host: Annotated[
+        str,
+        typer.Option(
+            "--host",
+            help="Agent host to configure (claude_code, codex, gemini_cli, agy).",
+        ),
+    ] = agent_host.HostId.CLAUDE_CODE.value,
     settings_path: Annotated[
-        Path,
-        typer.Option("--settings", help="The Claude Code settings file to merge into."),
-    ] = Path("~/.claude/settings.json"),
+        Path | None,
+        typer.Option(
+            "--settings",
+            help="Settings file to merge into (default: ~/.claude/settings.json for claude_code).",
+        ),
+    ] = None,
     relay: Annotated[
         bool | None,
         typer.Option(
@@ -500,22 +561,69 @@ def install_hooks(
         ),
     ] = None,
 ) -> None:
-    """Make your Claude Code sessions show in Mycelium: the hooks that report
+    """Make your agent sessions show in Mycelium: the hooks that report
     whether a session needs you, and a tmux key to jump to the one that does.
 
     Without --apply it prints what to add and changes nothing. With it, the
     hook is added to each event that does not run it yet, and every other
     hook in the file is left as it is, so running it again is safe.
 
-    The same hooks feed the reset shadow (`mycelium session reset-shadow`),
-    which records nothing until you allow a project and turn it on.
-
-    Run it again after upgrading the CLI: a new release can read a new event.
-    Claude Code normally picks up a change to its settings file in sessions
-    already open; one that does not show the new hooks in /hooks needs a
-    restart."""
+    Run it again after upgrading the CLI: a new release can read a new event."""
+    try:
+        adapter = agent_host.get_host(host)
+    except agent_host.UnknownHostError as exc:
+        raise CLIError(str(exc)) from exc
     command = _hook_command()
-    path = settings_path.expanduser()
+    default_paths = {
+        agent_host.HostId.CLAUDE_CODE.value: Path("~/.claude/settings.json"),
+        agent_host.HostId.CODEX.value: Path("~/.codex/hooks.json"),
+        agent_host.HostId.GEMINI_CLI.value: Path("~/.gemini/settings.json"),
+        agent_host.HostId.AGY.value: Path("~/.gemini/config/hooks.json"),
+    }
+    path = (
+        settings_path or default_paths.get(adapter.host_id, Path("~/.claude/settings.json"))
+    ).expanduser()
+    if adapter.host_id != agent_host.HostId.CLAUDE_CODE.value:
+        snippet = adapter.hooks_config(command, relay=bool(relay))
+        if not apply:
+            out().print(f"Add to {path} for {adapter.display_name}:\n")
+            out().print_json(json.dumps({adapter.hooks_key: snippet}))
+            out().print(
+                f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
+            )
+            return
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        except json.JSONDecodeError as exc:
+            raise CLIError(f"{path} is not valid JSON ({exc}); nothing was changed.") from exc
+        if not isinstance(existing, dict):
+            raise CLIError(f"{path} does not hold a JSON object; nothing was changed.")
+        target = existing.setdefault(adapter.hooks_key, {})
+        if not isinstance(target, dict):
+            raise CLIError(
+                f"{adapter.hooks_key!r} in {path} is not a JSON object; nothing was changed."
+            )
+        changed_events: list[str] = []
+        for event_name, entries in snippet.items():
+            cur = target.setdefault(event_name, [])
+            if not any(_MARK in json.dumps(item) for item in cur):
+                cur.extend(entries)
+                changed_events.append(event_name)
+        if not changed_events:
+            out().print(f"The hooks are already in {path}; nothing changed.")
+        else:
+            if path.exists():
+                stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                backup = path.with_name(f"{path.name}.bak-{stamp}")
+                shutil.copy2(path, backup)
+                out().print(f"Previous settings kept in {backup}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+            out().print(
+                f"Wrote the Mycelium hook for {adapter.display_name} on "
+                f"{', '.join(changed_events)} in {path}."
+            )
+        return
     if not apply:
         out().print(f"Add to {path} (or run again with --apply):\n")
         out().print_json(json.dumps({"hooks": hooks_block(command, relay=bool(relay))}))
@@ -698,7 +806,11 @@ def shadow_summary() -> None:
     continue or compact, or None for a model the rule has no price for. done is
     what the session did before its next prompt: continue, compact_manual,
     compact_auto, restart_clean (a /clear), delegate (an Agent or Task call),
-    ended.
+    reset (the boundary rule cleared it), ended.
+
+    The table is printed once per arm of the restart experiment: A (sessions
+    left as they are), B (cleared at a successful boundary), none (outside
+    the experiment). The totals above it are over every arm.
 
     A session's last prompt has no "done" yet and is counted as waiting, not
     as continued. A prompt before the session's first model call, the first
@@ -721,10 +833,23 @@ def shadow_summary() -> None:
         f"{s['origin_unknown']} of unknown origin; "
         f"{s['injected']} turns injected by the harness left out."
     )
-    table = Table("basis", "recommended", "done", "count")
-    for p in s["pairs"]:
-        table.add_row(p["basis"], str(p["recommended"]), p["done"], str(p["count"]))
-    out().print(table)
+    # One table per arm of the restart experiment (docs/adr/0119): A goes on
+    # as now, B is cleared at a successful boundary, none is outside it.
+    r = s["resets"]
+    if r["decided"]:
+        # A reset that no successor took over is the failure the
+        # experiment must not hide (docs/adr/0119 section 7).
+        out().print(
+            f"resets decided: {r['decided']}; /clear missed: {r['missed']}; "
+            f"taken over by a successor: {r['succeeded']}; "
+            f"with no successor: {r['orphaned']}; successor waiting for a prompt: "
+            f"{r['unprompted']}"
+        )
+    for arm, rows in s["arms"].items():
+        table = Table("basis", "recommended", "done", "count", title=f"arm {arm}")
+        for p in rows:
+            table.add_row(p["basis"], str(p["recommended"]), p["done"], str(p["count"]))
+        out().print(table)
     for model, q in s["quality"].items():
         out().print(
             f"[dim]{model}: quality terms null on {q['source']}; 95% upper bounds of the "

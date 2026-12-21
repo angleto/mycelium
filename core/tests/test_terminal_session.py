@@ -59,8 +59,7 @@ def short_deadline(monkeypatch: pytest.MonkeyPatch) -> int:
 async def test_a_terminal_session_never_outlives_its_deadline(short_deadline: int) -> None:
     email = await _person()
     before = dt.datetime.now(dt.UTC)
-    async with admin_session() as s:
-        pair = await login(s, email=email, password=_PW, terminal=True)
+    pair = await login(email=email, password=_PW, terminal=True)
     first = await _row(pair.refresh_token)
     assert first.family_expires_at is not None
     deadline = first.family_expires_at
@@ -81,8 +80,7 @@ async def test_a_terminal_session_never_outlives_its_deadline(short_deadline: in
 
 async def test_past_its_deadline_a_terminal_session_cannot_be_refreshed() -> None:
     email = await _person()
-    async with admin_session() as s:
-        pair = await login(s, email=email, password=_PW, terminal=True)
+    pair = await login(email=email, password=_PW, terminal=True)
     h = hashlib.sha256(pair.refresh_token.encode("utf-8")).hexdigest()
     past = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
     async with admin_session() as s:
@@ -98,8 +96,7 @@ async def test_past_its_deadline_a_terminal_session_cannot_be_refreshed() -> Non
 
 async def test_a_web_session_still_slides() -> None:
     email = await _person()
-    async with admin_session() as s:
-        pair = await login(s, email=email, password=_PW)
+    pair = await login(email=email, password=_PW)
     async with admin_session() as s:
         rotated = await refresh_session(s, raw_refresh=pair.refresh_token)
     row = await _row(rotated.refresh_token)

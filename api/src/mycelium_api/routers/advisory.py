@@ -20,9 +20,10 @@ from mycelium_api.schemas import (
     NarratedPlanOut,
     WhatNowIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import advisory as svc
 
-router = APIRouter(prefix="/advisory", tags=["advisory"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/advisory", tags=["advisory"])
 
 
 @router.post("/what-now", response_model=NarratedPlanOut)

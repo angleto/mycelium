@@ -125,6 +125,22 @@ async def _pid(s: AsyncSession) -> int:
     return int((await s.execute(text("SELECT pg_backend_pid()"))).scalar_one())
 
 
+#: What a call of a worker waits in when a close holds the worker's row:
+#: ``agent_workers.hold_open``, a ``FOR SHARE`` read of the row. Until task
+#: 06283377's correction of 2026-12-09 it was the stamp, an ``UPDATE``.
+HOLDS_THE_WORKER = "SELECT agent_workers.id%FROM agent_workers%FOR SHARE"
+#: An acquire's lock of the task row (``task_leases._lock_task``). Only the
+#: head of the statement: ``pg_stat_activity`` keeps the first
+#: ``track_activity_query_size`` bytes (1 kB by default), and the select of
+#: every column of ``tasks`` passed it when migration 0100 added
+#: ``check_round`` (measured: 1,021 bytes before, 1,040 after), which cut
+#: off the ``FOR UPDATE OF tasks`` this matched. A ``SELECT tasks.`` that
+#: waits on a row lock is a locking read, which the lock wait already says.
+WAITS_FOR_THE_TASK = "SELECT tasks.%"
+#: A state change giving back the task's lease (``task_leases._end_leases``).
+WAITS_FOR_THE_LEASE = "UPDATE task_leases SET released_at"
+
+
 async def _awaited(prefix: str, blocker: int) -> bool:
     """A statement starting with ``prefix`` is waiting on a lock that
     ``blocker`` holds. Naming the blocker is what keeps another test, or a
@@ -209,7 +225,7 @@ async def test_an_acquire_waiting_on_a_close_does_not_leave_a_closed_worker_hold
                 s, org_id=org, actor_id=user, task_id=fresh, worker_id=w
             )
 
-    freed, got = await _interleave(org, user, close, acquire, "UPDATE agent_workers")
+    freed, got = await _interleave(org, user, close, acquire, HOLDS_THE_WORKER)
     assert freed == [held]
     assert await _worker_closed(org, user, w)
     orphans = [x for x in await _live(org, user, fresh) if x.holder_worker_id == w]
@@ -252,7 +268,7 @@ async def test_an_idempotent_acquire_waiting_on_a_close_is_not_told_it_holds(
                 s, org_id=org, actor_id=user, task_id=task_id, worker_id=w
             )
 
-    freed, got = await _interleave(org, user, close, again, "UPDATE agent_workers")
+    freed, got = await _interleave(org, user, close, again, HOLDS_THE_WORKER)
     assert freed == [task_id]
     live = await _live(org, user, task_id)
     assert not [x for x in live if x.holder_worker_id == w], (
@@ -279,7 +295,7 @@ async def test_a_pull_waiting_on_a_close_does_not_leave_a_closed_worker_holding(
                 s, org_id=org, actor_id=user, state_id=state_id, worker_id=w
             )
 
-    _freed, got = await _interleave(org, user, close, pull, "UPDATE agent_workers")
+    _freed, got = await _interleave(org, user, close, pull, HOLDS_THE_WORKER)
     assert not [x for x in await _live(org, user, task_id) if x.holder_worker_id == w], (
         f"pull returned {type(got).__name__} to a worker closed meanwhile"
     )
@@ -300,7 +316,7 @@ async def test_a_renewal_waiting_on_a_close_is_refused(_embedder: None) -> None:
                 s, org_id=org, actor_id=user, task_id=task_id, worker_id=w, ttl_seconds=600
             )
 
-    freed, got = await _interleave(org, user, close, renew, "UPDATE agent_workers")
+    freed, got = await _interleave(org, user, close, renew, HOLDS_THE_WORKER)
     assert freed == [task_id]
     assert isinstance(got, (ConflictError, NotFoundError)), repr(got)
     assert (await _row(org, user, lease_id)).released_at is not None
@@ -429,6 +445,12 @@ async def _target_state(org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID) -> 
 async def test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_possession(
     _embedder: None,
 ) -> None:
+    """The state change and the acquire are the same worker's. They used to
+    serialise on the worker's row, which each call locked with its stamp;
+    since the correction of the worker's lock (task 06283377, 2026-12-09)
+    two calls of one worker share that row, and they serialise on the task:
+    the acquire waits in ``_lock_task``'s ``SELECT ... FOR UPDATE OF tasks``
+    on the row the state change updated."""
     org, user = await _org()
     task_id = await _task(org, user)
     w = await _worker(org, user, "holder")
@@ -452,7 +474,7 @@ async def test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_posse
                 s, org_id=org, actor_id=user, task_id=task_id, worker_id=w
             )
 
-    _moved, got = await _interleave(org, user, move, again, "UPDATE agent_workers")
+    _moved, got = await _interleave(org, user, move, again, WAITS_FOR_THE_TASK)
     assert isinstance(got, TaskLease), repr(got)
     assert got.id != old
     live = await _live(org, user, task_id)
@@ -465,6 +487,12 @@ async def test_an_idempotent_acquire_waiting_on_a_state_change_takes_a_new_posse
 async def test_a_state_change_waiting_on_an_idempotent_acquire_releases_once(
     _embedder: None,
 ) -> None:
+    """The acquire and the state change are the same worker's. They used to
+    serialise on the worker's row, which each call locked with its stamp;
+    since the correction of the worker's lock (task 06283377, 2026-12-09)
+    two calls of one worker share that row, and they serialise on the lease:
+    the state change waits in ``_end_leases``' ``UPDATE task_leases SET
+    released_at`` on the lease row the acquire renewed."""
     org, user = await _org()
     task_id = await _task(org, user)
     w = await _worker(org, user, "holder")
@@ -486,7 +514,7 @@ async def test_a_state_change_waiting_on_an_idempotent_acquire_releases_once(
                 worker_id=w,
             )
 
-    got, moved = await _interleave(org, user, again, move, "UPDATE agent_workers")
+    got, moved = await _interleave(org, user, again, move, WAITS_FOR_THE_LEASE)
     assert got.id == lease_id
     assert not isinstance(moved, Exception), repr(moved)
     assert await _live(org, user, task_id) == []

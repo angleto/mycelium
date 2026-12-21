@@ -24,7 +24,10 @@ class ActivityLog(UUIDPKMixin, OrgScopedMixin, Base):
     actor_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     # The kind of caller that produced this entry. One of
     # human_direct (SPA), human_api (REST/JWT outside the SPA),
-    # human_telegram (conversational bot), agent_run (an LLM agent
+    # human_telegram (conversational bot), human_stdio (an MCP client
+    # over stdio holding the person's session token; written until task
+    # 6568cd4d moved stdio to an agent token, kept for the rows it wrote),
+    # agent_run (an LLM agent
     # loop driven by services/agent_runtime), mcp_token (an MCP call
     # authenticated via a long-lived agent token), system (migrations,
     # workers, schedulers). Propagated via the GUC
@@ -39,6 +42,11 @@ class ActivityLog(UUIDPKMixin, OrgScopedMixin, Base):
     # the ``id`` of that subject (agent_run.id, agent_tokens.id). NULL
     # for human_* and system; their identity is fully in ``actor_id``.
     actor_subject_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # The working session the caller named (``agent_workers``), NULL when it
+    # named none. Written by the database from ``app.current_worker`` on
+    # insert (migration 0079), whatever the insert carries: what tells apart
+    # the sessions that share one credential (docs/adr/0115).
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     entity: Mapped[str] = mapped_column(String(80), nullable=False)
     entity_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     action: Mapped[str] = mapped_column(String(80), nullable=False)

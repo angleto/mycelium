@@ -266,6 +266,12 @@ async def test_a_lease_s_keys_change_only_to_nothing(
                 "cost_credits",
                 "version",
                 "updated_at",
+                # Migration 0098: a renewal rewrites the grant it was given
+                # (``_extend``), and the holder's write stamps ``touched_at``
+                # (``task_write_lease_lost``, as the caller).
+                "ttl_seconds",
+                "budget_spent_before",
+                "touched_at",
             },
         ),
     ],

@@ -47,6 +47,7 @@ from mycelium_api.schemas import (
     SdiNotificationXmlOut,
     TransmitIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.invoice import (
     Invoice,
     InvoiceLine,
@@ -63,7 +64,7 @@ from mycelium_core.services.invoice_format import _line_total
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.sdi_inbound import parse_scarto_errors
 
-router = APIRouter(tags=["invoices"])
+router = APIRouter(route_class=StepKeyRoute, tags=["invoices"])
 
 
 def _inv_out(i: Invoice) -> InvoiceOut:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -33,7 +34,7 @@ from test_verification_record_surfaces import (  # type: ignore[import-not-found
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import as_agent, rest_handoff
 from typer.testing import CliRunner
 
 from mycelium_api.main import app
@@ -53,24 +54,53 @@ EMPTIED = {
     "task_escalations": ("raised_by_identity_id", "worker_id", "resolved_by_identity_id"),
     "person_decisions": ("decided_by_identity_id", "revoked_by_identity_id"),
     "task_moves": ("from_state_id", "into_state_id", "worker_id", "principal_identity_id"),
+    "decision_requests": ("answered_by_identity_id", "created_by_identity_id"),
 }
 
 
 def _empty_every_key(org: str, task_id: str) -> None:
     """As the owner, with the triggers off: the rows a delete of a state, a
     user, an identity, a worker or a decision leaves, plus a resolved
-    escalation and a decision about the task, whose keys are emptied too."""
+    escalation with its answered request and a decision about the task, whose
+    keys are emptied too."""
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
     try:
         with engine.begin() as c:
             c.execute(sa.text("SET LOCAL session_replication_role = replica"))
+            escalation = uuid.uuid4()
             c.execute(
                 sa.text(
                     "INSERT INTO task_escalations (id, org_id, task_id, reason, detail, work_round,"
-                    " resolved_at, resolution) VALUES (gen_random_uuid(), :o, :t, 'spec', '{}', 0,"
-                    " now(), 'done with')"
+                    " resolved_at) VALUES (:e, :o, :t, 'spec', '{}', 0, now())"
                 ),
-                {"o": org, "t": task_id},
+                {"e": escalation, "o": org, "t": task_id},
+            )
+            c.execute(
+                sa.text(
+                    "INSERT INTO decision_requests (id, org_id, person_id, subject, escalation_id,"
+                    " context, question, options, recommended_key, recommendation, admits_other,"
+                    " digest, state, answer_key, answered_via, channel, answered_at,"
+                    " created_by_kind) SELECT gen_random_uuid(), :o, i.user_id, 'escalation', :e,"
+                    " 'The spec is ambiguous.', 'Which reading?', CAST(:options AS jsonb), 'a',"
+                    " 'It is the smaller change.', false, repeat('0', 64), 'answered', 'a',"
+                    " 'option', 'person_session', now(), 'mcp_token' FROM identities i"
+                    " WHERE i.org_id = :o AND i.kind = 'user' LIMIT 1"
+                ),
+                {
+                    "o": org,
+                    "e": escalation,
+                    "options": json.dumps(
+                        [
+                            {
+                                "key": "a",
+                                "kind": "answer",
+                                "label": "Done with",
+                                "consequence": "x",
+                            },
+                            {"key": "b", "kind": "answer", "label": "Not yet", "consequence": "y"},
+                        ]
+                    ),
+                },
             )
             decision = uuid.uuid4()
             c.execute(
@@ -88,7 +118,11 @@ def _empty_every_key(org: str, task_id: str) -> None:
                 {"o": org, "d": decision, "t": task_id},
             )
             for table, keys in EMPTIED.items():
-                where = "id = :d" if table == "person_decisions" else "task_id = :t"
+                where = {
+                    "person_decisions": "id = :d",
+                    "decision_requests": "escalation_id IN"
+                    " (SELECT id FROM task_escalations WHERE task_id = :t)",
+                }.get(table, "task_id = :t")
                 c.execute(
                     sa.text(
                         f"UPDATE {table} SET {', '.join(f'{k} = NULL' for k in keys)}"  # noqa: S608
@@ -133,6 +167,7 @@ async def test_every_surface_reads_evidence_whose_keys_are_gone(
         assert (await _to(c, owner, tid, states["in_progress"]["id"])).status_code == 200
         r = await c.post(f"/tasks/{tid}/leases", headers=agent, json={"worker_id": author})
         assert r.status_code == 200, r.text
+        await rest_handoff(c, agent, tid, author)
         r = await _to(c, agent, tid, states["verify"]["id"], worker_id=author)
         assert r.status_code == 200, r.text
         r = await c.post(f"/tasks/{tid}/leases", headers=agent, json={"worker_id": checker})

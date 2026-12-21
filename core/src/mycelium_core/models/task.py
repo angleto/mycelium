@@ -117,10 +117,15 @@ class Task(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # How many times the task has been reopened: left a state that ends the
     # work for one that does not (migration 0060). A lease records the round
     # it was taken in, and the close guard reads the authors of the work in
-    # the current round only (``task_leases.round_author``). A counter
+    # the current round only (``authorship.round_author``). A counter
     # rather than a time, so that the lease row and the move that reopened
     # the task are compared without reading two clocks.
     work_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # The round of verification: how many times the work left a checking
+    # station or was reopened, kept by the database whatever a writer sets
+    # (``tasks_check_round``, migration 0100). An executor's step keys name
+    # it, and end with it (``services/idempotency``).
+    check_round: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     # Who checks the work when it reaches a checking station (migration
     # 0060), distinct from ``assignee_id``, which is who does it. NULL: any
     # worker that is not an author of the round checks it. A person here is

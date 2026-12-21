@@ -6,7 +6,6 @@ import i18n from '../../i18n'
 import {
   findAtRefs,
   getCachedLookup,
-  isPrefixCandidate,
   lookupPrefix,
   RESOLVE_ID,
   type AtKind,
@@ -15,8 +14,8 @@ import {
   type LookupOut,
 } from '../prefixLookup'
 
-// Clickable chips for a backticked UUID prefix (`91cf6aaa`), the ADR-0038
-// convention that roadmap and planning notes are written in.
+// Clickable chips for an `@` reference (`@91cf6aaa`, ADR-0096). The
+// backticked form of ADR-0038 is code again since task 17013870.
 //
 // The classification (`resolutionFromLookup`) and the cache (`prefixLookup`)
 // are the ones the WYSIWYG version used and the read-side renderer uses.
@@ -45,17 +44,15 @@ export type Resolution = {
 const setResolution = StateEffect.define<{ key: string; res: Resolution }>()
 
 /**
- * One reference in the source. ``syntax`` is how it was written: ``at`` for
- * the `@` form of ADR-0096 (``from``/``to`` include the `@` and any type),
- * ``chip`` for the backticked code of ADR-0038, read until the migration of
- * task 17013870 rewrites it. ``kind`` is the type written in a typed `@`
- * reference, which is then the only kind the lookup asks.
+ * One `@` reference in the source (ADR-0096): ``from``/``to`` include the
+ * `@` and any type. ``kind`` is the type written in a typed reference,
+ * which is then the only kind the lookup asks.
  */
 export type Hit = {
   from: number
   to: number
   prefix: string
-  syntax: 'at' | 'chip'
+  syntax: 'at'
   kind: AtKind | null
 }
 
@@ -95,7 +92,10 @@ export function inProse(state: EditorState, pos: number): boolean {
 }
 
 /**
- * Every inline code span whose content is a resolvable prefix.
+ * Every `@` reference written in prose. A code in backticks is code: the
+ * backticked form of ADR-0038 stopped being a reference once task 17013870
+ * rewrote it as `@` in production (2026-12-14), so a commit hash between
+ * backticks is never looked up.
  *
  * Over the WHOLE document rather than the viewport: the resolver pump below
  * warms the shared lookup cache, which is also what makes a click on a chip
@@ -115,31 +115,6 @@ export function collectHits(state: EditorState): Hit[] {
   // drifted by one per line, so no chip after the first line of a CRLF body
   // was decorated (found by the agreement corpus, ADR-0073).
   const doc = state.doc
-  syntaxTree(state).iterate({
-    enter: (node) => {
-      if (node.name !== 'InlineCode') return
-      // Between the delimiters: the marks are the first and last children.
-      let from = node.from
-      let to = node.to
-      for (let c = node.node.firstChild; c; c = c.nextSibling) {
-        if (c.name !== 'CodeMark') continue
-        if (c.from === node.from) from = c.to
-        if (c.to === node.to) to = c.from
-      }
-      if (to <= from) return
-      const raw = doc.sliceString(from, to)
-      const trimmed = raw.trim()
-      if (!isPrefixCandidate(trimmed)) return
-      const lead = raw.length - raw.trimStart().length
-      hits.push({
-        from: from + lead,
-        to: from + lead + trimmed.length,
-        prefix: trimmed.toLowerCase(),
-        syntax: 'chip',
-        kind: null,
-      })
-    },
-  })
   // The `@` form, line by line: the boundaries are findAtRefs's, and
   // whether the `@` sits in prose is the syntax tree's.
   // `iterLines` with a running offset rather than `doc.line(i)`, which walks

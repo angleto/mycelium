@@ -26,6 +26,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.embedder import set_embedder_override
@@ -63,6 +64,7 @@ async def _tenant() -> tuple[str, str]:
             org_name="Economy",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id)
 
 
@@ -191,15 +193,22 @@ async def test_whoami_recall_is_tighter_than_a_search(_fake_embedder: None) -> N
     rather than an observation."""
     token, org = await _tenant()
     await memory_write(
-        token=token, org_id=org, text=_LONG, operation_id="w-whoami", channel_key="agent"
+        token=token,
+        org_id=org,
+        text=_LONG,
+        operation_id="w-whoami",
+        channel_key="agent",
+        reach="project",
     )
 
     me = await whoami(token=token, org_id=org)
     recall = me["memory_lane"]["recall"]
 
     assert recall, me["memory_lane"]
-    text = recall[0]["blob"]["text"]
+    text = recall[0]["text"]
     assert len(text) == 200
-    assert recall[0]["blob"]["text_truncated"] is True
+    assert recall[0]["text_truncated"] is True
+    assert recall[0]["text_chars"] == len(_LONG)
+    assert "tags" not in recall[0]
     # Tighter than the search default, not merely capped.
     assert len(text) < 500

@@ -97,9 +97,12 @@ wants the stronger boundary.
 8. **The agents are told where to write, not that a personal workspace is
    where personal data goes.** The MCP server's instructions say that
    personal data is written in the project the person names, is never copied
-   into a project or a workspace wider than the one it was read from, and that
-   the agent asks when the project is not clear; they mention the personal
-   workspace as an option that exists.
+   out of the workspace it was read in, and that the agent asks when the
+   workspace or the project is unclear. No project is wider than another: a
+   project orders the work and does not restrict who reads it. That a
+   workspace can be marked personal is the person's choice in Settings, so the
+   instructions, which every session pays for within a fixed length, leave it
+   out.
 
 ## Consequences
 

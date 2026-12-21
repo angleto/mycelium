@@ -61,13 +61,14 @@ def _mock_task(**over: Any) -> Any:
         verifier_id=None,
         deleted_at=None,
         version=1,
+        check_round=0,
     )
     base.update(over)
     return SimpleNamespace(**base)
 
 
 def test_task_full_drops_unset_nullables_keeps_falsy() -> None:
-    out = _task_full(_mock_task(), [])
+    out = _task_full(_mock_task(), [], grant=None)
     # Unset nullable columns are absent, not null.
     for k in (
         "description",
@@ -87,6 +88,8 @@ def test_task_full_drops_unset_nullables_keeps_falsy() -> None:
     assert out["billable"] is True
     assert out["is_archived"] is False
     assert out["offered"] is False
+    # The round an executor's step keys name: 0 is a round, not an absence.
+    assert out["check_round"] == 0
     assert out["required_capabilities"] == []
     assert out["tags"] == []
     # Identity / required scalars always present.
@@ -107,6 +110,7 @@ def test_task_full_keeps_set_values() -> None:
             owner_id="55555555-5555-5555-5555-555555555555",
         ),
         [],
+        grant=None,
     )
     assert out["description"] == "real"
     assert out["location"] == "Rome"
@@ -164,8 +168,10 @@ def test_index_scope_costs_a_key_only_when_it_is_not_the_default() -> None:
     lean_scoped_out = _task(_mock_task(index_scope=IndexScope.none), [])
     assert "index_scope" not in lean_default
     assert lean_scoped_out["index_scope"] == "none"
-    assert _task_full(_mock_task(), [])["index_scope"] == "org"
-    assert _task_full(_mock_task(index_scope=IndexScope.none), [])["index_scope"] == "none"
+    assert _task_full(_mock_task(), [], grant=None)["index_scope"] == "org"
+    assert (
+        _task_full(_mock_task(index_scope=IndexScope.none), [], grant=None)["index_scope"] == "none"
+    )
 
 
 def _mock_note(**over: Any) -> Any:
@@ -237,7 +243,7 @@ def test_client_drops_unset_card_fields_keeps_falsy() -> None:
         agent_hourly_rate=None,
         currency="EUR",
     )
-    out = _client(tag, prof)
+    out = _client(tag, prof, grant=None)
     for k in (
         "tax_code",
         "address",
@@ -267,7 +273,7 @@ def test_project_drops_unset_fields() -> None:
         description=None,
         workflow_id=None,
     )
-    out = _project(tag, prof)
+    out = _project(tag, prof, grant=None)
     for k in ("client_tag_id", "budget", "description", "workflow_id", "color"):
         assert k not in out, f"{k} should be dropped when None"
     assert out["id"] and out["name"] == "Website" and out["version"] == 1

@@ -12,7 +12,9 @@ privilege and by invariants, not by the caller's kind:
 - ``task_leases`` is never deleted by the application;
 - ``task_escalations`` is never deleted by the application, which updates
   only the columns of a resolution, and a resolution is written once, dated
-  by the database, and never undone.
+  by the database, and never undone; its words are the answer to the
+  escalation's request (``decision_requests``, migration 0097), held the
+  same way.
 
 The foreign keys' actions on those tables run as their owner, so the delete
 of a task, a worker or a state still reaches them; measured here, not
@@ -32,6 +34,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking, resolve  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -45,7 +48,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 
 from mycelium_core.errors import ConflictError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.escalation import EscalationReason, TaskEscalation
+from mycelium_core.models.escalation import EscalationReason
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.task_move import TaskMove
 from mycelium_core.services import escalations as escalations_svc
@@ -110,7 +113,7 @@ async def _escalated(o: _Org) -> uuid.UUID:
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.spec,
-            proposal="the acceptance contradicts itself",
+            request=asking("the acceptance contradicts itself"),
             worker_id=checker,
         )
     return task_id
@@ -135,7 +138,12 @@ async def test_the_record_of_a_round_is_not_rewritten_whoever_the_session_says_i
 ) -> None:
     """Attacks 1 and 2 of the tenth verification, from a model's session and
     from a person's: the application's role holds no privilege to rewrite
-    or delete the moves, nor to delete a lease."""
+    or delete the moves, nor to delete a lease.
+
+    theory/Close.sym, ``STEP_GROWS`` and ``RUN_GROWS``, the database's half (the sequence in
+    test_close_sequences checks the growth after every step): observed failing on 2026-12-08,
+    for the moves, with DELETE and UPDATE on task_moves granted to the application's role.
+    """
     o = await _org()
     task_id = await o.task()
     author = await o.worker("author")
@@ -303,7 +311,11 @@ async def test_a_lease_gone_or_rewritten_leaves_its_holder_an_author(
     lease: a lease deleted or rewritten (by the owner: the application may
     do neither) leaves its holder an author. The work here is the take
     alone: a person moves the task in and out, so no move and no handoff of
-    the author's is on record."""
+    the author's is on record.
+
+    theory/Close.sym, ``RW_KEEPS``: observed failing on 2026-12-08, deleted and rewritten, with
+    round_author ignoring a take recorded under the closing worker.
+    """
     o = await _org()
     task_id = await o.task()
     author = await o.worker("author")
@@ -533,10 +545,7 @@ async def test_the_delete_of_a_task_takes_its_records_with_it(
     as the tables' owner. Measured, not assumed."""
     o = await _org()
     task_id = await _escalated(o)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await escalations_svc.resolve(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="cut it"
-        )
+    await _answered(o, task_id)
     tables = ("task_moves", "task_leases", "task_escalations")
     assert all(_count(owner, t, task_id) > 0 for t in tables)
     version = await o.version(task_id)
@@ -595,37 +604,87 @@ async def test_an_escalation_is_not_deleted_nor_rewritten_whoever_the_session_sa
     assert await _refused(o, who, sql, {"t": task_id}) == PERMISSION_DENIED
 
 
+# The request of the task's escalation holds the question and its answer
+# since the escalation's own proposal and resolution were dropped (migration
+# 0097). An answer written straight to the row, as a caller holding a
+# connection would, sets every column the answer's CHECK asks for.
+_ANSWER_DATED = (
+    "UPDATE decision_requests SET state = 'answered', answered_via = 'other', "
+    "answer_text = 'ok', channel = 'person_session', answered_at = '2000-01-01', "
+    "answered_by_identity_id = :me "
+    "WHERE escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)"
+)
+_ANSWER_BY_NOBODY = (
+    "UPDATE decision_requests SET state = 'answered', answered_via = 'other', "
+    "answer_text = 'ok', channel = 'person_session', answered_at = now(), "
+    "answered_by_identity_id = NULL "
+    "WHERE escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)"
+)
+_ANSWER_AS_THE_RAISER = (
+    "UPDATE decision_requests SET state = 'answered', answered_via = 'other', "
+    "answer_text = 'ok', channel = 'person_session', answered_at = now(), "
+    "answered_by_identity_id = (SELECT raised_by_identity_id FROM task_escalations "
+    "WHERE task_id = :t) "
+    "WHERE escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)"
+)
+
+
+async def _answered(o: _Org, task_id: uuid.UUID) -> None:
+    """The person answers the request of the task's escalation, through the
+    service; the database closes the escalation."""
+    await resolve(o, task_id, who=PERSON)
+
+
 @WHO
 @pytest.mark.parametrize(
     "sql",
     [
-        "UPDATE task_escalations SET resolved_at = NULL, resolution = NULL, "
-        "resolved_by_identity_id = NULL WHERE task_id = :t",
-        "UPDATE task_escalations SET resolution = 'something else' WHERE task_id = :t",
+        "UPDATE task_escalations SET resolved_at = NULL, resolved_by_identity_id = NULL "
+        "WHERE task_id = :t",
+        "UPDATE decision_requests SET state = 'open', answered_via = NULL, answer_text = NULL, "
+        "channel = NULL, answered_at = NULL, answered_by_identity_id = NULL WHERE "
+        "escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)",
+        "UPDATE decision_requests SET answer_text = 'something else' WHERE "
+        "escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)",
+        "UPDATE decision_requests SET question = 'another question' WHERE "
+        "escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)",
         "UPDATE task_escalations SET resolved_at = now() - interval '1 day' WHERE task_id = :t",
+        "UPDATE decision_requests SET answered_at = now() - interval '1 day' WHERE "
+        "escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)",
         "UPDATE task_escalations SET resolved_by_identity_id = gen_random_uuid() "
         "WHERE task_id = :t",
+        "UPDATE decision_requests SET answered_by_identity_id = gen_random_uuid() "
+        "WHERE "
+        "escalation_id IN (SELECT id FROM task_escalations WHERE task_id = :t)",
     ],
-    ids=["undo", "rewrite", "redate", "reattribute"],
+    ids=[
+        "undo",
+        "undo-answer",
+        "rewrite",
+        "rewrite-question",
+        "redate",
+        "redate-answer",
+        "reattribute",
+        "reattribute-answer",
+    ],
 )
 async def test_a_resolution_is_not_undone_nor_rewritten_whoever_the_session_says_it_is(
     _embedder: None, who: dict[str, str], sql: str
 ) -> None:
-    """A resolved escalation stays as the person resolved it: the trigger
-    refuses to undo, repeat, redate or reattribute it from any session,
-    a person's included."""
+    """A resolved escalation stays as the person resolved it: the triggers
+    refuse to undo, repeat, redate or reattribute it, or to rewrite the
+    answer or the question it answered, from any session, a person's
+    included. The words of the resolution are the request's answer since
+    migration 0097, so the request is attacked as the escalation is."""
     o = await _org()
     task_id = await _escalated(o)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await escalations_svc.resolve(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="cut it"
-        )
+    await _answered(o, task_id)
     assert await _refused(o, who, sql, {"t": task_id}) == PERMISSION_DENIED
 
 
 async def test_a_resolution_is_dated_by_the_database(_embedder: None) -> None:
-    """Whatever date the update names, the resolution carries the
-    transaction's."""
+    """Whatever date the answer names, the answer and the resolution it
+    closes carry the transaction's."""
     o = await _org()
     task_id = await _escalated(o)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -633,74 +692,100 @@ async def test_a_resolution_is_dated_by_the_database(_embedder: None) -> None:
             s, org_id=o.org, actor_id=o.user, token_id=None
         )
         now = (await s.execute(text("SELECT now()"))).scalar_one()
-        await s.execute(
-            text(
-                "UPDATE task_escalations SET resolved_at = '2000-01-01', resolution = 'ok', "
-                "resolved_by_identity_id = :me WHERE task_id = :t"
-            ),
-            {"me": me, "t": task_id},
-        )
+        await s.execute(text(_ANSWER_DATED), {"me": me, "t": task_id})
         got = (
             await s.execute(
-                select(TaskEscalation.resolved_at).where(TaskEscalation.task_id == task_id)
+                text(
+                    "SELECT e.resolved_at, r.answered_at FROM task_escalations e "
+                    "JOIN decision_requests r ON r.escalation_id = e.id WHERE e.task_id = :t"
+                ),
+                {"t": task_id},
             )
-        ).scalar_one()
-    assert got == now
+        ).one()
+    assert tuple(got) == (now, now)
 
 
 async def test_a_resolution_names_who_resolved_it(_embedder: None) -> None:
     """The CHECK lets a resolved escalation lose its resolver (the identity
-    deleted); the trigger asks for one at the resolution itself."""
+    deleted); the trigger asks for one at the resolution itself. An answer
+    naming nobody closes the escalation with nobody, and is refused with it."""
     o = await _org()
     task_id = await _escalated(o)
-    refused = await _refused(
-        o,
-        PERSON,
-        "UPDATE task_escalations SET resolved_at = now(), resolution = 'ok' WHERE task_id = :t",
-        {"t": task_id},
-    )
-    assert refused == "23514"  # check_violation
+    with pytest.raises(DBAPIError) as exc:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(text(_ANSWER_BY_NOBODY), {"t": task_id})
+    assert _sqlstate(exc.value) == "23514"  # check_violation
+    assert "a resolution names who resolved it" in str(exc.value)
 
 
-async def test_a_model_session_does_not_resolve_an_escalation(_embedder: None) -> None:
-    """The trigger also refuses a resolution to a session armed as a model:
-    a second line behind the service (attack 3 of the tenth verification,
-    as written), not a bound on whoever arms the settings."""
+async def test_an_escalation_does_not_close_before_its_request_is_answered(
+    _embedder: None,
+) -> None:
+    """The escalation's mark is not written past its question: closing it
+    straight, naming a resolver, is refused while its request is open."""
     o = await _org()
     task_id = await _escalated(o)
-    refused = await _refused(
-        o,
-        AGENT,
-        "UPDATE task_escalations SET resolved_at = now(), resolution = 'ok', "
+    with pytest.raises(DBAPIError) as exc:
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            me = await escalations_svc.workers_svc.caller_identity(
+                s, org_id=o.org, actor_id=o.user, token_id=None
+            )
+            await s.execute(
+                text(
+                    "UPDATE task_escalations SET resolved_at = now(), "
+                    "resolved_by_identity_id = :me WHERE task_id = :t"
+                ),
+                {"me": me, "t": task_id},
+            )
+    assert _sqlstate(exc.value) == "23514"  # check_violation
+    assert "resolved by the answer to its request" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE task_escalations SET resolved_at = now(), "
         "resolved_by_identity_id = raised_by_identity_id WHERE task_id = :t",
-        {"t": task_id},
-    )
-    assert refused == PERMISSION_DENIED
+        _ANSWER_AS_THE_RAISER,
+    ],
+    ids=["escalation", "request"],
+)
+async def test_a_model_session_does_not_resolve_an_escalation(_embedder: None, sql: str) -> None:
+    """The triggers also refuse a resolution to a session armed as a model,
+    whether it closes the escalation or answers its request: a second line
+    behind the service (attack 3 of the tenth verification, as written), not
+    a bound on whoever arms the settings."""
+    o = await _org()
+    task_id = await _escalated(o)
+    assert await _refused(o, AGENT, sql, {"t": task_id}) == PERMISSION_DENIED
 
 
 async def test_the_resolver_gone_leaves_the_resolution(_embedder: None, owner: sa.Engine) -> None:
     """The delete of the identity that resolved an escalation empties
-    ``resolved_by_identity_id`` (its foreign key, as the owner): the trigger
-    lets that through, and the escalation stays resolved."""
+    ``resolved_by_identity_id`` and the request's ``answered_by_identity_id``
+    (their foreign keys, as the owner): the triggers let that through, and
+    the escalation stays resolved, its answer kept."""
     o = await _org()
     task_id = await _escalated(o)
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        esc = await escalations_svc.resolve(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, resolution="cut it"
-        )
-        me = esc.resolved_by_identity_id
+    await _answered(o, task_id)
+    with owner.connect() as c:
+        me = c.execute(
+            text("SELECT resolved_by_identity_id FROM task_escalations WHERE task_id = :t"),
+            {"t": task_id},
+        ).scalar_one()
     assert me is not None
     with owner.begin() as c:
         c.execute(text("DELETE FROM identities WHERE id = :i"), {"i": me})
     with owner.connect() as c:
         row = c.execute(
             text(
-                "SELECT resolved_at IS NOT NULL, resolution, resolved_by_identity_id "
-                "FROM task_escalations WHERE task_id = :t"
+                "SELECT e.resolved_at IS NOT NULL, e.resolved_by_identity_id, r.state, "
+                "r.answer_text, r.answered_by_identity_id FROM task_escalations e "
+                "JOIN decision_requests r ON r.escalation_id = e.id WHERE e.task_id = :t"
             ),
             {"t": task_id},
         ).one()
-    assert tuple(row) == (True, "cut it", None)
+    assert tuple(row) == (True, None, "answered", "carry on", None)
 
 
 # ----- a decision is of the round the person saw -------------------------------

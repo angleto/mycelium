@@ -15,6 +15,7 @@ from collections.abc import Iterator
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select
+from tests_helpers import contract_passed, handoff_if_owed
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -92,6 +93,14 @@ async def test_entering_a_nonterminal_closing_state_is_not_a_handoff(_embedder: 
         async with sess(PERSON) as s:
             v = (await tasks_svc.get_task(s, org_id=org, task_id=task_id)).version
         async with sess(who) as s:
+            await handoff_if_owed(
+                s,
+                org_id=org,
+                actor_id=user,
+                task_id=task_id,
+                into_state_id=st[state],
+                worker_id=wid,
+            )
             await tasks_svc.set_state(
                 s,
                 org_id=org,
@@ -100,6 +109,7 @@ async def test_entering_a_nonterminal_closing_state_is_not_a_handoff(_embedder: 
                 expected_version=v,
                 state_id=st[state],
                 worker_id=wid,
+                report=await contract_passed(s, task_id, st[state], None),
             )
 
     async def take(wid: uuid.UUID) -> None:

@@ -33,7 +33,6 @@ from sqlalchemy.types import DateTime
 
 from mycelium_core.models.base import Base, OrgScopedMixin, UUIDPKMixin
 
-REFERENCE_SYNTAXES: tuple[str, ...] = ("mention", "chip", "bare")
 REFERENCE_TARGET_KINDS: tuple[str, ...] = ("note", "task", "tag")
 REFERENCE_STATUSES: tuple[str, ...] = ("resolved", "ambiguous", "dangling")
 
@@ -74,9 +73,7 @@ class BodyReferenceSource(UUIDPKMixin, OrgScopedMixin, Base):
 class BodyReference(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "body_reference"
     __table_args__ = (
-        CheckConstraint(
-            "syntax IN ('at', 'mention', 'chip', 'bare')", name="ck_body_reference_syntax"
-        ),
+        CheckConstraint("syntax IN ('at', 'mention')", name="ck_body_reference_syntax"),
         CheckConstraint(
             "target_kind IS NULL OR target_kind IN ('note', 'task', 'tag')",
             name="ck_body_reference_target_kind",

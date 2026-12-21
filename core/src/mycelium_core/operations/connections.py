@@ -11,15 +11,18 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from typing import Any
 
 from pydantic import BaseModel, Field
 
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.models.dependency import REASON_MAX, TaskDependency
+from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import connections as connections_svc
+from mycelium_core.services import dependencies as dependencies_svc
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services.connections import Direction, Item, ItemKind, Relation
+from mycelium_core.services.waits import Ended, Wait
 
 DOMAIN = "connections"
 
@@ -56,7 +59,9 @@ class ConnectionOut(BaseModel):
     other_title: str | None = None
     removable: bool
     created_at: datetime.datetime | None = None
-    detail: dict[str, Any] = {}
+    wait: Wait | None = Field(
+        None, description="For depends_on: both ends, why the one waits, and who set it."
+    )
 
 
 class ConnectionChoice(BaseModel):
@@ -121,7 +126,7 @@ async def connections_list(ctx: OpCtx, p: ConnectionsIn) -> ConnectionsOut:
                 other_title=c.other_title,
                 removable=c.removable,
                 created_at=c.created_at,
-                detail=dict(c.detail),
+                wait=c.wait,
             )
             for c in rows
             if ctx.may(_READ[c.other_kind])
@@ -133,8 +138,8 @@ async def connections_list(ctx: OpCtx, p: ConnectionsIn) -> ConnectionsOut:
 class ConnectIn(BaseModel):
     """Connect this item to another: ``direction`` ``out`` makes "this item
     <relation> other", ``in`` makes "other <relation> this item", ``none``
-    for ``related``. A dependency takes ``dependency_type`` (FS, SS, FF,
-    SF; default FS) and ``lag_minutes``."""
+    for ``related``. A dependency needs a ``reason``, and takes
+    ``dependency_type`` (FS, SS, FF, SF; default FS) and ``lag_minutes``."""
 
     this_kind: ItemKind
     this_id: uuid.UUID
@@ -144,6 +149,11 @@ class ConnectIn(BaseModel):
     that_id: uuid.UUID
     dependency_type: str | None = Field(None, max_length=2)
     lag_minutes: int | None = None
+    reason: str | None = Field(
+        None,
+        max_length=REASON_MAX,
+        description="For depends_on, required: why the one task waits for the other.",
+    )
 
 
 class DisconnectIn(BaseModel):
@@ -183,7 +193,11 @@ async def connections_connect(ctx: OpCtx, p: ConnectIn) -> ConnectionActionOut:
         source=source,
         relation=p.relation,
         target=target,
-        options={"dependency_type": p.dependency_type, "lag_minutes": p.lag_minutes},
+        options={
+            "dependency_type": p.dependency_type,
+            "lag_minutes": p.lag_minutes,
+            "reason": p.reason,
+        },
     )
     return ConnectionActionOut(done=True)
 
@@ -205,3 +219,71 @@ async def connections_disconnect(ctx: OpCtx, p: DisconnectIn) -> ConnectionActio
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, handle=p.handle
     )
     return ConnectionActionOut(done=True)
+
+
+class RestoreDependencyIn(BaseModel):
+    dependency_id: uuid.UUID = Field(description="The id the dependency had when it was removed.")
+
+
+@operation(
+    "connections.restore_dependency",
+    domain=DOMAIN,
+    kind=Kind.WRITE,
+    access="dependencies:write",
+    params=RestoreDependencyIn,
+    result=Wait,
+)
+async def restore_dependency(ctx: OpCtx, p: RestoreDependencyIn) -> Wait:
+    """Put back a dependency that was removed, as it was: the same id, type,
+    reason, author and date, and you named beside as who put it back.
+    Refused when the same one was set again meanwhile (dependency.exists),
+    or when it would now close a cycle."""
+    dep = await dependencies_svc.restore_dependency(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, dependency_id=p.dependency_id
+    )
+    (wait,) = await waits_svc.read(
+        ctx.session, org_id=ctx.org_id, where=TaskDependency.id == dep.id
+    )
+    return wait
+
+
+class EndedWaitsIn(BaseModel):
+    task_id: uuid.UUID | None = Field(
+        None, description="The waits ended on this task, as either end; null: the whole workspace."
+    )
+    limit: int = Field(20, ge=1, le=100)
+    cursor: str | None = None
+
+
+class EndedWaitsPage(BaseModel):
+    items: list[Ended]
+    next_cursor: str | None = None
+
+
+@operation(
+    "connections.ended_waits",
+    domain=DOMAIN,
+    kind=Kind.READ,
+    access="dependencies:read",
+    params=EndedWaitsIn,
+    result=EndedWaitsPage,
+)
+async def ended_waits(ctx: OpCtx, p: EndedWaitsIn) -> EndedWaitsPage:
+    """Waits that were ended and can be put back as they were with
+    restore_dependency: both tasks, why it waited, who set it, who ended it
+    and when, and whether putting it back would hold the waiting task now.
+    The latest ended first; pass ``next_cursor`` back as ``cursor``."""
+    after = None
+    if p.cursor:
+        try:
+            at_raw, id_raw = paging.decode_cursor(p.cursor)
+            after = (datetime.datetime.fromisoformat(at_raw), uuid.UUID(id_raw))
+        except (ValueError, TypeError) as exc:
+            raise paging.invalid(
+                "connections.ended_waits", "cursor: not one this list issued"
+            ) from exc
+    rows = await waits_svc.ended(
+        ctx.session, org_id=ctx.org_id, task_id=p.task_id, limit=p.limit + 1, after=after
+    )
+    items, nxt, _ = paging.page(rows, p.limit, lambda e: [e.ended_at, e.id])
+    return EndedWaitsPage(items=items, next_cursor=nxt)
