@@ -161,8 +161,8 @@ async def _get_note_in_org(
     ``include_deleted`` is for the two places that must see a note on its
     way out: the revision logger (``merge_notes`` soft-deletes the source
     and then writes its outgoing revision) and the merge idempotency
-    branch (a re-run of an already-merged source must stay a no-op, not
-    become a 404). ``include_gated`` is the photographer's opt-out,
+    branch (a re-run of a merge into the same target must stay a no-op,
+    not become a 404). ``include_gated`` is the photographer's opt-out,
     used by the revision logger only.
     """
     note = (

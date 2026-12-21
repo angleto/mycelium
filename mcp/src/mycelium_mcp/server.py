@@ -7208,8 +7208,11 @@ async def merge_notes(
     """Fold the source note's parts into the target (task 7070a456
     Phase 3 / 71c9d670 Phase 2b). Soft-deletes the source, stamps
     every moved part with ``merged_from_note_id``, records target
-    supersedes source via NoteNoteLink. Idempotent on a source that
-    has already been merged or soft-deleted."""
+    supersedes source via NoteNoteLink. Repeating a merge into the same
+    target answers with the target and changes nothing; a source in the
+    trash that was not merged into this target is refused with
+    ``note.not_found``, as any note in the trash is. An email that became
+    the source now answers with the target."""
     from mycelium_core.services import note_parts as parts_svc_local
 
     async with _tenant(token, org_id) as (s, org, user):

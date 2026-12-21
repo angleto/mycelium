@@ -174,7 +174,9 @@ org-scoped entity. Memory is partitioned by `org_id`.
   becomes one task and one note at most: each link is set once and never
   moved to another target (trigger, migration 0113), except by a note
   merge, which moves the note link from the trashed source to the target
-  that supersedes it; a purged target clears it.
+  that supersedes it; a purged target clears it. A merge undone by hand
+  (the source out of the trash and an earlier revision of each note) does
+  not move the link back: the email keeps the note it was merged into.
 
 ## Memory
 
