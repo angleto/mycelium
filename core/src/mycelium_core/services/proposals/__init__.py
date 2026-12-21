@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.note_link import NoteLinkKind
 
 log = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ class Proposal:
     #: The proposer's stated reason, when it gives one.
     reason: str | None = None
     #: The kinds of link the person may choose when accepting a link.
-    link_kinds: list[str] = field(default_factory=list)
+    link_kinds: list[NoteLinkKind] = field(default_factory=list)
 
 
 Cursor = tuple[dt.datetime, uuid.UUID]
@@ -109,6 +110,11 @@ class Adapter(Protocol):
         limit: int,
         after: Cursor | None,
     ) -> list[Proposal]: ...
+
+    def check(
+        self, *, verdict: Verdict, expected_version: int | None, link_kind: str | None
+    ) -> None:
+        """Refuse arguments no proposal of this kind can be decided with."""
 
     async def decide(
         self,
@@ -206,6 +212,19 @@ def sort_key(p: Proposal, listing: Listing) -> dt.datetime:
     return p.created_at
 
 
+def check(
+    *,
+    kind: ProposalKind,
+    verdict: Verdict,
+    expected_version: int | None = None,
+    link_kind: str | None = None,
+) -> None:
+    """Refuse a decision its own arguments rule out, before the proposal is
+    read: :func:`decide` asks it, and so does the operation when the act is
+    proposed, so a person is not asked to confirm what cannot run."""
+    _adapter(kind).check(verdict=verdict, expected_version=expected_version, link_kind=link_kind)
+
+
 async def decide(
     session: AsyncSession,
     *,
@@ -217,6 +236,7 @@ async def decide(
     expected_version: int | None = None,
     link_kind: str | None = None,
 ) -> None:
+    check(kind=kind, verdict=verdict, expected_version=expected_version, link_kind=link_kind)
     await _adapter(kind).decide(
         session,
         org_id=org_id,

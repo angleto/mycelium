@@ -77,6 +77,15 @@ async function noSidewaysScroll(page: Page) {
   expect(content).toBeLessThanOrEqual(room)
 }
 
+/** The product's name is drawn whole. With a count of what waits beside it
+ *  61 of its 87 px were left at 390 (b7c931a8). */
+async function nameIsWhole(page: Page) {
+  await expect(page.locator('.sessionsbadge')).toBeVisible()
+  const [content, room] = await page.locator('.topbar__brand').evaluate((e) => [e.scrollWidth, e.clientWidth])
+  expect(content).toBeGreaterThan(0)
+  expect(content).toBeLessThanOrEqual(room)
+}
+
 async function world(language: 'en' | 'it') {
   const { ctx, headers, workspaceId } = await authedApi()
   const me = (await (await ctx.get('/auth/me', { headers })).json()) as { user_id: string; language: string }
@@ -143,6 +152,7 @@ for (const lang of ['en', 'it'] as const) {
         await expect(page.locator(row(w.ids[3]))).toContainText(SILENCE[lang])
         await expect(page.locator(row(w.ids[4]))).toContainText(LIFT[lang])
         await noSidewaysScroll(page)
+        await nameIsWhole(page)
         await page.screenshot({ path: info.outputPath('list.png'), fullPage: true })
 
         for (const [i, id] of w.ids.entries()) {
@@ -150,7 +160,13 @@ for (const lang of ['en', 'it'] as const) {
           await expect(page.getByRole('link', { name: BACK[lang] })).toBeVisible()
           await expect(page.locator('.decisionrequest')).toBeVisible()
           await noSidewaysScroll(page)
-          if (i < 2) await inOrder(page, '.decisionrequest__question', [ARABIC, HEBREW][i])
+          await nameIsWhole(page)
+          if (i < 2) {
+            await inOrder(page, '.decisionrequest__question', [ARABIC, HEBREW][i])
+            // Isolated by elements: what is copied has no mark in it.
+            const asked = await page.locator('.decisionrequest__question').textContent()
+            expect(asked).not.toMatch(/[\u2066-\u2069]/)
+          }
           if (i < 3) {
             const reason = page.locator('dd bdi', { hasText: 'Set by angelo, approved' })
             await expect(reason).toHaveCount(1)

@@ -231,25 +231,34 @@ _MAKERS: dict[str, tuple[Callable[[_World], uuid.UUID], tuple[str, ...]]] = {
     ),
 }
 
-_STATES = [{"name": "queued", "ord": 0, "is_initial": True}, {"name": "over", "ord": 1}]
+_STATES = [
+    {"name": "queued", "ord": 0, "is_initial": True},
+    {"name": "over", "ord": 1, "is_terminal": True},
+]
+_TRANSITIONS = [["queued", "over"]]
 
 #: The arguments an act requires besides the objects it touches.
 _ARGUMENTS: dict[str, dict[str, Any]] = {
     "tasks.set_escalation_threshold": {"failures": 4},
-    "tasks.set_escalation_deadlines": {"at_risk_hours": 1, "overdue_hours": 2},
+    "tasks.set_escalation_deadlines": {"at_risk_hours": 1, "overdue_hours": 9},
     "tasks.decide": {"kind": "wontfix", "reason": "superseded"},
     "garden.review.remove": {"expected_version": 1},
     "garden.references.choose": {"target_kind": "task"},
     "garden.link_proposals.shown": {"surface": "web"},
     "garden.link_proposals.accept": {"kind": "related"},
-    "garden.proposals.decide": {"kind": "fact", "verdict": "accept"},
+    "garden.proposals.decide": {
+        "kind": "fact",
+        "verdict": "accept",
+        "expected_version": 1,
+        "link_kind": "related",
+    },
     "garden.proposals.reopen": {"kind": "fact"},
     "sessions.set_alerts": {"level": "all"},
     "annotations.suggestion.accept": {"expected_version": 1},
     "annotations.suggestion.reject": {"expected_version": 1},
     "time.entry.update": {"expected_version": 1},
-    "workflows.create": {"name": "Review", "states": _STATES, "transitions": []},
-    "workflows.update": {"name": "Review", "states": _STATES, "transitions": []},
+    "workflows.create": {"name": "Review", "states": _STATES, "transitions": _TRANSITIONS},
+    "workflows.update": {"name": "Review", "states": _STATES, "transitions": _TRANSITIONS},
     "workflows.set_project": {"expected_version": 1},
 }
 
@@ -306,7 +315,14 @@ _PAIRS: dict[type, tuple[Any, Any]] = {
 #: The same for the arguments made of items.
 _ITEMS: dict[str, tuple[Any, Any]] = {
     "states": (_STATES, [{**_STATES[0], "checks_work": True}, _STATES[1]]),
-    "transitions": ([["queued", "over"]], [["over", "queued"]]),
+    "transitions": (_TRANSITIONS, [*_TRANSITIONS, ["over", "queued"]]),
+}
+
+#: What an argument is told apart under: the kind of a link is of a link
+#: accepted, and a swap changes nothing of a link with no direction.
+_UNDER: dict[tuple[str, str], dict[str, Any]] = {
+    ("garden.link_proposals.accept", "swap"): {"kind": "hypha_of"},
+    ("garden.proposals.decide", "link_kind"): {"kind": "link"},
 }
 
 
@@ -329,9 +345,15 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
     proposals that differ in it alone differ in the list, in the words the
     page draws and in the question the message carries; those the row leaves
     to the page (``act_words.PAGE_ONLY``, each with its reason) differ there.
+    An argument the service ignores (``act_words.IGNORED``) is not said.
 
     Observed failing on 05cd6c8d."""
     o = await _org()
+    seed = await _titled(o, "Seed")
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    with engine.begin() as conn:
+        link = str(_MAKERS["link_proposal"][0](_World(conn, o, seed)))
+    engine.dispose()
     show = ops.get("decisions.show")
     asked: list[tuple[str, str, list[uuid.UUID]]] = []
     for op in _proposable():
@@ -346,13 +368,24 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
         for name, fi in op.params.model_fields.items():
             if name in touched or name in act_words.BOOKKEEPING:
                 continue
+            if (op.id, name) in act_words.IGNORED:
+                continue
+            under = dict(_UNDER.get((op.id, name), {}))
+            if (op.id, name) in _UNDER or op.id == "garden.link_proposals.accept":
+                # The outcome names the two notes, so the proposal exists.
+                under["id" if "id" in ids else "proposal_id"] = link
             values = list(_two_or_more(name, fi.annotation))
-            if ops.null_means(fi) is not None:
+            # A link accepted with no kind is refused, not proposed.
+            if ops.null_means(fi) is not None and (op.id, name) not in _UNDER:
                 values.append(None)
             if len(values) == 1:
                 continue  # a set of one value: nothing can differ
             asked.append(
-                (op.id, name, [await _propose(o, op.id, {**base, name: v}) for v in values])
+                (
+                    op.id,
+                    name,
+                    [await _propose(o, op.id, {**base, **under, name: v}) for v in values],
+                )
             )
     assert {("sessions.mute", "muted"), ("garden.proposals.decide", "verdict")} <= {
         (op_id, name) for op_id, name, _ in asked
@@ -395,7 +428,11 @@ async def test_the_page_says_what_the_silence_will_be(_embedder: None) -> None:
         said[muted] = (act["summary"], field["label"], field["value"])
     assert said == {
         True: ("Silence a session: it stops alerting you", "Its alerts", "silenced"),
-        False: ("Lift a session's silence: it alerts you again", "Its alerts", "on again"),
+        False: (
+            "Lift a session's silence: it can alert you again",
+            "Its alerts",
+            "no longer silenced",
+        ),
     }
 
 

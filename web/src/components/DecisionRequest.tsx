@@ -6,7 +6,7 @@ import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } fr
 import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
 import { DecisionAsker, DecisionTask } from './DecisionWords'
-import { Said, Worded } from './Said'
+import { Said, Worded, Written } from './Said'
 import { WaitWhy } from './Waits'
 
 // A question to a person is a record, answered once, from the person's own
@@ -287,9 +287,11 @@ export function QuestionText<O extends OptionText>({
   const { t } = useTranslation()
   return (
     <>
-      <p className="decisionrequest__context">{context}</p>
+      <p className="decisionrequest__context">
+        <Written text={context} />
+      </p>
       <h3 id={`decision-${id}`} className="decisionrequest__question">
-        {question}
+        <Written text={question} />
       </h3>
       {children}
       <ul className="decisionrequest__options" aria-label={t('decisionRequest.options')}>
@@ -308,7 +310,9 @@ export function QuestionText<O extends OptionText>({
               {isRecommended && (
                 <span className="decisionrequest__recommended">{t('decisionRequest.recommended')}</span>
               )}
-              <p className="decisionrequest__consequence">{o.consequence}</p>
+              <p className="decisionrequest__consequence">
+                <Written text={o.consequence} />
+              </p>
               {records && o.kind === 'answer' && (
                 <p className="hint">{t('decisionRequest.recordsOnly')}</p>
               )}

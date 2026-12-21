@@ -8,6 +8,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any, Protocol
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -321,8 +322,72 @@ async def _require_not_a_model(session: AsyncSession) -> None:
         raise ForbiddenError(MessageCode.WORKFLOW_PERSON_ONLY)
 
 
+class _Stated(Protocol):
+    """A state as a caller writes it: :class:`StateSpec`, an operation's."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def ord(self) -> int: ...
+    @property
+    def is_initial(self) -> bool: ...
+    @property
+    def is_terminal(self) -> bool: ...
+    @property
+    def is_hidden(self) -> bool: ...
+    @property
+    def description(self) -> str | None: ...
+    @property
+    def closes_work(self) -> bool | None: ...
+    @property
+    def checks_work(self) -> bool | None: ...
+    @property
+    def close_evidence(self) -> CloseEvidence | None: ...
+    @property
+    def awaits_start(self) -> bool | None: ...
+
+
+def settle(spec: _Stated, current: WorkflowState | None = None) -> dict[str, Any]:
+    """Every column ``spec`` leaves the state with, what it left out
+    included. What is written, and what a person asked to confirm the edit
+    reads."""
+    closes = _closes_work(spec.closes_work, is_terminal=spec.is_terminal, current=current)
+    return {
+        "name": spec.name,
+        "ord": spec.ord,
+        "is_initial": spec.is_initial,
+        "is_terminal": spec.is_terminal,
+        "is_hidden": spec.is_hidden,
+        "description": spec.description,
+        "closes_work": closes,
+        "checks_work": _checks_work(
+            spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes, current=current
+        ),
+        "close_evidence": _close_evidence(spec.close_evidence, current=current),
+        "awaits_start": _awaits_start(
+            spec.awaits_start,
+            name=spec.name,
+            is_initial=spec.is_initial,
+            closes_work=closes,
+            current=current,
+        ),
+    }
+
+
+def check_shape(states: Sequence[_Stated], transitions: Sequence[tuple[str, str]]) -> None:
+    """Refuse states and transitions that are no workflow together: one
+    initial state, transitions between the states given, and from every one
+    a way to an end."""
+    names = {s.name for s in states}
+    if sum(1 for s in states if s.is_initial) != 1 or any(
+        end not in names for pair in transitions for end in pair
+    ):
+        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    _assert_every_state_finishes(states, transitions)
+
+
 def _assert_every_state_finishes(
-    states: Sequence[StateSpec | StateEdit], transitions: Sequence[tuple[str, str]]
+    states: Sequence[_Stated], transitions: Sequence[tuple[str, str]]
 ) -> None:
     """Refuse a workflow with a state from which no sequence of its
     transitions reaches a terminal state.
@@ -332,7 +397,6 @@ def _assert_every_state_finishes(
     (theory/Ready.sym, NO_DEADLOCK), and that is progress towards completion
     only when every state leads to a terminal one. A workflow with no
     terminal state is the extreme case and is refused the same way.
-    Transitions naming an unknown state are left to the caller's own check.
     """
     finishes = {s.name for s in states if s.is_terminal}
     grew = True
@@ -359,8 +423,7 @@ async def create_workflow(
 ) -> WorkflowDefinition:
     await require_role(session, org_id, actor_id, Role.admin)
     await _require_not_a_model(session)
-    if sum(1 for s in states if s.is_initial) != 1:
-        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    check_shape(states, transitions)
     wf = WorkflowDefinition(
         org_id=org_id,
         name=name,
@@ -375,34 +438,11 @@ async def create_workflow(
         raise DomainError(MessageCode.DOMAIN_ERROR) from exc
     by_name: dict[str, uuid.UUID] = {}
     for spec in states:
-        closes = _closes_work(spec.closes_work, is_terminal=spec.is_terminal)
-        st = WorkflowState(
-            org_id=org_id,
-            workflow_id=wf.id,
-            name=spec.name,
-            ord=spec.ord,
-            is_initial=spec.is_initial,
-            is_terminal=spec.is_terminal,
-            closes_work=closes,
-            checks_work=_checks_work(
-                spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes
-            ),
-            close_evidence=_close_evidence(spec.close_evidence),
-            awaits_start=_awaits_start(
-                spec.awaits_start,
-                name=spec.name,
-                is_initial=spec.is_initial,
-                closes_work=closes,
-            ),
-            is_hidden=spec.is_hidden,
-            description=spec.description,
-        )
+        st = WorkflowState(org_id=org_id, workflow_id=wf.id, **settle(spec))
         session.add(st)
         await session.flush()
         by_name[spec.name] = st.id
     for src, dst in transitions:
-        if src not in by_name or dst not in by_name:
-            raise DomainError(MessageCode.WORKFLOW_INVALID)
         session.add(
             WorkflowTransition(
                 org_id=org_id,
@@ -411,9 +451,6 @@ async def create_workflow(
                 to_state_id=by_name[dst],
             )
         )
-    # After the structural checks above, so a malformed state is reported as
-    # such rather than as the dead end it may also cause.
-    _assert_every_state_finishes(states, transitions)
     await session.flush()
     await audit.log(
         session,
@@ -558,8 +595,7 @@ async def update_workflow(
     ).scalar_one_or_none()
     if wf is None:
         raise DomainError(MessageCode.WORKFLOW_NOT_FOUND)
-    if sum(1 for s in states if s.is_initial) != 1:
-        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    check_shape(states, transitions)
     existing = {s.id: s for s in await get_states(session, workflow_id)}
     keep_ids = {s.id for s in states if s.id is not None}
     # Drop removed states only when no task references them.
@@ -586,54 +622,11 @@ async def update_workflow(
             for spec in states:
                 if spec.id is not None and spec.id in existing:
                     st = existing[spec.id]
-                    closes = _closes_work(
-                        spec.closes_work, is_terminal=spec.is_terminal, current=st
-                    )
-                    st.checks_work = _checks_work(
-                        spec.checks_work,
-                        is_terminal=spec.is_terminal,
-                        closes_work=closes,
-                        current=st,
-                    )
-                    st.awaits_start = _awaits_start(
-                        spec.awaits_start,
-                        name=spec.name,
-                        is_initial=spec.is_initial,
-                        closes_work=closes,
-                        current=st,
-                    )
-                    st.closes_work = closes
-                    st.close_evidence = _close_evidence(spec.close_evidence, current=st)
-                    st.name = spec.name
-                    st.ord = spec.ord
-                    st.is_initial = spec.is_initial
-                    st.is_terminal = spec.is_terminal
-                    st.is_hidden = spec.is_hidden
-                    st.description = spec.description
+                    for column, value in settle(spec, st).items():
+                        setattr(st, column, value)
                     by_name[spec.name] = st.id
                 else:
-                    closes = _closes_work(spec.closes_work, is_terminal=spec.is_terminal)
-                    st = WorkflowState(
-                        org_id=org_id,
-                        workflow_id=workflow_id,
-                        name=spec.name,
-                        ord=spec.ord,
-                        is_initial=spec.is_initial,
-                        is_terminal=spec.is_terminal,
-                        closes_work=closes,
-                        checks_work=_checks_work(
-                            spec.checks_work, is_terminal=spec.is_terminal, closes_work=closes
-                        ),
-                        close_evidence=_close_evidence(spec.close_evidence),
-                        awaits_start=_awaits_start(
-                            spec.awaits_start,
-                            name=spec.name,
-                            is_initial=spec.is_initial,
-                            closes_work=closes,
-                        ),
-                        is_hidden=spec.is_hidden,
-                        description=spec.description,
-                    )
+                    st = WorkflowState(org_id=org_id, workflow_id=workflow_id, **settle(spec))
                     session.add(st)
                     await session.flush()
                     by_name[spec.name] = st.id
@@ -643,8 +636,6 @@ async def update_workflow(
     except IntegrityError as exc:
         raise DomainError(MessageCode.WORKFLOW_INVALID) from exc
     for src, dst in transitions:
-        if src not in by_name or dst not in by_name:
-            raise DomainError(MessageCode.WORKFLOW_INVALID)
         session.add(
             WorkflowTransition(
                 org_id=org_id,
@@ -653,9 +644,6 @@ async def update_workflow(
                 to_state_id=by_name[dst],
             )
         )
-    # After the structural checks above, so a malformed state is reported as
-    # such rather than as the dead end it may also cause.
-    _assert_every_state_finishes(states, transitions)
     await session.flush()
     await audit.log(
         session,

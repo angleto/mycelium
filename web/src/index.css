@@ -753,10 +753,13 @@ button.running__n {
     padding: env(safe-area-inset-top, 0px) max(var(--sp-12), env(safe-area-inset-right, 0px))
       0 max(var(--sp-12), env(safe-area-inset-left, 0px));
   }
-  .topbar__brand { min-width: 0; overflow: hidden; }
-  /* The name gives way, never the controls: with something waiting for
-     the person they ran past the edge and the page scrolled sideways, 412
-     px in a window of 390 (task 5f5e8241). */
+  /* The name is drawn whole and the controls keep their width: on a phone
+     what waits is counted by a number alone (TodayBadge). With its words the
+     controls took 255 px, and either the page scrolled sideways or the name
+     was cut, 61 of its 87 px left in a window of 390. Measured with a count
+     of two digits: whole, and no scroll, at 390, 360 and 320 (task
+     5f5e8241). */
+  .topbar__brand { flex-shrink: 0; }
   .topbar__actions { gap: var(--sp-6); flex-shrink: 0; }
   .running__title { max-width: 6rem; }
 
@@ -8993,6 +8996,17 @@ button.btn--danger:hover {
   height: 0.5rem;
   border-radius: var(--radius-circle);
   background: var(--info);
+}
+.sessionsbadge__count {
+  display: none;
+}
+@media (max-width: 480px) {
+  .sessionsbadge__words {
+    display: none;
+  }
+  .sessionsbadge__count {
+    display: inline;
+  }
 }
 .sessionsbadge--blocked {
   border-color: color-mix(in srgb, var(--err) 50%, var(--border));

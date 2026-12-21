@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 
 import type { Decision } from '../lib/useDecision'
-import { Said, Worded } from './Said'
+import { Said, Worded, Written } from './Said'
 
 // The parts of a decision request that say what it is about and who asked,
 // for the list, Oggi's requests and the request itself.
@@ -21,7 +21,9 @@ export function DecisionAsks({ d }: { d: Decision }) {
   if (!run) {
     return (
       <>
-        <span>{t('decisionRequest.question')}</span> <bdi>{d.question}</bdi>
+        <span>{t('decisionRequest.question')}</span> <bdi>
+          <Written text={d.question} />
+        </bdi>
       </>
     )
   }

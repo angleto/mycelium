@@ -63,7 +63,7 @@ from mycelium_core.models.note_link import (
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, note_inert, note_touch, tag_assignment
+from mycelium_core.services import audit, link_ends, note_inert, note_touch, tag_assignment
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.note_effective import effective_note_clause
@@ -224,11 +224,7 @@ async def link_notes(
         )
     if parent_note_id == child_note_id:
         raise DomainError(MessageCode.NOTE_LINK_SELF)
-    # Undirected kinds (``related``) have unordered endpoints:
-    # canonicalise to parent < child by id string so (a, b) and (b, a)
-    # collapse to one edge under the UNIQUE constraint.
-    if kind in NOTE_NOTE_LINK_UNDIRECTED_KINDS and str(parent_note_id) > str(child_note_id):
-        parent_note_id, child_note_id = child_note_id, parent_note_id
+    parent_note_id, child_note_id = link_ends.stored(kind, parent_note_id, child_note_id)
     await require_role(session, org_id, actor_id, Role.member)
     # Both notes must exist in this org (FK alone does not enforce
     # org match; defence in depth).

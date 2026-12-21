@@ -19875,7 +19875,7 @@ export interface components {
             /** Expected Version */
             expected_version?: number | null;
             /** Link Kind */
-            link_kind?: string | null;
+            link_kind?: ("hypha_of" | "related" | "supersedes" | "contradicts") | null;
         };
         /**
          * ProposalKind
@@ -19943,7 +19943,7 @@ export interface components {
              * Link Kinds
              * @default []
              */
-            link_kinds?: string[];
+            link_kinds?: ("hypha_of" | "related" | "supersedes" | "contradicts")[];
         };
         /** ProposalPage */
         ProposalPage: {

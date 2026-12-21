@@ -149,6 +149,9 @@ class MessageCode(enum.StrEnum):
     TIMER_WORKER_NOT_A_PERSONS = "time.worker_not_a_persons"
     TIME_ENTRY_NOT_FOUND = "time_entry.not_found"
     TIME_ENTRY_INVALID = "time_entry.invalid"
+    TIME_ENTRY_NOTE_CONTRADICTION = "time_entry.note_contradiction"
+    GARDEN_PROPOSAL_VERSION_MISSING = "garden.proposal.version_missing"
+    GARDEN_PROPOSAL_LINK_KIND_MISSING = "garden.proposal.link_kind_missing"
     BUDGET_NOT_FOUND = "budget.not_found"
     EMAIL_ACCOUNT_NOT_FOUND = "email.account_not_found"
     EMAIL_ACCOUNT_DUPLICATE = "email.account_duplicate"
@@ -695,7 +698,6 @@ class MessageCode(enum.StrEnum):
     ACT_ARG_PROPOSAL_IDS = "act_arg.proposal_ids"
     ACT_ARG_PROPOSAL_ID = "act_arg.proposal_id"
     ACT_ARG_SURFACE = "act_arg.surface"
-    ACT_ARG_SWAP = "act_arg.swap"
     ACT_ARG_EDGE_ID = "act_arg.edge_id"
     ACT_ARG_ID = "act_arg.id"
     ACT_ARG_VERDICT = "act_arg.verdict"
@@ -738,8 +740,6 @@ class MessageCode(enum.StrEnum):
     ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX = "act_value.tasks.decide.kind.wontfix"
     ACT_VALUE_TARGET_KIND_NOTE = "act_value.target_kind.note"
     ACT_VALUE_TARGET_KIND_TASK = "act_value.target_kind.task"
-    ACT_VALUE_SWAP_FALSE = "act_value.swap.false"
-    ACT_VALUE_SWAP_TRUE = "act_value.swap.true"
     ACT_VALUE_VERDICT_ACCEPT = "act_value.verdict.accept"
     ACT_VALUE_VERDICT_DECLINE = "act_value.verdict.decline"
     ACT_VALUE_MUTED_TRUE = "act_value.muted.true"
@@ -749,24 +749,9 @@ class MessageCode(enum.StrEnum):
     ACT_VALUE_LEVEL_NONE = "act_value.level.none"
     ACT_VALUE_BILLABLE_TRUE = "act_value.billable.true"
     ACT_VALUE_BILLABLE_FALSE = "act_value.billable.false"
+    ACT_VALUE_BILLABLE_FOLLOWS = "act_value.billable.follows"
     ACT_VALUE_CLEAR_NOTE_ID_TRUE = "act_value.clear_note_id.true"
     ACT_VALUE_CLEAR_NOTE_ID_FALSE = "act_value.clear_note_id.false"
-    ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_HYPHA_OF = (
-        "act_value.garden.link_proposals.accept.kind.hypha_of"
-    )
-    ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_RELATED = (
-        "act_value.garden.link_proposals.accept.kind.related"
-    )
-    ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_SUPERSEDES = (
-        "act_value.garden.link_proposals.accept.kind.supersedes"
-    )
-    ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_CONTRADICTS = (
-        "act_value.garden.link_proposals.accept.kind.contradicts"
-    )
-    ACT_VALUE_LINK_KIND_HYPHA_OF = "act_value.link_kind.hypha_of"
-    ACT_VALUE_LINK_KIND_RELATED = "act_value.link_kind.related"
-    ACT_VALUE_LINK_KIND_SUPERSEDES = "act_value.link_kind.supersedes"
-    ACT_VALUE_LINK_KIND_CONTRADICTS = "act_value.link_kind.contradicts"
     ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS = (
         "act_value.garden.proposals.decide.kind.synthesis"
     )
@@ -780,6 +765,13 @@ class MessageCode(enum.StrEnum):
     ACT_VALUE_EMPTY = "act_value.empty"
     ACT_STATE_POSITION = "act_state.position"
     ACT_STATE_WAS = "act_state.was"
+    ACT_LINK_HYPHA_OF = "act_link.hypha_of"
+    ACT_LINK_RELATED = "act_link.related"
+    ACT_LINK_SUPERSEDES = "act_link.supersedes"
+    ACT_LINK_CONTRADICTS = "act_link.contradicts"
+    ACT_LINK_GONE = "act_link.gone"
+    ACT_VALUE_ON_THE_PAGE = "act_value.on_the_page"
+    ACT_STATES_REMOVED = "act_state.removed"
     ACT_STATE_NEW = "act_state.new"
     ACT_STATE_DESCRIBED = "act_state.described"
     ACT_STATE_NOT_DESCRIBED = "act_state.not_described"
@@ -1129,6 +1121,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "A person's timer belongs to no worker: leave worker_id out"
         ),
         MessageCode.TIME_ENTRY_NOT_FOUND: "Time entry not found",
+        MessageCode.GARDEN_PROPOSAL_LINK_KIND_MISSING: (
+            "Accepting a proposed link takes the kind of the link"
+        ),
+        MessageCode.GARDEN_PROPOSAL_VERSION_MISSING: (
+            "A generated note is decided on the version that was read: pass expected_version"
+        ),
+        MessageCode.TIME_ENTRY_NOTE_CONTRADICTION: ("Link a work note or unlink it, not both"),
         MessageCode.TIME_ENTRY_INVALID: ("Invalid time entry: provide a positive interval"),
         MessageCode.BUDGET_NOT_FOUND: "Budget not found",
         MessageCode.EMAIL_ACCOUNT_NOT_FOUND: "Email account not found",
@@ -2451,7 +2450,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_DECISIONS_ANSWER: "Answer a request that asks you",
         MessageCode.ACT_TASKS_DECIDE_WONTFIX: "Decide that the work will not be done",
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silence a session: it stops alerting you",
-        MessageCode.ACT_SESSIONS_MUTE_FALSE: "Lift a session's silence: it alerts you again",
+        MessageCode.ACT_SESSIONS_MUTE_FALSE: ("Lift a session's silence: it can alert you again"),
         MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: "Be alerted by every session that waits for you",
         MessageCode.ACT_SESSIONS_SET_ALERTS_BLOCKED: (
             "Be alerted only by sessions that cannot go on without you"
@@ -2479,7 +2478,6 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_PROPOSAL_IDS: "Proposals",
         MessageCode.ACT_ARG_PROPOSAL_ID: "Proposal",
         MessageCode.ACT_ARG_SURFACE: "Shown in",
-        MessageCode.ACT_ARG_SWAP: "Direction",
         MessageCode.ACT_ARG_EDGE_ID: "Fact",
         MessageCode.ACT_ARG_ID: "Proposal",
         MessageCode.ACT_ARG_VERDICT: "Your answer",
@@ -2510,7 +2508,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "What is proposed",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: "What was proposed",
         MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID: "Its work note",
-        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: "Moved to the task",
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: ("Moved, at its rate, to the task"),
         MessageCode.ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID: "Its workflow",
         MessageCode.ACT_VALUE_TOKENS_NONE: "no limit",
         MessageCode.ACT_VALUE_CREDITS_NONE: "no limit",
@@ -2520,27 +2518,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX: "the work will not be done",
         MessageCode.ACT_VALUE_TARGET_KIND_NOTE: "a note",
         MessageCode.ACT_VALUE_TARGET_KIND_TASK: "a task",
-        MessageCode.ACT_VALUE_SWAP_FALSE: "from the first note to the second",
-        MessageCode.ACT_VALUE_SWAP_TRUE: "from the second note to the first",
         MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accepted",
         MessageCode.ACT_VALUE_VERDICT_DECLINE: "declined",
         MessageCode.ACT_VALUE_MUTED_TRUE: "silenced",
-        MessageCode.ACT_VALUE_MUTED_FALSE: "on again",
+        MessageCode.ACT_VALUE_MUTED_FALSE: ("no longer silenced"),
         MessageCode.ACT_VALUE_LEVEL_ALL: "every one that waits for you",
         MessageCode.ACT_VALUE_LEVEL_BLOCKED: "only those that cannot go on without you",
         MessageCode.ACT_VALUE_LEVEL_NONE: "none",
         MessageCode.ACT_VALUE_BILLABLE_TRUE: "to be billed",
         MessageCode.ACT_VALUE_BILLABLE_FALSE: "not to be billed",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS: "as for that task",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "unlinked",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "left as it is",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_HYPHA_OF: "hypha of",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_RELATED: "related to",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_SUPERSEDES: "supersedes",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_CONTRADICTS: "contradicts",
-        MessageCode.ACT_VALUE_LINK_KIND_HYPHA_OF: "hypha of",
-        MessageCode.ACT_VALUE_LINK_KIND_RELATED: "related to",
-        MessageCode.ACT_VALUE_LINK_KIND_SUPERSEDES: "supersedes",
-        MessageCode.ACT_VALUE_LINK_KIND_CONTRADICTS: "contradicts",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS: "a generated note",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_LINK: "a link between notes",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_FACT: "a fact",
@@ -2550,6 +2539,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_EMPTY: "empty",
         MessageCode.ACT_STATE_POSITION: "position {n}",
         MessageCode.ACT_STATE_WAS: "now {name}",
+        MessageCode.ACT_LINK_HYPHA_OF: "{child} becomes a hypha of {parent}",
+        MessageCode.ACT_LINK_RELATED: "{parent} and {child} become related",
+        MessageCode.ACT_LINK_SUPERSEDES: "{parent} supersedes {child}",
+        MessageCode.ACT_LINK_CONTRADICTS: "{parent} contradicts {child}",
+        MessageCode.ACT_LINK_GONE: "of a proposal that is not there",
+        MessageCode.ACT_VALUE_ON_THE_PAGE: "on the request's page",
+        MessageCode.ACT_STATES_REMOVED: "removed: {names}",
         MessageCode.ACT_STATE_NEW: "new",
         MessageCode.ACT_STATE_DESCRIBED: "described as {text}",
         MessageCode.ACT_STATE_NOT_DESCRIBED: "no description",
@@ -3195,7 +3191,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_TASKS_DECIDE_WONTFIX: "Decidere che il lavoro non sarà fatto",
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silenziare una sessione: smette di avvisarti",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: (
-            "Togliere il silenzio a una sessione: torna ad avvisarti"
+            "Togliere il silenzio a una sessione: può di nuovo avvisarti"
         ),
         MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: (
             "Ricevere l'avviso di ogni sessione che ti aspetta"
@@ -3226,7 +3222,6 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_PROPOSAL_IDS: "Proposte",
         MessageCode.ACT_ARG_PROPOSAL_ID: "Proposta",
         MessageCode.ACT_ARG_SURFACE: "Mostrate in",
-        MessageCode.ACT_ARG_SWAP: "Verso",
         MessageCode.ACT_ARG_EDGE_ID: "Fatto",
         MessageCode.ACT_ARG_ID: "Proposta",
         MessageCode.ACT_ARG_VERDICT: "La tua risposta",
@@ -3257,7 +3252,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "Che cosa è proposto",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: "Che cosa era proposto",
         MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID: "La sua nota di lavoro",
-        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: "Spostata sul task",
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: ("Spostata, con la sua tariffa, al task"),
         MessageCode.ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID: "Il suo workflow",
         MessageCode.ACT_VALUE_TOKENS_NONE: "nessun limite",
         MessageCode.ACT_VALUE_CREDITS_NONE: "nessun limite",
@@ -3269,27 +3264,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX: "il lavoro non sarà fatto",
         MessageCode.ACT_VALUE_TARGET_KIND_NOTE: "una nota",
         MessageCode.ACT_VALUE_TARGET_KIND_TASK: "un task",
-        MessageCode.ACT_VALUE_SWAP_FALSE: "dalla prima nota alla seconda",
-        MessageCode.ACT_VALUE_SWAP_TRUE: "dalla seconda nota alla prima",
         MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accettata",
         MessageCode.ACT_VALUE_VERDICT_DECLINE: "rifiutata",
         MessageCode.ACT_VALUE_MUTED_TRUE: "silenziati",
-        MessageCode.ACT_VALUE_MUTED_FALSE: "di nuovo attivi",
+        MessageCode.ACT_VALUE_MUTED_FALSE: ("non più silenziati"),
         MessageCode.ACT_VALUE_LEVEL_ALL: "tutte quelle che ti aspettano",
         MessageCode.ACT_VALUE_LEVEL_BLOCKED: "solo quelle che senza di te non vanno avanti",
         MessageCode.ACT_VALUE_LEVEL_NONE: "nessuna",
         MessageCode.ACT_VALUE_BILLABLE_TRUE: "da fatturare",
         MessageCode.ACT_VALUE_BILLABLE_FALSE: "da non fatturare",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS: "come per quel task",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "scollegata",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "lasciata com'è",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_HYPHA_OF: "ifa di",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_RELATED: "collegata a",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_SUPERSEDES: "sostituisce",
-        MessageCode.ACT_VALUE_GARDEN_LINK_PROPOSALS_ACCEPT_KIND_CONTRADICTS: "contraddice",
-        MessageCode.ACT_VALUE_LINK_KIND_HYPHA_OF: "ifa di",
-        MessageCode.ACT_VALUE_LINK_KIND_RELATED: "collegata a",
-        MessageCode.ACT_VALUE_LINK_KIND_SUPERSEDES: "sostituisce",
-        MessageCode.ACT_VALUE_LINK_KIND_CONTRADICTS: "contraddice",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS: "una nota generata",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_LINK: "un collegamento fra note",
         MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_FACT: "un fatto",
@@ -3299,6 +3285,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_EMPTY: "vuoto",
         MessageCode.ACT_STATE_POSITION: "posizione {n}",
         MessageCode.ACT_STATE_WAS: "ora {name}",
+        MessageCode.ACT_LINK_HYPHA_OF: "{child} diventa un'ifa di {parent}",
+        MessageCode.ACT_LINK_RELATED: "{parent} e {child} diventano correlate",
+        MessageCode.ACT_LINK_SUPERSEDES: "{parent} sostituisce {child}",
+        MessageCode.ACT_LINK_CONTRADICTS: "{parent} contraddice {child}",
+        MessageCode.ACT_LINK_GONE: "di una proposta che non c'è",
+        MessageCode.ACT_VALUE_ON_THE_PAGE: "nella pagina della richiesta",
+        MessageCode.ACT_STATES_REMOVED: "tolti: {names}",
         MessageCode.ACT_STATE_NEW: "nuovo",
         MessageCode.ACT_STATE_DESCRIBED: "descritto come {text}",
         MessageCode.ACT_STATE_NOT_DESCRIBED: "senza descrizione",

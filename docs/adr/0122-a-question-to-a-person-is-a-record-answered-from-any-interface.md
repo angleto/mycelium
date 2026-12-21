@@ -527,11 +527,30 @@ the parameter's description with "yes" after it.
   many are left, with a digest of which.
 - **Every other argument is in the row**, by a name and in words that say
   what will be (`act_arg.*`, `act_value.*`): a level, a budget, a threshold, a
-  time in the person's time zone, and what a removed value leaves. An
-  argument given as null that keeps things as they are is not said. Left to
-  the request's page are the version the call was made on, the states and
-  transitions of a workflow, and a text past its first 80 characters
-  (`services/act_words.py` lists them with the reason).
+  time in the person's time zone, and what a removed value leaves. Not said
+  are a null that keeps things as they are and an argument the service
+  ignores. The states and transitions of a workflow are on the request's page
+  and the row says so; there they are as they will be stored, what the edit
+  left out included, with the states it deletes. A text past its first 80
+  characters ends with an ellipsis (`services/act_words.py` lists each of
+  these with the reason).
+- **What an act makes is said by the code that makes it.** Which note a link
+  puts above the other, and what a workflow's states are left as, come from
+  the functions the service writes with (`link_ends.if_accepted`,
+  `workflow.settle`), and the sentence says the outcome: "X becomes a hypha
+  of Y". Words written apart from that code said a direction, "from the first
+  note to the second", that was the reverse of the hypha stored. A link with
+  no direction is given none.
+- **Every act does what its row says, and a test runs it.** For each act of
+  the registry a person can be asked to run, a test proposes it, reads the
+  row and the page, confirms it and compares what the database then holds
+  with the words, for every value of a closed argument and every argument at
+  least once. An act with no such case fails.
+- **Arguments that contradict each other are not put to a person.** What the
+  service would refuse whatever the stored state is refused while the
+  arguments are read, by the service's own check: a work note linked and
+  unlinked at once, an end before its start, a link accepted with no kind, a
+  workflow with no way to an end.
 - **Two acts that do different things never read alike.** One test makes two
   objects with the same text for every target of every act that can be
   proposed, another two proposals that differ in one argument, for every
@@ -549,7 +568,8 @@ the parameter's description with "yes" after it.
   isolates left open and characters with no appearance are removed. The
   joiners a script or a joined emoji needs stay, and so do characters this
   version of Unicode does not know. A title is on one line between quotation
-  marks it cannot contain; a reason or a context keeps its lines.
+  marks it cannot contain; a reason stands between the same marks, and like a
+  context keeps its lines.
 - **Who asked** is in the row, on the page and in the message: the identity,
   the session's label and its short id, because two sessions may choose one
   label. `worker_id` records the session, stamped by the database from the
@@ -562,7 +582,8 @@ sentence with words of its own. Taking the sentence apart in the page: the
 page would have to guess where a title ends, which is what a title written
 like a sentence exploits. Removing every format character: isolation already
 contains the direction of a text, and removal broke Persian words and joined
-emoji. Leaving opposite acts to the request's page: the list is where a
+emoji. A test that two different acts read differently, alone: it passes
+when both sentences are false, as it did for the link. Leaving opposite acts to the request's page: the list is where a
 person tells one request from another. Letting the proposing agent describe
 the act: the person would confirm on the word of the proposer, not on the
 arguments that run.
@@ -580,6 +601,16 @@ arguments that run.
   shown as a single one.
 - The question, the options and the reasons an agent writes for an escalation
   are its words by nature: they are cleaned and isolated, not checked.
+- In a message (a notification, a push, Telegram, a mail) a right-to-left
+  title keeps its isolate marks, two characters with no appearance: there is
+  no element to isolate it with, and without them the sentence reorders.
+  Copied from there into a search the title does not match, because the mark
+  stays attached to the word (measured on PostgreSQL's text search and on
+  ILIKE); the short id beside it is outside the marks and does. The page
+  isolates with elements and copies without them.
+- An act the service refuses because of the stored state (an entry already
+  invoiced, a start moved past the stored end) can still be asked: the state
+  may change before the answer, and the refusal then comes when it runs.
 - Two texts that share their first 80 characters differ on the request's page
   and not in the row.
 - Nothing is backfilled. An act proposed before this change keeps its

@@ -22,9 +22,41 @@ export function Said({ pieces }: { pieces: Piece[] }) {
   )
 }
 
+/** A text the server wrote as characters, for a message too: each name in
+ *  it that could reorder the sentence stands between isolate marks. Here
+ *  the element isolates, so the marks are left out: copied with the text
+ *  into a search they found nothing (measured on PostgreSQL's text search
+ *  and on ILIKE, 2026-12-21). */
+export function Written({ text }: { text: string }) {
+  const pieces: Piece[] = []
+  let depth = 0
+  let from = 0
+  const take = (to: number, theirs: boolean) => {
+    if (to > from) pieces.push({ text: text.slice(from, to), theirs })
+    from = to + 1
+  }
+  for (let i = 0; i < text.length; i++) {
+    if (/[\u2066-\u2068]/.test(text[i])) {
+      if (depth === 0) take(i, false)
+      depth += 1
+    } else if (text[i] === '\u2069' && depth > 0) {
+      depth -= 1
+      if (depth === 0) take(i, true)
+    }
+  }
+  // An isolate left open isolates to the end, as a browser reads it.
+  take(text.length, depth > 0)
+  return <Said pieces={pieces} />
+}
+
+// The marks a quoted text stands between, and their like. The server does
+// the same to a text it quotes (services/shown_text.py).
+const QUOTES = /["\u201c-\u201f\u00ab\u00bb]/g
+
 /** A sentence of the catalogue. ``say`` translates it with what it is
  *  given in place of each text of ``theirs``: a marker, so that no text of
- *  theirs is ever part of the string that is taken apart. */
+ *  theirs is ever part of the string that is taken apart. A text cannot
+ *  close the quotation marks the sentence puts around it. */
 export function Worded<K extends string>({
   say,
   theirs,
@@ -37,7 +69,7 @@ export function Worded<K extends string>({
   const pieces = say(marks)
     .split(/\ue000(\d+)\ue001/)
     .map((text, i) =>
-      i % 2 === 0 ? { text, theirs: false } : { text: theirs[names[Number(text)]], theirs: true },
+      i % 2 === 0 ? { text, theirs: false } : { text: theirs[names[Number(text)]].replace(QUOTES, "'"), theirs: true },
     )
   return <Said pieces={pieces.filter((p) => p.text !== '')} />
 }

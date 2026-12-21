@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from typing import Literal, get_args
 
 from sqlalchemy import (
     CheckConstraint,
@@ -56,9 +57,8 @@ from mycelium_core.models.base import Base, OrgScopedMixin, UUIDPKMixin
 # Importance (PageRank) is computed undirected over the weighted weave,
 # so a child idea can outrank its origin: direction carries meaning,
 # never authority.
-NOTE_NOTE_LINK_KINDS: frozenset[str] = frozenset(
-    {"hypha_of", "related", "supersedes", "contradicts"}
-)
+NoteLinkKind = Literal["hypha_of", "related", "supersedes", "contradicts"]
+NOTE_NOTE_LINK_KINDS: frozenset[NoteLinkKind] = frozenset(get_args(NoteLinkKind))
 # Kinds whose endpoints are unordered: stored with parent < child (by id
 # string) so (a, b) and (b, a) collapse to one edge.
 NOTE_NOTE_LINK_UNDIRECTED_KINDS: frozenset[str] = frozenset({"related"})

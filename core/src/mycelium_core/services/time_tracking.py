@@ -909,6 +909,11 @@ async def _select_entries(
     return list((await session.execute(stmt)).scalars().all())
 
 
+def check_interval(started_at: dt.datetime, ended_at: dt.datetime | None) -> None:
+    if ended_at is not None and ended_at <= started_at:
+        raise DomainError(MessageCode.TIME_ENTRY_INVALID)
+
+
 async def update_entry(
     session: AsyncSession,
     *,
@@ -971,8 +976,7 @@ async def update_entry(
         # ended_at explicitly in the patch wins (including an explicit
         # None to "un-stop"); otherwise the stored value is kept.
         new_ended = patch["ended_at"] if "ended_at" in patch else entry.ended_at
-        if new_ended is not None and new_ended <= new_started:
-            raise DomainError(MessageCode.TIME_ENTRY_INVALID)
+        check_interval(new_started, new_ended)
         patch["started_at"] = new_started
         patch["ended_at"] = new_ended
         patch["duration_seconds"] = (

@@ -410,7 +410,7 @@ export const it: Catalog = {
     edge: { FS: 'fine', SS: 'inizio', FF: 'date', SF: 'date' },
     legend:
       'Su una freccia: «fine», il task a cui punta aspetta che l’altro finisca; «inizio», aspetta che l’altro inizi; «date», conta solo per le date pianificate.',
-    reason: 'Perché: {{reason}}',
+    reason: 'Perché: «{{reason}}».',
     noReason: 'Perché: motivo non registrato.',
     set: {
       person: 'Messa da {{who}} il {{when}}.',

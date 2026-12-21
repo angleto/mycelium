@@ -20,7 +20,7 @@ import pytest
 from mycelium_core import operations as ops
 from mycelium_core.i18n import _CATALOG, MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.services import act_words
+from mycelium_core.services import act_words, person_acts
 
 
 def _acts() -> dict[str, ops.Operation]:
@@ -53,11 +53,21 @@ def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
 
     for op in _acts().values():
         for name, fi in op.params.model_fields.items():
+            if (op.id, name) in act_words.IGNORED or (op.id, name) in act_words.SAID_WITH:
+                continue  # never drawn, each with its reason there
             need("act_arg", op.id, name)
             if ops.null_means(fi) is ops.NullMeans.clears:
                 need("act_value", op.id, f"{name}.none")
             for v in act_words.closed_values(fi.annotation):
-                need("act_value", op.id, f"{name}.{act_words.key(v)}")
+                if (op.id, name) in person_acts._LINKS:
+                    need("act_link", "", str(v))
+                else:
+                    need("act_value", op.id, f"{name}.{act_words.key(v)}")
+    # Said for no value of one argument: in place of one, or for a missing one.
+    for rest in ("empty", "on_the_page", "billable.follows"):
+        need("act_value", "", rest)
+    for rest in ("gone", "hypha_of", "related", "supersedes", "contradicts"):
+        need("act_link", "", rest)
     return used, missing
 
 
@@ -94,10 +104,10 @@ def test_every_argument_and_value_has_words_in_every_locale(locale: str) -> None
 def test_no_label_or_word_is_left_over() -> None:
     table = {code.value: text for code, text in _CATALOG["en"].items()}
     used, _ = _needed(table)
-    # The words of an open set (``link_kind`` is text) are read by value.
-    used |= {c for c in table if c.startswith("act_value.link_kind.")} | {"act_value.empty"}
     stale = {c.value for c in MessageCode if c.value.startswith("act.")} - _labels()
-    stale |= {c.value for c in MessageCode if c.value.startswith(("act_arg.", "act_value."))} - used
+    stale |= {
+        c.value for c in MessageCode if c.value.startswith(("act_arg.", "act_value.", "act_link."))
+    } - used
     assert not stale, sorted(stale)
 
 

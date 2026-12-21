@@ -1138,6 +1138,13 @@ MAX_AT_RISK_HOURS = 720
 MAX_OVERDUE_HOURS = 2160
 
 
+def check_deadlines(at_risk_hours: int, overdue_hours: int) -> None:
+    if not 1 <= at_risk_hours <= MAX_AT_RISK_HOURS:
+        raise _invalid("at_risk_hours_out_of_range")
+    if not at_risk_hours < overdue_hours <= MAX_OVERDUE_HOURS:
+        raise _invalid("overdue_hours_out_of_range")
+
+
 async def set_deadlines(
     session: AsyncSession,
     *,
@@ -1154,10 +1161,7 @@ async def set_deadlines(
 
     await require_role(session, org_id, actor_id, Role.admin)
     await _require_person(session)
-    if not 1 <= at_risk_hours <= MAX_AT_RISK_HOURS:
-        raise _invalid("at_risk_hours_out_of_range")
-    if not at_risk_hours < overdue_hours <= MAX_OVERDUE_HOURS:
-        raise _invalid("overdue_hours_out_of_range")
+    check_deadlines(at_risk_hours, overdue_hours)
     definition = (
         await session.execute(
             select(WorkflowDefinition).where(

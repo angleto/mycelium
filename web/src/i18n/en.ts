@@ -411,7 +411,7 @@ export const en = {
     edge: { FS: 'end', SS: 'start', FF: 'dates', SF: 'dates' },
     legend:
       'On an arrow: “end”, the task it points at waits for the other to finish; “start”, it waits for it to start; “dates”, it only affects the planned dates.',
-    reason: 'Why: {{reason}}',
+    reason: 'Why: “{{reason}}”.',
     noReason: 'Why: not recorded.',
     set: {
       person: 'Set by {{who}} on {{when}}.',

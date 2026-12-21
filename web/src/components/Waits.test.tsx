@@ -130,7 +130,7 @@ describe('a wait, where it is met', () => {
     )
     const rows = [...host.querySelectorAll('.waitnotice__row')].map((r) => r.textContent ?? '')
     expect(rows[0]).toContain('Non può iniziare: aspetta che finisca first 1 (in_progress)')
-    expect(rows[0]).toContain('Perché: it reads what that writes')
+    expect(rows[0]).toContain('Perché: «it reads what that writes».')
     expect(rows[0]).toContain('Messa da ada')
     expect(rows[1]).toContain('Non può iniziare: aspetta che inizi first 2')
     expect(rows[1]).toContain('motivo non registrato')

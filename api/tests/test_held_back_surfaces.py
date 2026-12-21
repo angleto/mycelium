@@ -323,7 +323,13 @@ async def test_an_agent_proposes_ending_the_hold_and_the_person_confirms() -> No
             {
                 "id": dep,
                 "label": '"c0010da1 the successor" waits for "e27cdce3 the predecessor" to finish',
-                "said": fields["dependency_id"]["objects"][0]["said"],
+                "said": [
+                    {"text": "\u201c", "theirs": False},
+                    {"text": "e27cdce3 the predecessor", "theirs": True},
+                    {"text": "\u201d \u2192 \u201c", "theirs": False},
+                    {"text": "c0010da1 the successor", "theirs": True},
+                    {"text": "\u201d", "theirs": False},
+                ],
                 "wait": waiting,
             }
         ]

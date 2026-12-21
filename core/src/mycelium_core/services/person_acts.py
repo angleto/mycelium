@@ -45,7 +45,7 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.base import Base
-from mycelium_core.services import act_words
+from mycelium_core.services import act_words, link_ends, workflow
 from mycelium_core.services.act_words import Reader
 from mycelium_core.services.shown_text import Said, clean, compose, joined, plain, quote, separated
 
@@ -113,9 +113,10 @@ _NAMES: dict[str, _Name] = {
         ),
     ),
     "kg_edge": _Name((_entity("t.subject_id"), "t.predicate", _entity("t.object_id")), " "),
+    # No arrow: which note ends up under which is the link's kind to say.
     "link_proposal": _Name(
         (_title_of("notes", "t.source_note_id"), _title_of("notes", "t.target_note_id")),
-        " \u2192 ",
+        " + ",
         ("t.source_note_id", "t.target_note_id"),
     ),
     "task_dependencies": _Name(
@@ -165,6 +166,13 @@ def _ids(params: dict[str, Any], field: str) -> list[str]:
         ]
     flat = [x for v in values for x in (v if isinstance(v, list) else [v])]
     return sorted({str(x) for x in flat if x is not None})
+
+
+def _in_order(params: dict[str, Any], field: str) -> list[str]:
+    """The ids at ``field`` as given: an act that records an order shows it."""
+    given = params.get(field)
+    ids = given if isinstance(given, list) else [given]
+    return list(dict.fromkeys(str(i) for i in ids if i is not None))
 
 
 def _table(target: ops.Target, params: dict[str, Any]) -> str:
@@ -367,7 +375,7 @@ def _named(table: str, object_id: str, parts: list[tuple[str | None, str | None]
 async def _objects(
     session: AsyncSession, target: ops.Target, params: dict[str, Any], zone: str
 ) -> list[list[Said]]:
-    ids = _ids(params, target.field)
+    ids = _in_order(params, target.field)
     if not ids:
         return []
     table = _table(target, params)
@@ -395,34 +403,97 @@ async def details(
 ) -> list[list[Said]]:
     """What else the act settles, an argument each: "Model tokens at most:
     1000". Every argument is here but the object, what the act's label says,
-    what changes nothing, the call's own bookkeeping, and the few a line
-    cannot hold (``act_words.PAGE_ONLY``)."""
+    what changes nothing and the call's own bookkeeping; of the few a line
+    cannot hold (``act_words.PAGE_ONLY``) it says that the page has them."""
     op = ops.get(operation)
     first = op.targets[0].field if op.targets else None
     others = {t.field: t for t in op.targets[1:] if "." not in t.field}
     out: list[list[Said]] = []
     for name, fi in op.params.model_fields.items():
-        if (
-            name == first
-            or name in act_words.BOOKKEEPING
-            or act_words.said_by_label(op.id, name)
-            or (op.id, name) in act_words.PAGE_ONLY
-        ):
+        if name == first or name in act_words.BOOKKEEPING or act_words.said_by_label(op.id, name):
             continue
         given = params.get(name)
+        if given is not None and act_words.says_nothing(op.id, name, params):
+            continue
+        label = act_words.argument(op.id, name, who.lang)
+        if (op.id, name) in act_words.PAGE_ONLY:
+            # Said to be left out, as a text cut short says it with an ellipsis.
+            said = [Said(render(MessageCode.ACT_VALUE_ON_THE_PAGE, who.lang))]
+            out.append(compose(MessageCode.DECISION_ACT_DETAIL, who.lang, label=label, value=said))
+            continue
         if given is None:
-            if ops.null_means(fi) is not ops.NullMeans.clears:
+            left = act_words.left_out(op, name, params, who.lang)
+            if left is None:
                 continue
-            said = act_words.nothing_left(op.id, name, who.lang)
+            said = left
         elif name in others:
             said = separated(await _objects(session, others[name], params, who.zone), ", ")
-        elif act_words.says_nothing(op.id, name, given):
-            continue
+        elif (op.id, name) in _LINKS:
+            said = await _link(session, op.id, name, params, who)
         else:
             said = act_words.value(op, name, fi, given, who, limit=act_words.IN_ROW)
-        label = act_words.argument(op.id, name, who.lang)
         out.append(compose(MessageCode.DECISION_ACT_DETAIL, who.lang, label=label, value=said))
     return out
+
+
+#: The argument that is the kind of a link an act makes, and the one naming
+#: the proposal it accepts.
+_LINKS: dict[tuple[str, str], str] = {
+    ("garden.link_proposals.accept", "kind"): "proposal_id",
+    ("garden.proposals.decide", "link_kind"): "id",
+}
+
+
+async def _link(
+    session: AsyncSession, op_id: str, field_: str, params: dict[str, Any], who: Reader
+) -> list[Said]:
+    """What accepting makes of the two notes, from the ends it would store."""
+    ends = await link_ends.if_accepted(
+        session,
+        proposal_id=uuid.UUID(str(params[_LINKS[op_id, field_]])),
+        kind=params[field_],
+        swap=bool(params.get("swap")),
+    )
+    if ends is None:
+        return act_words.link(params[field_], None, who.lang)
+    ids = [str(e) for e in ends]
+    found = await _read_names(session, "notes", ids, who.zone)
+    parent, child = (_named("notes", i, found.get(i, [])) for i in ids)
+    return act_words.link(params[field_], (parent, child), who.lang)
+
+
+async def _states(
+    session: AsyncSession,
+    model: type[BaseModel],
+    given: list[dict[str, Any]],
+    workflow_id: str | None,
+    who: Reader,
+) -> list[Said]:
+    """The states a workflow is left with, by the function that writes them:
+    what the edit does not mention included, and the states it leaves out,
+    which it deletes."""
+    now = (
+        {str(st.id): st for st in await workflow.get_states(session, uuid.UUID(workflow_id))}
+        if workflow_id
+        else {}
+    )
+    after: list[dict[str, Any]] = []
+    for item in given:
+        given_id = item.get("id")
+        try:
+            settled = workflow.settle(model(**item), now.get(str(given_id)))  # type: ignore[arg-type]  # a StateIn, which has every attribute; its module imports this one's users
+        except DomainError:
+            # The workflow changed since, and the act would be refused.
+            settled = item
+        after.append({**settled, "id": given_id})
+    kept = {str(i["id"]) for i in after}
+    return act_words.items(
+        model,
+        after,
+        {i: clean(st.name) for i, st in now.items()},
+        who.lang,
+        removed=[st.name for i, st in now.items() if i not in kept],
+    )
 
 
 async def describe(
@@ -436,9 +507,18 @@ async def describe(
     out: list[Field] = []
     for name, fi in op.params.model_fields.items():
         value = params.get(name)
+        if value is not None and act_words.says_nothing(op.id, name, params):
+            continue
         label = act_words.argument(op.id, name, who.lang)
         choices = [
-            (act_words.key(v), plain(act_words.value(op, name, fi, v, who, limit=None)))
+            (
+                act_words.key(v),
+                plain(
+                    await _link(session, op.id, name, {**params, name: v}, who)
+                    if (op.id, name) in _LINKS
+                    else act_words.value(op, name, fi, v, who, limit=None)
+                ),
+            )
             for v in act_words.closed_values(fi.annotation)
         ]
         # A null is shown when it removes a value and left out when it keeps
@@ -452,19 +532,18 @@ async def describe(
         # and "" are values the act runs with, shown unless they leave
         # things as they are (``act_words``).
         if value is None:
-            if ops.null_means(fi) is ops.NullMeans.clears:
-                said = act_words.nothing_left(op.id, name, who.lang)
+            left = act_words.left_out(op, name, params, who.lang)
+            if left is not None:
+                said = left
                 out.append(
                     Field(
                         name=name, label=label, said=said, objects=[], choices=choices, unset=True
                     )
                 )
             continue
-        if act_words.says_nothing(op.id, name, value):
-            continue
         target = by_field.get(name)
         if target is not None:
-            ids = _ids(params, name)
+            ids = _in_order(params, name)
             labels = await _labels(session, _table(target, params), ids, who.zone) if ids else {}
             out.append(
                 Field(
@@ -472,13 +551,11 @@ async def describe(
                 )
             )
             continue
-        inner = by_field.get(f"{name}.id")
         models = ops.models_in(fi.annotation)
         if models:
-            ids = _ids(params, inner.field) if inner else []
-            was = await _labels(session, _table(inner, params), ids, who.zone) if inner else {}
-            names = {i: "".join(p.text for p in label_) for i, label_ in was.items()}
-            said = act_words.items(models[0], value, names, who.lang)
+            said = await _states(session, models[0], value, params.get("workflow_id"), who)
+        elif (op.id, name) in _LINKS:
+            said = await _link(session, op.id, name, params, who)
         else:
             said = act_words.value(op, name, fi, value, who, limit=None)
         out.append(
