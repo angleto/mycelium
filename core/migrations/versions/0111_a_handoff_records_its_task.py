@@ -53,8 +53,8 @@ There is nothing to undo: the added rows cannot be deleted, the code before
 this revision reads no ``attribute`` row, and an upgrade after a downgrade
 adds none twice.
 
-Revision ID: 0110
-Revises: 0109
+Revision ID: 0111
+Revises: 0110
 Create Date: 2026-12-21
 """
 
@@ -64,8 +64,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0110"
-down_revision: str | None = "0109"
+revision: str = "0111"
+down_revision: str | None = "0110"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

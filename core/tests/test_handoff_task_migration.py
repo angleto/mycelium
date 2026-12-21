@@ -1,4 +1,4 @@
-"""Migration 0110: a handoff written before it is attributed to its task where
+"""Migration 0111: a handoff written before it is attributed to its task where
 the records of its writing say whose it is, and to nobody where they do not
 (task 210eddd0).
 
@@ -45,8 +45,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 
 
 def _migration() -> ModuleType:
-    path = next((_ROOT / "core" / "migrations" / "versions").glob("0110_*.py"))
-    spec = importlib.util.spec_from_file_location("m0110", path)
+    path = next((_ROOT / "core" / "migrations" / "versions").glob("0111_*.py"))
+    spec = importlib.util.spec_from_file_location("m0111", path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

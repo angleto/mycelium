@@ -173,6 +173,21 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     # --- reports (the platform administrator's settings, docs/adr/0130) ---
     ("GET", "/admin/reports"): HUMAN_ONLY,
     ("PUT", "/admin/reports"): HUMAN_ONLY,
+    ("GET", "/admin/report-sources"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources/pairing-code"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources/suspend"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources/revoke"): HUMAN_ONLY,
+    # Another installation reporting here (docs/adr/0130): no session
+    # credential reaches these. Pairing presents a one-time code; every other
+    # call a token signed with the installation's own key, checked by the
+    # intake service before the body is read.
+    ("POST", "/report-intake/pair"): PUBLIC,
+    ("POST", "/report-intake/reports"): PUBLIC,
+    ("POST", "/report-intake/messages"): PUBLIC,
+    ("POST", "/report-intake/seen"): PUBLIC,
+    ("POST", "/report-intake/changes"): PUBLIC,
+    ("GET", "/report-intake/status"): PUBLIC,
     # --- admin_users ---
     ("GET", "/admin/users"): HUMAN_ONLY,
     ("PATCH", "/admin/users/{user_id}"): HUMAN_ONLY,

@@ -141,7 +141,7 @@ those notes.
   caller may write, or a new one: a design note other tasks work from is not
   the place for one task's state.
 - **The parts already there**, in notes and in the bin, are attributed by
-  migration 0110, which adds a row to the log, from the records of their
+  migration 0111, which adds a row to the log, from the records of their
   writing: the task the note was linked to alone at that instant, or the one
   of its tasks whose lease the writing worker held. A task purged by emptying
   the bin before the write no longer counts as linked: the log has both

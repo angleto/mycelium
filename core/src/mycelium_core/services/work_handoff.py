@@ -435,7 +435,7 @@ def _has_outside_heading() -> ColumnElement[bool]:
 
 
 #: The activity rows of a part that may name its task: its creation, and the
-#: attribution migration 0110 added for a part created before that was recorded.
+#: attribution migration 0111 added for a part created before that was recorded.
 _NAMES_TASK = ("create", "attribute")
 
 
@@ -477,7 +477,7 @@ async def _find(
         select(NotePart, ActivityLog.worker_id, AgentWorker.label, _of_this_round())
         .select_from(NotePart)
         .join(Task, Task.id == task_id)
-        # A part migration 0110 attributed may have a creation row that names
+        # A part migration 0111 attributed may have a creation row that names
         # no worker, from before workers: readable, and no worker's.
         .outerjoin(
             ActivityLog,

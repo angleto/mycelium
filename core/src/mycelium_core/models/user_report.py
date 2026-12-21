@@ -19,6 +19,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -64,6 +65,18 @@ class UserReport(UUIDPKMixin, Base):
         CheckConstraint("btrim(body) <> ''", name="ck_user_reports_body"),
         CheckConstraint("stored_bytes >= 0", name="ck_user_reports_stored_bytes"),
         UniqueConstraint("reporter_user_id", "idempotency_key", name="uq_user_reports_idem"),
+        # A person of this installation, or a paired installation: never both.
+        CheckConstraint(
+            "(reporter_user_id IS NULL) <> (source_id IS NULL)", name="ck_user_reports_reporter"
+        ),
+        Index(
+            "uq_user_reports_source_idem",
+            "source_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("source_id IS NOT NULL"),
+        ),
+        Index("ix_user_reports_source", "source_id", "created_at"),
     )
 
     handler_org_id: Mapped[uuid.UUID] = mapped_column(
@@ -81,9 +94,18 @@ class UserReport(UUIDPKMixin, Base):
     task_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True
     )
-    reporter_user_id: Mapped[uuid.UUID] = mapped_column(
-        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    #: The person who filed it on this installation; None when a paired
+    #: installation filed it (``source_id``).
+    reporter_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True
     )
+    #: The paired installation that filed it (migration 0110). Its reporter
+    #: is declared by that installation and shown as declared.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("report_sources.id", ondelete="RESTRICT"), nullable=True
+    )
+    #: The reporter's name as a source declared it; None for a person here.
+    reporter_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     #: The workspace the reporter filed from, where they are told of replies.
     reporter_org_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True
