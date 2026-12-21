@@ -3,11 +3,15 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errCode, errMessage, establishSession } from '../api/client'
 import { safeReturnTo } from '../lib/returnTo'
+import { deviceTokenFor, rememberDeviceToken } from '../auth/deviceTokens'
 
 // Login is email+password only (never a workspace choice, ADR-0024).
 // /auth/login answers 401 auth.mfa_required when MFA is active: we
 // pivot to the TOTP form and call /auth/login-mfa. 403
-// email_not_verified offers a resend; 423 means locked.
+// email_not_verified offers a resend. Too many failures for the address
+// answer 429 with the server's sentence (how long to wait, or to sign in
+// from a known device); the device token this browser holds for the address
+// is sent along so its own attempts are counted apart (docs/adr/0128).
 export function LoginRoute() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -37,9 +41,10 @@ export function LoginRoute() {
     setErr(null)
     setInfo(null)
     const { data, error, response } = await api.POST('/auth/login', {
-      body: { email, password },
+      body: { email, password, device_token: deviceTokenFor(email) ?? null },
     })
     if (response.ok && data) {
+      rememberDeviceToken(email, data.device_token)
       await finish(data.token, data.refresh_token ?? undefined)
       return
     }
@@ -50,8 +55,6 @@ export function LoginRoute() {
     } else if (response.status === 403 && code === 'auth.email_not_verified') {
       setNotVerified(true)
       setErr(t('login.emailNotVerified'))
-    } else if (response.status === 423) {
-      setErr(t('login.locked'))
     } else {
       setErr(errMessage(error))
     }
@@ -62,9 +65,10 @@ export function LoginRoute() {
     setBusy(true)
     setErr(null)
     const { data, error, response } = await api.POST('/auth/login-mfa', {
-      body: { email, password, totp_code: totp },
+      body: { email, password, totp_code: totp, device_token: deviceTokenFor(email) ?? null },
     })
     if (response.ok && data) {
+      rememberDeviceToken(email, data.device_token)
       await finish(data.token, data.refresh_token ?? undefined)
       return
     }
@@ -74,9 +78,13 @@ export function LoginRoute() {
 
   async function onResend() {
     setBusy(true)
-    await api.POST('/auth/resend-verification', { body: { email } })
+    const { error, response } = await api.POST('/auth/resend-verification', { body: { email } })
     setBusy(false)
-    setInfo(t('login.resent'))
+    if (response.ok) {
+      setInfo(t('login.resent'))
+    } else {
+      setErr(errMessage(error))
+    }
   }
 
   if (mfa) {

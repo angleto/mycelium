@@ -80,13 +80,13 @@ class CapabilityToken(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     # bearer did -- or when the agent token that did has since been deleted
     # (SET NULL keeps the grant on record). Which of the two is told by
     # ``minted_by_agent``, the fact this reference cannot keep. Neither is
-    # written by the application: the insert trigger of migration 0067
+    # written by the application: the insert trigger of migration 0112
     # derives both (and ``created_at``) from the session's actor, and the
     # update trigger keeps them, so whatever a statement puts here is
     # ignored.
     #
     # With them the capability is a DELEGATION of a live authority:
-    # ``capability_usable`` (migration 0067) honours it only while its
+    # ``capability_usable`` (migration 0112) honours it only while its
     # person and its minter have been live without a break since the mint,
     # and the app-level gate applies the minter's scope to the route. So
     # revoking the agent token, deactivating or deleting its assistant,
@@ -99,6 +99,12 @@ class CapabilityToken(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
         nullable=True,
     )
     minted_by_agent: Mapped[bool] = mapped_column(nullable=False, default=False)
+    # The worker of the call that minted it, stamped by the database from
+    # ``app.current_worker`` (migration 0079). The redemption writes as that
+    # worker: a capability is the minting session's act carried out by
+    # whoever holds the URL, and without it the write it makes would name no
+    # session (docs/adr/0115).
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
 
 
 __all__ = ["CapabilityToken"]

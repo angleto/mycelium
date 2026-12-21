@@ -151,6 +151,34 @@ class Verification(UUIDPKMixin, OrgScopedMixin, Base):
     commands: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, nullable=False, server_default=sql_text("'[]'::jsonb")
     )
+    # The two lists of the verdict (migration 0104, docs/adr/0124). The
+    # outcome of each assertion of the contract the check read:
+    # ``[{number, kind, outcome, command, exit_code, checked_count, note}]``,
+    # the outcome of a command assertion read by the server from its exit
+    # code. The attacks: ``[{kind, command, expected_exit, exit_code,
+    # checked_count, clean, note}]``, each passing only on the exit code it
+    # declared.
+    assertions: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=sql_text("'[]'::jsonb")
+    )
+    attacks: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=sql_text("'[]'::jsonb")
+    )
+    # The tests of the base commit, rerun on the delivered code.
+    base_tests: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    # The paths the round's diff changed, from the base commit to ``sha``,
+    # and the judgment of each that is a test, a gate or the configuration
+    # of a measurement: ``[{path, verdict, reason}]``.
+    changed_paths: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    criteria: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, nullable=False, server_default=sql_text("'[]'::jsonb")
+    )
+    # The commitment the check ended and the revision of the contract it
+    # read.
+    commitment_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("task_commitments.id", ondelete="SET NULL"), nullable=True
+    )
+    contract_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cause: Mapped[str | None] = mapped_column(String(16), nullable=True)
     # The person's decision a ``wontfix`` close carried out
     # (``person_decisions``): the decision is the evidence, so the record

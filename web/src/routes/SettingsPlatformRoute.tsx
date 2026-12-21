@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { EmbedderProviderSettings } from '../components/EmbedderProviderSettings'
 import { LlmProviderSettings } from '../components/LlmProviderSettings'
 import { MemoryChannelsAdmin } from '../components/MemoryChannelsAdmin'
+import { ReportSourcesAdmin } from '../components/ReportSourcesAdmin'
 import { SdiSettings } from '../components/SdiSettings'
 import { useMe } from '../auth/useMe'
 import { useAdminMode } from '../auth/useSession'
@@ -37,6 +38,7 @@ export function SettingsPlatformRoute() {
         <EmbedderProviderSettings />
       </section>
       <MemoryChannelsAdmin />
+      <ReportSourcesAdmin />
       <SdiSettings />
     </>
   )

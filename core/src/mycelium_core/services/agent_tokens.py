@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.agent_token_form import RAW_PREFIX, is_agent_token
 from mycelium_core.db import admin_session, deadline
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -40,11 +41,6 @@ from mycelium_core.models.membership import Role
 from mycelium_core.services import audit, personal_workspace
 from mycelium_core.services.rbac import require_role
 
-# Discriminator prefix. The verifier checks this BEFORE attempting JWT
-# decode so we can branch on the credential kind without a try/except
-# on cryptographic errors. Plain ASCII, never appears in a Mycelium JWT
-# (those are ``<base64>.<base64>.<base64>``).
-RAW_PREFIX: str = "mycelium_at_"
 # Length of the random url-safe portion (in bytes of entropy; the
 # resulting string is ~43 chars).
 _RAW_ENTROPY_BYTES: int = 32
@@ -236,13 +232,6 @@ async def revoke(
     )
 
 
-def is_agent_token(raw: str) -> bool:
-    """True iff the bearer looks like an agent token (discriminator
-    prefix). Cheap pre-check so the verifier branches without paying a
-    failed JWT decode."""
-    return raw.startswith(RAW_PREFIX)
-
-
 async def authenticate(
     raw: str,
     *,
@@ -291,7 +280,7 @@ async def _call_authenticate_fn(
     if row is None or row[0] is None:
         return None
     # The SECURITY DEFINER function refuses a token whose authority is not
-    # live (``agent_token_authority_since``, migration 0067), so by the time
+    # live (``agent_token_authority_since``, migration 0112), so by the time
     # we get here either the assistant is active or there is no assistant
     # binding (legacy bare token).
     assistant_scope = assistant_scope_from_column(row[5])

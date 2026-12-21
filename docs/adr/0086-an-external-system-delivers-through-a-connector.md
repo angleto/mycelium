@@ -84,6 +84,7 @@ same recording. Measured on 2.5 at 7678ad7c:
 1. This record's decisions: connector, key, endpoint, upsert, settings screen.
 2. Routing by content, optional per connector, into projects the connector
    allows, with a fallback project.
+   Decided in ADR-0107.
 3. OAuth on the connector, usable by any client that supports it (a Zapier
    app, an n8n OAuth2 credential), with the refresh grant ADR-0069 does not
    provide.

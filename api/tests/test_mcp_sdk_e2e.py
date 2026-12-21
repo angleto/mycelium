@@ -36,9 +36,8 @@ import asyncio
 import contextlib
 import json
 import os
-import socket
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,7 +49,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 from pydantic import AnyUrl
 from starlette.routing import Mount
-from tests_helpers import random_ula48, streamed_response
+from tests_helpers import InProcessServer, free_port, random_ula48, streamed_response
 
 from mycelium_api.app import create_app
 from mycelium_core.config import get_settings
@@ -109,47 +108,6 @@ class _NginxLike:
         await self.app(scope, receive, recording_send)
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-class _InProcessServer(uvicorn.Server):
-    """A uvicorn server that leaves the process's signal handlers alone.
-
-    ``Server.serve`` installs its own SIGINT and SIGTERM handlers, bound
-    methods of the server, for as long as it runs. That is right for a
-    server that owns its process and wrong for one a test starts and stops:
-    the handlers are the process's, so a Ctrl-C during the test goes to the
-    server instead of pytest, and other code that inspects them takes this
-    short-lived server for the process's own.
-
-    sse-starlette does exactly that, and it is what hung this file. The MCP
-    transport answers a POST with its EventSourceResponse, and its shutdown
-    watcher finds the uvicorn server through the SIGTERM handler, keeps it,
-    and when it sees that server stop sets ``AppStatus.should_exit`` for the
-    whole process, for good. In production that happens once, at shutdown.
-    Here a server stops at the end of every test, and when the watcher saw
-    it, every SSE reply after it in the process ended at once, empty: the
-    client got 200, a truncated body, and an ``initialize`` that never
-    returned, because the SDK client swallows the read error and delivers
-    nothing. Measured on 2026-11-18 with a probe at each server start: the
-    flag was True when the hung test started in 2 runs out of 3, and False in
-    every run that passed. It also outlived the file: a later in-process SSE
-    test (test_oauth_public_clients) failed after it 4 runs out of 5.
-
-    Resetting the flag around each server did not hold: the watcher kept the
-    stopped server and set the flag again on its next poll, after the reset.
-    With no handler installed the watcher finds no server at all, so nothing
-    ever sets the flag.
-    """
-
-    @contextlib.contextmanager
-    def capture_signals(self) -> Iterator[None]:
-        yield
-
-
 @contextlib.asynccontextmanager
 async def _server() -> AsyncIterator[tuple[str, _NginxLike]]:
     # A loopback server on a random port has no public name to pin and no
@@ -165,8 +123,8 @@ async def _server() -> AsyncIterator[tuple[str, _NginxLike]]:
         app = create_app()
         mount = next(r for r in app.routes if isinstance(r, Mount) and r.path == "/mcp")
         edge = _NginxLike(app)
-        port = _free_port()
-        server = _InProcessServer(
+        port = free_port()
+        server = InProcessServer(
             uvicorn.Config(
                 edge,
                 host="127.0.0.1",
@@ -415,7 +373,7 @@ async def test_a_stopped_test_server_leaves_no_shutdown_flag_behind() -> None:
     the flag is read after the server has stopped AND a poll has passed. With
     the server's signal handlers installed, the watcher kept the stopped
     server and set the flag here; every SSE reply later in the process then
-    ended empty (see ``_InProcessServer``)."""
+    ended empty (see ``InProcessServer``)."""
     from sse_starlette.sse import AppStatus
 
     assert AppStatus.should_exit is False

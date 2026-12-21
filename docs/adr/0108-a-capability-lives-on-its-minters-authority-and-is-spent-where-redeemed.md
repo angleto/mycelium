@@ -50,7 +50,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    unexpired, and both the person it is attributed to and, when an agent
    credential minted it, that credential have been live without a break
    since an instant at or before the mint. `capability_usable` (migration
-   0067) states it; `authenticate_capability_token`, through which every
+   0112) states it; `authenticate_capability_token`, through which every
    redemption authenticates, calls it. There is no second copy: the Python
    `minter_authority` is gone, and the route gate takes the minter's scope
    from what authentication returns.
@@ -120,7 +120,9 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    narrow it: an expiry brought forward, a spend, a revocation, none of
    them undone; a write to anything else is ignored, as a direct write to
    `authority_since` is. The minter's id may only be emptied, by its
-   token's deletion.
+   token's deletion. The worker the grant writes as
+   ([ADR-0115](0115-every-write-by-a-model-names-its-worker.md)) is part of
+   what it is, and does not change either.
 9. **Refused as invalid.** A grant whose authority lapsed does not
    authenticate: 401 `capability_token.invalid`, the answer its minter's
    own bearer gets, where a revoked minter used to be refused by the route
@@ -206,7 +208,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
 - An agent token's expiry pushed out after it passed is read on the wall
   clock, so an expiry that passes inside the extending transaction counts
   as a lapse. Every other instant is the start of a transaction, as above.
-- A grant minted before migration 0067 by an agent token deleted before it,
+- A grant minted before migration 0112 by an agent token deleted before it,
   whose mint record in the audit log does not name that token as its actor
   subject, is read as a person's grant. It lives at most an hour after the
   deploy.

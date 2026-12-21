@@ -48,6 +48,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from mycelium_api.deps import _resolve_issuer_client_ip
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core import public_origin
 from mycelium_core.config import get_settings
 from mycelium_core.oauth import flow, issuance
@@ -61,8 +62,10 @@ logger = logging.getLogger("mycelium.oauth")
 # Two routers: the well-known ones live at the host root (RFC 8414 / 9728 are
 # explicit about the path); the rest lives at /api/oauth/* so nginx's /api/
 # proxy block carries it.
-well_known_router = APIRouter(tags=["oauth"], include_in_schema=False)
-oauth_router = APIRouter(prefix="/oauth", tags=["oauth"], include_in_schema=False)
+well_known_router = APIRouter(route_class=StepKeyRoute, tags=["oauth"], include_in_schema=False)
+oauth_router = APIRouter(
+    route_class=StepKeyRoute, prefix="/oauth", tags=["oauth"], include_in_schema=False
+)
 
 _NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache"}
 

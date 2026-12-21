@@ -17,6 +17,7 @@ import uuid
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
+from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 
@@ -454,6 +455,7 @@ async def test_the_mcp_tool_is_the_same_operation_and_honours_the_scope() -> Non
             org_name="MCP DIGEST",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     assert token is not None
     h = {"Authorization": f"Bearer {token}", "X-Workspace-Id": org, "X-Workspace-Role": "owner"}
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:

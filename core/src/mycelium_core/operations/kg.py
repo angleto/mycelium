@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.kg import KgEdge
-from mycelium_core.operations import Kind, OpCtx, operation, paging
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation, paging
 from mycelium_core.services import kg as kg_svc
 
 KG = "kg"
@@ -78,6 +78,7 @@ class KgReviewActionIn(BaseModel):
             "The version read from the pending listing; the action fails with "
             "stale_version if the fact changed since."
         ),
+        json_schema_extra=null(NullMeans.keeps),
     )
 
 
@@ -150,6 +151,7 @@ def _action_out(edge: KgEdge) -> KgReviewActionOut:
     access=HUMAN_ONLY,
     params=KgReviewActionIn,
     result=KgReviewActionOut,
+    targets=(Target("kg_edge", "edge_id"),),
 )
 async def review_approve(ctx: OpCtx, p: KgReviewActionIn) -> KgReviewActionOut:
     """Approve a proposed knowledge-graph fact (ADR-0071): it becomes
@@ -173,6 +175,7 @@ async def review_approve(ctx: OpCtx, p: KgReviewActionIn) -> KgReviewActionOut:
     access=HUMAN_ONLY,
     params=KgReviewActionIn,
     result=KgReviewActionOut,
+    targets=(Target("kg_edge", "edge_id"),),
 )
 async def review_reject(ctx: OpCtx, p: KgReviewActionIn) -> KgReviewActionOut:
     """Reject a proposed knowledge-graph fact (ADR-0071): it never becomes

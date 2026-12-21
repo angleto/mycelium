@@ -45,6 +45,10 @@ async def test_one_pass_reclaims_the_task_and_closes_the_dead_session() -> None:
         )
         lease.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
         lease_id, dead_id, alive_id = lease.id, dead.id, alive.id
+    # Aged in a transaction of its own, after the take's: the take is stamped
+    # as seen once it has committed (``db._stamp_seen``, task 06283377), and
+    # would stamp over an age planted inside it.
+    async with tenant_session(str(org), str(user)) as s:
         await s.execute(
             text(
                 "UPDATE agent_workers SET last_seen_at = now() - make_interval(secs => :by) "

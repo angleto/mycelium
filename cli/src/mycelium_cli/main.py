@@ -35,6 +35,7 @@ from mycelium_cli.cmds import what_now as what_now_cmd
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.cmds import workflows as workflows_cmd
 from mycelium_cli.cmds import workspace as workspace_cmd
+from mycelium_cli.cmds._common import set_step_key
 from mycelium_cli.http import CLIError
 from mycelium_cli.ui import fail, set_json_mode
 
@@ -83,8 +84,20 @@ def root(
             callback=_version_callback,
         ),
     ] = False,
+    step_key: Annotated[
+        str | None,
+        typer.Option(
+            "--step-key",
+            help=(
+                "An executor's step key for this command's write, "
+                "task:<id>:round:<n>:step:<s>:call:<i> (docs/executor-contract.md): "
+                "repeated, the write applies once and answers its first answer."
+            ),
+        ),
+    ] = None,
 ) -> None:
     set_json_mode(json)
+    set_step_key(step_key)
 
 
 # Sub-apps
@@ -104,9 +117,12 @@ app.add_typer(attachments_cmd.app, name="attachments")
 app.add_typer(workflows_cmd.app, name="workflow")
 app.add_typer(worker_cmd.app, name="worker")
 app.add_typer(session_cmd.app, name="session")
+app.add_typer(search_cmd.app, name="memory")
 
 # Top-level single commands
-app.command(name="today", help="Today's running timer + tasks (+ --date / --tz).")(today_cmd.today)
+app.command(name="today", help="What waits for you, in the order you act on it (the web's Oggi).")(
+    today_cmd.today
+)
 app.command(name="week", help="Next 7 days of scheduled work.")(today_cmd.week)
 app.command(name="search", help="Hybrid (keyword + semantic) search.")(search_cmd.search)
 app.command(
@@ -132,6 +148,13 @@ def _entrypoint() -> int:
 
 
 def main() -> int:
+    # ``mycelium claude [args]`` is Claude Code under the launcher
+    # (docs/adr/0119). Its arguments are Claude Code's, passed through
+    # untouched, so they never reach this CLI's own parser.
+    if sys.argv[1:2] == ["claude"]:
+        from mycelium_cli import launcher
+
+        return launcher.main(sys.argv[2:])
     return _entrypoint()
 
 

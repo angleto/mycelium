@@ -81,6 +81,15 @@ class AgentWorker(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Bas
 
     label: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
+    # The execution the server minted this worker for, when the server is
+    # the host (migration 0079, docs/adr/0115): ``agent_run`` with the run's
+    # id, ``telegram_turn`` with the update the turn answers. Bound to that
+    # execution and to no credential, so no caller can name it
+    # (``agent_workers.belongs_to``): it is never one of the person's
+    # workers, though it carries no token.
+    hosted_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    hosted_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
     # The model and its provider the session runs on, as the session said
     # when it opened (migration 0061): "claude-opus-5-5", "anthropic". The
     # record of a verification copies them, so that how many defects escape
@@ -108,10 +117,11 @@ class AgentWorker(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Bas
         DateTime(timezone=True), server_default=text("now()"), nullable=False
     )
     # Stamped by the operations a worker performs, so a human can see
-    # which sessions are still doing anything. Not a heartbeat for what a
-    # worker HOLDS: a worker that stops being seen keeps its leases until
-    # each LEASE expires, and possession has the deadline. What it does
-    # decide is the worker's own end: once it is old and the worker holds
+    # which sessions are still doing anything. The same stamp pushes the
+    # deadline of what the worker HOLDS (migration 0098, ``db._stamp_seen``):
+    # a worker that stops being seen, and whose session stops reporting,
+    # keeps its leases until each LEASE expires. What it also
+    # decides is the worker's own end: once it is old and the worker holds
     # nothing, the sweep closes the worker (``close_idle``), because a
     # session that is killed never calls ``worker_close``.
     last_seen_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

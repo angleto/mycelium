@@ -6,17 +6,14 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.dependency import DependencyType, TaskDependency
-from mycelium_core.models.task import Task
-from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import dependencies as dependencies_svc
-from mycelium_core.services import readiness
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services.connections import (
     Connection,
     Direction,
@@ -37,52 +34,31 @@ class _TaskDependencies:
     ) -> list[Connection]:
         if item.kind is not T:
             return []
-        pred, succ = aliased(Task), aliased(Task)
-        pred_state = aliased(WorkflowState)
-        rows = (
-            await session.execute(
-                select(
-                    TaskDependency,
-                    pred.title,
-                    succ.title,
-                    readiness.holds_back(TaskDependency, pred, pred_state),
-                )
-                .join(pred, pred.id == TaskDependency.predecessor_id)
-                .join(succ, succ.id == TaskDependency.successor_id)
-                .join(pred_state, pred_state.id == pred.state_id)
-                .where(
-                    TaskDependency.org_id == org_id,
-                    or_(
-                        TaskDependency.predecessor_id == item.id,
-                        TaskDependency.successor_id == item.id,
-                    ),
-                    pred.deleted_at.is_(None),
-                    succ.deleted_at.is_(None),
-                )
-            )
-        ).all()
+        rows = await waits_svc.read(
+            session,
+            org_id=org_id,
+            where=or_(
+                TaskDependency.predecessor_id == item.id,
+                TaskDependency.successor_id == item.id,
+            ),
+            live_only=True,
+        )
         out: list[Connection] = []
-        for d, p_title, s_title, holding in rows:
+        for w in rows:
             # The successor waits for the predecessor: seen from the
             # successor, it depends on the other.
-            is_successor = d.successor_id == item.id
+            is_successor = w.successor_id == item.id
             out.append(
                 Connection(
-                    handle=f"{self.name}:{d.id}",
+                    handle=f"{self.name}:{w.id}",
                     relation=Relation.depends_on,
                     direction=Direction.out if is_successor else Direction.in_,
                     other_kind=T,
-                    other_id=d.predecessor_id if is_successor else d.successor_id,
-                    other_title=p_title if is_successor else s_title,
+                    other_id=w.predecessor_id if is_successor else w.successor_id,
+                    other_title=w.predecessor_title if is_successor else w.successor_title,
                     removable=True,
-                    created_at=d.created_at,
-                    # ``holding``: the successor still cannot start because
-                    # of this dependency, by the readiness rule.
-                    detail={
-                        "type": str(d.type.value),
-                        "lag_minutes": d.lag_working_minutes,
-                        "holding": bool(holding),
-                    },
+                    created_at=w.set_at,
+                    wait=w,
                 )
             )
         return out
@@ -111,6 +87,7 @@ class _TaskDependencies:
             predecessor_id=target.id,
             successor_id=source.id,
             type=dep_type,
+            reason=options.get("reason"),
             lag_working_minutes=lag,
         )
 

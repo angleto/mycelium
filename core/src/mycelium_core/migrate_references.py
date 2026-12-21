@@ -50,8 +50,9 @@ from typing import Any
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.db import get_sessionmaker, tenant_session
+from mycelium_core.db import tenant_session
 from mycelium_core.errors import DomainError
+from mycelium_core.every_workspace import workspaces_with_actor
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.body_reference import BodyReference, BodyReferenceSource
 from mycelium_core.models.entity_revision import EntityRevision
@@ -60,7 +61,6 @@ from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
-from mycelium_core.models.user import User
 from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import body_references as refs_svc
 from mycelium_core.services import entity_revisions as revisions_svc
@@ -298,36 +298,6 @@ async def _anchors(
         if doc is not None:
             out.setdefault((ann.doc_kind, doc), []).append(ann)
     return out
-
-
-# ----------------------------------------------------------- workspaces
-
-
-async def _orgs_with_actor() -> dict[uuid.UUID, uuid.UUID]:
-    """Every workspace, with a user to act as (an owner when there is one).
-
-    ``organizations`` and ``memberships`` are FORCE-RLS on the tenant GUCs,
-    so they are not listed directly: the ``users`` table is not org-scoped,
-    and the SECURITY DEFINER ``list_user_organizations`` (migration 0014)
-    answers each user's workspaces, as the workspace switcher asks it."""
-    sm = get_sessionmaker()
-    async with sm() as s, s.begin():
-        user_ids = (await s.execute(select(User.id))).scalars().all()
-        org_actor: dict[uuid.UUID, uuid.UUID] = {}
-        owners: set[uuid.UUID] = set()
-        for uid in user_ids:
-            rows = (
-                await s.execute(
-                    text("SELECT org_id, role FROM list_user_organizations(:u)"), {"u": str(uid)}
-                )
-            ).all()
-            for org_id, role in rows:
-                if role == "owner" and org_id not in owners:
-                    org_actor[org_id] = uid
-                    owners.add(org_id)
-                elif org_id not in owners and org_id not in org_actor:
-                    org_actor[org_id] = uid
-    return org_actor
 
 
 async def dry_run_org(org_id: uuid.UUID, actor_id: uuid.UUID, report: Report) -> None:
@@ -634,7 +604,16 @@ async def _write_in(
         return Outcome(source, doc_id, "unchanged")
     if plan.lost:
         raise Refused("the rewrite would name less: " + ", ".join(sorted(map(str, plan.lost))))
-    before = await _resolved_targets(session, source, doc_id) if _is_document(source) else set()
+    # What the document names before: its projection, which reads only
+    # ``@`` and mentions, together with what the retired forms named
+    # (``plan.named_before``). The projection after the write must name all
+    # of it, so a chip rewritten as ``@`` is checked as a row, not only as
+    # text.
+    before = (
+        (await _resolved_targets(session, source, doc_id)) | plan.named_before
+        if _is_document(source)
+        else set()
+    )
     revision = await _store(
         session,
         org_id=org_id,
@@ -782,7 +761,7 @@ def _write(path: Path, payload: str) -> None:
 async def main_async(out: Path) -> int:
     """The dry run: plan every body and report, writing nothing."""
     report = Report()
-    orgs = await _orgs_with_actor()
+    orgs = await workspaces_with_actor()
     for org_id, actor_id in orgs.items():
         await dry_run_org(org_id, actor_id, report)
     report.totals = totals(report)
@@ -840,7 +819,7 @@ async def write_async(out: Path, *, limit: int | None, only: set[tuple[str, uuid
     """The write: plan, then rewrite each body that changes, ``limit`` at
     most, or only the ``only`` ones when given."""
     outcomes: list[Outcome] = []
-    orgs = await _orgs_with_actor()
+    orgs = await workspaces_with_actor()
     for org_id, actor_id in orgs.items():
         report = Report()
         await dry_run_org(org_id, actor_id, report)
@@ -862,7 +841,7 @@ async def undo_async(out: Path, *, only: set[tuple[str, uuid.UUID]], every: bool
     """Take back the rewrite of the ``only`` bodies, or of every body the
     ledger holds as rewritten."""
     outcomes: list[Outcome] = []
-    orgs = await _orgs_with_actor()
+    orgs = await workspaces_with_actor()
     for org_id, actor_id in orgs.items():
         async with tenant_session(str(org_id), str(actor_id)) as session:
             await session.execute(text("SET LOCAL transaction_read_only = on"))

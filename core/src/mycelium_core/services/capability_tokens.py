@@ -21,14 +21,15 @@ import secrets
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.db import admin_session, deadline
+from mycelium_core.db import admin_session, deadline, disarm_needs_worker
 from mycelium_core.errors import AuthError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.capability_token import CapabilityToken
 from mycelium_core.models.membership import Role
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
 from mycelium_core.services.agent_tokens import assistant_scope_from_column
 from mycelium_core.services.rbac import require_role
@@ -179,7 +180,7 @@ class AuthenticatedCapability:
     resource_id: uuid.UUID
     # Whether an agent credential minted the grant. Its LIVENESS is already
     # decided by the time this object exists (``capability_usable``, migration
-    # 0067); what is left for the caller is the route, which only the
+    # 0112); what is left for the caller is the route, which only the
     # app-level gate knows, so the minter's scope rides along.
     minted_by_agent: bool = False
     # The minter's assistant scope, or None when no assistant stands behind
@@ -226,7 +227,7 @@ async def mint(
     # On the database's clock, because the database is what compares it.
     expires_at = await deadline(session, datetime.timedelta(seconds=ttl_seconds))
     # Which CREDENTIAL is minting, and when, are not set here: the database
-    # writes both (``capability_tokens_born_usable``, migration 0067) from
+    # writes both (``capability_tokens_born_usable``, migration 0112) from
     # the actor the session published, because they are the terms the
     # liveness rule compares and the statement that inserts must not choose
     # them. A lookup here, under the session's row-level security, could not
@@ -266,7 +267,7 @@ async def authenticate(
     revoked, or the authority that minted it has not been live without a
     break since the mint (the person active and a member above guest, the
     minting agent credential unrevoked, unexpired and its assistant active;
-    ``capability_usable``, migration 0067).
+    ``capability_usable``, migration 0112).
 
     Does NOT spend: a single-use redemption spends with :func:`spend`, in
     the transaction of the work it guards. The SECURITY DEFINER
@@ -308,6 +309,46 @@ async def _call_authenticate_fn(
     )
 
 
+async def arm_worker(session: AsyncSession, *, principal: AuthenticatedCapability) -> None:
+    """Write the redemption as the worker that minted the capability.
+
+    A capability is a minting session's act carried out by whoever holds
+    the URL: the agent hands it to a shell, the shell writes. The worker of
+    the minting call is on the row (stamped by the database, migration
+    0079), and it is declared here with the rule every other door applies
+    (``agent_workers.declare``), matched against the agent token that minted
+    it rather than the capability, which no worker was opened by. A worker
+    closed since is refused like a closed worker anywhere else.
+
+    A capability minted with no worker writes with none, and one minted by
+    a model's credential with none is then refused on a task like the model
+    would have been (``task.write.needs_worker``); one minted by a person is
+    the person's delegation, and is not asked for a worker it could not
+    have."""
+    row = (
+        await session.execute(
+            select(
+                CapabilityToken.worker_id,
+                CapabilityToken.minted_by_agent_token_id,
+                CapabilityToken.minted_by_agent,
+            ).where(CapabilityToken.id == principal.token_id)
+        )
+    ).one_or_none()
+    if row is None:
+        return
+    worker_id, minted_by, by_agent = row
+    if worker_id is not None and minted_by is not None:
+        await workers_svc.declare(
+            session,
+            org_id=principal.org_id,
+            actor_id=principal.user_id,
+            worker_id=worker_id,
+            delegated_by_token_id=minted_by,
+        )
+    elif not by_agent:
+        await disarm_needs_worker(session)
+
+
 async def spend(session: AsyncSession, *, token_id: uuid.UUID) -> None:
     """Spend a single-use capability in the caller's transaction, or raise.
 
@@ -323,7 +364,7 @@ async def spend(session: AsyncSession, *, token_id: uuid.UUID) -> None:
     (task e80237da).
 
     The database decides it, in one statement: an UPDATE conditioned on the
-    row being usable (``capability_usable``, migration 0067: unconsumed,
+    row being usable (``capability_usable``, migration 0112: unconsumed,
     unrevoked, unexpired, its authority live since the mint) and RETURNING
     the row it spent. Revocation, expiry and authority are read again here,
     not only at authentication, because each can change between the two;

@@ -25,15 +25,16 @@ from mycelium_core.models.invoice import Invoice
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import MemoryBlob, MemoryBlobTag
 from mycelium_core.models.note import Note
+from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.organization import Organization
 from mycelium_core.models.project_profile import ProjectProfile
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
 from mycelium_core.models.tag_scope import TagScope
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.sdi_code import is_valid_sdi_code, normalize_sdi_code
-from mycelium_core.services import audit
+from mycelium_core.services import audit, economics
 from mycelium_core.services.date_format import validate_date_format
 from mycelium_core.services.rbac import require_role
 from mycelium_core.tax_code import is_valid_tax_code, normalize_tax_code, tax_code_country
@@ -223,6 +224,15 @@ async def create_client(
     name: str,
     profile: ClientInput,
 ) -> Tag:
+    # First, before anything is read: an economic input is the owner's to
+    # write, with the same refusal whatever the target (docs/adr/0109).
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="client",
+        written=[n for n in economics.ECONOMIC_INPUTS["client"] if getattr(profile, n) is not None],
+    )
     await require_role(session, org_id, actor_id, Role.admin)
     tag = await _insert_tag(session, org_id, TagKind.client, name, None)
     # Normalize a VIES-form VAT id ("IT09876543210") into IdPaese + bare
@@ -511,6 +521,15 @@ async def create_project(
     color: str | None = None,
     description: str | None = None,
 ) -> Tag:
+    # First, before anything is read: an economic input is the owner's to
+    # write, with the same refusal whatever the target (docs/adr/0109).
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="project",
+        written=["budget"] if budget is not None else [],
+    )
     await require_role(session, org_id, actor_id, Role.admin)
     if client_tag_id is None:
         # Every project belongs to a client; default to "Personal".
@@ -544,7 +563,7 @@ async def create_project(
     return tag
 
 
-_TAG_ACTIVE = "active"
+_TAG_ACTIVE = TAG_ACTIVE
 _TAG_ARCHIVED = "archived"
 
 
@@ -1041,6 +1060,11 @@ async def update_client(
     fields: dict[str, object] | None = None,
 ) -> None:
     """Edit a client's name and its invoicing card (ClientProfile)."""
+    # First, before anything is read: an economic input is the owner's to
+    # write, with the same refusal whatever the target (docs/adr/0109).
+    await economics.grant_to_write(
+        session, org_id=org_id, actor_id=actor_id, entity="client", written=(fields or {}).keys()
+    )
     await require_role(session, org_id, actor_id, Role.admin)
     tag = await get_tag(session, org_id=org_id, tag_id=tag_id)
     if tag.kind is not TagKind.client:
@@ -1116,6 +1140,11 @@ async def update_project(
     optimistic-concurrency door (``workflow.set_project_workflow``) and
     must not be smuggled past its version check. Any other key is
     ignored. Billable and the hourly rate are client defaults now."""
+    # First, before anything is read: an economic input is the owner's to
+    # write, with the same refusal whatever the target (docs/adr/0109).
+    await economics.grant_to_write(
+        session, org_id=org_id, actor_id=actor_id, entity="project", written=(fields or {}).keys()
+    )
     await require_role(session, org_id, actor_id, Role.admin)
     tag = await get_tag(session, org_id=org_id, tag_id=tag_id)
     if tag.kind is not TagKind.project:
@@ -1635,6 +1664,21 @@ async def _purge_project_subgraph(
         .all()
     )
     await _purge_attachment_blobs_for(session, task_ids=task_ids, note_ids=note_ids)
+    # The comments of these tasks and notes go in the cascade below, and a
+    # task comment's blobs carry no project scalar, so the scalar sweep at
+    # the end would not reach them (docs/adr/0120). By provenance, first.
+    from mycelium_core.services import comment_search
+    from mycelium_core.services.memory import erase_blobs_for_sources
+
+    comment_sources = await comment_search.sources_of_tasks(session, task_ids)
+    if note_ids:
+        part_ids = list(
+            (await session.execute(select(NotePart.id).where(NotePart.note_id.in_(note_ids))))
+            .scalars()
+            .all()
+        )
+        comment_sources += await comment_search.sources_of_parts(session, part_ids)
+    await erase_blobs_for_sources(session, sources=comment_sources)
     if task_ids:
         await session.execute(delete(Task).where(Task.id.in_(task_ids)))
     if note_ids:

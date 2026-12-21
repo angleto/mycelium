@@ -78,6 +78,10 @@ class DocState:
     # check, an existing one keeps what it had (``workflow._close_evidence``).
     # A string as decoded from a file; ``normalize`` makes it the type.
     close_evidence: CloseEvidence | str | None = None
+    # Absent means "not stated": a new state awaits a start when it is the
+    # initial one, an existing one keeps what it had (``workflow._awaits_start``,
+    # migration 0088).
+    awaits_start: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +99,10 @@ class WorkflowDoc:
     # How many send-backs escalate a task (migration 0062). Absent: a new
     # workflow gets the default, an existing one keeps what it had.
     escalate_after_failures: int | None = None
+    # Hours before an open escalation is at risk, and late (migration 0090).
+    # Both or neither; absent, as above.
+    escalation_at_risk_hours: int | None = None
+    escalation_overdue_hours: int | None = None
 
 
 def _text(value: str | None) -> str | None:
@@ -127,6 +135,8 @@ def normalize(
     states: Sequence[DocState],
     transitions: Sequence[DocTransition],
     escalate_after_failures: int | None = None,
+    escalation_at_risk_hours: int | None = None,
+    escalation_overdue_hours: int | None = None,
 ) -> WorkflowDoc:
     """Validate a decoded document and return it in canonical form.
 
@@ -170,6 +180,7 @@ def normalize(
                 closes_work=spec.closes_work,
                 checks_work=spec.checks_work,
                 close_evidence=_evidence(spec.close_evidence),
+                awaits_start=spec.awaits_start,
             )
         )
 
@@ -198,12 +209,24 @@ def normalize(
 
     if escalate_after_failures is not None and not 1 <= escalate_after_failures <= 100:
         raise DomainError(MessageCode.WORKFLOW_INVALID)
+    if (escalation_at_risk_hours is None) != (escalation_overdue_hours is None):
+        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    if escalation_at_risk_hours is not None and escalation_overdue_hours is not None:
+        from mycelium_core.services.escalations import MAX_AT_RISK_HOURS, MAX_OVERDUE_HOURS
+
+        if not (
+            1 <= escalation_at_risk_hours <= MAX_AT_RISK_HOURS
+            and escalation_at_risk_hours < escalation_overdue_hours <= MAX_OVERDUE_HOURS
+        ):
+            raise DomainError(MessageCode.WORKFLOW_INVALID)
     return WorkflowDoc(
         name=doc_name,
         description=_text(description),
         states=tuple(clean_states),
         transitions=tuple(clean_transitions),
         escalate_after_failures=escalate_after_failures,
+        escalation_at_risk_hours=escalation_at_risk_hours,
+        escalation_overdue_hours=escalation_overdue_hours,
     )
 
 
@@ -216,6 +239,8 @@ def to_json(doc: WorkflowDoc) -> dict[str, Any]:
         "name": doc.name,
         "description": doc.description,
         "escalate_after_failures": doc.escalate_after_failures,
+        "escalation_at_risk_hours": doc.escalation_at_risk_hours,
+        "escalation_overdue_hours": doc.escalation_overdue_hours,
         "states": [
             {
                 "name": s.name,
@@ -224,6 +249,7 @@ def to_json(doc: WorkflowDoc) -> dict[str, Any]:
                 "closes_work": s.closes_work,
                 "checks_work": s.checks_work,
                 "close_evidence": _evidence(s.close_evidence),
+                "awaits_start": s.awaits_start,
                 "is_hidden": s.is_hidden,
                 "description": s.description,
             }
@@ -252,6 +278,8 @@ async def export_workflow(session: AsyncSession, *, workflow_id: uuid.UUID) -> W
         name=definition.name,
         description=definition.description,
         escalate_after_failures=definition.escalate_after_failures,
+        escalation_at_risk_hours=definition.escalation_at_risk_hours,
+        escalation_overdue_hours=definition.escalation_overdue_hours,
         states=[
             DocState(
                 name=s.name,
@@ -262,6 +290,7 @@ async def export_workflow(session: AsyncSession, *, workflow_id: uuid.UUID) -> W
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=_evidence(s.close_evidence),
+                awaits_start=s.awaits_start,
             )
             for s in states
         ],
@@ -307,6 +336,7 @@ def _reuse_ids(
                 closes_work=state.closes_work,
                 checks_work=state.checks_work,
                 close_evidence=_evidence(state.close_evidence),
+                awaits_start=state.awaits_start,
             )
         )
     named = {s.name for s in doc.states}
@@ -346,6 +376,11 @@ async def import_into_workflow(
         (
             await wf.get_workflow(session, workflow_id)
         ).escalate_after_failures = doc.escalate_after_failures
+        await session.flush()
+    if doc.escalation_at_risk_hours is not None and doc.escalation_overdue_hours is not None:
+        target = await wf.get_workflow(session, workflow_id)
+        target.escalation_at_risk_hours = doc.escalation_at_risk_hours
+        target.escalation_overdue_hours = doc.escalation_overdue_hours
         await session.flush()
     # A second entry beside update_workflow's own: the fact that this
     # edit arrived as a file, and what it did to the state set, is what
@@ -396,6 +431,7 @@ async def import_as_new_workflow(
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=_evidence(s.close_evidence),
+                awaits_start=s.awaits_start,
             )
             for ord_, s in enumerate(doc.states)
         ],
@@ -403,6 +439,10 @@ async def import_as_new_workflow(
     )
     if doc.escalate_after_failures is not None:
         definition.escalate_after_failures = doc.escalate_after_failures
+        await session.flush()
+    if doc.escalation_at_risk_hours is not None and doc.escalation_overdue_hours is not None:
+        definition.escalation_at_risk_hours = doc.escalation_at_risk_hours
+        definition.escalation_overdue_hours = doc.escalation_overdue_hours
         await session.flush()
     await audit.log(
         session,

@@ -1,5 +1,5 @@
 """A capability is honoured only while the authority that minted it has
-been live without a break since the mint (task 70138d5e, migration 0067).
+been live without a break since the mint (task 70138d5e, migration 0112).
 
 Found by the independent verification of 2026-12-06 against 2.6.3: an
 assistant deactivated, its own bearer refused with 401, and the
@@ -674,6 +674,31 @@ async def test_what_a_grant_names_does_not_change_after_the_mint() -> None:
     )
     after = await _authenticated(raw)
     assert (after.resource_id, after.action) == (resource, cap_svc.ACTION_ATTACHMENT_READ)
+
+
+async def test_the_worker_a_grant_writes_as_does_not_change_after_the_mint() -> None:
+    """A redemption writes as the worker on the row, so a row that could be
+    given another worker would sign work with a session that did not do it.
+    Observed failing with the line that keeps ``worker_id`` taken out of
+    ``capability_tokens_keep_identity``."""
+    org, user, _ = await _workspace()
+    raw = await _grant(org, user, None)
+    before = await _authenticated(raw)
+    await _sql(
+        org,
+        user,
+        "UPDATE capability_tokens SET worker_id = :w WHERE id = :i",
+        w=uuid.uuid4(),
+        i=before.token_id,
+    )
+    async with tenant_session(str(org), str(user)) as s:
+        stored = (
+            await s.execute(
+                text("SELECT worker_id FROM capability_tokens WHERE id = :i"),
+                {"i": before.token_id},
+            )
+        ).scalar_one()
+    assert stored is None
 
 
 async def test_a_capability_being_redeemed_cannot_mint() -> None:

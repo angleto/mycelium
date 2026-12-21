@@ -38,17 +38,30 @@ export type FilterCtx = {
 
 export type FilterPredicate = (t: Task) => boolean
 
-export function parseFilter(input: string, ctx: FilterCtx): FilterPredicate {
+export type ParseOptions = {
+  /** ``'ignore'`` leaves the positive free-text atoms out (they pass every
+   *  task): the predicate is then the query's structured part alone, for a
+   *  caller whose free text the server decides (TasksRoute). A negated free
+   *  text stays, because the server cannot express it (getFreeTextTokens). */
+  freeText?: 'match' | 'ignore'
+}
+
+export function parseFilter(
+  input: string,
+  ctx: FilterCtx,
+  options: ParseOptions = {},
+): FilterPredicate {
   const tokens = tokenize(input)
   if (tokens.length === 0) return () => true
+  const ignoreFreeText = options.freeText === 'ignore'
   const ands: FilterPredicate[] = []
   // Implicit AND between top-level groups; OR pieces joined by '|'
   // are picked up here as a single multi-token cluster.
   let i = 0
   while (i < tokens.length) {
-    const ors: FilterPredicate[] = [compileAtom(tokens[i], ctx)]
+    const ors: FilterPredicate[] = [compileAtom(tokens[i], ctx, ignoreFreeText)]
     while (i + 1 < tokens.length && tokens[i + 1] === '|' && i + 2 < tokens.length) {
-      ors.push(compileAtom(tokens[i + 2], ctx))
+      ors.push(compileAtom(tokens[i + 2], ctx, ignoreFreeText))
       i += 2
     }
     if (ors.length === 1) ands.push(ors[0])
@@ -99,8 +112,9 @@ const COMPILERS: Record<FilterKey, (value: string, ctx: FilterCtx) => FilterPred
   actor: (value) => compileActor(value),
 }
 
-function compileAtom(token: string, ctx: FilterCtx): FilterPredicate {
+function compileAtom(token: string, ctx: FilterCtx, ignoreFreeText = false): FilterPredicate {
   if (token.startsWith('!') && token.length > 1) {
+    // Never ignored under a negation: ``!word`` would become "no task".
     const inner = compileAtom(token.slice(1), ctx)
     return (t) => !inner(t)
   }
@@ -119,6 +133,7 @@ function compileAtom(token: string, ctx: FilterCtx): FilterPredicate {
   // only when the caller asked for ``include_checklist`` on /tasks
   // (TasksRoute does). Other callers see ``checklist=[]`` and the
   // .some() simply yields false — no behaviour change for them.
+  if (ignoreFreeText) return () => true
   const needle = token.toLowerCase()
   return (t) =>
     t.title.toLowerCase().includes(needle) ||

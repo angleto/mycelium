@@ -314,6 +314,7 @@ async def test_determinism_same_inputs_and_policy() -> None:
             predecessor_id=x.id,
             successor_id=y.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         s1 = await sch.recompute(
             s, org_id=org, actor_id=user, as_of=_AS_OF, policy=SchedulePolicy.throughput

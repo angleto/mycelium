@@ -33,8 +33,7 @@ def _email() -> str:
 async def _signup_login() -> tuple[uuid.UUID, str]:
     async with admin_session() as s:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="RT")
-    async with admin_session() as s:
-        pair = await login(s, email=(await _email_of(r.user_id)), password="pw-strong-123")
+    pair = await login(email=(await _email_of(r.user_id)), password="pw-strong-123")
     return r.user_id, pair.refresh_token
 
 

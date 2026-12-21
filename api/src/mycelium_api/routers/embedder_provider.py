@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.schemas import EmbedderProviderOut, EmbedderProviderSetIn, ScalewayModelsOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.org_embedder_provider import EmbedderProviderKind, OrgEmbedderProvider
 from mycelium_core.services import embedder_resolver, scaleway
 
-router = APIRouter(prefix="/embedder-provider", tags=["billing"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/embedder-provider", tags=["billing"])
 
 
 def _out(row: OrgEmbedderProvider | None) -> EmbedderProviderOut:

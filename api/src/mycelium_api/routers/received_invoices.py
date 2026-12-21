@@ -19,9 +19,10 @@ from fastapi import APIRouter, Depends
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.schemas import EsitoCommittenteIn, EsitoCommittenteOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services.esito_committente import send_esito_committente
 
-router = APIRouter(tags=["received-invoices"])
+router = APIRouter(route_class=StepKeyRoute, tags=["received-invoices"])
 
 
 @router.post(

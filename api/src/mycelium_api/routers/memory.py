@@ -9,35 +9,39 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Header, status
 
 from mycelium_api.deps import TenantCtx, tenant_admin_ctx, tenant_ctx
+from mycelium_api.op_routes import bind_route
 from mycelium_api.schemas import (
     ErasedOut,
     MemoryBlobOut,
     MemoryConsolidateIn,
     MemoryEraseIn,
     MemoryHitOut,
+    MemoryNearOut,
     MemorySearchIn,
     MemoryStatusOut,
     MemoryWriteIn,
+    MemoryWriteOut,
     TagBrief,
     TagRefIn,
     TierCountsOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.embedder import embedder_available
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.tag import Tag
 from mycelium_core.services import memory as svc
 
-router = APIRouter(prefix="/memory", tags=["memory"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/memory", tags=["memory"])
 
 
 #: The twin of the MCP surface's recall snippet, and the same number on
 #: purpose: the two run one pipeline, and a hit that is 500 characters on
 #: one surface and the whole document on the other is a difference a
 #: caller has to discover by measuring.
-_RECALL_SNIPPET_CHARS = 500
+_RECALL_SNIPPET_CHARS = svc.RECALL_SNIPPET_CHARS
 
 
 def _blob_out(
@@ -65,16 +69,29 @@ def _blob_out(
         cluster_id=b.cluster_id,
         created_by=b.created_by,
         origin_model_id=b.origin_model_id,
+        reach=b.reach,
         tags=[TagBrief(id=g.id, kind=g.kind, name=g.name, color=g.color) for g in (tags or [])],
     )
 
 
-@router.post("/blobs", response_model=MemoryBlobOut)
+def _near_out(n: svc.NearDuplicate) -> MemoryNearOut:
+    return MemoryNearOut(
+        blob_id=n.blob_id,
+        origin_project_id=n.origin_project_id,
+        reach=n.reach,
+        similarity=n.similarity,
+    )
+
+
+@router.post("/blobs", response_model=MemoryWriteOut)
 async def write_blob(
     body: MemoryWriteIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> MemoryBlobOut:
-    blob = await svc.write_blob(
+    # A retry with the same key and body returns the first blob
+    # (services/idempotency); ``operation_id`` names the metering, not the write.
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> MemoryWriteOut:
+    outcome = await svc.write_memory(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
@@ -87,9 +104,17 @@ async def write_blob(
         tag_ids=body.tag_ids,
         channel_tag_id=body.channel_tag_id,
         channel_key=body.channel_key,
+        reach=body.reach,
+        dedupe=True,
+        idempotency_key=idempotency_key,
     )
+    blob = outcome.blob
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
-    return _blob_out(blob, tagmap.get(blob.id))
+    return MemoryWriteOut(
+        **_blob_out(blob, tagmap.get(blob.id)).model_dump(),
+        deduplicated=_near_out(outcome.merged_into) if outcome.merged_into else None,
+        similar_elsewhere=[_near_out(n) for n in outcome.similar_elsewhere],
+    )
 
 
 @router.post("/search", response_model=list[MemoryHitOut])
@@ -101,7 +126,7 @@ async def search(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
-        project_id=body.project_id,
+        project_id=svc.search_perimeter(body.project_id, no_project=body.no_project),
         query=body.query,
         operation_id=body.operation_id,
         limit=body.limit,
@@ -112,9 +137,11 @@ async def search(
         created_by=body.created_by,
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[h.blob.id for h in hits])
+    origins = await svc.origin_project_names(ctx.session, [h.blob for h in hits])
     return [
         MemoryHitOut(
             blob=_blob_out(h.blob, tagmap.get(h.blob.id), snippet_chars=_RECALL_SNIPPET_CHARS),
+            origin_project=origins.get(h.blob.id),
             rrf=h.rrf,
             chunk_index=h.chunk_index,
             chunk_snippet=h.chunk_snippet,
@@ -286,3 +313,16 @@ async def recompute_tier(
 ) -> TierCountsOut:
     counts = await svc.recompute_tier(ctx.session, org_id=ctx.org_id)
     return TierCountsOut(hot=counts["hot"], warm=counts["warm"], cold=counts["cold"])
+
+
+# Bound to the operation registry (ADR-0068): the same operations the MCP tools
+# ``memory_recall`` and ``memory_reach_set`` serve (task 53d0e70c, ADR-0123).
+bind_route(
+    router,
+    "GET",
+    "/recall",
+    "memory.recall",
+    name="memory_recall",
+    response_model_exclude_none=True,
+)
+bind_route(router, "POST", "/reach", "memory.reach.set", name="memory_reach_set")

@@ -20,13 +20,14 @@ from mycelium_api.deps import (
     tenant_ctx,
 )
 from mycelium_api.schemas import AttachmentCapabilityIn, AttachmentCapabilityOut, AttachmentOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.services import attachments as svc
 from mycelium_core.services import capability_tokens
 
-router = APIRouter(prefix="/attachments", tags=["attachments"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/attachments", tags=["attachments"])
 
 
 def att_out(a: svc.AttachmentMeta | Attachment) -> AttachmentOut:

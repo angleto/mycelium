@@ -76,6 +76,7 @@ def start(
         payload["billable"] = billable
     with client() as c:
         payload["worker_id"] = _as_worker(worker)
+        c.worker = payload["worker_id"]
         payload["task_id"] = _resolve_task(c, task_id)
         entry = get_json(c.post("/time/start", json=payload))
     if json_mode():
@@ -100,6 +101,7 @@ def stop(
         payload["memo"] = memo
     with client() as c:
         payload["worker_id"] = _as_worker(worker)
+        c.worker = payload["worker_id"]
         if task_id is not None:
             payload["task_id"] = _resolve_task(c, task_id)
         stopped = get_json(c.post("/time/stop", json=payload))

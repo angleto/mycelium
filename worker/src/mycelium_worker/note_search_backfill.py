@@ -1,4 +1,4 @@
-"""Note-search backfill loop: two passes over the back-catalogue.
+"""Note-search backfill loop: three passes over the back-catalogue.
 
 Indexes note parts that pre-date the per-part index deploy (migration
 0040): the listener-driven resync catches every new mutation, but parts
@@ -12,8 +12,10 @@ part indexed before the indexer chunked anything holds ONE blob, and
 above the chunker threshold that blob is the head of the part presented
 as the whole of it. It re-indexes those through the same resync, which is
 the only path that keeps the pointer set and the blob set one thing.
-Both passes are idempotent and neither re-embeds a part it has already
-finished with.
+The third (migration 0090) indexes the comments and annotations written
+before comments were indexed (docs/adr/0120), through the resync the
+comment listener runs. All three passes are idempotent and none re-embeds
+what it has already finished with.
 
 Unlike ``task_search_backfill`` there is no separate embedding-backfill
 call here: keyword-only blobs (embedder timed out) are re-embedded
@@ -39,7 +41,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_checkpoint, tenant_session
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
-from mycelium_core.services import note_search
+from mycelium_core.services import comment_search, note_search
 
 _log = logging.getLogger("mycelium.worker.note_search")
 
@@ -136,6 +138,20 @@ async def _drain(
         after = sweep.last_examined
         rechunked += sweep.rechunked
         if sweep.rechunked:
+            await tenant_checkpoint(session)
+
+    # Third pass: comments and annotations written before they were indexed
+    # (migration 0090, docs/adr/0120). Same unit, one comment per
+    # transaction, and the same budget per comment as per part, so the same
+    # lock_timeout argument holds. It shares the tick's ceiling.
+    comment_cursor = None
+    while indexed + rechunked < parts_per_tick:
+        comments = await comment_search.run_backfill(session, batch_size=1, after=comment_cursor)
+        if comments.last is None:
+            break
+        comment_cursor = comments.last
+        indexed += comments.indexed
+        if comments.indexed:
             await tenant_checkpoint(session)
 
     _log.debug("note-search drain org=%s indexed=%d rechunked=%d", org_id, indexed, rechunked)

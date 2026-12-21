@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from decimal import Decimal
 
 from sqlalchemy import select
+from tests_helpers import stdio_agent
 
 from mycelium_core.ai_providers import LLMResult, set_llm_override
 from mycelium_core.db import admin_session, tenant_session
@@ -186,6 +187,7 @@ async def test_mcp_what_can_i_do_now_narrate_wiring() -> None:
     async with admin_session() as s:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="NARR")
     token, org, me = r.token, str(r.org_id), str(r.user_id)
+    await stdio_agent(token, org)
     await create_task(
         token=token,
         org_id=org,

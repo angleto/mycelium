@@ -8,7 +8,6 @@ import { useAttachmentMedia } from '../lib/useAuthBlobUrl'
 import { attachmentKind, isMarkdown } from '../lib/attachmentKind'
 import { isAttachmentRef, openAttachmentByRef } from '../lib/attachmentRef'
 import type { ImageUploadParent } from '../lib/imageUpload'
-import { isPrefixCandidate } from '../lib/prefixLookup'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../lib/readViewPlugins'
 import { EntityRef } from './EntityRef'
 import { Mermaid } from './Mermaid'
@@ -399,20 +398,12 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
     if (isMermaidClass(cls)) return <>{children}</>
     return <pre {...rest}>{children}</pre>
   },
-  // A fenced ```mermaid block renders as a diagram. Inline ``code`` whose
-  // text matches a UUID prefix (4-36 hex, dashes ok) is turned into a
-  // clickable mention chip (the `91cf6aaa`-style roadmap convention).
-  // Other block code (fenced / language-tagged) is untouched because
-  // react-markdown passes a ``className`` like ``language-foo``; the
-  // prefix hook only intercepts when there is no className.
+  // A fenced ```mermaid block renders as a diagram. Any other code is code:
+  // a hex run in backticks stopped being a reference when task 17013870
+  // rewrote the backticked form of ADR-0038 as `@` (2026-12-14).
   code({ className, children, ...rest }) {
     if (isMermaidClass(className)) {
       return <Mermaid code={codeText(children).replace(/\n$/, '')} openOnClick />
-    }
-    if (!className && typeof children === 'string' && isPrefixCandidate(children)) {
-      // The backticked form of ADR-0038, read until task 17013870 rewrites
-      // it: code to the eye until it is known to name something.
-      return <EntityRef code={children.trim().toLowerCase()} written={children} fallback="code" />
     }
     return (
       <code className={className} {...rest}>

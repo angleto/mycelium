@@ -39,6 +39,7 @@ from mycelium_api.schemas import (
     SuggestionIn,
     VersionOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
     read_patch_payload,
@@ -53,7 +54,7 @@ from mycelium_core.services import annotations as svc
 from mycelium_core.services import entity_revisions as rev_svc
 from mycelium_core.services import identities as identities_svc
 
-router = APIRouter(prefix="/annotations", tags=["annotations"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/annotations", tags=["annotations"])
 
 
 async def _author_identity_id(
@@ -105,6 +106,7 @@ def annotation_out(
     *,
     assignee: tuple[str, str, str | None] | None = None,
     ui_collapsed: bool = False,
+    can_change: bool,
 ) -> AnnotationOut:
     """Map a row to the wire shape, collapsing the typed FKs back to the
     generic ``doc_id``. ``author`` is the pre-resolved ``(handle, kind,
@@ -148,12 +150,13 @@ def annotation_out(
         created_at=a.created_at,
         updated_at=a.updated_at,
         ui_collapsed=ui_collapsed,
+        can_change=can_change,
     )
 
 
 async def annotations_out(
-    session: AsyncSession,
-    org_id: uuid.UUID,
+    ctx: TenantCtx,
+    claims: dict[str, Any],
     rows: list[Annotation],
     *,
     ui: dict[uuid.UUID, bool] | None = None,
@@ -161,7 +164,18 @@ async def annotations_out(
     """Serialise a list of annotations, resolving every author identity to a
     human ``(handle, kind, label)`` in one batched query (no N+1). ``ui`` is
     the caller's ``{annotation_id: collapsed}`` map (``get_ui_states_for_user``);
-    ids absent from it — or a ``None`` map — serialise as expanded."""
+    ids absent from it — or a ``None`` map — serialise as expanded.
+    ``can_change`` is the caller's right to edit or delete each one, by the
+    rule the edit and the deletion enforce (``ChangeRights``), so the reader
+    is never offered an act the server refuses."""
+    session, org_id = ctx.session, ctx.org_id
+    changeable = await svc.changeable_among(
+        session,
+        org_id=org_id,
+        actor_id=ctx.user_id,
+        actor_identity_id=await _author_identity_id(session, org_id=org_id, claims=claims),
+        rows=rows,
+    )
     idmap = await _author_idents(
         session,
         org_id,
@@ -174,21 +188,22 @@ async def annotations_out(
             idmap.get(a.author_identity_id) if a.author_identity_id else None,
             assignee=idmap.get(a.assigned_to_identity_id) if a.assigned_to_identity_id else None,
             ui_collapsed=ui.get(a.id, False) if ui else False,
+            can_change=a.id in changeable,
         )
         for a in rows
     ]
 
 
 async def annotation_out_one(
-    session: AsyncSession,
-    org_id: uuid.UUID,
+    ctx: TenantCtx,
+    claims: dict[str, Any],
     a: Annotation,
     *,
     ui_collapsed: bool = False,
 ) -> AnnotationOut:
     """Single-row ``annotations_out`` (resolves the one author)."""
     (only,) = await annotations_out(
-        session, org_id, [a], ui={a.id: ui_collapsed} if ui_collapsed else None
+        ctx, claims, [a], ui={a.id: ui_collapsed} if ui_collapsed else None
     )
     return only
 
@@ -196,6 +211,7 @@ async def annotation_out_one(
 @router.get("", response_model=list[AnnotationOut])
 async def list_annotations(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
     doc_kind: Annotated[str, Query()],
     doc_id: Annotated[uuid.UUID, Query()],
     include_resolved: Annotated[bool, Query()] = True,
@@ -214,7 +230,7 @@ async def list_annotations(
     ui = await svc.get_ui_states_for_user(
         ctx.session, user_id=ctx.user_id, doc_kind=doc_kind, doc_id=doc_id
     )
-    return await annotations_out(ctx.session, ctx.org_id, rows, ui=ui)
+    return await annotations_out(ctx, claims, rows, ui=ui)
 
 
 # Per-user card collapse state (mirrors the note-part ui-state routes).
@@ -224,6 +240,7 @@ async def list_annotations(
 async def set_all_annotations_ui_state(
     body: AnnotationUIStateBulkIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> list[AnnotationOut]:
     """Collapse/expand every card on one document for the caller in a single
     upsert, returning the refreshed list so the SPA syncs from one response."""
@@ -238,7 +255,7 @@ async def set_all_annotations_ui_state(
     rows = await svc.list_for_doc(
         ctx.session, org_id=ctx.org_id, doc_kind=body.doc_kind, doc_id=body.doc_id
     )
-    return await annotations_out(ctx.session, ctx.org_id, rows, ui=ui)
+    return await annotations_out(ctx, claims, rows, ui=ui)
 
 
 @router.put("/{annotation_id}/ui-state", response_model=AnnotationOut)
@@ -246,6 +263,7 @@ async def set_annotation_ui_state(
     annotation_id: uuid.UUID,
     body: AnnotationUIStateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> AnnotationOut:
     """Persist the caller's collapse state for one card. User-scoped,
     last-write-wins (no version): no row = expanded."""
@@ -257,7 +275,7 @@ async def set_annotation_ui_state(
         collapsed=body.collapsed,
     )
     a = await svc.get_annotation(ctx.session, org_id=ctx.org_id, annotation_id=annotation_id)
-    return await annotation_out_one(ctx.session, ctx.org_id, a, ui_collapsed=body.collapsed)
+    return await annotation_out_one(ctx, claims, a, ui_collapsed=body.collapsed)
 
 
 @router.post("/comment", response_model=AnnotationOut)
@@ -287,7 +305,7 @@ async def create_comment(
         author_identity_id=author,
         assignee_handle=body.assignee_handle,
     )
-    return await annotation_out_one(ctx.session, ctx.org_id, a)
+    return await annotation_out_one(ctx, claims, a)
 
 
 @router.post("/comment/stream", response_model=AnnotationOut)
@@ -329,7 +347,7 @@ async def create_comment_stream(
         author_identity_id=author,
         assignee_handle=assignee_handle,
     )
-    return await annotation_out_one(ctx.session, ctx.org_id, a)
+    return await annotation_out_one(ctx, claims, a)
 
 
 @router.post("/suggestion", response_model=AnnotationOut)
@@ -354,7 +372,7 @@ async def propose_suggestion(
         author_identity_id=author,
         instruction_id=body.instruction_id,
     )
-    return await annotation_out_one(ctx.session, ctx.org_id, a)
+    return await annotation_out_one(ctx, claims, a)
 
 
 @router.post("/suggestion/stream", response_model=AnnotationOut)
@@ -393,7 +411,7 @@ async def propose_suggestion_stream(
         author_identity_id=author,
         instruction_id=instruction_id,
     )
-    return await annotation_out_one(ctx.session, ctx.org_id, a)
+    return await annotation_out_one(ctx, claims, a)
 
 
 @router.get("/assigned", response_model=list[AnnotationOut])
@@ -442,13 +460,14 @@ async def list_assigned_annotations(
     ui = await svc.get_ui_states_by_ids(
         ctx.session, user_id=ctx.user_id, annotation_ids=[a.id for a in rows]
     )
-    return await annotations_out(ctx.session, ctx.org_id, rows, ui=ui)
+    return await annotations_out(ctx, claims, rows, ui=ui)
 
 
 @router.get("/{annotation_id}", response_model=AnnotationOut)
 async def get_annotation(
     annotation_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
     include_deleted: Annotated[bool, Query()] = False,
 ) -> AnnotationOut:
     """``include_deleted=True`` reads a soft-deleted annotation, which is
@@ -462,9 +481,7 @@ async def get_annotation(
     ui = await svc.get_ui_states_by_ids(
         ctx.session, user_id=ctx.user_id, annotation_ids=[annotation_id]
     )
-    return await annotation_out_one(
-        ctx.session, ctx.org_id, a, ui_collapsed=ui.get(annotation_id, False)
-    )
+    return await annotation_out_one(ctx, claims, a, ui_collapsed=ui.get(annotation_id, False))
 
 
 @router.patch("/{annotation_id}", response_model=VersionOut)
@@ -503,7 +520,8 @@ async def edit_annotation_body_stream(
     suggestion's rationale): the new text is the raw request body,
     streamed in instead of riding a tool argument. ``expected_version``
     is the optimistic cursor (a mismatch is ``stale_version`` -> 409);
-    author-or-admin only. Bearer (assistant identity preserved) or a
+    the gate of every comment write (``annotations.ChangeRights``).
+    Bearer (assistant identity preserved) or a
     single-use ``annotation_body:write`` capability (attributed to the
     token's user), consumed on success. Use the MCP
     ``edit_annotation_body_instructions`` /
@@ -552,7 +570,8 @@ async def patch_annotation_body(
     comment/annotation body. Base gate (``expected_version`` +
     ``base_sha256`` from the ``body/raw`` headers): 409 ``patch.stale`` on
     drift, 422 on a diff that does not apply, nothing mutates on failure.
-    Author-or-admin only. Bearer or a single-use ``annotation_body:patch``
+    The gate of every comment write (``annotations.ChangeRights``).
+    Bearer or a single-use ``annotation_body:patch``
     capability, consumed on success. Use the MCP
     ``patch_text_block_capability`` tool (kind=``annotation``)."""
     patch = await read_patch_payload(request)
@@ -580,7 +599,8 @@ async def append_to_annotation_body(
     """Append text to the END of a comment/annotation body without
     reading it first: the annotation twin of the note-part and
     task-description appends. ``expected_version`` omitted appends onto
-    the current version. Author-or-admin."""
+    the current version. The gate of every comment write
+    (``annotations.ChangeRights``)."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)
     v, n = await svc.append_to_body(
         ctx.session,
@@ -604,7 +624,7 @@ async def prepend_to_annotation_body(
     claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> AppendOut:
     """Prepend text to the FRONT of a comment/annotation body: the mirror
-    of the append route, same contract. Author-or-admin."""
+    of the append route, same contract, same gate (``annotations.ChangeRights``)."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)
     v, n = await svc.prepend_to_body(
         ctx.session,
@@ -633,7 +653,7 @@ async def replace_in_annotation_body(
     ``count=0`` replaces every occurrence; a positive ``count`` only the
     first N. Concurrency-safe via ``expected_version``. A no-op (``find``
     absent) returns ``replacements=0`` and leaves the version untouched.
-    Author-or-admin, like every other body write."""
+    The gate of every body write (``annotations.ChangeRights``)."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)
     v, replacements = await svc.replace_in_body(
         ctx.session,
@@ -657,7 +677,8 @@ async def restore_annotation(
     claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> VersionOut:
     """Undo a delete: the comment (or withdrawn suggestion) is back in
-    the diary. Author-or-admin, the same gate as the delete it reverses.
+    the diary. The same gate as the delete it reverses
+    (``annotations.ChangeRights``).
     Without this the soft delete was a one-way door -- the row was
     retained but unreachable on every surface."""
     ident = await _author_identity_id(ctx.session, org_id=ctx.org_id, claims=claims)

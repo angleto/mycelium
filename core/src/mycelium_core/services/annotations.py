@@ -27,6 +27,7 @@ import enum
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, cast
 
 from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select
@@ -38,6 +39,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
+from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.annotation import (
     ANNOTATION_DOC_KINDS,
     Annotation,
@@ -48,12 +50,18 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, md_anchor, text_patch
+from mycelium_core.services import audit, comment_search, md_anchor, text_patch
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services.note_effective import effective_note_clause
-from mycelium_core.services.rbac import ensure_role, get_role, require_role
+from mycelium_core.services.rbac import (
+    acting_role,
+    ensure_role,
+    get_role,
+    require_role,
+    role_at_least,
+)
 
 
 # --------------------------------------------------------------------------
@@ -214,6 +222,10 @@ async def _log_annotation_revision(
     a card, not keystroke-by-keystroke into an autosave window, so there
     is nothing to coalesce and every edit seals its own row.
     """
+    # Every write to a comment passes here, which makes it the one place the
+    # search index learns of it (docs/adr/0120): ``optimistic_update`` is a
+    # Core UPDATE and fires no mapper event.
+    comment_search.mark_comment_dirty(session, annotation_id)
     # Photographer: record the row whatever state it (or the note it hangs
     # on) is in. A gate here would fail after the write, not at the door.
     fresh = await _get(
@@ -240,6 +252,213 @@ async def _log_annotation_revision(
     return appended.revision_id
 
 
+@dataclass(frozen=True, slots=True)
+class ChangeRights:
+    """Who the caller is for the change of a comment: the one rule that both
+    refuses an edit or a deletion (``_require_author_or_admin``) and tells a
+    reader which comments it may change (``AnnotationOut.can_change``), so a
+    surface never offers an act the server refuses.
+
+    - The author may change their comment, and so may the person who owns
+      the assistant that wrote it (``ai_assistants.user_id``): the assistant
+      writes for that person, and a draft it prepares is theirs to correct
+      (task 8a7df3a9; before, the person had to elevate to admin to fix
+      their own agent's draft).
+    - A model acts for the person whose credential carries it, and may
+      change what that person may change as author or owner: the person's
+      own comments and those of the person's assistants. That is how a
+      person asks an agent to fold their remarks into their own comment
+      ("integra i miei commenti"), a use Angelo named on 2026-12-16 when a
+      first version of this rule took it away. Every such edit leaves a
+      revision under the agent's identity and can be restored.
+    - An admin (the role the request acts as, sudo-clamped) may change any
+      comment, when the admin is a person. A model never takes that branch:
+      on MCP the acting role is the token's recorded one, so an agent on an
+      owner's token used to rewrite every comment of every person. Someone
+      else's words are theirs to decide: the model proposes a suggestion
+      (decided by Angelo on 2026-12-16, note c26c1541 section 5, reversing
+      that part of task 6e359650). What this does not cover: a person who
+      shares a credential with an agent delegates their own words to it.
+    - No model may change an instruction, the yardstick its work is checked
+      against (``_guard_instruction``).
+    - Nobody may change a decision record (:func:`is_decision_record`): a
+      comment a person's decision was carried out on, whatever it decided.
+      Rewriting it would make the record say something other than what was
+      decided; every edit of a comment keeps a revision, but the record is
+      what a reader reads. Restoring a deleted one (``rewrites=False``)
+      gives it back unchanged and stays allowed. What this does not cover:
+      purge, the erasure reserved to a person, which removes the record
+      rather than rewriting it."""
+
+    identity_id: uuid.UUID | None
+    role: Role
+    is_model: bool
+    person_identity_id: uuid.UUID | None = None
+    owned_identity_ids: frozenset[uuid.UUID] = frozenset()
+
+    def allows(self, ann: Annotation, *, is_instruction: bool, rewrites: bool = True) -> bool:
+        if rewrites and is_decision_record(ann):
+            return False
+        if is_instruction and self.is_model:
+            return False
+        author = ann.author_identity_id
+        if author is not None and (
+            author in (self.identity_id, self.person_identity_id)
+            or author in self.owned_identity_ids
+        ):
+            return True
+        return not self.is_model and role_at_least(self.role, Role.admin)
+
+
+async def _owned_assistant_identities(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> frozenset[uuid.UUID]:
+    """The identities, in this org, of the assistants ``actor_id`` owns."""
+    rows = await session.execute(
+        select(Identity.id)
+        .join(AiAssistant, AiAssistant.id == Identity.ai_assistant_id)
+        .where(
+            Identity.org_id == org_id,
+            Identity.kind == IdentityKind.ai_assistant,
+            AiAssistant.user_id == actor_id,
+        )
+    )
+    return frozenset(rows.scalars().all())
+
+
+async def change_rights(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    actor_identity_id: uuid.UUID | None,
+) -> ChangeRights:
+    """The caller's rights over comments. ``actor_identity_id`` is the
+    explicit identity (an agent's ai_assistant one) or None for the actor's
+    user identity."""
+    person = await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
+    return ChangeRights(
+        identity_id=actor_identity_id or person,
+        role=await acting_role(session, org_id, actor_id),
+        is_model=(await caller_svc.current(session)).is_model,
+        person_identity_id=person,
+        owned_identity_ids=await _owned_assistant_identities(
+            session, org_id=org_id, actor_id=actor_id
+        ),
+    )
+
+
+def is_decision_record(ann: Annotation) -> bool:
+    """Whether ``ann`` is the record of a person's decision that was carried
+    out: the one fact every decision path writes (:func:`record_decision`)
+    and every reader of the rights reads, read off the row itself."""
+    return ann.decision_recorded_at is not None
+
+
+@dataclass(frozen=True, slots=True)
+class CitedDecision:
+    """A comment cited as a person's decision, with the ``version`` it had
+    when it was read for the check. The decision is carried out on that
+    text, so it is recorded on that version (:func:`record_decision`)."""
+
+    comment: Annotation
+    version: int
+
+
+async def record_decision(
+    session: AsyncSession, cited: CitedDecision, *, org_id: uuid.UUID, actor_id: uuid.UUID
+) -> None:
+    """Make the cited comment the record of the decision just carried out on
+    it.
+
+    Called by every path that carries out a person's decision written in a
+    comment (:func:`load_decision_comment`), after the act and in its
+    transaction: accepting a suggestion (:func:`accept_suggestion_on_decision`)
+    and approving or rejecting a generated node
+    (``garden_review.approve_node_on_decision`` /
+    ``reject_node_on_decision``).
+
+    The mark goes through the version funnel, on the version the decision
+    was checked on, and moves the version, so the text that was decided and
+    the text that is recorded are one:
+
+    - an edit that read the comment before the mark, and waits on its row,
+      finds the version moved and is refused as stale instead of rewriting
+      the record (measured at 492361c2: it applied, and the record said the
+      opposite of the decision carried out);
+    - an edit that committed after the check and before the mark makes this
+      call stale, and the act it records rolls back with it.
+
+    Locking the comment when the check reads it was rejected: it orders an
+    edit that comes after the check, not one already committed when the
+    lock is taken. What this costs: two decisions carried out at once on one
+    comment conflict, and the second is retried. The first time is kept, by
+    the database as well."""
+    dec = cited.comment
+    new_version = await optimistic_update(
+        session,
+        Annotation,
+        pk=dec.id,
+        expected_version=cited.version,
+        values={"decision_recorded_at": dec.decision_recorded_at or dt.datetime.now(dt.UTC)},
+    )
+    await _log_annotation_revision(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        annotation_id=dec.id,
+        version_from=cited.version,
+        version_to=new_version,
+        changed_fields=["decision_recorded_at"],
+    )
+
+
+async def instructions_among(session: AsyncSession, rows: list[Annotation]) -> set[uuid.UUID]:
+    """The ids of the instructions among ``rows`` (see ``_is_instruction``),
+    read in one query."""
+    candidates = [
+        a
+        for a in rows
+        if a.kind == "comment"
+        and a.assigned_to_identity_id is not None
+        and a.author_identity_id is not None
+    ]
+    if not candidates:
+        return set()
+    ids = {a.author_identity_id for a in candidates} | {
+        a.assigned_to_identity_id for a in candidates
+    }
+    rows_k = await session.execute(select(Identity.id, Identity.kind).where(Identity.id.in_(ids)))
+    kinds: dict[uuid.UUID, IdentityKind] = {iid: kind for iid, kind in rows_k.all()}
+    return {
+        a.id
+        for a in candidates
+        if kinds.get(cast(uuid.UUID, a.author_identity_id)) == IdentityKind.user
+        and kinds.get(cast(uuid.UUID, a.assigned_to_identity_id)) == IdentityKind.ai_assistant
+    }
+
+
+async def changeable_among(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    actor_identity_id: uuid.UUID | None,
+    rows: list[Annotation],
+) -> set[uuid.UUID]:
+    """The ids among ``rows`` the caller may edit or delete, by
+    ``ChangeRights``: what every surface's read reports as ``can_change``,
+    so a reader on any surface is offered the acts the gate allows and no
+    other. Rights and instructions are read once for the whole list."""
+    if not rows:
+        return set()
+    rights = await change_rights(
+        session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
+    )
+    instructions = await instructions_among(session, rows)
+    return {a.id for a in rows if rights.allows(a, is_instruction=a.id in instructions)}
+
+
 async def _require_author_or_admin(
     session: AsyncSession,
     *,
@@ -247,18 +466,26 @@ async def _require_author_or_admin(
     actor_id: uuid.UUID,
     actor_identity_id: uuid.UUID | None,
     ann: Annotation,
+    rewrites: bool = True,
 ) -> None:
-    """Edit/delete is the author's right; an admin can override. The
-    actor's identity is the explicit one (an agent's ai_assistant
-    identity, passed by the MCP layer) or the actor's user identity."""
+    """Edit/delete is the author's right, or their owner's; an admin can
+    override (``ChangeRights``). Each refusal keeps its own code: an
+    instruction a model may not change, a decision record nobody may
+    change, then the role. ``rewrites`` is False for :func:`restore`, which
+    gives a deleted comment back rather than changing what it says."""
     # Before the author check, not after it: the actor's identity is whatever
     # the caller passed, and a route that forgot to pass the assistant's would
     # make an agent token look like the person who wrote the instruction.
     await _guard_instruction(session, ann=ann, action="change")
-    ident = actor_identity_id or await _user_identity_id(session, org_id=org_id, actor_id=actor_id)
-    if ann.author_identity_id is not None and ann.author_identity_id == ident:
-        return
-    await require_role(session, org_id, actor_id, Role.admin)
+    if rewrites and is_decision_record(ann):
+        raise ForbiddenError(MessageCode.ANNOTATION_DECISION_RECORD)
+    rights = await change_rights(
+        session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id
+    )
+    if not rights.allows(ann, is_instruction=False, rewrites=rewrites):
+        if rights.is_model:
+            raise ForbiddenError(MessageCode.ANNOTATION_MODEL_NOT_AUTHOR)
+        ensure_role(rights.role, Role.admin)
 
 
 def _splice(
@@ -347,20 +574,7 @@ async def _is_instruction(session: AsyncSession, ann: Annotation) -> bool:
     There is no instruction kind. Assigning a comment already says that
     someone has to act on it and who, which a kind would say less well, so
     the instruction is read off the two identities instead of stored."""
-    if ann.kind != "comment" or ann.assigned_to_identity_id is None:
-        return False
-    if ann.author_identity_id is None:
-        return False
-    rows = await session.execute(
-        select(Identity.id, Identity.kind).where(
-            Identity.id.in_((ann.author_identity_id, ann.assigned_to_identity_id))
-        )
-    )
-    kinds: dict[uuid.UUID, IdentityKind] = {iid: kind for iid, kind in rows.all()}
-    return (
-        kinds.get(ann.author_identity_id) == IdentityKind.user
-        and kinds.get(ann.assigned_to_identity_id) == IdentityKind.ai_assistant
-    )
+    return ann.id in await instructions_among(session, [ann])
 
 
 async def _guard_instruction(session: AsyncSession, *, ann: Annotation, action: str) -> None:
@@ -845,7 +1059,7 @@ async def apply_patch_to_body(
     actor_identity_id: uuid.UUID | None = None,
 ) -> int:
     """Apply a strict unified diff to a comment/annotation body and persist
-    via :func:`edit` (author-or-admin gate, ``edited_at`` stamp). Symmetric
+    via :func:`edit` (``ChangeRights`` gate, ``edited_at`` stamp). Symmetric
     to the note-part and task-description patch helpers: sha256 base gate
     (409 PATCH_STALE) plus the version gate in ``edit``'s
     ``optimistic_update``, one transaction."""
@@ -888,7 +1102,7 @@ async def append_to_body(
     blind-append contract the task twin uses).
     ``dedupe_if_tail_matches=True`` makes a replay a no-op returning
     ``(current_version, 0)``. ``BODY_LIMIT_EXCEEDED`` past the body cap.
-    Persists through :func:`edit`, inheriting the author-or-admin gate
+    Persists through :func:`edit`, inheriting the ``ChangeRights`` gate
     and the ``edited_at`` stamp.
     """
     from mycelium_core.services.notes import _collapsed_concat
@@ -973,7 +1187,7 @@ async def replace_in_body(
     ``body.limit_exceeded`` when the result would outgrow
     ``MYCELIUM_NOTE_BODY_MAX_BYTES``.
 
-    Persists through :func:`edit`, so the author-or-admin gate, the
+    Persists through :func:`edit`, so the ``ChangeRights`` gate, the
     ``edited_at`` stamp and the version guard are inherited rather than
     re-implemented (the delegation :func:`apply_patch_to_body` uses).
     """
@@ -1012,7 +1226,7 @@ async def assign(
     for acting on it) or clear it (``clear=True``).
 
     Assigning is *coordination*, not authorship, so ANY member may do it --
-    unlike ``edit`` / ``soft_delete`` (author-or-admin). ``assignee_handle``
+    unlike ``edit`` / ``soft_delete`` (``ChangeRights``). ``assignee_handle``
     resolves via ``identities.lookup_by_handle`` (bare handle, ``@handle``, or
     login email); a passed ``assignee_identity_id`` is validated to belong to
     this org. An unresolved/foreign identity raises ``IDENTITY_NOT_FOUND``.
@@ -1067,7 +1281,7 @@ async def soft_delete(
     actor_identity_id: uuid.UUID | None = None,
 ) -> int:
     """Soft-delete (the diary/history is retained). For a pending
-    suggestion this is the *withdraw*. Author or admin only."""
+    suggestion this is the *withdraw*. Gated by ``ChangeRights``."""
     await require_role(session, org_id, actor_id, Role.member)
     ann = await _get(session, org_id=org_id, annotation_id=annotation_id)
     await _require_author_or_admin(
@@ -1110,8 +1324,8 @@ async def restore(
     actor_identity_id: uuid.UUID | None = None,
 ) -> int:
     """Undo a :func:`soft_delete`: clear ``deleted_at`` and the comment
-    (or withdrawn suggestion) is back in the diary. Author or admin
-    only, same gate as the delete it reverses.
+    (or withdrawn suggestion) is back in the diary. Gated by
+    ``ChangeRights``, the same gate as the delete it reverses.
 
     Until this existed ``soft_delete`` had no inverse anywhere in the
     tree: the row was retained but unreachable on every surface, which
@@ -1120,7 +1334,12 @@ async def restore(
     await require_role(session, org_id, actor_id, Role.member)
     ann = await _get(session, org_id=org_id, annotation_id=annotation_id, include_deleted=True)
     await _require_author_or_admin(
-        session, org_id=org_id, actor_id=actor_id, actor_identity_id=actor_identity_id, ann=ann
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        actor_identity_id=actor_identity_id,
+        ann=ann,
+        rewrites=False,
     )
     new_version = await optimistic_update(
         session,
@@ -1224,7 +1443,7 @@ async def purge(
     ``note_parts.delete_part``. The ordinary, restorable removal is
     :func:`soft_delete`.
 
-    Admin only, NOT author-or-admin. Everything else in this module lets
+    Admin only, NOT the ``ChangeRights`` gate. Everything else in this module lets
     an author manage their own words, and that is right for a reversible
     delete; erasing a signed entry from a shared conversation for good is
     a different act, and the person best placed to abuse it is its
@@ -1250,6 +1469,9 @@ async def purge(
     )
     await _guard_instruction(session, ann=ann, action="purge")
     doc_kind = ann.doc_kind
+    # A Core DELETE fires no mapper event: the index is told here, and erases
+    # the blobs by provenance at commit (docs/adr/0120).
+    comment_search.mark_comment_deleted(session, annotation_id)
     await session.execute(delete(Annotation).where(Annotation.id == annotation_id))
     await session.flush()
     await audit.log(
@@ -1503,18 +1725,21 @@ async def load_decision_comment(
     org_id: uuid.UUID,
     comment_id: uuid.UUID,
     refuse: Callable[[str], DomainError],
-) -> Annotation:
-    """The live comment a decision is cited by, or ``refuse`` naming why not."""
+) -> CitedDecision:
+    """The live comment a decision is cited by, as the database holds it now
+    (not a copy the session already held), or ``refuse`` naming why not."""
     dec = (
         await session.execute(
-            select(Annotation).where(Annotation.id == comment_id, Annotation.org_id == org_id)
+            select(Annotation)
+            .where(Annotation.id == comment_id, Annotation.org_id == org_id)
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if dec is None or dec.kind != "comment":
         raise refuse("not_a_comment")
     if dec.deleted_at is not None:
         raise refuse("deleted")
-    return dec
+    return CitedDecision(dec, dec.version)
 
 
 async def person_who_wrote(
@@ -1590,9 +1815,9 @@ async def _verify_decision(
     org_id: uuid.UUID,
     ann: Annotation,
     decision_comment_id: uuid.UUID,
-) -> uuid.UUID:
+) -> tuple[uuid.UUID, CitedDecision]:
     """Check that ``decision_comment_id`` is a person's decision to accept
-    ``ann`` and return the deciding person's identity id.
+    ``ann`` and return the deciding person's identity id and the comment.
 
     Every clause answers one way an agent could otherwise approve itself.
     Who wrote the comment is :func:`person_who_wrote`; on top of it:
@@ -1606,9 +1831,10 @@ async def _verify_decision(
     A ``reason`` names the clause that failed; nothing is changed."""
 
     refuse = _refuse_suggestion_decision
-    dec = await load_decision_comment(
+    cited = await load_decision_comment(
         session, org_id=org_id, comment_id=decision_comment_id, refuse=refuse
     )
+    dec = cited.comment
     on_document = (
         await session.execute(
             select(Annotation.id).where(Annotation.id == dec.id, _same_document_clause(ann))
@@ -1638,7 +1864,7 @@ async def _verify_decision(
     ).scalars()
     if any(o.hex.startswith(p) for o in others for p in hits):
         raise refuse("ambiguous_id")
-    return decided_by
+    return decided_by, cited
 
 
 class DecidedIn(enum.StrEnum):
@@ -1698,15 +1924,16 @@ async def accept_suggestion_on_decision(
         raise DomainError(MessageCode.ANNOTATION_NOT_SUGGESTION)
     if ann.status != "open":
         raise DomainError(MessageCode.SUGGESTION_NOT_PENDING)
+    cited: CitedDecision | None = None
     if decision_comment_id is None:
         decided_by = await person_who_wrote(
             session, org_id=org_id, dec=ann, refuse=_refuse_suggestion_decision
         )
     else:
-        decided_by = await _verify_decision(
+        decided_by, cited = await _verify_decision(
             session, org_id=org_id, ann=ann, decision_comment_id=decision_comment_id
         )
-    return await _accept(
+    version = await _accept(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -1716,6 +1943,9 @@ async def accept_suggestion_on_decision(
         granted_scopes=granted_scopes,
         decision=(decided_by, decision_comment_id),
     )
+    if cited is not None:
+        await record_decision(session, cited, org_id=org_id, actor_id=actor_id)
+    return version
 
 
 async def _accept(

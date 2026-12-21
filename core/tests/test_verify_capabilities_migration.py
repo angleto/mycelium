@@ -1,6 +1,6 @@
-"""Adversarial verification of migration 0067 (task 70138d5e), on rows.
+"""Adversarial verification of migration 0112 (task 70138d5e), on rows.
 
-Down to 0063 and back up with grants, assistants and memberships in every
+Down to 0111 and back up with grants, assistants and memberships in every
 state the migration has to backfill: what the deploy does to grants that
 already exist, and whether the downgrade keeps them.
 """
@@ -74,7 +74,7 @@ def _h(raw: str) -> bytes:
 
 
 @pytest.mark.usefixtures("own_migrated_database")
-async def test_0067_down_and_up_with_rows() -> None:
+async def test_0112_down_and_up_with_rows() -> None:
     sync_url = os.environ["MYCELIUM_DATABASE_URL_SYNC"]
     async with admin_session() as s:
         r = await signup(
@@ -93,7 +93,7 @@ async def test_0067_down_and_up_with_rows() -> None:
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0063")
+        await asyncio.to_thread(_alembic, "downgrade", "0111")
         with engine.connect() as conn:
             old = {
                 name: conn.execute(

@@ -9,6 +9,20 @@ GUCs used:
 - ``app.current_org``     uuid of the current organization
 - ``app.current_user``    uuid of the authenticated user
 - ``app.current_project`` uuid of the current project (memory), optional
+
+Caller GUCs, read by the audit writers and the database's guards:
+- ``app.current_actor_kind`` / ``app.current_actor_subject`` the credential
+- ``app.current_worker`` the working session the caller named, once
+  validated as open and its own (docs/adr/0115); every revision and activity
+  row is stamped with it by the database (migration 0079)
+- ``app.task_write_needs_worker`` ``on`` for a model that named no worker
+  while ``task_lease_required_for_agents`` is on (one with a credential of
+  its own, a dispatched run, a Telegram turn: :func:`_needs_worker`): its
+  writes on a task are refused (``task.write.needs_worker``)
+- ``app.lease_fence`` the fence of the possession a write is made under,
+  when the caller presents one (:func:`arm_lease_fence`): the database
+  refuses the write unless the worker holds the task's lease with that
+  fence (migration 0098)
 """
 
 from __future__ import annotations
@@ -23,17 +37,20 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import event, text
+from sqlalchemy import Connection, event, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
     AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import Session
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import AuthError, ConflictError, ForbiddenError
+from mycelium_core.errors import AuthError, ConflictError, ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
@@ -282,10 +299,38 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
 # What the trigger on ``capability_tokens`` raises when the authority minting
-# a capability is not live at the mint (migration 0067,
+# a capability is not live at the mint (migration 0112,
 # ``capability_tokens_born_usable``): the minting credential is refused as
 # it would be at its next authentication.
 _MINT_WITHOUT_AUTHORITY_SQLSTATE = "MW003"
+# What the triggers on ``tasks`` and ``comments`` raise when a model with a
+# credential of its own writes on a task naming no worker (migration 0079).
+_NEEDS_WORKER_SQLSTATE = "MW005"
+# What the triggers of migration 0098 raise when a model's worker writes on a
+# task whose lease it lost (expired or taken back) and has not taken again,
+# or presents the fence of a possession that has ended:
+# ``task_lease_lost:<holder now>``.
+_LEASE_LOST_SQLSTATE = "MW007"
+_LEASE_LOST_PREFIX = "task_lease_lost:"
+# What the triggers on ``memory_blob_tags`` and ``memory_blobs`` raise when a
+# blob would name two projects, or a project tag against its scalar
+# (migration 0081): ``memory_project_tag_mismatch:<scalar|none>:<tags>``.
+# The partial unique index behind the same rule raises a unique violation
+# under its own name when two writes overlap.
+_PROJECT_TAG_SQLSTATE = "MW006"
+_PROJECT_TAG_PREFIX = "memory_project_tag_mismatch:"
+_ONE_PROJECT_INDEX = "uq_memory_blob_tags_one_project"
+_UNIQUE_VIOLATION = "23505"
+# What ``tasks_start_guard`` raises when a model starts a task a dependency
+# holds back (migration 0088): the predecessors follow the prefix.
+_HELD_BACK_SQLSTATE = "MW004"
+_HELD_BACK_PREFIX = "task_held_back:"
+# Same SQLSTATE, the other refusal of migration 0088: a model ending a hold
+# on a task that has not started.
+_HOLD_RELEASE_PREFIX = "task_hold_release:"
+# Same SQLSTATE, migration 0109: a model starting a task while a question to
+# its reporter is open.
+_AWAITS_REPORTER_PREFIX = "task_awaits_reporter:"
 
 
 def _refusal_from_trigger(context: Any) -> None:
@@ -293,16 +338,78 @@ def _refusal_from_trigger(context: Any) -> None:
     waiting task becomes the refusal the services give for it
     (``task.escalated``, 409), whatever door reached the database, and its
     refusal of a decision whose task was reopened meanwhile becomes
-    ``task.decision_round_changed`` (409), and its refusal of a capability
-    whose minter is not live becomes ``auth.token_invalid`` (401). Raising
+    ``task.decision_round_changed`` (409), its refusal of a model's write on
+    a task with no worker becomes ``task.write.needs_worker`` (403), its
+    refusal of a blob in two projects, by trigger or by the unique index,
+    becomes ``memory.project_tag_mismatch`` (422), and its refusal of a
+    model starting a held-back task becomes ``task.held_back`` (409,
+    migration 0088) or, held by a question to its reporter,
+    ``task.awaits_reporter`` (409, migration 0109), its refusal of a
+    write by a worker that lost the
+    task becomes ``task.lease.fence_stale`` (409, migration 0098), and its
+    refusal of a capability whose minter is not live becomes
+    ``auth.token_invalid`` (401). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
         if getattr(seen, "sqlstate", None) == _MINT_WITHOUT_AUTHORITY_SQLSTATE:
             raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
+        if getattr(seen, "sqlstate", None) == _PROJECT_TAG_SQLSTATE:
+            text_ = str(seen)
+            parts = (
+                text_.split(_PROJECT_TAG_PREFIX, 1)[1].split()[0].split(":", 1)
+                if _PROJECT_TAG_PREFIX in text_
+                else []
+            )
+            raise UnprocessableError(
+                MessageCode.MEMORY_PROJECT_TAG_MISMATCH,
+                project_id=parts[0] if parts else "unknown",
+                project_tags=parts[1].replace(",", ", ") if len(parts) > 1 else "unknown",
+            )
+        if (
+            getattr(seen, "sqlstate", None) == _UNIQUE_VIOLATION
+            and getattr(seen, "constraint_name", None) == _ONE_PROJECT_INDEX
+        ):
+            raise UnprocessableError(
+                MessageCode.MEMORY_PROJECT_TAG_MISMATCH,
+                project_id="unknown",
+                project_tags="two, written at the same time",
+            )
+        if getattr(seen, "sqlstate", None) == _NEEDS_WORKER_SQLSTATE:
+            raise ForbiddenError(MessageCode.TASK_WRITE_NEEDS_WORKER)
+        if getattr(seen, "sqlstate", None) == _LEASE_LOST_SQLSTATE:
+            # The holder's name runs to the end of the message's first line:
+            # a worker's label may hold spaces.
+            text_ = str(seen)
+            holder = (
+                text_.split(_LEASE_LOST_PREFIX, 1)[1].splitlines()[0].strip()
+                if _LEASE_LOST_PREFIX in text_
+                else "unknown"
+            )
+            raise ConflictError(MessageCode.LEASE_FENCE_STALE, holder=holder)
         if getattr(seen, "sqlstate", None) == _DECISION_ROUND_SQLSTATE:
             raise ConflictError(MessageCode.PERSON_DECISION_ROUND_CHANGED)
+        if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE and (
+            _HOLD_RELEASE_PREFIX in str(seen)
+        ):
+            text_ = str(seen)
+            raise ConflictError(
+                MessageCode.TASK_HOLD_RELEASE,
+                successors=text_.split(_HOLD_RELEASE_PREFIX, 1)[1].split()[0],
+            )
+        if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE and (
+            _AWAITS_REPORTER_PREFIX in str(seen)
+        ):
+            raise ConflictError(MessageCode.TASK_AWAITS_REPORTER)
+        if getattr(seen, "sqlstate", None) == _HELD_BACK_SQLSTATE:
+            text_ = str(seen)
+            held = (
+                text_.split(_HELD_BACK_PREFIX, 1)[1].split()[0]
+                if _HELD_BACK_PREFIX in text_
+                else ""
+            )
+            raise ConflictError(MessageCode.TASK_HELD_BACK, predecessors=held)
         if getattr(seen, "sqlstate", None) == _WAITING_SQLSTATE:
             text_ = str(seen)
             reason = (
@@ -312,6 +419,106 @@ def _refusal_from_trigger(context: Any) -> None:
                 raise ConflictError(MessageCode.TASK_CLOSE_NEEDS_PERSON)
             raise ConflictError(MessageCode.TASK_ESCALATED, reason=reason)
         seen = seen.__cause__
+
+
+#: ``session.info`` key: the workers a transaction named, by id, with their
+#: workspace, to stamp as seen once it has committed (:func:`_stamp_seen`).
+WORKERS_SEEN = "workers_seen"
+#: How long the stamp of ``last_seen_at`` may wait on a lock that is not a
+#: row's (a row lock it skips) before it is dropped.
+STAMP_LOCK_TIMEOUT_MS = 200
+
+
+def note_worker_seen(session: AsyncSession, *, org_id: uuid.UUID, worker_id: uuid.UUID) -> None:
+    """Record that this transaction's call came from ``worker_id``: the
+    session stamps it as seen after the commit (:func:`_stamp_seen`)."""
+    session.info.setdefault(WORKERS_SEEN, {})[worker_id] = org_id
+
+
+async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -> None:
+    """Stamp ``last_seen_at`` on the workers a call named, on the call's own
+    connection, in a short transaction after the call's has committed.
+
+    A reading for a human, and what keeps a quiet session from being taken
+    for a dead one (``agent_workers.close_idle``). It is never written in the
+    call's transaction: an UPDATE there held the worker's row until the call
+    ended, and a long call of a worker held every other call of the same
+    worker (task 06283377). Nor on a connection of its own: a second
+    connection per call waited on a saturated pool and lost the stamp
+    exactly under load (``test_escalation_sequences`` in CI, run
+    48356406395; reproduced with a pool of one).
+
+    The same sign of life pushes the deadlines of the leases the worker
+    holds (:func:`keep_leases_alive`, migration 0098), in a savepoint of the
+    same transaction: a lease lives as long as its worker.
+
+    It never waits on a row: one another transaction holds (a live call of
+    the same worker, a close) is skipped. Any failure, a lock it waited on
+    for :data:`STAMP_LOCK_TIMEOUT_MS` included, is logged and dropped: the
+    call has already committed, and what refuses a closed worker is
+    ``agent_workers.hold_open``, not this reading. A worker whose every
+    stamp was dropped for ``agent_worker_idle_close_seconds`` may be closed
+    as idle; so may one quiet for that long between its call's commit and
+    this stamp if the call left it holding nothing. Its next call is refused
+    as not found and opens a new worker, as any quiet session's does."""
+    for worker_id, org_id in seen.items():
+        try:
+            async with conn.begin():
+                await conn.execute(
+                    text(
+                        "SELECT set_config('app.current_org', :org, true),"
+                        "       set_config('lock_timeout', :lt, true)"
+                    ),
+                    {"org": str(org_id), "lt": f"{STAMP_LOCK_TIMEOUT_MS}ms"},
+                )
+                await conn.execute(
+                    text(
+                        "UPDATE agent_workers SET last_seen_at = now() WHERE id = ("
+                        "SELECT id FROM agent_workers WHERE id = :w AND closed_at IS NULL "
+                        "FOR NO KEY UPDATE SKIP LOCKED)"
+                    ),
+                    {"w": worker_id},
+                )
+                # A savepoint, so a failure here costs the push and not the
+                # stamp; dropped and logged like it, for the same reason: the
+                # call has committed, and the next call pushes again. Not a
+                # transaction of its own: a second BEGIN, set_config and
+                # COMMIT per call is three more round trips on the
+                # connection the call holds.
+                try:
+                    async with conn.begin_nested():
+                        await keep_leases_alive(conn, [worker_id])
+                except (SQLAlchemyError, OSError) as exc:
+                    _log.warning("worker %s: leases not kept alive (%r)", worker_id, exc)
+        except (SQLAlchemyError, OSError) as exc:
+            _log.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
+
+
+async def keep_leases_alive(
+    conn: AsyncConnection | AsyncSession, worker_ids: list[uuid.UUID]
+) -> None:
+    """Push the deadline of every lease ``worker_ids`` hold: a sign of life
+    of the worker is a sign of life of its possessions (migration 0098,
+    ``task_leases_keep_alive``, which says how far and where not). Called
+    by the stamp of a worker's call (:func:`_stamp_seen`) and by a session's
+    hook (``agent_sessions.report``). Rows another transaction holds are
+    skipped, never waited on."""
+    if not worker_ids:
+        return
+    await conn.execute(
+        text("SELECT task_leases_keep_alive(CAST(:ws AS uuid[]), :ttl)"),
+        {"ws": [str(w) for w in worker_ids], "ttl": get_settings().task_lease_ttl_seconds},
+    )
+
+
+@asynccontextmanager
+async def _session_on_one_connection() -> AsyncIterator[tuple[AsyncSession, AsyncConnection]]:
+    """A session bound to one connection for its whole life, so the work
+    after its commit (:func:`_stamp_seen`) runs on the connection the call
+    already holds, never a second one."""
+    async with get_engine().connect() as conn:
+        async with AsyncSession(bind=conn, expire_on_commit=False, autoflush=False) as session:
+            yield session, conn
 
 
 def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
@@ -327,10 +534,12 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 # Closed set of actor kinds; mirrored at the DB level by the
 # ``ck_activity_log_actor_kind`` and ``entity_revision`` CHECK constraints
-# (baseline 0001; ``ingest_connector`` added by migration 0045). Kept as a
-# plain string rather than an Enum so it stays a string at the GUC boundary:
-# human_direct, human_api, human_telegram, agent_run, mcp_token, system,
-# issuer_api_key, payment_connector, ingest_connector.
+# (baseline 0001; ``ingest_connector`` added by migration 0045,
+# ``human_stdio`` by 0074, no longer opened since stdio authenticates with an
+# agent token, and kept for the rows written before). Kept as a plain string
+# rather than an Enum so it stays a string at the GUC boundary: human_direct, human_api,
+# human_telegram, human_stdio, agent_run, mcp_token, system, issuer_api_key,
+# payment_connector, ingest_connector.
 ActorKind = str
 
 
@@ -400,6 +609,7 @@ async def tenant_session(
     *,
     actor_kind: ActorKind = "human_direct",
     actor_subject_id: str | None = None,
+    worker_id: uuid.UUID | None = None,
 ) -> AsyncIterator[AsyncSession]:
     """A transactional session with the tenant GUCs set for RLS.
 
@@ -412,6 +622,15 @@ async def tenant_session(
     default ``human_direct`` keeps every existing call site
     backward-compatible (the test suite and the SPA's REST paths still
     work without changes).
+
+    ``worker_id`` is the working session the caller named on its surface
+    (the MCP ``worker_id`` argument, the ``X-Mycelium-Worker`` header). It
+    travels like the two above, and the database stamps it on every
+    revision and activity row of the transaction (docs/adr/0115). It is
+    validated here, before the caller runs anything: a worker that is
+    closed, unknown or another caller's is refused as not found, so another
+    session's worker never becomes the author of a write. A caller that
+    names none is armed by :func:`_needs_worker`.
     """
     # Imported lazily so the services layer (which depends on the models
     # registered at import time) doesn't pull db.py into a circular cycle.
@@ -419,11 +638,11 @@ async def tenant_session(
     # SQLAlchemy mapper-level event listeners that track task/checklist
     # and note-part mutations into ``session.info``.
     from mycelium_core.services.body_references import flush_body_reference_dirty
+    from mycelium_core.services.comment_search import flush_comment_search_dirty
     from mycelium_core.services.note_search import flush_note_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
-    sm = get_sessionmaker()
-    async with sm() as session:
+    async with _session_on_one_connection() as (session, conn):
         # Explicit begin/commit instead of the ``session.begin()`` context
         # manager: SQLAlchemy forbids further statements after a mid-CM
         # commit, and the two-phase transmit (ADR-0046) must be able to
@@ -434,12 +653,16 @@ async def tenant_session(
         try:
             # Stashed so ``tenant_rollback`` can re-arm after an ABORTED
             # transaction (an aborted tx cannot be queried for its GUCs).
+            worker, needs_worker = "", _needs_worker(actor_kind, actor_subject_id)
             session.info["tenant_gucs"] = (
                 org_id,
                 user_id,
                 project_id or "",
                 actor_kind,
                 actor_subject_id or "",
+                "",
+                worker,
+                needs_worker,
                 "",
             )
             await session.execute(
@@ -448,7 +671,10 @@ async def tenant_session(
                     "       set_config('app.current_user', :usr, true),"
                     "       set_config('app.current_project', :prj, true),"
                     "       set_config('app.current_actor_kind', :ak, true),"
-                    "       set_config('app.current_actor_subject', :asubj, true)"
+                    "       set_config('app.current_actor_subject', :asubj, true),"
+                    "       set_config('app.current_worker', :wrk, true),"
+                    "       set_config('app.task_write_needs_worker', :nw, true),"
+                    "       set_config('app.lease_fence', '', true)"
                 ),
                 {
                     "org": org_id,
@@ -456,9 +682,22 @@ async def tenant_session(
                     "prj": project_id or "",
                     "ak": actor_kind,
                     "asubj": actor_subject_id or "",
+                    "wrk": worker,
+                    "nw": needs_worker,
                 },
             )
             await _admit_credential(session, org_id, actor_subject_id)
+            if worker_id is not None:
+                # Imported here for the reason the flush hooks above are:
+                # the services import this module.
+                from mycelium_core.services import agent_workers as workers_svc
+
+                await workers_svc.declare(
+                    session,
+                    org_id=uuid.UUID(org_id),
+                    actor_id=uuid.UUID(user_id),
+                    worker_id=worker_id,
+                )
             yield session
             # Resync task-search index for any task/checklist row that
             # mutated inside this transaction. Sits before the commit so
@@ -470,6 +709,10 @@ async def tenant_session(
             # Same chokepoint for the note index: one blob per note PART,
             # resync'd atomically with the part mutation.
             await flush_note_search_dirty(session)
+            # Comments after both: a comment's blobs inherit its task's or
+            # note's tags, and a note merge marks the annotations it moved
+            # (docs/adr/0120).
+            await flush_comment_search_dirty(session)
             # Written references (ADR-0073): projected after the indexes, in
             # the same transaction, so a backlink exists exactly when the
             # body that holds it has committed.
@@ -485,9 +728,122 @@ async def tenant_session(
                 await session.rollback()
             else:
                 await session.commit()
+        except ForbiddenError as exc:
+            await session.rollback()
+            worded = await _worded_for_client(session, exc, actor_subject_id)
+            if worded is not None:
+                raise worded from exc
+            raise
         except BaseException:
             await session.rollback()
             raise
+        seen = session.info.pop(WORKERS_SEEN, None)
+        if seen:
+            await _stamp_seen(conn, seen)
+
+
+async def _worded_for_client(
+    session: AsyncSession, exc: ForbiddenError, actor_subject_id: str | None
+) -> ForbiddenError | None:
+    """The refusal of a write with no worker, worded for the browser
+    extension when its credential met it; None to leave ``exc`` as it is.
+
+    An extension older than 2.6.5 opens no worker, and shows the server's
+    sentence as it comes (measured on the extension at 272363da: the panel
+    puts the ``detail`` of a 403 in its alert). The code's own sentence
+    tells an agent to open a worker, which a person in the panel cannot do;
+    this one tells them to update. Same code, so whatever branches on it
+    still does.
+
+    Asked after the rollback, on the refusal's path only: what the
+    credential is costs nothing to the writes that pass. The transaction
+    the question opens is rolled back with the session."""
+    if exc.code is not MessageCode.TASK_WRITE_NEEDS_WORKER or not actor_subject_id:
+        return None
+    try:
+        subject = uuid.UUID(actor_subject_id)
+    except ValueError:
+        return None
+    is_extension = (
+        await session.execute(text("SELECT credential_is_browser_extension(:s)"), {"s": subject})
+    ).scalar()
+    await session.rollback()
+    if not is_extension:
+        return None
+    return ForbiddenError.worded(exc.code, MessageCode.TASK_WRITE_NEEDS_WORKER_EXTENSION)
+
+
+# The models with no credential of their own whose host is the server: it
+# mints each execution a worker (``agent_workers.mint_hosted``), so they are
+# asked for one like a model with a token.
+_HOSTED_KINDS = frozenset({"agent_run", "human_telegram"})
+
+
+def _needs_worker(actor_kind: str, actor_subject_id: str | None) -> str:
+    """The value of ``app.task_write_needs_worker`` for a caller that has
+    named no worker yet.
+
+    While ``task_lease_required_for_agents`` is on, the database refuses a
+    write on a task to a model that names no worker: a model with a
+    credential of its own (an agent token, over MCP or REST), whose session
+    opens one (``worker_open``); and a dispatched run or a Telegram turn,
+    whose worker the server mints for the execution
+    (``agent_workers.mint_hosted``). The same setting the possession rule
+    reads (``task_leases.assert_may_move``).
+
+    The stdio transport is asked too: it calls with an agent token, as HTTP
+    does (task 6568cd4d). The classification is ``services.caller``'s."""
+    from mycelium_core.services import caller as caller_svc
+
+    if not get_settings().task_lease_required_for_agents:
+        return ""
+    caller = caller_svc.classify(actor_kind, actor_subject_id)
+    needs = caller.is_model and (caller.token_id is not None or caller.kind in _HOSTED_KINDS)
+    return "on" if needs else ""
+
+
+async def arm_worker(session: AsyncSession, worker_id: uuid.UUID) -> None:
+    """Make ``worker_id`` the worker of the rest of this transaction.
+
+    Only ``agent_workers.declare`` calls it, after validating the worker as
+    open and the caller's own: this sets what the database stamps, and
+    checks nothing. The stash ``tenant_rollback`` re-arms from follows."""
+    await session.execute(
+        text(
+            "SELECT set_config('app.current_worker', :wrk, true),"
+            "       set_config('app.task_write_needs_worker', '', true)"
+        ),
+        {"wrk": str(worker_id)},
+    )
+    stashed = session.info.get("tenant_gucs")
+    if stashed is not None:
+        session.info["tenant_gucs"] = (*stashed[:6], str(worker_id), "", *stashed[8:])
+
+
+async def disarm_needs_worker(session: AsyncSession) -> None:
+    """Lift ``app.task_write_needs_worker`` for a caller the session kind
+    misclassifies for it: a capability a person minted carries the
+    capability's subject, which reads as a model's credential, and is the
+    person's delegation (``capability_tokens.arm_worker``)."""
+    await session.execute(text("SELECT set_config('app.task_write_needs_worker', '', true)"))
+    stashed = session.info.get("tenant_gucs")
+    if stashed is not None:
+        session.info["tenant_gucs"] = (*stashed[:7], "", *stashed[8:])
+
+
+async def arm_lease_fence(session: AsyncSession, fence: int) -> None:
+    """Make ``fence`` the fence every write of this transaction is made
+    under: the database refuses a write on a task unless the caller's worker
+    holds the task's lease with this fence (migration 0098,
+    ``task_write_lease_lost``). Optional: the rule is on the worker's
+    identity, and a fence only adds the case of a write from an earlier
+    possession arriving in a later one of the same worker."""
+    await session.execute(
+        text("SELECT set_config('app.lease_fence', :fence, true)"), {"fence": str(int(fence))}
+    )
+    stashed = session.info.get("tenant_gucs")
+    if stashed is not None:
+        session.info["tenant_gucs"] = (*stashed[:8], str(int(fence)))
 
 
 async def _admit_credential(
@@ -537,23 +893,43 @@ async def _capture_gucs(session: AsyncSession) -> tuple[str, ...]:
                 "       current_setting('app.current_project', true),"
                 "       current_setting('app.current_actor_kind', true),"
                 "       current_setting('app.current_actor_subject', true),"
-                "       current_setting('app.current_role', true)"
+                "       current_setting('app.current_role', true),"
+                "       current_setting('app.current_worker', true),"
+                "       current_setting('app.task_write_needs_worker', true),"
+                "       current_setting('app.lease_fence', true)"
             )
         )
     ).one()
     return tuple(v or "" for v in row)
 
 
-async def _rearm_gucs(session: AsyncSession, captured: tuple[str, ...]) -> None:
-    await session.execute(
-        text(
-            "SELECT set_config('app.current_org', :org, true),"
-            "       set_config('app.current_user', :usr, true),"
-            "       set_config('app.current_project', :prj, true),"
-            "       set_config('app.current_actor_kind', :ak, true),"
-            "       set_config('app.current_actor_subject', :asubj, true),"
-            "       set_config('app.current_role', :role, true)"
-        ),
+_REARM_GUCS = text(
+    "SELECT set_config('app.current_org', :org, true),"
+    "       set_config('app.current_user', :usr, true),"
+    "       set_config('app.current_project', :prj, true),"
+    "       set_config('app.current_actor_kind', :ak, true),"
+    "       set_config('app.current_actor_subject', :asubj, true),"
+    "       set_config('app.current_role', :role, true),"
+    "       set_config('app.current_worker', :wrk, true),"
+    "       set_config('app.task_write_needs_worker', :nw, true),"
+    "       set_config('app.lease_fence', :fence, true)"
+)
+
+#: ``session.info`` key of the tenant settings to re-arm when the session's
+#: next transaction begins (:func:`_rearm_at_begin`).
+_GUCS_AT_NEXT_BEGIN = "tenant_gucs_at_next_begin"
+
+
+def _rearm_at_begin(session: Session, transaction: object, connection: Connection) -> None:
+    """``after_begin`` hook: the first statement of the transaction that
+    follows a checkpoint or a rollback sets the tenant settings back, before
+    the statement that began it runs, so RLS never sees a statement without
+    its tenant context. Once: the settings are popped."""
+    captured = session.info.pop(_GUCS_AT_NEXT_BEGIN, None)
+    if captured is None:
+        return
+    connection.execute(
+        _REARM_GUCS,
         {
             "org": captured[0],
             "usr": captured[1],
@@ -561,12 +937,30 @@ async def _rearm_gucs(session: AsyncSession, captured: tuple[str, ...]) -> None:
             "ak": captured[3],
             "asubj": captured[4],
             "role": captured[5],
+            "wrk": captured[6],
+            "nw": captured[7],
+            "fence": captured[8] if len(captured) > 8 else "",
         },
     )
 
 
+def _rearm_at_next_begin(session: AsyncSession, captured: tuple[str, ...]) -> None:
+    """Re-arm ``captured`` when the next transaction begins, not now.
+
+    Re-arming now would open that transaction at once: the session would sit
+    ``idle in transaction`` until its next statement, holding a pool
+    connection and the vacuum horizon (``backend_xmin``) through whatever the
+    caller waits on in between, which is the network call the checkpoint is
+    there to make outside a transaction (task ed06b8ef, round 2; measured on
+    the eager re-arm: no relation lock, but ``backend_xmin`` set)."""
+    session.info[_GUCS_AT_NEXT_BEGIN] = captured
+    sync = session.sync_session
+    if not event.contains(sync, "after_begin", _rearm_at_begin):
+        event.listen(sync, "after_begin", _rearm_at_begin)
+
+
 async def tenant_checkpoint(session: AsyncSession) -> None:
-    """Commit the current tenant transaction and re-arm the GUCs in a fresh one.
+    """Commit the current tenant transaction; the next one gets the GUCs back.
 
     The durability primitive of the two-phase transmit (ADR-0046): phase 1
     calls this to make the fiscal identifiers (numero, ProgressivoInvio,
@@ -578,6 +972,9 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     (including ``app.current_role``, pinned to ``member`` by the public-API
     issuer-key path) and restores it as the FIRST statement of the next
     transaction -- RLS never sees a statement without its tenant context.
+    No transaction is open between the commit and the caller's next
+    statement, so a caller may wait on the network there (the SdI dispatch,
+    a notification send) holding nothing in the database.
 
     The task/note search-dirty flush hooks run before the commit, exactly as
     at the end of ``tenant_session``, so an FTS blob never lags the source
@@ -586,20 +983,22 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     (any other transaction-local GUC is silently dropped).
     """
     from mycelium_core.services.body_references import flush_body_reference_dirty
+    from mycelium_core.services.comment_search import flush_comment_search_dirty
     from mycelium_core.services.note_search import flush_note_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
     captured = await _capture_gucs(session)
     await flush_task_search_dirty(session)
     await flush_note_search_dirty(session)
+    await flush_comment_search_dirty(session)
     await flush_body_reference_dirty(session)
     await session.commit()
-    await _rearm_gucs(session, captured)
+    _rearm_at_next_begin(session, captured)
 
 
 async def tenant_rollback(session: AsyncSession) -> None:
-    """Roll back the current tenant transaction and re-arm the GUCs in a
-    fresh one, so the caller can keep using the session (mirror of
+    """Roll back the current tenant transaction; the next one gets the GUCs
+    back, so the caller can keep using the session (mirror of
     ``tenant_checkpoint`` for the abort path, e.g. the SdI-notification
     redelivery dedupe that rolls back a duplicate ingest).
 
@@ -610,7 +1009,7 @@ async def tenant_rollback(session: AsyncSession) -> None:
     captured = session.info.get("tenant_gucs")
     await session.rollback()
     if captured is not None:
-        await _rearm_gucs(session, captured)
+        _rearm_at_next_begin(session, captured)
 
 
 async def deadline(session: AsyncSession, after: datetime.timedelta) -> datetime.datetime:
@@ -652,8 +1051,7 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
     callers can override (e.g. a CLI acting for a specific operator), but a
     non-system kind sees no org-scoped rows at all (fail-closed).
     """
-    sm = get_sessionmaker()
-    async with sm() as session:
+    async with _session_on_one_connection() as (session, conn):
         async with session.begin():
             await session.execute(
                 text(
@@ -663,6 +1061,35 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
                 {"ak": actor_kind},
             )
             yield session
+        seen = session.info.pop(WORKERS_SEEN, None)
+        if seen:
+            await _stamp_seen(conn, seen)
+
+
+@asynccontextmanager
+async def as_report_source(session: AsyncSession, source_id: uuid.UUID) -> AsyncIterator[None]:
+    """Read and write as the paired installation ``source_id`` for a window
+    of the current transaction: the policies of ``user_reports`` and its
+    messages then admit the reports that installation filed, and nothing
+    else of any workspace (migration 0110).
+
+    Called only by the intake service, after the request's signature has
+    verified against that installation's key: this is the one place the
+    setting is made, as ``tenant_session`` is for ``app.current_org``."""
+    saved = (
+        await session.execute(text("SELECT current_setting('app.current_report_source', true)"))
+    ).scalar_one()
+    await session.execute(
+        text("SELECT set_config('app.current_report_source', :src, true)"),
+        {"src": str(source_id)},
+    )
+    try:
+        yield
+    finally:
+        await session.execute(
+            text("SELECT set_config('app.current_report_source', :src, true)"),
+            {"src": saved or ""},
+        )
 
 
 @asynccontextmanager
@@ -685,23 +1112,36 @@ async def with_actor(
     Because ``set_config(..., true)`` is transaction-local, the
     restore-on-exit pattern is safe: we never leak across connections,
     we only narrow a window inside one transaction.
+
+    The caller's worker is not the new actor's: inside the window the rows
+    belong to the actor it names (a run), so the worker settings are armed
+    for that actor, with no worker, and restored on exit. A run is asked for
+    one (:func:`_needs_worker`), and its host mints it inside the window
+    (``agent_workers.mint_hosted``).
     """
     saved = (
         await session.execute(
             text(
                 "SELECT current_setting('app.current_actor_kind', true),"
-                "       current_setting('app.current_actor_subject', true)"
+                "       current_setting('app.current_actor_subject', true),"
+                "       current_setting('app.current_worker', true),"
+                "       current_setting('app.task_write_needs_worker', true),"
+                "       current_setting('app.lease_fence', true)"
             )
         )
     ).one()
     saved_kind = saved[0] or "human_direct"
     saved_subj = saved[1] or ""
+    worker, needs_worker = "", _needs_worker(actor_kind, actor_subject_id)
     await session.execute(
         text(
             "SELECT set_config('app.current_actor_kind', :ak, true),"
-            "       set_config('app.current_actor_subject', :asubj, true)"
+            "       set_config('app.current_actor_subject', :asubj, true),"
+            "       set_config('app.current_worker', :wrk, true),"
+            "       set_config('app.task_write_needs_worker', :nw, true),"
+            "       set_config('app.lease_fence', '', true)"
         ),
-        {"ak": actor_kind, "asubj": actor_subject_id or ""},
+        {"ak": actor_kind, "asubj": actor_subject_id or "", "wrk": worker, "nw": needs_worker},
     )
     try:
         yield
@@ -709,9 +1149,18 @@ async def with_actor(
         await session.execute(
             text(
                 "SELECT set_config('app.current_actor_kind', :ak, true),"
-                "       set_config('app.current_actor_subject', :asubj, true)"
+                "       set_config('app.current_actor_subject', :asubj, true),"
+                "       set_config('app.current_worker', :wrk, true),"
+                "       set_config('app.task_write_needs_worker', :nw, true),"
+                "       set_config('app.lease_fence', :fence, true)"
             ),
-            {"ak": saved_kind, "asubj": saved_subj},
+            {
+                "ak": saved_kind,
+                "asubj": saved_subj,
+                "wrk": saved[2] or "",
+                "nw": saved[3] or "",
+                "fence": saved[4] or "",
+            },
         )
 
 
