@@ -177,14 +177,19 @@ def show(
         task = get_json(c.get(f"/tasks/{full}"))
         comments = get_json(c.get(f"/tasks/{full}/comments"))
         reminders = get_json(c.get(f"/tasks/{full}/reminders"))
-        ended = get_json(c.get("/dependencies/ended", params={"task_id": full, "limit": 5}))
+        # The ended waits are their own read (dependencies:read), and a
+        # credential may hold tasks:read without it: the self-service and the
+        # extension scope sets do. Refused, the command still shows the task
+        # and says what it left out, instead of failing on the extra read.
+        ended_resp = c.get("/dependencies/ended", params={"task_id": full, "limit": 5})
+        ended = None if ended_resp.status_code == 403 else get_json(ended_resp)
     if json_mode():
         emit_json(
             {
                 "task": task,
                 "comments": comments,
                 "reminders": reminders,
-                "ended_waits": ended["items"],
+                "ended_waits": ended["items"] if ended is not None else None,
             }
         )
         return
@@ -203,14 +208,16 @@ def show(
             f"  stop waiting: mycelium task unwait {short_id(task['id'])} "
             f"{short_id(hold['task_id'])}"
         )
-    for gone in ended["items"]:
+    if ended is None:
+        out().print("[dim]Ended waits not shown: this credential cannot read dependencies.[/dim]")
+    for gone in ended["items"] if ended is not None else []:
         out().print(
             f"[bold]Ended:[/bold] {escape(gone['successor_title'])} waited for "
             f"{escape(gone['predecessor_title'])} {_WAITS_FOR[gone['type']]}"
         )
         out().print(f"  {escape(_why(gone))}")
         out().print(f"  {escape(_ended(gone))}; put back: mycelium task rewait {gone['id']}")
-    if ended["next_cursor"]:
+    if ended is not None and ended["next_cursor"]:
         out().print("  [dim]and more ended before: GET /dependencies/ended[/dim]")
     if task.get("verifier_id"):
         # Who checks the work in the checking station; a person here asked

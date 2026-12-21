@@ -30,7 +30,12 @@ _ME = "55555555-5555-5555-5555-555555555555"
 _PERSON = "99999999-9999-9999-9999-999999999999"
 
 
-def _stub(cap: dict[str, Any], *, verifier: dict[str, Any] | None = None):
+def _stub(
+    cap: dict[str, Any],
+    *,
+    verifier: dict[str, Any] | None = None,
+    ended_refused: bool = False,
+):
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
         cap.setdefault("calls", []).append((request.method, request.url.path, body))
@@ -56,7 +61,14 @@ def _stub(cap: dict[str, Any], *, verifier: dict[str, Any] | None = None):
             return httpx.Response(200, json=[])
         if path == "/dependencies/ended":
             # `task show` lists the waits ended on the task (task fe7fa7e7).
-            return httpx.Response(200, json={"items": [], "next_cursor": None, "truncated": False})
+            # A credential without dependencies:read is refused as the API
+            # refuses it (api/tests/test_ended_waits.py pins that it is).
+            if ended_refused:
+                return httpx.Response(
+                    403,
+                    json={"detail": {"code": "agent.scope_denied", "message": "scope denied"}},
+                )
+            return httpx.Response(200, json={"items": [], "next_cursor": None})
         if path == f"/tasks/{_TASK}/leases" and request.method == "GET":
             return httpx.Response(200, json=[])
         if path == f"/tasks/{_TASK}/leases" and request.method == "POST":
@@ -155,3 +167,16 @@ def test_show_prints_the_verifier(monkeypatch) -> None:
     res = runner.invoke(app, ["task", "show", _TASK])
     assert res.exit_code == 0, res.output
     assert "verifier: angelo  (user)" in res.output
+
+
+def test_show_still_shows_the_task_to_a_credential_that_cannot_read_dependencies(
+    monkeypatch,
+) -> None:
+    # Seen failing on 637a6c9e: the refused read of the ended waits made the
+    # whole command exit 1 with "403 agent.scope_denied", task not shown.
+    cap: dict[str, Any] = {}
+    monkeypatch.setattr(tasks_cmd, "client", _stub(cap, ended_refused=True))
+    res = runner.invoke(app, ["task", "show", _TASK])
+    assert res.exit_code == 0, res.output
+    assert "id: " + _TASK in res.output
+    assert "Ended waits not shown: this credential cannot read dependencies." in res.output
