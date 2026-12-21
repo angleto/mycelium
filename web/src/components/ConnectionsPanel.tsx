@@ -210,7 +210,10 @@ export function ConnectionsPanel({
             </h3>
             <ul className="connections__list">
               {g.rows.map((c) => (
-                <li key={c.handle} className="connections__row">
+                <li
+                  key={c.handle}
+                  className={`connections__row${c.wait ? ' connections__row--wait' : ''}`}
+                >
                   <span className="chip">{t(`itemConnections.kind.${c.other_kind}`)}</span>
                   <div className="connections__body">
                     <Link
@@ -229,6 +232,15 @@ export function ConnectionsPanel({
                       </span>
                     )}
                     {c.wait && <WaitWhy wait={c.wait} />}
+                    {!c.wait && !c.removable && (
+                      <span className="hint">
+                        {t(
+                          c.relation === 'mentions'
+                            ? 'itemConnections.fixed.mentions'
+                            : 'itemConnections.fixed.promoted',
+                        )}
+                      </span>
+                    )}
                   </div>
                   {c.wait ? (
                     <button
@@ -248,15 +260,7 @@ export function ConnectionsPanel({
                     >
                       {t('itemConnections.disconnect')}
                     </button>
-                  ) : (
-                    <span className="hint">
-                      {t(
-                        c.relation === 'mentions'
-                          ? 'itemConnections.fixed.mentions'
-                          : 'itemConnections.fixed.promoted',
-                      )}
-                    </span>
-                  )}
+                  ) : null}
                 </li>
               ))}
             </ul>

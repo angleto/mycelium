@@ -3987,31 +3987,49 @@ button.btn--danger:hover {
   color: var(--muted);
   margin: 0 0 var(--sp-4);
 }
+/* The rows measure the list and not the window: the panel is as narrow in a
+   side column as on a phone. */
 .connections__list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: var(--sp-4);
-}
-.connections__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
   gap: var(--sp-8);
+  container-type: inline-size;
+}
+/* The kind, a body, the act. The body has whatever the other two leave, and
+   everything said of the item is in it, one line under the other: beside the
+   title, the reason of a wait took its width and left it a column of a few
+   characters (task 87e0f3b2). */
+.connections__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--sp-4) var(--sp-8);
   font-size: 0.9rem;
 }
-/* The title and what is said of it, one under the other. It asks for a width
-   of its own, so on a narrow panel the act wraps under it: with a basis of
-   zero the title was given what the reason beside it left, a few characters,
-   and ran over the reason (task 87e0f3b2). */
+.connections__row--ended {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
 .connections__body {
-  flex: 1 1 16rem;
-  min-width: 0;
   display: grid;
   justify-items: start;
   gap: var(--sp-2);
   overflow-wrap: anywhere;
+}
+/* A wait has sentences to read and an act with a long name, so on a narrow
+   list the act goes under them, in the body's column and nearer to its own
+   text than to the next row. Every other act stays beside its title: under
+   it, "Disconnect" read as belonging to the item below. */
+@container (max-width: 32rem) {
+  .connections__row--wait > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .connections__row--ended > button {
+    grid-column: 1;
+    justify-self: start;
+  }
 }
 .connections__add {
   margin-top: var(--sp-16);
