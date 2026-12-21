@@ -593,16 +593,16 @@ relay carries it out without reading anything.
   session as prompt.
 - **Never on a session that waits for its person's decision, and never on
   one the person is using.** A session with an open decision request is
-  waiting for the person, and a wake would answer in their place. A session
+  waiting for the person, and a wake would start a turn while their question
+  is still open. A session
   the person is using is theirs, and it counts as in use until its host says
   otherwise: only an idle signal received for the current wait
   (`agent_sessions.person_idle_at`) permits a wake. This is narrower than
   "away" in ADR-0104 (amendment of 2026-12-13), which also counts a session
   that has waited five minutes with no signal: there a wrong guess costs a
   notification, here it starts a turn in a session the person is working
-  in. A
-  host that reports its turns but sends no idle signal is therefore never
-  woken.
+  in. A host that reports its turns but sends no idle signal is therefore
+  never woken.
 - **One kind, one implementation.** The three tasks share it and land in
   this order: the decision doorbell (4fd0eee5), the wake between agents
   (a34c214c), the send-back to the author (4d096747).
