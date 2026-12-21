@@ -17096,6 +17096,8 @@ export interface components {
         LastWorkHandoffOut: {
             /** @description The last handoff on the task, of whichever round; null when nobody wrote one. */
             handoff: components["schemas"]["WorkHandoffOut"] | null;
+            /** @description A later handoff in the task's notes that is recorded as no task's, when there is one: it is not the one above, and may be this task's. */
+            of_no_task?: components["schemas"]["StrayHandoffOut"] | null;
         };
         /** LeaseAcquireIn */
         LeaseAcquireIn: {
@@ -17306,7 +17308,7 @@ export interface components {
          * @description Why something is not in the context, or not whole.
          * @enum {string}
          */
-        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round";
+        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task";
         /**
          * Listing
          * @enum {string}
@@ -22239,6 +22241,27 @@ export interface components {
             kind: components["schemas"]["StorageKind"];
             /** Credits Per Gb Month */
             credits_per_gb_month: number | string;
+        };
+        /**
+         * StrayHandoffOut
+         * @description A part in the task's notes with the form of a handoff and no task.
+         */
+        StrayHandoffOut: {
+            /**
+             * Note Id
+             * Format: uuid
+             */
+            note_id: string;
+            /**
+             * Part Id
+             * Format: uuid
+             */
+            part_id: string;
+            /**
+             * Message
+             * @description Why it is not read as this task's, and what to do.
+             */
+            message: string;
         };
         /**
          * SubscriptionEventOut
