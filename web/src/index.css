@@ -3997,13 +3997,21 @@ button.btn--danger:hover {
 .connections__row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: var(--sp-8);
   font-size: 0.9rem;
 }
-.connections__name {
-  flex: 1;
+/* The title and what is said of it, one under the other. It asks for a width
+   of its own, so on a narrow panel the act wraps under it: with a basis of
+   zero the title was given what the reason beside it left, a few characters,
+   and ran over the reason (task 87e0f3b2). */
+.connections__body {
+  flex: 1 1 16rem;
   min-width: 0;
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
 }
 .connections__add {
   margin-top: var(--sp-16);
