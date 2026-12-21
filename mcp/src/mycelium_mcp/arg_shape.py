@@ -183,34 +183,49 @@ def unknown_argument_error(
     fixed, reasons, strays = _corrected(given, shape)
     if not reasons:
         return None
-    unknown = list(reasons)
     lost = len(fixed) + len(strays) < sum(k not in shape.injected for k in given)
-    if nested is not None and strays:
+    if nested is not None:
         into = nested.parameter
+        target = nested.shape(fixed)
         already = _object(fixed.get(into))
-        if already is None and len(strays) == 1:
-            # ``args={...}`` with no ``arguments``: an object where one is
-            # missing is that object under another name, not a value to put
-            # inside it.
+        if already is None:
+            # A scalar or an array written there is not a set of arguments.
+            lost = lost or fixed.get(into) is not None
+            already = {}
+        if into not in fixed and len(strays) == 1:
             ((k, v),) = strays.items()
-            if (whole := _object(v)) is not None and into not in given:
+            whole = _object(v)
+            own = target.accepted is not None and (
+                k in target.accepted or _closest(k, target.accepted) is not None
+            )
+            if whole is not None and not own:
+                # ``args={...}`` with no ``arguments``: an object where one is
+                # missing is that object under another name, unless the tool
+                # being run has a parameter of that name to put it in.
                 reasons[k] = f"'{k}' is not an argument of {shape.tool}: did you mean '{into}'?"
                 already, strays = whole, {}
-        target = nested.shape(fixed)
-        moved = {**(already or {}), **strays}
+        # Whatever put the arguments there, a stray moved in or a slip in an
+        # outer key (``Arguments``, ``Name``), they go through the check of
+        # the tool they are for: left out, 374 tools of 374 repeated the
+        # credential inside ``Arguments`` and showed keys the inner level
+        # refuses (check at b6cef731).
+        moved = {**already, **strays}
         inner, inner_reasons, _ = _corrected(moved, target)
-        lost = lost or (into in given and already is None)
-        lost = lost or bool(set(already or {}) & set(strays))
+        lost = lost or bool(set(already) & set(strays))
         lost = lost or len(inner) < sum(k not in target.injected for k in moved)
         for k in strays:
-            reasons[k] = inner_reasons.get(
+            reasons[k] = inner_reasons.pop(
                 k,
                 f"'{k}' is not an argument of {shape.tool}: if it is an argument of the "
                 f"tool you are running, it goes inside '{into}'",
             )
-        fixed[into] = inner
+        for k, why in inner_reasons.items():
+            reasons.setdefault(k, why)
+        if moved or into in fixed:
+            fixed[into] = inner
     else:
         lost = lost or bool(strays)
+    unknown = list(reasons)
     accepted = list(shape.accepted or ())
     takes = ", ".join(accepted) if accepted else "no arguments"
     error: dict[str, Any] = {

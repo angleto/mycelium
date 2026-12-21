@@ -7,7 +7,6 @@ import json
 from typing import Any
 
 import httpx
-import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from test_mcp_sdk_e2e import _Person, _server  # type: ignore[import-not-found]
@@ -58,7 +57,6 @@ async def test_a_refused_write_writes_nothing_and_right_forms_run() -> None:
     assert [_body(out[i])["total"] for i in (-4, -2, -1)] == [0, 1, 0]
 
 
-@pytest.mark.xfail(strict=True, reason="open defect of task 675955a7, check at b6cef731")
 async def test_no_refusal_repeats_the_credential() -> None:
     secret, out = await _run(
         [

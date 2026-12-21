@@ -6,7 +6,7 @@ without the check of the tool they are for. An object that is the value of a
 real parameter (``report`` of ``set_task_state``) is read as ``arguments``
 itself. Measured over the 374 published tools: the first holds for each.
 
-Every xfail here was observed failing at b6cef731.
+Every test here was observed failing at b6cef731.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mycelium_mcp.gateway import gateway
 
 SECRET = "not-a-real-credential"
-OPEN = pytest.mark.xfail(strict=True, reason="open defect of task 675955a7, check at b6cef731")
 
 
 async def _refused(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -36,7 +35,6 @@ def _example(error: dict[str, Any]) -> dict[str, Any]:
     return {str(k.arg): ast.literal_eval(k.value) for k in call.keywords}
 
 
-@OPEN
 @pytest.mark.parametrize(
     "call",
     [
@@ -50,7 +48,6 @@ async def test_a_slip_in_an_outer_key_never_repeats_the_credential(call: dict[st
     assert SECRET not in json.dumps(await _refused(call))
 
 
-@OPEN
 @pytest.mark.parametrize(
     "call",
     [
@@ -64,7 +61,6 @@ async def test_the_example_is_a_call_the_inner_level_takes(call: dict[str, Any])
     assert "example" not in await _refused(call)
 
 
-@OPEN
 @pytest.mark.parametrize("value", [{"sha": "abc"}, {}, {"task_id": "t"}])
 async def test_an_object_parameter_is_not_read_as_arguments(value: dict[str, Any]) -> None:
     error = await _refused({"name": "set_task_state", "report": value})
@@ -72,7 +68,6 @@ async def test_an_object_parameter_is_not_read_as_arguments(value: dict[str, Any
     assert _example(error)["arguments"] == {"report": value}
 
 
-@OPEN
 @pytest.mark.parametrize(
     "call",
     [
