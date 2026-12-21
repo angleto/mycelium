@@ -6,7 +6,8 @@ task 4fd0eee5, project mycelium, branch decision-requests-adr; design note
 channel the model cannot reach, one gesture per interface; decisions 2, 6
 and 7 are replaced and 5 is amended. Amended again 2026-12-15 (task
 564847f4, below): questions and confirmations are one record, an option may
-be an act, and decision 9 is replaced. Amends
+be an act, and decision 9 is replaced. Amended 2026-12-21 (task 5f5e8241,
+below): a request says what it is about and which session asked. Amends
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
 and the resolution of an escalation stop being free text) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
@@ -504,3 +505,37 @@ and the digest changes with it.
 - The backfill gives the escalations raised before migration 0097 the frozen
   English text of their proposal, with two options (accept, reject). A
   confirmation pending at the migration keeps its act and its expiry.
+
+## Amendment (2026-12-21, task 5f5e8241): a request says what it is about and which session asked
+
+**Context.** Three proposals of one operation on different dependencies read
+word for word the same in the person's list. The question was the
+operation's description, and the asker was the identity, which every session
+on one agent token shares. An escalation's row did not name its task.
+
+**Decision.**
+
+- The question of a proposed act names the objects its arguments name, read
+  by the server from the operation's declared targets: titles, with the short
+  id of a task or a note, and the count when there are several. Past ten it
+  says how many are left. Being in the question, it reaches the list, the
+  notification's body and the asker's status alike.
+- `worker_id` records the working session that asked, stamped by the database
+  from the transaction's worker (migration 0110, as ADR-0115 does for
+  revisions). The application cannot rewrite it.
+- A request read back carries its escalation's task and its worker's label.
+
+**Alternatives rejected.** Composing the object in the web page: every other
+surface would still read the bare operation. Letting the proposing agent
+describe the object: the person would confirm on the word of the proposer,
+not on the arguments that run.
+
+**Limits.**
+
+- Nothing is backfilled. An act proposed before this change keeps its text,
+  which a trigger forbids rewriting, and expires within 30 minutes. An open
+  escalation names its task at once, because the task is read when the row
+  is. The session behind an older request was never recorded.
+- The titles are those of the moment of the proposal.
+- The operation's description inside the question is still English in every
+  language, as it comes from the operation registry.

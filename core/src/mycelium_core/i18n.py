@@ -631,6 +631,9 @@ class MessageCode(enum.StrEnum):
     DECISION_REC_BUDGET = "decision.text.recommendation.budget"
     DECISION_ACT_CONTEXT = "decision.text.act.context"
     DECISION_ACT_QUESTION = "decision.text.act.question"
+    DECISION_ACT_QUESTION_ON = "decision.text.act.question_on"
+    DECISION_ACT_OBJECTS = "decision.text.act.objects"
+    DECISION_ACT_OBJECTS_MORE = "decision.text.act.objects_more"
     DECISION_OPT_CONFIRM = "decision.text.option.confirm"
     DECISION_OPT_CONFIRM_THEN = "decision.text.option.confirm.then"
     DECISION_OPT_DECLINE = "decision.text.option.decline"
@@ -2227,6 +2230,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "{description}"
         ),
         MessageCode.DECISION_ACT_QUESTION: "Run this act: {summary}?",
+        MessageCode.DECISION_ACT_QUESTION_ON: "Run this act on {objects}: {summary}?",
+        MessageCode.DECISION_ACT_OBJECTS: "{count} objects: {objects}",
+        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, and {more} more",
         MessageCode.DECISION_OPT_RECORDS: (
             "(Your answer goes to the agents; by itself it changes nothing.)"
         ),
@@ -2776,6 +2782,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "confermi. {description}"
         ),
         MessageCode.DECISION_ACT_QUESTION: "Eseguire questo atto: {summary}?",
+        MessageCode.DECISION_ACT_QUESTION_ON: "Eseguire questo atto su {objects}: {summary}?",
+        MessageCode.DECISION_ACT_OBJECTS: "{count} oggetti: {objects}",
+        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, e altri {more}",
         MessageCode.DECISION_OPT_RECORDS: (
             "(La risposta arriva agli agenti; da sola non cambia niente.)"
         ),

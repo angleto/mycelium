@@ -673,6 +673,36 @@ def url(request_id: uuid.UUID, org_id: uuid.UUID) -> str:
     return f"{base}/decisions/{request_id}?workspace={org_id}"
 
 
+#: Most objects an act's question names; past them it says how many are left.
+#: Ten titles read in a line of a list; ``tasks.decide`` takes up to 200.
+ACT_OBJECTS_SHOWN = 10
+
+
+async def _act_question(
+    session: AsyncSession, op: ops.Operation, params: dict[str, Any], lang: str
+) -> str:
+    """The question of a proposed act: what it does and the objects it would
+    touch, read by the server from the arguments it will run with, so two
+    acts of one operation on different objects never read alike (three
+    releases of different dependencies read word for word the same on
+    2026-12-21, task 5f5e8241). An act that names no object is its
+    operation alone."""
+    named = await person_acts.objects(session, op.id, params)
+    if not named:
+        return render(MessageCode.DECISION_ACT_QUESTION, lang, summary=op.summary)
+    shown = ", ".join(named[:ACT_OBJECTS_SHOWN])
+    if len(named) > ACT_OBJECTS_SHOWN:
+        shown = render(
+            MessageCode.DECISION_ACT_OBJECTS_MORE,
+            lang,
+            objects=shown,
+            more=len(named) - ACT_OBJECTS_SHOWN,
+        )
+    if len(named) > 1:
+        shown = render(MessageCode.DECISION_ACT_OBJECTS, lang, count=len(named), objects=shown)
+    return render(MessageCode.DECISION_ACT_QUESTION_ON, lang, objects=shown, summary=op.summary)
+
+
 #: The kind of the message that tells a person an act waits for them.
 NOTIFICATION_KIND_ACT = "person_confirmation"
 
@@ -693,6 +723,7 @@ async def propose_act(
     op = ops.get(operation)
     lang = await person_notify.language_of(session, actor_id)
     confirm = render(MessageCode.DECISION_OPT_CONFIRM, lang)
+    args = params.model_dump(mode="json")
     row = await create(
         session,
         org_id=org_id,
@@ -701,12 +732,12 @@ async def propose_act(
         subject=DecisionSubject.act,
         request=RequestIn(
             context=render(MessageCode.DECISION_ACT_CONTEXT, lang, description=op.doc),
-            question=render(MessageCode.DECISION_ACT_QUESTION, lang, summary=op.summary),
+            question=await _act_question(session, op, args, lang),
             options=[
                 OptionIn(
                     label=confirm,
                     consequence=render(MessageCode.DECISION_OPT_CONFIRM_THEN, lang),
-                    act=ActIn(operation=op.id, params=params.model_dump(mode="json")),
+                    act=ActIn(operation=op.id, params=args),
                 ),
                 OptionIn(
                     label=render(MessageCode.DECISION_OPT_DECLINE, lang),
@@ -723,7 +754,12 @@ async def propose_act(
         person_id=actor_id,
         kind=NOTIFICATION_KIND_ACT,
         title=render(MessageCode.CONFIRM_TITLE, lang, summary=op.summary),
-        body=render(MessageCode.CONFIRM_BODY, lang, url=url(row.id, org_id)),
+        # The question names the objects. In the body and not the title,
+        # which holds 300 characters: ten long titles do not fit there, and
+        # the proposal was refused by the database (task 5f5e8241).
+        body="\n".join(
+            [row.question, render(MessageCode.CONFIRM_BODY, lang, url=url(row.id, org_id))]
+        ),
         dedupe_key=f"confirm:{row.id}",
     )
     return row

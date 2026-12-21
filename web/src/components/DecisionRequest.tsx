@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 
 import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } from '../api/client'
-import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
+import { askedByText, fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
 import { WaitWhy } from './Waits'
 
@@ -387,7 +387,7 @@ export function DecisionRequest({
       >
         <p className="hint">
           <span className="chip">{statusText(t, d.status)}</span>{' '}
-          {t('decisionRequest.askedBy', { who: d.asked_by })}
+          {askedByText(t, d)}
           {d.expires_at && <> · {t('decisionRequest.expires', { when: when(d.expires_at) })}</>}
         </p>
         {d.answer && (

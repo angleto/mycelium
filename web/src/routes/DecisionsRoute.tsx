@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { getSession, switchWorkspace } from '../auth/session'
 import { DecisionRequest } from '../components/DecisionRequest'
-import { useDecision, type Decision } from '../lib/useDecision'
+import { askedByText, useDecision, type Decision } from '../lib/useDecision'
 
 // What waits for the person's decision (docs/adr/0122): questions an agent
 // or the system asked them, and acts a model proposed over MCP. Nothing
@@ -39,7 +39,17 @@ export function DecisionsRoute() {
         {items?.map((d) => (
           <li key={d.id}>
             <Link to={`/decisions/${d.id}`}>{d.question}</Link>{' '}
-            <span className="hint">{t('decisionRequest.askedBy', { who: d.asked_by })}</span>
+            {d.task && (
+              <>
+                <Link to={`/tasks/${d.task.id}`}>
+                  {t('decisionRequest.aboutTask', {
+                    title: d.task.title,
+                    id: d.task.id.slice(0, 8),
+                  })}
+                </Link>{' '}
+              </>
+            )}
+            <span className="hint">{askedByText(t, d)}</span>
           </li>
         ))}
       </ul>

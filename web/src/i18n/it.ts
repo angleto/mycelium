@@ -638,6 +638,8 @@ export const it: Catalog = {
     missing: 'Questa richiesta non esiste qui, oppure non è rivolta a te.',
     notYours: 'Questa domanda è rivolta a un\'altra persona: risponde solo lei.',
     askedBy: 'Chiesto da {{who}}',
+    askedByWorker: 'Chiesto da {{who}}, sessione {{worker}}',
+    aboutTask: 'Task: {{title}} (@{{id}})',
     expires: 'scade {{when}}',
     options: 'La tua risposta',
     recommended: 'Consigliata',

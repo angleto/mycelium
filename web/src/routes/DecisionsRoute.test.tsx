@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { ConfirmationLink, DecisionRoute } from './DecisionsRoute'
+import { ConfirmationLink, DecisionRoute, DecisionsRoute } from './DecisionsRoute'
 import { clearSession, getSession, setSession } from '../auth/session'
 import i18n from '../i18n'
 
@@ -384,5 +384,110 @@ describe('DecisionRoute', () => {
     } finally {
       await i18n.changeLanguage(before)
     }
+  })
+})
+
+// The list (task 5f5e8241): three rows read "Run this act: Ends a
+// dependency...? Asked by assistant @..." word for word. Each row now reads
+// the question the server wrote with the objects in it, the task an
+// escalation waits on, and the session that asked, which the identity
+// alone does not tell apart. Elements are found by their role: a row is a
+// list item, and what opens something is a link with its name.
+describe('DecisionsRoute', () => {
+  const ESC_TASK = '15457fa8-0000-4000-8000-000000000003'
+  function row(over: Record<string, unknown>) {
+    return { ...decision(), task: null, worker: null, ...over }
+  }
+
+  function byRole(role: 'listitem' | 'link', within: ParentNode = host): HTMLElement[] {
+    // The implicit roles of the native elements the page uses.
+    const selector = role === 'listitem' ? 'li, [role="listitem"]' : 'a[href], [role="link"]'
+    return [...within.querySelectorAll<HTMLElement>(selector)]
+  }
+
+  async function list(rows: unknown[]): Promise<void> {
+    fetchMock.mockImplementation(async (input: unknown) => {
+      const req = input as Request
+      const path = new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')
+      if (req.method === 'GET' && path === '/decisions') return json({ decisions: rows })
+      return json({})
+    })
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={['/decisions']}>
+          <Routes>
+            <Route path="/decisions" element={<DecisionsRoute />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+    await settle()
+  }
+
+  it('lists two releases of different dependencies as two rows naming their tasks', async () => {
+    await list([
+      row({
+        id: '00000000-0000-4000-8000-0000000000d1',
+        question:
+          'Run this act on Design the schema (@15457fa8) → Write the importer (@dfd12846): Ends a dependency?',
+      }),
+      row({
+        id: '00000000-0000-4000-8000-0000000000d2',
+        question:
+          'Run this act on Rotate the tokens (@41a8d1f3) → Ship the login page (@6ea2ebcd): Ends a dependency?',
+      }),
+    ])
+    const rows = byRole('listitem')
+    expect(rows).toHaveLength(2)
+    const names = rows.map((r) => byRole('link', r)[0]?.textContent)
+    expect(new Set(names).size).toBe(2)
+    expect(names[0]).toContain('Design the schema (@15457fa8) → Write the importer (@dfd12846)')
+    expect(names[1]).toContain('Rotate the tokens (@41a8d1f3) → Ship the login page (@6ea2ebcd)')
+  })
+
+  it('names the session that asked each row when one identity has two', async () => {
+    await list([
+      row({
+        id: '00000000-0000-4000-8000-0000000000d1',
+        asked_by: 'assistant @helper',
+        worker: { id: '00000000-0000-4000-8000-0000000000e1', label: 'Claude (mulo)' },
+      }),
+      row({
+        id: '00000000-0000-4000-8000-0000000000d2',
+        asked_by: 'assistant @helper',
+        worker: { id: 'abcdef12-0000-4000-8000-0000000000e2', label: null },
+      }),
+    ])
+    const [first, second] = byRole('listitem')
+    expect(first.textContent).toContain(
+      i18n.t('decisionRequest.askedByWorker', {
+        who: 'assistant @helper',
+        worker: 'Claude (mulo)',
+      }),
+    )
+    // A worker opened with no label is named by its short id.
+    expect(second.textContent).toContain(
+      i18n.t('decisionRequest.askedByWorker', {
+        who: 'assistant @helper',
+        worker: 'abcdef12',
+      }),
+    )
+  })
+
+  it("names an escalation's task with a link to it", async () => {
+    await list([
+      row({
+        id: '00000000-0000-4000-8000-0000000000d3',
+        subject: 'escalation',
+        question: 'How should the acceptance be read?',
+        task: { id: ESC_TASK, title: 'Parse the invoices' },
+      }),
+    ])
+    const [only] = byRole('listitem')
+    const toTask = byRole('link', only).find((a) => a.getAttribute('href') === `/tasks/${ESC_TASK}`)
+    expect(toTask?.textContent).toBe(
+      i18n.t('decisionRequest.aboutTask', { title: 'Parse the invoices', id: '15457fa8' }),
+    )
   })
 })

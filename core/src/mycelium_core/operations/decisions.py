@@ -21,8 +21,11 @@ from sqlalchemy import select
 
 from mycelium_core.i18n import DEFAULT_LOCALE
 from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.decision_request import DecisionRequest, OptionKind
 from mycelium_core.models.dependency import TaskDependency
+from mycelium_core.models.escalation import TaskEscalation
+from mycelium_core.models.task import Task
 from mycelium_core.models.user import User
 from mycelium_core.operations import Kind, OpCtx, Operation, get, operation
 from mycelium_core.services import decision_requests as svc
@@ -91,11 +94,24 @@ class AnswerOut(BaseModel):
     result: Any = Field(None, description="What the act answered, when the answer ran one.")
 
 
+class TaskRefOut(BaseModel):
+    id: uuid.UUID
+    title: str
+
+
+class WorkerRefOut(BaseModel):
+    id: uuid.UUID
+    label: str | None = Field(description="The label the session opened its worker with.")
+
+
 class DecisionOut(BaseModel):
     id: uuid.UUID
     subject: Literal["escalation", "session", "act"]
     escalation_id: uuid.UUID | None
     session_id: uuid.UUID | None
+    task: TaskRefOut | None = Field(
+        description="For an escalation, the task that waits for the decision."
+    )
     context: str
     question: str
     options: list[OptionOut]
@@ -106,6 +122,10 @@ class DecisionOut(BaseModel):
     status: Status
     answer: AnswerOut | None
     asked_by: str = Field(description="Who asked.")
+    worker: WorkerRefOut | None = Field(
+        description="The working session that asked, which tells apart sessions sharing "
+        "one agent token; null when no worker wrote the request."
+    )
     created_at: dt.datetime
     revised_at: dt.datetime | None
     expires_at: dt.datetime | None = Field(description="Only a request about an act expires.")
@@ -168,6 +188,28 @@ async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
     )
 
 
+async def _escalated_task(ctx: OpCtx, row: DecisionRequest) -> TaskRefOut | None:
+    if row.escalation_id is None:
+        return None
+    found = (
+        await ctx.session.execute(
+            select(Task.id, Task.title)
+            .join(TaskEscalation, TaskEscalation.task_id == Task.id)
+            .where(TaskEscalation.id == row.escalation_id)
+        )
+    ).one_or_none()
+    return TaskRefOut(id=found.id, title=found.title) if found is not None else None
+
+
+async def _worker(ctx: OpCtx, row: DecisionRequest) -> WorkerRefOut | None:
+    if row.worker_id is None:
+        return None
+    label = (
+        await ctx.session.execute(select(AgentWorker.label).where(AgentWorker.id == row.worker_id))
+    ).scalar_one_or_none()
+    return WorkerRefOut(id=row.worker_id, label=label)
+
+
 async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
     """The whole request, as the person it asks reads it: the arguments of
     an act included, which are theirs (a budget's tokens and credits among
@@ -177,6 +219,7 @@ async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
         subject=row.subject,
         escalation_id=row.escalation_id,
         session_id=row.session_id,
+        task=await _escalated_task(ctx, row),
         context=row.context,
         question=row.question,
         options=[
@@ -201,6 +244,7 @@ async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
             subject=row.created_by_subject,
             identity_id=row.created_by_identity_id,
         ),
+        worker=await _worker(ctx, row),
         created_at=row.created_at,
         revised_at=row.revised_at,
         expires_at=row.expires_at,

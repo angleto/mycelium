@@ -44,6 +44,7 @@ function decision(id: string, question: string): Decision {
     subject: id === CONF ? 'act' : 'escalation',
     escalation_id: null,
     session_id: null,
+    task: null,
     context: 'The task spent its budget.',
     question,
     options: [
@@ -57,6 +58,7 @@ function decision(id: string, question: string): Decision {
     status: 'open',
     answer: null,
     asked_by: 'agent',
+    worker: null,
     created_at: ago(600),
     revised_at: null,
     expires_at: ago(-3600),

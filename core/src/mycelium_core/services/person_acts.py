@@ -65,7 +65,19 @@ _LABELS: dict[str, str] = {
     ),
     "delegated_decision": "t.kind || ': ' || coalesce(t.reason, '')",
     "body_reference": "t.quote_exact",
+    # Both tasks, each cut on its own so the successor is never the half
+    # the cut drops, with the short ids a person cites them by.
+    "task_dependencies": (
+        "(SELECT left(p.title, 80) || ' (@' || left(p.id::text, 8) || ')' "
+        "FROM tasks p WHERE p.id = t.predecessor_id) || ' \u2192 ' || "
+        "(SELECT left(s.title, 80) || ' (@' || left(s.id::text, 8) || ')' "
+        "FROM tasks s WHERE s.id = t.successor_id)"
+    ),
 }
+
+#: Tables whose objects a person cites by the first eight hex digits of the
+#: id after an @ (docs/adr/0096): two tasks may share a title, never an id.
+_CITED = frozenset({"tasks", "notes"})
 
 _LABEL_MAX = 200
 
@@ -280,6 +292,31 @@ async def _labels(session: AsyncSession, table: str, ids: list[str]) -> dict[str
         )
     ).all()
     return {r[0]: r[1] for r in rows}
+
+
+def _named(table: str, object_id: str, label: str | None) -> str:
+    short = object_id[:8]
+    if table in _CITED:
+        return f"{label} (@{short})" if label is not None else f"@{short}"
+    return label if label is not None else short
+
+
+async def objects(session: AsyncSession, operation: str, params: dict[str, Any]) -> list[str]:
+    """Every object the act would touch with ``params``, as a person tells it
+    from another: its title or name, and for a task or a note the short id
+    it is cited by. Read from the operation's targets, so an act names what
+    its arguments name and nothing the proposer wrote about it. An object
+    gone, or not visible to this session, is its short id alone."""
+    op = ops.get(operation)
+    out: list[str] = []
+    for target in op.targets:
+        ids = _ids(params, target.field)
+        if not ids:
+            continue
+        table = _table(target, params)
+        labels = await _labels(session, table, ids)
+        out.extend(_named(table, i, labels.get(i)) for i in ids)
+    return out
 
 
 async def describe(session: AsyncSession, operation: str, params: dict[str, Any]) -> list[Field]:

@@ -639,6 +639,8 @@ export const en = {
     missing: 'This request does not exist here, or it is not addressed to you.',
     notYours: 'This question is addressed to someone else: only they answer it.',
     askedBy: 'Asked by {{who}}',
+    askedByWorker: 'Asked by {{who}}, session {{worker}}',
+    aboutTask: 'Task: {{title}} (@{{id}})',
     expires: 'expires {{when}}',
     options: 'Your answer',
     recommended: 'Recommended',

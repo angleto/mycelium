@@ -118,6 +118,15 @@ class DecisionRequest(UUIDPKMixin, OrgScopedMixin, Base):
     created_by_identity_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("identities.id", ondelete="SET NULL"), nullable=True
     )
+    #: The working session that asked, stamped by the database from
+    #: ``app.current_worker`` (migration 0110): what tells apart two sessions
+    #: sharing one agent token. None for a request no worker wrote.
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("agent_workers.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=sql_text("now()")
     )
