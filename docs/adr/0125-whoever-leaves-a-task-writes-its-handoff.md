@@ -134,12 +134,13 @@ those notes.
   whose note has lost or changed its links since, were read by today's links
   until now. A link made before links were logged and gone since is not seen.
 
-Rejected, each measured on the purge of a task, an unlink and a part shaped
-by hand (`tests/test_work_handoff.py`):
+Rejected. The first three were run on the purge of a task, an unlink and a
+part shaped by hand (`core/tests/test_work_handoff.py`); the last two were
+reasoned from the schema and not run:
 
 - **A column on `work_handoff_bases` emptied by the purge** (`ON DELETE SET
-  NULL`), or **the row deleted with the task** (`CASCADE`): a part that had an
-  owner reads as one that never did.
+  NULL`): a part that had an owner reads as one that never did.
+- **The row deleted with the task** (`CASCADE`): the same.
 - **The same column with no foreign key**: holds for a handoff that was
   written, and not for one shaped by hand, which has no row there.
 - **An explicit state beside the column**: the same limit, and a second value
