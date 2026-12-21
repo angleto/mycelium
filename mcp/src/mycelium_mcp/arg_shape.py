@@ -9,7 +9,7 @@ calling the function directly. A filter written one level too high,
 ``execute_tool(name='count_tasks', q='...')``, was dropped by the outer model:
 the tool ran unfiltered and returned the organisation's total as if it were
 the filtered answer. A read returned more than asked; a write could act on
-something other than what was named. The stdio transport, which serves every
+something other than what was named. The registry surface, which serves every
 concrete tool directly, dropped extra keys the same way.
 
 So the rule lives here, once:
@@ -38,6 +38,7 @@ from __future__ import annotations
 import difflib
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -87,77 +88,113 @@ def render_call(tool: str, args: Mapping[str, Any]) -> str:
     return f"{tool}({', '.join(f'{k}={_show(v)}' for k, v in args.items())})"
 
 
+@dataclass(frozen=True, slots=True)
+class Shape:
+    """What a tool takes, as a check of argument keys reads it."""
+
+    tool: str
+    #: The published property list, in published order; None when it is not
+    #: known, or not the caller's to know, and then only ``injected`` is
+    #: checked.
+    accepted: Sequence[str] | None
+    #: Keys the surface supplies itself (the credential): the refusal says to
+    #: omit them, and never repeats the value written for them.
+    injected: Collection[str] = ()
+    #: Keys that pass without being advertised: only the credential pair, on
+    #: the in-process path where no principal is bound and the pair is how the
+    #: call authenticates.
+    tolerated: Collection[str] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Nested:
+    """A parameter that holds another tool's arguments (``execute_tool``'s
+    ``arguments``), and the shape of the tool a given call names."""
+
+    parameter: str
+    shape: Callable[[Mapping[str, Any]], Shape]
+
+
+def _corrected(
+    given: Mapping[str, Any], shape: Shape
+) -> tuple[dict[str, Any], dict[str, str], dict[str, Any]]:
+    """The keys of ``given`` the tool takes, those a slip meant for one it
+    takes under that name; why each other key is refused; and the refused ones
+    that were neither a slip nor injected, for a caller that knows where else
+    they belong."""
+    accepted = shape.accepted
+    fixed: dict[str, Any] = {}
+    reasons: dict[str, str] = {}
+    strays: dict[str, Any] = {}
+    for k, v in given.items():
+        if k in shape.tolerated or (accepted is not None and k in accepted):
+            fixed[k] = v
+        elif k in shape.injected:
+            reasons[k] = (
+                f"'{k}' is supplied from your credential on this surface: omit it, "
+                "a value written here would be ignored"
+            )
+        elif accepted is None:
+            fixed[k] = v
+        elif (near := _closest(k, accepted)) is not None and near not in given:
+            reasons[k] = (
+                f"'{k}' is not an argument of {shape.tool}: did you mean '{near}'? "
+                "Argument names are case-sensitive"
+            )
+            fixed[near] = v
+        else:
+            reasons[k] = f"'{k}' is not an argument of {shape.tool}"
+            strays[k] = v
+    return fixed, reasons, strays
+
+
 def unknown_argument_error(
-    *,
-    tool: str,
     given: Mapping[str, Any],
-    accepted: Sequence[str],
+    shape: Shape,
+    *,
     render: Callable[[dict[str, Any]], str] | None = None,
-    injected: Collection[str] = (),
-    tolerated: Collection[str] = (),
-    nested_in: str | None = None,
+    nested: Nested | None = None,
     hint: str | None = None,
 ) -> dict[str, Any] | None:
-    """The refusal for the keys of ``given`` outside ``accepted``, or None.
+    """The refusal for the keys of ``given`` the tool does not take, or None.
 
-    ``accepted`` is the published property list, in published order.
-    ``injected`` names keys the surface supplies itself (the credential), so
-    the refusal says to omit them rather than to look for them elsewhere.
-    ``tolerated`` names keys that pass without being advertised: only the
-    credential pair, on the in-process path where no principal is bound and
-    the pair is how the call authenticates (the registry schema, which the
-    stdio transport publishes, does list them).
-    ``nested_in`` names the parameter that holds another tool's arguments
-    (``execute_tool``'s ``arguments``): a key that is not one of ours most
-    likely belongs in there, and the example moves it there. ``render`` turns
-    the corrected arguments into the example call; it defaults to
-    ``tool(k=v, ...)``.
+    ``nested`` names the parameter that holds another tool's arguments: a key
+    that is not one of ours most likely belongs in there, and the example moves
+    it there through that tool's own check, so the example is a call both
+    levels take and a credential written beside ``name`` is not repeated in it
+    (check of 8 December 2026 of task 675955a7: the example moved it, the inner
+    level refused it again, and the value came back). ``render`` turns the
+    corrected arguments into the example call; it defaults to ``tool(k=v, ...)``.
 
     A key is a key whatever its value: ``{"q": None}`` was still written, so it
     is refused like any other. An absent key is not checked here at all.
     """
-    unknown = [k for k in given if k not in accepted and k not in tolerated]
-    if not unknown:
+    fixed, reasons, strays = _corrected(given, shape)
+    if not reasons:
         return None
-    reasons: list[str] = []
-    fixed: dict[str, Any] = {}
-    moved: dict[str, Any] = {}
-    for k, v in given.items():
-        if k in accepted or k in tolerated:
-            fixed.setdefault(k, v)
-            continue
-        if k in injected:
-            reasons.append(
-                f"'{k}' is supplied from your credential on this surface: omit it, "
-                "a value written here would be ignored"
+    unknown = list(reasons)
+    if nested is not None and strays:
+        into = nested.parameter
+        already = fixed.get(into)
+        inner, inner_reasons, _ = _corrected(
+            {**(already if isinstance(already, Mapping) else {}), **strays}, nested.shape(fixed)
+        )
+        for k in strays:
+            reasons[k] = inner_reasons.get(
+                k,
+                f"'{k}' is not an argument of {shape.tool}: if it is an argument of the "
+                f"tool you are running, it goes inside '{into}'",
             )
-            continue
-        near = _closest(k, accepted)
-        if near is not None and near not in given:
-            reasons.append(
-                f"'{k}' is not an argument of {tool}: did you mean '{near}'? "
-                "Argument names are case-sensitive"
-            )
-            fixed[near] = v
-        elif nested_in is not None:
-            reasons.append(
-                f"'{k}' is not an argument of {tool}: if it is an argument of the tool "
-                f"you are running, it goes inside '{nested_in}'"
-            )
-            moved[k] = v
-        else:
-            reasons.append(f"'{k}' is not an argument of {tool}")
-    if nested_in is not None and moved:
-        inner = fixed.get(nested_in)
-        fixed[nested_in] = {**(inner if isinstance(inner, Mapping) else {}), **moved}
+        fixed[into] = inner
+    accepted = list(shape.accepted or ())
     takes = ", ".join(accepted) if accepted else "no arguments"
     error: dict[str, Any] = {
         "code": INVALID_ARGUMENTS,
-        "tool": tool,
+        "tool": shape.tool,
         "unknown": unknown,
-        "accepted": list(accepted),
-        "detail": f"{'; '.join(reasons)}. {tool} takes: {takes}.",
-        "example": (render or (lambda a: render_call(tool, a)))(fixed),
+        "accepted": accepted,
+        "detail": f"{'; '.join(reasons.values())}. {shape.tool} takes: {takes}.",
+        "example": (render or (lambda a: render_call(shape.tool, a)))(fixed),
     }
     if hint is not None:
         error["hint"] = hint
@@ -174,19 +211,19 @@ class ClosedArgsFastMCP(FastMCP):
     """A FastMCP server whose tools take exactly the keys they publish.
 
     Every tool registered here publishes ``additionalProperties: false``, and
-    every call through :meth:`call_tool` -- which is what both the stdio and
-    the streamable-HTTP transports dispatch to -- is checked against that same
+    every call through :meth:`call_tool` -- which is what the gateway and
+    the registry surface dispatch to -- is checked against that same
     property list before FastMCP's argument model gets the chance to drop a
     key. The refusal is raised as a ``ToolError``, which the MCP layer turns
     into an ``isError`` result whose text is the envelope.
     """
 
     def __init__(
-        self, *args: Any, nested_arguments: Mapping[str, str] | None = None, **kwargs: Any
+        self, *args: Any, nested_arguments: Mapping[str, Nested] | None = None, **kwargs: Any
     ) -> None:
         """``nested_arguments`` maps a tool to its parameter that holds another
-        tool's arguments (``{"execute_tool": "arguments"}`` on the gateway), so
-        a key refused one level up is shown moved into it."""
+        tool's arguments (``execute_tool``'s ``arguments`` on the gateway), so a
+        key refused one level up is shown moved into it."""
         super().__init__(*args, **kwargs)
         self._nested_arguments = dict(nested_arguments or {})
 
@@ -196,16 +233,20 @@ class ClosedArgsFastMCP(FastMCP):
         if tool is not None:
             tool.parameters = closed_schema(tool.parameters)
 
-    def argument_refusal(self, name: str, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
-        """The refusal for a call to ``name``, or None."""
+    def argument_refusal(
+        self, name: str, arguments: Mapping[str, Any], *, injected: Collection[str] = ()
+    ) -> dict[str, Any] | None:
+        """The refusal for a call to ``name``, or None. ``injected`` names the
+        keys a transport that serves these tools supplies itself, and hides
+        from the schemas it publishes."""
         tool = self._tool_manager.get_tool(name)
         if tool is None:
             return None  # FastMCP's own unknown-tool error says it better
+        published = [p for p in tool.parameters.get("properties", {}) if p not in injected]
         return unknown_argument_error(
-            tool=name,
-            given=arguments,
-            accepted=list(tool.parameters.get("properties", {})),
-            nested_in=self._nested_arguments.get(name),
+            arguments,
+            Shape(tool=name, accepted=published, injected=injected),
+            nested=self._nested_arguments.get(name),
         )
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -218,6 +259,8 @@ class ClosedArgsFastMCP(FastMCP):
 __all__ = [
     "INVALID_ARGUMENTS",
     "ClosedArgsFastMCP",
+    "Nested",
+    "Shape",
     "closed_schema",
     "refusal_text",
     "render_call",

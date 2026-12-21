@@ -186,6 +186,8 @@ async def test_memory_channel_filtering(_fake_embedder: None) -> None:
                 "text": "channelled memo about onboarding",
                 "operation_id": "w-ch-1",
                 "channel_tag_id": channel_id,
+                # The agent channel requires a reach (ADR-0123).
+                "reach": "project",
             },
         )
         assert w.status_code == 200, w.text

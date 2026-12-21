@@ -14,12 +14,13 @@ from sqlalchemy.orm import load_only
 
 from mycelium_api.deps import require_admin
 from mycelium_api.schemas import AdminUserOut, AdminUserPatchIn
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.db import admin_session
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.user import User
 
-router = APIRouter(prefix="/admin/users", tags=["admin"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/admin/users", tags=["admin"])
 
 
 def _out(u: User) -> AdminUserOut:

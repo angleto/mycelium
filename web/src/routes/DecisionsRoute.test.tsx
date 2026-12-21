@@ -1,0 +1,388 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { ConfirmationLink, DecisionRoute } from './DecisionsRoute'
+import { clearSession, getSession, setSession } from '../auth/session'
+import i18n from '../i18n'
+
+// What the decision page promises (docs/adr/0122), against a double of the
+// API at the transport that holds the request's state and refuses as the
+// server does (core/src/mycelium_core/services/decision_requests.py):
+// - the request reads in words: context, question, each option by its label
+//   with its consequence, the recommended one marked with why, an act's
+//   arguments by their labels; never a number or a letter for an option,
+//   never the digest;
+// - an answer goes by the option's key with the digest of the text shown,
+//   and only the editable arguments the person changed;
+// - a revised text is refused, said so, and the current text is shown and
+//   answered;
+// - an answer that lost to another is refused, and what won is shown;
+// - words of the person's own go as ``other`` where admitted;
+// - a request that is not the person's reads as absent;
+// - a link into another workspace switches to it before reading.
+
+const fetchMock = vi.hoisted(() => {
+  const fn = vi.fn<(...args: unknown[]) => Promise<Response>>()
+  globalThis.fetch = fn as unknown as typeof globalThis.fetch
+  return fn
+})
+
+const WS = '00000000-0000-4000-8000-0000000000aa'
+const OTHER_WS = '00000000-0000-4000-8000-0000000000bb'
+const DID = '00000000-0000-4000-8000-000000000001'
+const TASK = '00000000-0000-4000-8000-000000000002'
+
+type Server = {
+  digest: string
+  question: string
+  status: 'open' | 'answered' | 'withdrawn' | 'expired'
+  answer: Record<string, unknown> | null
+  admitsOther: boolean
+  missing: boolean
+  subject: 'act' | 'escalation'
+  // The dependency the act would end, as the server reads it.
+  wait: Record<string, unknown> | null
+  // A refusal the next answer meets, as the server would send it.
+  refuse: { code: string; params: Record<string, unknown> } | null
+}
+let server: Server
+const writes: Record<string, unknown>[] = []
+const reads: { path: string; workspace: string | null }[] = []
+
+function json(body: unknown, code = 200): Promise<Response> {
+  return Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status: code,
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+}
+
+function decision() {
+  return {
+    id: DID,
+    subject: server.subject,
+    escalation_id: null,
+    session_id: null,
+    context: 'The importer task spent its budget of 1000 tokens.',
+    question: server.question,
+    options: [
+      {
+        key: 'k-raise',
+        kind: 'act',
+        label: 'Raise the budget',
+        consequence: 'The task goes back to work with the new budget.',
+        act: {
+          operation: 'tasks.set_budget',
+          summary: "Set a task's budget",
+          description: 'Set what a task may spend.',
+          fields: [
+            {
+              name: 'task_id',
+              label: 'Task',
+              value: null,
+              objects: [{ id: TASK, label: 'Import the invoices', wait: server.wait }],
+              editable: false,
+            },
+            {
+              name: 'tokens',
+              label: 'Model tokens; null: no limit.',
+              value: '2000',
+              objects: [],
+              editable: true,
+            },
+          ],
+        },
+      },
+      {
+        key: 'k-stop',
+        kind: 'answer',
+        label: 'Leave it stopped',
+        consequence: 'The task waits until someone decides again.',
+        act: null,
+      },
+    ],
+    recommended: 'Raise the budget',
+    recommendation: 'Most of the work is done.',
+    admits_other: server.admitsOther,
+    digest: server.digest,
+    status: server.status,
+    answer: server.answer,
+    asked_by: 'a model connected over MCP with your session',
+    created_at: '2026-12-08T10:00:00Z',
+    revised_at: null,
+    expires_at: '2026-12-08T10:30:00Z',
+    url: `http://app/decisions/${DID}?workspace=${WS}`,
+  }
+}
+
+function serve(): void {
+  fetchMock.mockImplementation(async (input: unknown) => {
+    const req = input as Request
+    const path = new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')
+    if (req.method === 'GET' && path === `/decisions/${DID}`) {
+      reads.push({ path, workspace: req.headers.get('x-workspace-id') })
+      if (server.missing) return json({ code: 'decision.not_found', detail: 'Not found.' }, 404)
+      return json(decision())
+    }
+    if (req.method === 'POST' && path === '/decisions/answer') {
+      const body = (await req.json()) as Record<string, unknown>
+      writes.push(body)
+      if (server.refuse) {
+        const r = server.refuse
+        server.refuse = null
+        return json({ code: r.code, detail: 'Refused.', params: r.params }, 409)
+      }
+      if (body.digest !== server.digest) {
+        return json({ code: 'decision.digest_mismatch', detail: 'Revised.', params: {} }, 409)
+      }
+      const picked = decision().options.find((o) => o.key === body.key)
+      server.status = 'answered'
+      server.answer = {
+        via: picked ? 'option' : 'other',
+        label: picked ? picked.label : body.other,
+        channel: 'person_session',
+        answered_at: '2026-12-08T10:05:00Z',
+      }
+      return json(decision())
+    }
+    return json({})
+  })
+}
+
+let host: HTMLDivElement
+let root: Root
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0))
+  })
+}
+
+async function mount(workspace = WS, at = 'decisions'): Promise<void> {
+  await act(async () => {
+    root.render(
+      <MemoryRouter initialEntries={[`/${at}/${DID}?workspace=${workspace}`]}>
+        <Routes>
+          <Route path="/decisions/:id" element={<DecisionRoute />} />
+          <Route path="/confirmations/:id" element={<ConfirmationLink />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+  })
+  await settle()
+  await settle()
+}
+
+function buttons(): HTMLButtonElement[] {
+  return [...host.querySelectorAll<HTMLButtonElement>('button')]
+}
+
+function button(name: string): HTMLButtonElement {
+  const el = buttons().find((b) => b.textContent?.trim() === name)
+  if (!el) throw new Error(`no button named "${name}"`)
+  return el
+}
+
+function input(label: string): HTMLInputElement | HTMLTextAreaElement {
+  const el = [...host.querySelectorAll('label')].find((l) => l.textContent?.startsWith(label))
+  const control =
+    (el?.htmlFor ? (document.getElementById(el.htmlFor) as HTMLInputElement | null) : null) ??
+    el?.querySelector<HTMLInputElement | HTMLTextAreaElement>('input, textarea')
+  if (!control) throw new Error(`no control labelled "${label}"`)
+  return control
+}
+
+function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el) as object, 'value')?.set
+  act(() => {
+    setter?.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+async function click(el: HTMLElement): Promise<void> {
+  await act(async () => {
+    el.click()
+  })
+  await settle()
+  await settle()
+}
+
+beforeEach(async () => {
+  await i18n.changeLanguage('en')
+  setSession({ token: 't', workspaceId: WS })
+  server = {
+    digest: 'a'.repeat(64),
+    question: 'Raise the budget of the importer?',
+    status: 'open',
+    answer: null,
+    admitsOther: false,
+    missing: false,
+    subject: 'act',
+    wait: null,
+    refuse: null,
+  }
+  writes.length = 0
+  reads.length = 0
+  serve()
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  clearSession()
+  fetchMock.mockReset()
+})
+
+describe('DecisionRoute', () => {
+  it('reads the request in words, the recommended option marked, labels as the answer', async () => {
+    await mount()
+    const text = host.textContent ?? ''
+    expect(text).toContain('The importer task spent its budget of 1000 tokens.')
+    expect(text).toContain('Raise the budget of the importer?')
+    expect(text).toContain('The task goes back to work with the new budget.')
+    expect(text).toContain('The task waits until someone decides again.')
+    expect(text).toContain(i18n.t('decisionRequest.recommendation', { why: 'Most of the work is done.' }))
+    expect(text).toContain('Import the invoices')
+    expect(text).toContain('a model connected over MCP with your session')
+    expect(text).not.toContain(server.digest)
+    expect(text).not.toContain('k-raise')
+    // The buttons are named by the labels, nothing else: no "1.", no "A)".
+    expect(buttons().map((b) => b.textContent?.trim())).toEqual(['Raise the budget', 'Leave it stopped'])
+    const recommended = host.querySelector('.decisionrequest__option--recommended')
+    expect(recommended?.textContent).toContain('Raise the budget')
+    expect(recommended?.textContent).toContain(i18n.t('decisionRequest.recommended'))
+    // The editable argument is an input prefilled with what was proposed.
+    expect(input('Model tokens; null: no limit.').value).toBe('2000')
+    // No answer in the person's own words where the request admits none.
+    expect(host.querySelector('textarea')).toBeNull()
+  })
+
+  it('answers by key with the digest shown, and nothing more is offered after', async () => {
+    await mount()
+    await click(button('Leave it stopped'))
+    expect(writes).toEqual([{ decision_id: DID, digest: server.digest, key: 'k-stop', params: null }])
+    expect(host.querySelector('[data-testid="decision-answer"]')?.textContent).toContain('Leave it stopped')
+    expect(host.textContent).toContain(i18n.t('decisionRequest.status.answered'))
+    expect(buttons()).toEqual([])
+  })
+
+  it('sends only the editable arguments the person changed', async () => {
+    await mount()
+    type(input('Model tokens; null: no limit.'), '5000')
+    await click(button('Raise the budget'))
+    expect(writes).toEqual([
+      { decision_id: DID, digest: server.digest, key: 'k-raise', params: { tokens: '5000' } },
+    ])
+  })
+
+  it('says the text changed, shows the current one, and answers that', async () => {
+    await mount()
+    server.digest = 'b'.repeat(64)
+    server.question = 'Raise the budget of the importer, now at 1500 tokens?'
+    await click(button('Leave it stopped'))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      i18n.t('decisionRequest.error.digestMismatch'),
+    )
+    expect(host.textContent).toContain('now at 1500 tokens?')
+    await click(button('Leave it stopped'))
+    expect(writes.map((w) => w.digest)).toEqual(['a'.repeat(64), 'b'.repeat(64)])
+    expect(host.textContent).toContain(i18n.t('decisionRequest.status.answered'))
+  })
+
+  it('shows the answer that won when another got there first', async () => {
+    await mount()
+    server.refuse = {
+      code: 'decision.already_answered',
+      params: { answer: 'Raise the budget', via: 'option', channel: 'person_session' },
+    }
+    server.status = 'answered'
+    server.answer = {
+      via: 'option',
+      label: 'Raise the budget',
+      channel: 'person_session',
+      answered_at: '2026-12-08T10:04:00Z',
+    }
+    await click(button('Leave it stopped'))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      i18n.t('decisionRequest.error.alreadyAnswered', {
+        answer: 'Raise the budget',
+        channel: i18n.t('decisionRequest.channel.person_session'),
+      }),
+    )
+    expect(buttons()).toEqual([])
+  })
+
+  it("answers in the person's own words where the request admits them", async () => {
+    server.admitsOther = true
+    await mount()
+    type(input(i18n.t('decisionRequest.other')), '  Split the importer first. ')
+    await click(button(i18n.t('decisionRequest.otherSubmit')))
+    expect(writes).toEqual([
+      { decision_id: DID, digest: server.digest, other: 'Split the importer first.' },
+    ])
+    expect(host.querySelector('[data-testid="decision-answer"]')?.textContent).toContain(
+      'Split the importer first.',
+    )
+  })
+
+  it('reads a request that is not the person’s as absent', async () => {
+    server.missing = true
+    await mount()
+    expect(host.textContent).toContain(i18n.t('decisionRequest.missing'))
+    expect(buttons()).toEqual([])
+  })
+
+  it('switches to the workspace the link names before reading anything', async () => {
+    await mount(OTHER_WS)
+    expect(getSession()?.workspaceId).toBe(OTHER_WS)
+    expect(reads.filter((r) => r.workspace === WS)).toEqual([])
+  })
+
+  it('opens a confirmation link sent before the migration as its request, in its workspace', async () => {
+    await mount(OTHER_WS, 'confirmations')
+    expect(getSession()?.workspaceId).toBe(OTHER_WS)
+    expect(reads.filter((r) => r.workspace === WS)).toEqual([])
+  })
+
+  it('says on an escalation, and only there, that an option without an act changes nothing', async () => {
+    const said = i18n.t('decisionRequest.recordsOnly')
+    server.subject = 'escalation'
+    await mount()
+    const options = [...host.querySelectorAll('.decisionrequest__option')]
+    expect(options.map((o) => (o.textContent ?? '').includes(said))).toEqual([false, true])
+    act(() => root.unmount())
+    root = createRoot(host)
+    server.subject = 'act'
+    await mount()
+    expect(host.textContent).not.toContain(said)
+  })
+
+  it('names a dependency in the language of the page, with who put it back', async () => {
+    server.wait = {
+      type: 'FS',
+      successor_title: 'Ship',
+      predecessor_title: 'Build',
+      reason: 'it ships it',
+      set_by: 'ada',
+      set_by_agent: false,
+      set_at: '2026-12-19T10:00:00Z',
+      put_back: { by: 'bot', by_agent: true, at: '2026-12-20T10:00:00Z' },
+    }
+    const before = i18n.language
+    await i18n.changeLanguage('it')
+    try {
+      await mount()
+      expect(host.textContent).toContain('«Ship» aspetta che finisca «Build».')
+      expect(host.textContent).toContain('Messa da ada')
+      expect(host.textContent).toContain('Rimessa da un agente (bot)')
+    } finally {
+      await i18n.changeLanguage(before)
+    }
+  })
+})

@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from test_mcp_sdk_e2e import _HELPER_TIMEOUT, _Person, _server
+from test_mcp_sdk_e2e import _HELPER_TIMEOUT, _Person, _server  # type: ignore[import-not-found]
 
 
 async def _assistant(base: str, person: _Person) -> str:

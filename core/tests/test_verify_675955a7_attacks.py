@@ -14,10 +14,11 @@ from typing import Any
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
+from pydantic import ValidationError
 
+from mycelium_core import operations as ops
 from mycelium_core.db import admin_session
 from mycelium_core.errors import DomainError
-from mycelium_core.security import create_access_token
 from mycelium_core.services import verifications as verifications_svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp.gateway import execute_tool, gateway
@@ -123,12 +124,6 @@ async def test_a_long_value_is_not_echoed_in_the_example() -> None:
     assert len(str(caught.value)) < 2_000
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="defect 1: a credential written beside name is moved into 'arguments' in "
-    "the example, which is then refused again (with a principal bound) and echoes "
-    "the credential's value",
-)
 async def test_the_example_for_a_credential_beside_name_is_a_call_that_works() -> None:
     secret = "mycelium_at_" + "s3cr3t" * 4
     tok = _PRINCIPAL.set(await _principal())
@@ -136,8 +131,10 @@ async def test_the_example_for_a_credential_beside_name_is_a_call_that_works() -
         with pytest.raises(ToolError) as caught:
             await gateway.call_tool("execute_tool", {"name": "count_tasks", "token": secret})
         err = _envelope(caught.value)
-        # Replay what the example says.
-        res = await execute_tool(name="count_tasks", arguments={"token": secret})
+        # Replay what the example says. On 46d19348 it moved the credential into
+        # ``arguments``, where it was refused again.
+        assert err["example"] == "execute_tool(name='count_tasks', arguments={})"
+        res = await execute_tool(name="count_tasks", arguments={})
     finally:
         _PRINCIPAL.reset(tok)
     assert secret not in err["example"], err["example"]
@@ -148,7 +145,7 @@ async def test_the_example_for_a_credential_beside_name_is_a_call_that_works() -
 
 
 @pytest.mark.xfail(
-    strict=True, reason="defect 2: an unknown key inside set_task_state's cost is dropped"
+    strict=True, reason="task 24088907: an unknown key inside set_task_state's cost is dropped"
 )
 def test_an_unknown_key_inside_cost_is_refused() -> None:
     parsed = verifications_svc.parse(verifications_svc.PossessionCost, {"token": 1200})
@@ -157,7 +154,7 @@ def test_an_unknown_key_inside_cost_is_refused() -> None:
 
 
 @pytest.mark.xfail(
-    strict=True, reason="defect 2: an unknown key inside set_task_state's report is dropped"
+    strict=True, reason="task 24088907: an unknown key inside set_task_state's report is dropped"
 )
 def test_an_unknown_key_inside_report_is_refused() -> None:
     with pytest.raises(DomainError):
@@ -167,44 +164,33 @@ def test_an_unknown_key_inside_report_is_refused() -> None:
         )
 
 
-async def _person_args() -> dict[str, str]:
-    """The in-process person path (no principal, credential in arguments), the
-    one the evaluation harness uses for a person: create_workflow is a
-    person-only tool, refused to an assistant credential."""
-    user_id, org_id, _ = await _principal()
-    return {
-        "token": create_access_token(user_id=str(user_id), extra={"org_id": str(org_id)}),
-        "org_id": str(org_id),
-    }
-
-
 @pytest.mark.xfail(
-    strict=True, reason="defect 2: an unknown key inside a create_workflow state is dropped"
+    strict=True, reason="task 24088907: an unknown key inside a create_workflow state is dropped"
 )
-async def test_an_unknown_key_inside_a_workflow_state_is_refused() -> None:
-    res = await execute_tool(
-        name="create_workflow",
-        arguments={
-            **await _person_args(),
-            "name": "wf-verify-" + uuid.uuid4().hex[:6],
-            "states": [
-                {"name": "open", "is_initial": True},
-                {"name": "done", "is_terminal": True},
-                # meant: a terminal state that does NOT claim the work done
-                {"name": "wontfix", "is_terminal": True, "closesWork": False},
-            ],
-            "transitions": [["open", "done"], ["open", "wontfix"]],
-        },
-    )
-    # Observed today: created; 'closesWork' is dropped, so closes_work follows
-    # is_terminal and 'wontfix' claims the work done, the opposite of what
-    # was written. (A drop that leaves no terminal state is caught, indirectly,
-    # by workflow.dead_end; a drop like this one is not.)
-    assert isinstance(res, dict) and "error" in res, res
+def test_an_unknown_key_inside_a_workflow_state_is_refused() -> None:
+    """Read at the operation, which every surface of ``create_workflow`` parses
+    its arguments with: over MCP the act is only proposed."""
+    with pytest.raises(ValidationError):
+        ops.get("workflows.create").parse(
+            {
+                "name": "wf-verify",
+                "states": [
+                    {"name": "open", "is_initial": True},
+                    {"name": "done", "is_terminal": True},
+                    # meant: a terminal state that does NOT claim the work done
+                    {"name": "wontfix", "is_terminal": True, "closesWork": False},
+                ],
+                "transitions": [["open", "done"], ["open", "wontfix"]],
+            }
+        )
+    # Observed on 46d19348 and on 2.6 at d9004f16: parsed, 'closesWork'
+    # dropped, so closes_work follows is_terminal and 'wontfix' claims the work
+    # done, the opposite of what was written.
 
 
 @pytest.mark.xfail(
-    strict=True, reason="defect 2: an unknown key inside create_task's recurrence is kept unread"
+    strict=True,
+    reason="task 24088907: an unknown key inside create_task's recurrence is kept unread",
 )
 async def test_an_unknown_key_inside_a_recurrence_is_refused() -> None:
     tok = _PRINCIPAL.set(await _principal())

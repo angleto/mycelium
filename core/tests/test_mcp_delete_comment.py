@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.errors import ConflictError
@@ -33,6 +34,7 @@ async def _signup(name: str) -> tuple[str, str]:
             org_name=name,
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id)
 
 

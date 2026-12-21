@@ -20,9 +20,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from mycelium_api import idempotency as idem
 from mycelium_api import rate_limit
 from mycelium_api.deps import IssuerKeyCtx, issuer_key_ctx, require_perm
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -36,6 +36,7 @@ from mycelium_core.models.invoice import (
     SdiStatus,
 )
 from mycelium_core.models.sdi_notification import InvoiceNotification
+from mycelium_core.services import idempotency as idem
 from mycelium_core.services import invoice as invoice_svc
 from mycelium_core.services import taxonomy
 from mycelium_core.services.issuer_api_keys import (
@@ -48,7 +49,7 @@ from mycelium_core.services.issuer_api_keys import (
 )
 from mycelium_core.services.taxonomy import ClientInput
 
-router = APIRouter(prefix="/api/v1", tags=["public-invoices"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/api/v1", tags=["public-invoices"])
 
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -354,7 +355,6 @@ async def compose(
     )
     if claimed.replay is not None:
         return PublicInvoiceOut.model_validate(claimed.replay)
-    assert claimed.row_id is not None  # claim row exists on every non-replay leg  # noqa: S101
     if claimed.resume_invoice_id is not None:
         # A prior attempt with this key committed its pre-dispatch state but
         # never settled (ADR-0046): resume THAT invoice instead of composing
@@ -415,7 +415,6 @@ async def compose_batch(
     )
     if claimed.replay is not None:
         return PublicBatchOut.model_validate(claimed.replay)
-    assert claimed.row_id is not None  # claim row exists on every non-replay leg  # noqa: S101
     results: list[PublicBatchItemOut] = []
     for i, item in enumerate(body.items):
         as_compose = PublicComposeIn(
@@ -472,7 +471,6 @@ async def transmit(
     )
     if claimed.replay is not None:
         return PublicInvoiceOut.model_validate(claimed.replay)
-    assert claimed.row_id is not None  # claim row exists on every non-replay leg  # noqa: S101
     if claimed.is_new:
         # Bind the claim to its invoice BEFORE the dispatch: the pre-dispatch
         # commit (ADR-0046) then persists the pair, and a retry after an
@@ -518,7 +516,6 @@ async def credit_note(
     )
     if claimed.replay is not None:
         return PublicInvoiceOut.model_validate(claimed.replay)
-    assert claimed.row_id is not None  # claim row exists on every non-replay leg  # noqa: S101
     if claimed.resume_invoice_id is not None:
         # Resume the unsettled TD04 (ADR-0046) instead of creating a second
         # one; a settled TD04 is returned as-is.

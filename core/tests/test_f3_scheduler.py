@@ -138,6 +138,7 @@ async def test_scheduler_ss_lag_across_holiday_exact_dates() -> None:
             successor_id=succ.id,
             type=DependencyType.SS,
             lag_working_minutes=1320,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         rows = {r.task_id: r for r in await sch.list_schedule(s, org_id=org)}
@@ -210,6 +211,7 @@ async def test_scheduler_is_deterministic() -> None:
             predecessor_id=x.id,
             successor_id=y.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         await sch.recompute(s, org_id=org, actor_id=user, as_of=_AS_OF)
         first = {

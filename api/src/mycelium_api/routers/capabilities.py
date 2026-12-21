@@ -21,9 +21,10 @@ from mycelium_api.schemas import (
     TextBlockCapabilityIn,
     TextBlockCapabilityOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import capability_tokens
 
-router = APIRouter(prefix="/capability", tags=["capabilities"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/capability", tags=["capabilities"])
 
 
 @router.post("/text-block", status_code=status.HTTP_201_CREATED)

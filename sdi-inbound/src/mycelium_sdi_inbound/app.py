@@ -24,7 +24,6 @@ clean).
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import logging
 from collections.abc import AsyncIterator
@@ -103,12 +102,12 @@ def create_app() -> FastAPI:
         # in an MTOM/XOP multipart body (same shape as the RiceviFile
         # responses); the bare parsers below do ET.fromstring and choke on the
         # leading MIME boundary -> 400 -> SdI marks delivery failed. Strip to
-        # the SOAP envelope first with the shared decoder. The base64 line is
-        # temporary instrumentation to lock SdI's exact wire format from a real
-        # delivery (TODO: drop once the format is confirmed).
-        _log.warning(
-            "SDI-INBOUND ct=%s len=%d b64=%s", ct, len(raw), base64.b64encode(raw).decode()
-        )
+        # the SOAP envelope first with the shared decoder. The content type and
+        # the length only: the body is an invoice or a notification about one,
+        # with the parties' names and fiscal identifiers, and does not belong in
+        # the logs. Until 2026-12-14 the whole body was logged in base64 to learn
+        # SdI's wire format, which the deliveries since 2026-08-01 have settled.
+        _log.info("SDI-INBOUND ct=%s len=%d", ct, len(raw))
         payload = _decode_soap_response(raw, ct)
         try:
             if is_passive_delivery(payload):

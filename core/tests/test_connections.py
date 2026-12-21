@@ -80,7 +80,14 @@ async def test_every_mechanism_round_trips_with_its_direction() -> None:
         await link(work, Relation.works_on, derived)
         await link(derived, Relation.result_of, work)
         await link(work, Relation.subtask_of, parent)
-        await link(work, Relation.depends_on, first, dependency_type="FS", lag_minutes=30)
+        await link(
+            work,
+            Relation.depends_on,
+            first,
+            dependency_type="FS",
+            lag_minutes=30,
+            reason="first has to be there",
+        )
         await link(work, Relation.related, buddy)
 
         seen = await conn.list_connections(s, org_id=org, item=derived)
@@ -107,7 +114,9 @@ async def test_every_mechanism_round_trips_with_its_direction() -> None:
         }
         dep = next(c for c in from_work if c.relation is Relation.depends_on)
         # "first" is still open, so the finish-to-start dependency holds.
-        assert dep.detail == {"type": "FS", "lag_minutes": 30, "holding": True}
+        assert dep.wait is not None
+        assert (dep.wait.type, dep.wait.lag_working_minutes, dep.wait.holding) == ("FS", 30, True)
+        assert dep.wait.reason == "first has to be there"
         assert _seen(await conn.list_connections(s, org_id=org, item=parent)) == {
             ("subtask_of", "in", "work")
         }
@@ -182,7 +191,7 @@ async def test_a_mention_is_a_connection_from_both_ends() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         target = await _note(s, org, user, "target")
-        source = await _note(s, org, user, "source", text=f"see [[{target.id}]]")
+        source = await _note(s, org, user, "source", text=f"see @{target.id}")
     async with tenant_session(str(org), str(user)) as s:
         out = await conn.list_connections(s, org_id=org, item=source)
         back = await conn.list_connections(s, org_id=org, item=target)

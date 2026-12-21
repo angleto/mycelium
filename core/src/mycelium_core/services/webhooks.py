@@ -65,6 +65,7 @@ from mycelium_core.outbound_http import (
     system_resolve,
 )
 from mycelium_core.services import audit
+from mycelium_core.services.economics import require_owner
 from mycelium_core.services.rbac import require_role
 
 _log = logging.getLogger("mycelium.webhooks")
@@ -457,6 +458,47 @@ async def list_endpoints(
         stmt = stmt.where(WebhookEndpoint.issuer_profile_id == issuer_profile_id)
     stmt = stmt.order_by(WebhookEndpoint.created_at.desc())
     return list((await session.execute(stmt)).scalars().all())
+
+
+async def list_invoice_endpoints(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID,
+) -> list[WebhookEndpoint]:
+    """An issuer's invoice endpoints, for the owner: what they carry is the
+    life of each invoice, its state, payment and total (docs/adr/0109)."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await list_endpoints(
+        session, org_id=org_id, issuer_profile_id=issuer_profile_id, scope=SCOPE_INVOICES
+    )
+
+
+async def invoice_endpoint_in_issuer(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID,
+    endpoint_id: uuid.UUID,
+) -> None:
+    """The invoice endpoint must belong to the issuer profile, and the
+    caller must be the owner, asked first: answered after the lookup, the
+    refusal told a member which issuer and endpoint exist. A mismatch is
+    404, never a confirmation of an endpoint elsewhere."""
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
+    found = (
+        await session.execute(
+            select(WebhookEndpoint.id).where(
+                WebhookEndpoint.id == endpoint_id,
+                WebhookEndpoint.scope == SCOPE_INVOICES,
+                WebhookEndpoint.issuer_profile_id == issuer_profile_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if found is None:
+        raise NotFoundError(MessageCode.WEBHOOK_ENDPOINT_NOT_FOUND)
 
 
 async def _get(

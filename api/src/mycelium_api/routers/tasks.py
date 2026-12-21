@@ -9,10 +9,10 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 
-from mycelium_api import idempotency as idem
 from mycelium_api.deps import (
     TenantCtx,
     current_claims,
+    economic_grant,
     require_agent_scope,
     task_attachment_write_ctx,
     task_description_patch_ctx,
@@ -40,6 +40,7 @@ from mycelium_api.schemas import (
     LeasePullOut,
     LeaseReleaseIn,
     LeaseRenewIn,
+    LeaseTakenOut,
     NoteOut,
     NoteTaskLinkOut,
     ParticipantIn,
@@ -74,6 +75,7 @@ from mycelium_api.schemas import (
     WorkerOpenIn,
     WorkerOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
     read_patch_payload,
@@ -101,13 +103,17 @@ from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import task_checklist as checklist_svc
+from mycelium_core.services import task_context as context_svc
 from mycelium_core.services import task_leases as lease_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as svc
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.economics import Economic, EconomicGrant
+from mycelium_core.services.waits import Hold
 from mycelium_core.timewindow import split_due
 
-router = APIRouter(prefix="/tasks", tags=["tasks"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/tasks", tags=["tasks"])
 
 # A person's pins (migration 0027), bound to the operation registry so the
 # MCP tools ``pin_task`` / ``unpin_task`` are the same operation. One body
@@ -121,7 +127,20 @@ bind_route(router, "POST", "/verifier", "tasks.set_verifier", name="set_task_ver
 # of escaped defects per configuration of the check. MCP: ``task_checks``,
 # ``check_escape_rates``.
 bind_route(router, "GET", "/checks", "tasks.checks", name="task_checks")
+bind_route(router, "GET", "/check-log", "tasks.check_log", name="task_check_log")
+bind_route(router, "GET", "/moves", "tasks.moves", name="task_moves")
 bind_route(router, "GET", "/escape-rates", "tasks.escape_rates", name="check_escape_rates")
+# The task's contract and each attempt's commitment (docs/adr/0124). MCP:
+# ``task_contract_get``, ``task_contract_set``, ``task_contract_history``.
+bind_route(router, "GET", "/contract", "tasks.contract_get", name="task_contract_get")
+bind_route(router, "POST", "/contract", "tasks.contract_set", name="task_contract_set")
+bind_route(
+    router, "GET", "/contract-history", "tasks.contract_history", name="task_contract_history"
+)
+# ``task_handoff_get``, ``task_handoff_write``: the work's handoff, not the
+# coordination handoffs of ``/{task_id}/handoffs``.
+bind_route(router, "GET", "/handoff", "tasks.handoff_get", name="task_handoff_get")
+bind_route(router, "POST", "/handoff", "tasks.handoff_write", name="task_handoff_write")
 # A task returned to a person as a decision (docs/adr/0104): its state, an
 # agent's escalation, a person's resolution and budget, and a workflow's
 # threshold of send-backs. MCP tools of the same names.
@@ -140,9 +159,6 @@ bind_route(
     router, "POST", "/decisions/revoke", "tasks.revoke_decision", name="task_revoke_decision"
 )
 bind_route(router, "POST", "/escalate", "tasks.escalate", name="escalate_task")
-bind_route(
-    router, "POST", "/escalation/resolve", "tasks.resolve_escalation", name="resolve_escalation"
-)
 bind_route(router, "POST", "/budget", "tasks.set_budget", name="set_task_budget")
 bind_route(
     router,
@@ -150,6 +166,13 @@ bind_route(
     "/escalation-threshold",
     "tasks.set_escalation_threshold",
     name="set_escalation_threshold",
+)
+bind_route(
+    router,
+    "POST",
+    "/escalation-deadlines",
+    "tasks.set_escalation_deadlines",
+    name="set_escalation_deadlines",
 )
 # What happened on a client's or project's tasks in a window, the MCP tool
 # ``work_digest`` on the other side. Declared here, at import, so it is
@@ -202,6 +225,9 @@ def _out(
     checklist: list[TaskChecklistItem] | None = None,
     include_description: bool = True,
     verifier: tuple[str, str] | None = None,
+    *,
+    grant: EconomicGrant | None,
+    held_back_by: list[Hold],
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -241,7 +267,7 @@ def _out(
         executor_kind=eff_kind,
         estimate_effort_h=t.estimate_effort_h,
         required_capabilities=list(t.required_capabilities or []),
-        monetary_cost=t.monetary_cost,
+        monetary_cost=Economic.of(grant, t.monetary_cost),
         location=t.location,
         necessity=t.necessity,
         index_scope=t.index_scope,
@@ -253,11 +279,19 @@ def _out(
         created_at=t.created_at,
         updated_at=t.updated_at,
         version=t.version,
+        check_round=t.check_round,
         start_at=t.start_at,
         duration_minutes=t.duration_minutes,
         recurrence=t.recurrence,
         checklist=[_checklist_item_out(it) for it in (checklist or [])],
+        held_back_by=held_back_by,
     )
+
+
+async def _held_back(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[Hold]]:
+    """What holds each task back from starting, for every task a response
+    carries, in one query (``waits.holds``)."""
+    return await waits_svc.holds(ctx.session, org_id=ctx.org_id, task_ids=list(task_ids))
 
 
 def _note_out(
@@ -424,13 +458,8 @@ async def _state_names(ctx: TenantCtx, state_ids: set[uuid.UUID]) -> dict[uuid.U
 async def create_task(
     body: TaskCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-    # OPTIONAL, unlike the invoice API where it is required. Every client
-    # that exists today creates without one and must keep working; what
-    # the header buys is for the callers that cannot tell a create that
-    # never arrived from one whose answer was lost -- a capture from a
-    # browser panel over a connection that timed out. Without it the only
-    # honest offer such a client can make is "go and look", and the only
-    # dishonest one is a retry that duplicates the task.
+    # Optional; claimed by the service (services/idempotency), so this
+    # header, the MCP argument and the CLI share one claim per key.
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> TaskOut:
     # docs/adr/0003: the structural pair is stated by name, ``tag_ids``
@@ -442,16 +471,6 @@ async def create_task(
     # once their kind is asserted here (the bag alone cannot: it would
     # accept a client id under ``project_tag_id`` and quietly treat it
     # as the client).
-    claimed = await idem.claim_optional(
-        ctx.session,
-        org_id=ctx.org_id,
-        actor_id=ctx.user_id,
-        endpoint="tasks.create",
-        idempotency_key=idempotency_key,
-        body=body.model_dump(mode="json"),
-    )
-    if claimed is not None and claimed.replay is not None:
-        return TaskOut.model_validate(claimed.replay)
     if body.project_tag_id is not None:
         await require_tag_kind(
             ctx.session, org_id=ctx.org_id, tag_id=body.project_tag_id, kind=TagKind.project
@@ -492,6 +511,7 @@ async def create_task(
         start_at=body.start_at,
         duration_minutes=body.duration_minutes,
         recurrence=body.recurrence,
+        idempotency_key=idempotency_key,
     )
     names = await _state_names(ctx, {task.state_id})
     tagmap = await svc.tags_by_task(ctx.session, task_ids=[task.id])
@@ -511,8 +531,9 @@ async def create_task(
         created_by_kind=ck,
         created_by_label=cl,
         verifier=verifiers.get(task.id),
+        grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
-    await idem.store_result(ctx.session, claimed, out.model_dump(mode="json"))
     return out
 
 
@@ -619,7 +640,9 @@ async def list_tasks(
         if include_checklist
         else {}
     )
+    held = await _held_back(ctx, row_ids)
     out: list[TaskOut] = []
+    grant = await economic_grant(ctx)
     for t in rows:
         h, k = idents.get(t.id, (None, None))
         ch, ck, cl = _resolve_creator(t, creators, ctokens)
@@ -636,6 +659,8 @@ async def list_tasks(
                 verifier=verifiers.get(t.id),
                 checklist=items_map.get(t.id, []) if include_checklist else None,
                 include_description=False,
+                grant=grant,
+                held_back_by=held.get(t.id, []),
             )
         )
     return out
@@ -664,7 +689,7 @@ async def list_tasks(
 # ---------------------------------------------------------------------------
 
 
-def _lease_out(x: TaskLease, holder_label: str) -> LeaseOut:
+def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[Hold]) -> LeaseOut:
     return LeaseOut(
         id=x.id,
         task_id=x.task_id,
@@ -679,10 +704,27 @@ def _lease_out(x: TaskLease, holder_label: str) -> LeaseOut:
         release_reason=x.release_reason,
         fence=x.fence,
         version=x.version,
+        touched_at=x.touched_at,
+        idle_since=lease_svc.idle_since(x),
+        held_back_by=held_back_by,
     )
 
 
-def _worker_out(w: AgentWorker) -> WorkerOut:
+async def _context_of_take(
+    ctx: TenantCtx, lease: TaskLease, include: bool | None
+) -> context_svc.TaskContext | None:
+    return await context_svc.on_take(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        lease=lease,
+        include=include,
+        scopes=ctx.scope,
+    )
+
+
+def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
+    host, model, missing = workers_svc.worker_host_meta(w, agent_session)
     return WorkerOut(
         id=w.id,
         label=w.label,
@@ -690,8 +732,10 @@ def _worker_out(w: AgentWorker) -> WorkerOut:
         last_seen_at=w.last_seen_at,
         closed_at=w.closed_at,
         session_id=w.session_id,
-        model=w.model,
+        host=host,
+        model=model,
         provider=w.provider,
+        missing_capabilities=missing,
     )
 
 
@@ -718,7 +762,8 @@ async def open_worker(
         model=body.model,
         provider=body.provider,
     )
-    return _worker_out(worker)
+    sessions = await workers_svc.sessions_for_workers(ctx.session, [worker])
+    return _worker_out(worker, sessions.get(worker.session_id) if worker.session_id else None)
 
 
 @router.get("/workers", response_model=list[WorkerOut])
@@ -743,7 +788,8 @@ async def list_workers(
         include_closed=include_closed,
         limit=limit,
     )
-    return [_worker_out(w) for w in rows]
+    sessions = await workers_svc.sessions_for_workers(ctx.session, rows)
+    return [_worker_out(w, sessions.get(w.session_id) if w.session_id else None) for w in rows]
 
 
 @router.post("/workers/{worker_id}/close", response_model=WorkerClosedOut)
@@ -759,7 +805,11 @@ async def close_worker(
     worker, freed = await workers_svc.close_worker(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, worker_id=worker_id
     )
-    return WorkerClosedOut(worker=_worker_out(worker), released_tasks=list(freed))
+    sessions = await workers_svc.sessions_for_workers(ctx.session, [worker])
+    return WorkerClosedOut(
+        worker=_worker_out(worker, sessions.get(worker.session_id) if worker.session_id else None),
+        released_tasks=list(freed),
+    )
 
 
 @router.get("/leases", response_model=list[LeaseOut])
@@ -767,6 +817,7 @@ async def list_leases(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     worker_id: uuid.UUID | None = None,
     include_released: bool = False,
+    since: datetime.datetime | None = None,
     after_acquired_at: datetime.datetime | None = None,
     after_id: uuid.UUID | None = None,
     limit: int = 50,
@@ -782,12 +833,13 @@ async def list_leases(
     as its two columns rather than as an opaque token because the rows
     already carry both, and a caller here reads the shape it is paging
     through -- the MCP twin, whose caller does not, gets the opaque
-    form."""
+    form. ``since`` keeps the possessions taken from that instant on."""
     rows = await lease_svc.list_leases(
         ctx.session,
         org_id=ctx.org_id,
         worker_id=worker_id,
         include_released=include_released,
+        since=since,
         after=(
             (after_acquired_at, after_id)
             if after_acquired_at is not None and after_id is not None
@@ -796,7 +848,8 @@ async def list_leases(
         limit=limit,
     )
     labels = await lease_svc.labels_for(ctx.session, rows)
-    return [_lease_out(x, labels[x.id]) for x in rows]
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
 @router.get("/leases/last-handoff", response_model=list[LeaseOut])
@@ -813,7 +866,8 @@ async def list_last_handoffs(
     sessions that died answer a different question."""
     rows = await lease_svc.last_handoffs(ctx.session, org_id=ctx.org_id, limit=limit)
     labels = await lease_svc.labels_for(ctx.session, rows)
-    return [_lease_out(x, labels[x.id]) for x in rows]
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
 @router.post("/leases/pull", response_model=LeasePullOut)
@@ -826,7 +880,9 @@ async def pull_task(
     Choosing and taking are one statement, which is the whole point:
     list-then-transition is two round trips over a deterministic ranking,
     so every caller that asks gets the same answer and they collide in
-    the gap. 404 (``task.lease.queue_empty``) when nothing matches."""
+    the gap. 404 (``task.lease.queue_empty``) when nothing matches. An
+    agent's pull answers with the task's ``context`` unless
+    ``include_context`` is false."""
     task, lease = await lease_svc.pull(
         ctx.session,
         org_id=ctx.org_id,
@@ -837,10 +893,18 @@ async def pull_task(
         transition_to=body.transition_to,
         tag_id=body.tag_id,
         exclude_own_handoffs=body.exclude_own_handoffs,
+        base_sha=body.base_sha.lower() if body.base_sha else None,
+        repository=body.repository,
     )
+    context = await _context_of_take(ctx, lease, body.include_context)
     return LeasePullOut(
         task=await _task_out(ctx, task),
-        lease=_lease_out(lease, await lease_svc.held_by(ctx.session, lease)),
+        lease=_lease_out(
+            lease,
+            await lease_svc.held_by(ctx.session, lease),
+            held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+        ),
+        context=context,
     )
 
 
@@ -849,28 +913,37 @@ async def list_task_leases(
     task_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     include_released: bool = False,
+    since: datetime.datetime | None = None,
 ) -> list[LeaseOut]:
     """Member: this task's possession, and with ``include_released`` its
-    history -- which is what says who handed it off for checking."""
+    history -- which is what says who handed it off for checking.
+    ``since`` keeps the possessions taken from that instant on."""
     rows = await lease_svc.list_leases(
-        ctx.session, org_id=ctx.org_id, task_id=task_id, include_released=include_released
+        ctx.session,
+        org_id=ctx.org_id,
+        task_id=task_id,
+        include_released=include_released,
+        since=since,
     )
     labels = await lease_svc.labels_for(ctx.session, rows)
-    return [_lease_out(x, labels[x.id]) for x in rows]
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
 
 
-@router.post("/{task_id}/leases", response_model=LeaseOut)
+@router.post("/{task_id}/leases", response_model=LeaseTakenOut)
 async def acquire_lease(
     task_id: uuid.UUID,
     body: LeaseAcquireIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> LeaseOut:
+) -> LeaseTakenOut:
     """Member: take possession of this task.
 
     Idempotent for the same ``worker_id`` (re-acquiring extends), so a
     call whose reply was lost can be retried. 409 when somebody else
     holds it, naming the deadline so the caller can choose between
-    waiting and moving on. ``preempt`` is owner-only."""
+    waiting and moving on. ``preempt`` is owner-only. An agent's take
+    answers with the task's ``context`` unless ``include_context`` is
+    false."""
     lease = await lease_svc.acquire(
         ctx.session,
         org_id=ctx.org_id,
@@ -879,8 +952,17 @@ async def acquire_lease(
         worker_id=body.worker_id,
         ttl_seconds=body.ttl_seconds,
         preempt=body.preempt,
+        base_sha=body.base_sha.lower() if body.base_sha else None,
+        repository=body.repository,
     )
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    out = _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
+    return LeaseTakenOut(
+        **out.model_dump(), context=await _context_of_take(ctx, lease, body.include_context)
+    )
 
 
 @router.post("/{task_id}/leases/preempt", response_model=LeaseOut)
@@ -899,7 +981,11 @@ async def preempt_lease(
     )
     if lease is None:
         raise NotFoundError(MessageCode.LEASE_NOT_HELD)
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.post("/{task_id}/leases/renew", response_model=LeaseOut)
@@ -923,7 +1009,11 @@ async def renew_lease(
         ttl_seconds=body.ttl_seconds,
         fence=body.fence,
     )
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.post("/{task_id}/leases/release", response_model=LeaseOut)
@@ -946,7 +1036,11 @@ async def release_lease(
     )
     if lease is None:
         raise NotFoundError(MessageCode.LEASE_NOT_HELD)
-    return _lease_out(lease, await lease_svc.held_by(ctx.session, lease))
+    return _lease_out(
+        lease,
+        await lease_svc.held_by(ctx.session, lease),
+        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
+    )
 
 
 @router.get("/{task_id}", response_model=TaskOut)
@@ -977,6 +1071,8 @@ async def get_task(
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
+        grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
 
 
@@ -997,6 +1093,7 @@ async def task_states(
             closes_work=s.closes_work,
             checks_work=s.checks_work,
             close_evidence=s.close_evidence,
+            awaits_start=s.awaits_start,
             is_hidden=s.is_hidden,
         )
         for s in states
@@ -1107,6 +1204,8 @@ async def patch_task(
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
+        grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
 
 
@@ -1469,6 +1568,10 @@ async def add_comment(
     task_id: uuid.UUID,
     body: CommentCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
+    # A retry with the same key and body returns the first comment
+    # (services/idempotency); without one every call writes an entry.
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> AnnotationOut:
     c = await svc.add_comment(
         ctx.session,
@@ -1476,16 +1579,19 @@ async def add_comment(
         actor_id=ctx.user_id,
         task_id=task_id,
         body=body.body,
+        idempotency_key=idempotency_key,
     )
-    return await annotation_out_one(ctx.session, ctx.org_id, c)
+    return await annotation_out_one(ctx, claims, c)
 
 
 @router.get("/{task_id}/comments", response_model=list[AnnotationOut])
 async def list_comments(
-    task_id: uuid.UUID, ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")]
+    task_id: uuid.UUID,
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+    claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> list[AnnotationOut]:
     rows = await svc.list_comments(ctx.session, org_id=ctx.org_id, task_id=task_id)
-    return await annotations_out(ctx.session, ctx.org_id, rows)
+    return await annotations_out(ctx, claims, rows)
 
 
 # Participants on appointment-tasks (migration 0095/0096, ADR-0008
@@ -1801,6 +1907,8 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
         created_by_label=cl,
         verifier=verifiers.get(task.id),
         checklist=items_map.get(task.id, []),
+        grant=await economic_grant(ctx),
+        held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
     )
 
 
@@ -1978,7 +2086,7 @@ async def reorder_checklist(
     return [_checklist_item_out(r) for r in rows]
 
 
-def _revision_out(rev: Any, seq: int | None = None) -> RevisionOut:
+def _revision_out(rev: Any, seq: int | None = None, *, grant: EconomicGrant | None) -> RevisionOut:
     """Serialize an EntityRevision ORM row. ``org_id`` is dropped: the
     revision lives in the caller's tenant already (RLS) and the SPA
     doesn't need it on every row. ``seq`` is the revision's 1-based
@@ -1988,7 +2096,7 @@ def _revision_out(rev: Any, seq: int | None = None) -> RevisionOut:
         id=rev.id,
         entity_kind=rev.entity_kind,
         entity_id=rev.entity_id,
-        snapshot=rev.snapshot or {},
+        snapshot=rev_svc.visible_snapshot(rev.snapshot, grant),
         changed_fields=list(rev.changed_fields or []),
         channel=rev.channel,
         actor_id=rev.actor_id,
@@ -2034,7 +2142,8 @@ async def list_task_revisions(
         entity_id=task_id,
         only_ids=[r.id for r in rows],
     )
-    return [_revision_out(r, seq=seqs.get(r.id)) for r in rows]
+    grant = await economic_grant(ctx)
+    return [_revision_out(r, seq=seqs.get(r.id), grant=grant) for r in rows]
 
 
 @router.get("/{task_id}/revisions/{rev_id}", response_model=RevisionOut)
@@ -2054,7 +2163,7 @@ async def get_task_revision(
         entity_kind=rev_svc.ENTITY_KIND_TASK,
         entity_id=task_id,
     )
-    return _revision_out(rev)
+    return _revision_out(rev, grant=await economic_grant(ctx))
 
 
 @router.patch("/{task_id}/revisions/{rev_id}", response_model=RevisionOut)
@@ -2077,7 +2186,7 @@ async def update_task_revision_summary(
         entity_kind=rev_svc.ENTITY_KIND_TASK,
         entity_id=task_id,
     )
-    return _revision_out(rev)
+    return _revision_out(rev, grant=await economic_grant(ctx))
 
 
 @router.post("/{task_id}/revisions/{rev_id}/restore", response_model=VersionOut)

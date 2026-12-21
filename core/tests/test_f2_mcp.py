@@ -6,6 +6,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.errors import DomainError
@@ -22,6 +23,7 @@ async def test_mcp_dependency_and_graph() -> None:
             org_name="MCP2",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     t1 = await create_task(token=token, org_id=org, title="A")
     t2 = await create_task(token=token, org_id=org, title="B")
     await add_dependency(
@@ -30,6 +32,7 @@ async def test_mcp_dependency_and_graph() -> None:
         predecessor_id=t1["id"],
         successor_id=t2["id"],
         type="FS",
+        reason="the order of the work",
     )
     with pytest.raises(DomainError):
         await add_dependency(
@@ -38,6 +41,7 @@ async def test_mcp_dependency_and_graph() -> None:
             predecessor_id=t2["id"],
             successor_id=t1["id"],
             type="FS",
+            reason="the order of the work",
         )
     g = await graph(token=token, org_id=org)
     assert len(g["edges"]) == 1 and g["edges"][0]["type"] == "FS"

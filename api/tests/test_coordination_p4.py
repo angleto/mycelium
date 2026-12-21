@@ -218,6 +218,7 @@ async def test_human_to_human_handoff_delivered_with_artifact_link(
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         # The producer's work-note artifact.
         art = await notes_svc.create_note_for_task(
@@ -314,6 +315,7 @@ async def test_handoff_to_llm_pending_then_in_context_then_consumed(
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         art = await notes_svc.create_note_for_task(
             s,
@@ -406,6 +408,7 @@ async def test_idempotent_recompletion_and_non_terminal_no_handoff(
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         st = await _states(s, org)
 
@@ -691,6 +694,7 @@ async def test_cross_org_isolation(_fake_embedder: None) -> None:
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         st = await _states(s, org_a)
         await _complete(s, org=org_a, user=user_a, task_id=pred.id, version=pred.version, st=st)
@@ -772,6 +776,7 @@ async def test_handoff_delivery_failure_never_blocks_transition(
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         v0 = pred.version  # capture BEFORE the hook refreshes the row
         st = await _states(s, org)

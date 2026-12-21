@@ -13,7 +13,17 @@ working on. It records what was measured on 2.4.26, the decision (a session
 entity above the worker, published by the agent host's hooks, joined to the
 agent's worker by a secret only that session was given), the CLI and web
 surfaces, the phases, the alternatives rejected, and what the design does not
-cover.
+cover. Its amendment of 2026-12-08 lets the person who opened a session close
+it, and makes the row list the tasks the session touched in its last turn. Its
+amendment of 2026-12-13 marks a held task its holder has not written on for
+thirty minutes. Its amendment of 2026-12-17 turns the agent host into a
+contract with declared capabilities discovered by presence across Claude Code,
+Codex, Gemini CLI, and Antigravity (``agy``), widens ``agent_sessions.agent``
+and adds ``agent_sessions.model``, surfaces host, model, and missing
+capabilities on the sessions page and ``workers_list``, and keeps proprietary
+Claude Code binaries and ``claude-agent-sdk`` out of Mycelium images.
+[ADR-0127](0127-a-session-is-told-at-its-start-what-there-is-to-do.md) has the
+start hook carry, beside the join key, what the server composes for the start.
 
 ## Context
 
@@ -149,7 +159,8 @@ the state file whether the state changed, which costs 150 to 170 ms for the
 client and calls the server, 0.5 to 0.9 s in an async hook.
 
 Only the credential that opened a session may report on it or close it, the
-same predicate shape as `belongs_to`. Any member may read it. A repeated state
+same predicate shape as `belongs_to`; since the amendment of 2026-12-08 the
+person who opened it may also close it, through its inbox. Any member may read it. A repeated state
 keeps the time it was entered, so "working for 40 min" is not reset by every
 tool call.
 
@@ -167,7 +178,8 @@ call arrives, and a session opened in between is alive and unlisted. The
 margin is on the server's clock, so a host whose clock is off cannot close
 what it should not.
 
-The server derives nothing else. A `working` session not heard from in 15
+The server derives one more thing about a session, and one about each task
+it holds (amendment of 2026-12-13). A `working` session not heard from in 15
 minutes is shown as gone quiet; a waiting one never is, because its silence
 is the expected kind. The idle sweep closes a session silent for three days
 with no open worker, for the machine that never comes back to reconcile.
@@ -315,3 +327,190 @@ that nothing held together is held on the part this record touches.
   under that row until the session closes.
 - **A dishonest host.** Attention is a claim by the credential that opened
   the session. It is shown as one, never used to decide anything.
+
+## Amendment (2026-12-08, task 7150f74f): the person who opened a session closes it, and the row says what its last turn did
+
+§3 said that only the credential that opened a session may report on it or
+close it. A person on the page could not end a session at all, and the row
+said "no task taken" for a session that had just delivered one: moving a
+task into a checking station gives its lease back, so the session held
+nothing, which was true and useless (measured by Angelo on 2026-12-08).
+
+**Decision.**
+
+- **A session is closed by the credential that opened it, or by the person
+  who opened it, through its inbox.** The person's close is a message of
+  kind `close` carried out by the session's relay, as ADR-0079's amendment
+  of the same day decides; the server closes the session when the relay
+  says its process is gone, and then also closes its workers and frees what
+  they held. Reporting on a session stays with the opening credential
+  alone. The page asks for a confirmation before it sends the close.
+- **The row lists the tasks the session touched in its last turn, with
+  their state now**, whether or not it still holds them, before the tasks
+  it holds and did not touch. A task is touched when a worker of the
+  session (closed ones included) moved it, took or gave back its lease,
+  recorded a verification on it or raised an escalation on it since the
+  turn began (`task_moves`, `task_leases`, `task_verifications` and
+  `task_escalations` by `worker_id`, joined to `agent_workers.session_id`;
+  `touched_in_turn` in `services/agent_sessions.py`). Three are listed, a
+  task waiting for a person's decision first, then the one furthest along
+  its workflow, then the most recent; the rest are counted. The revisions
+  and activity entries a worker wrote are not read yet: they join the same
+  union, as one more branch, when the attribution of writes to workers
+  lands.
+- **A fourth group, `seen`**, between working and gone quiet: a finished
+  session whose last answer the reading person marked seen. The order and
+  the groups stay computed once, in the service, for the CLI and the page.
+
+**Consequences.**
+
+- A session that delivered a task to a checking station shows that task in
+  its checking state, after its lease is gone.
+- Closing from the page ends the session on its machine and takes the row
+  out of every active group, with the leases its agents held.
+
+**Limits.**
+
+- A task touched only by an edit of its text or a comment is not listed
+  until the attribution of writes to workers is read here.
+- A worker that joined no session touches nothing on any row.
+
+## Amendment (2026-12-13, task 1d684424): a hold with no write of its holder is shown as stale
+
+A session that reports is not a session that works on what it holds. Gone
+quiet (§3) reads the session's own signals, so a session that keeps
+reporting `working`, or keeps renewing its lease, and writes nothing on the
+task it holds looked busy on the row while it kept that task from every
+other session. Nothing read the writes on the task itself.
+
+**Decision.**
+
+- **A held task is stale when its possession is live and its holder has
+  written nothing on it for more than thirty minutes.** A write is a
+  revision or an activity entry attributed to the holding worker on that
+  task (ADR-0115), a comment included; a write by another worker on the
+  same credential does not count, and neither does renewing the lease. The
+  idle time runs from the holder's last write on the task, or from the
+  taking of the lease when it wrote nothing since.
+- **Derived on read, with no column** (`held_tasks` in
+  `services/agent_sessions.py`, `STALE_HOLD_AFTER`), and returned with each
+  held task (`idle_since`, `stale`) and as the page's
+  `stale_hold_after_seconds`, so every surface reads one rule.
+- **The row says it next to the task**, wherever the task is listed (held
+  or touched this turn): "nothing written on it for 42 min".
+- **Thirty minutes**, the value proposed and accepted on the task: twice
+  the gone-quiet limit, because a write on a task records a step after it
+  ends (a test run, a build), so the margin covers a whole step and not one
+  tool call.
+
+**Consequences.**
+
+- A session that holds a task and does nothing on it is visible as such,
+  whatever it reports.
+- The home page reads the same field rather than a second implementation
+  (task dae41bb8).
+
+**Limits.**
+
+- A holder that works on a task while writing only elsewhere (a note, a
+  commit, memory) reads as stale on that task.
+- The mark is information on the row, not an action: nothing releases or
+  preempts a stale hold.
+
+## Amendment (2026-12-17, task c0010da1): a session host is a contract with declared capabilities, not Claude Code alone
+
+The original record held one host (`CLAUDE_CODE = "claude_code"`) as a
+module constant in `cli/src/mycelium_cli/agent_host.py`, restricted
+`agent_sessions.agent` to `'claude_code'` with a database check constraint
+(`ck_agent_sessions_agent`, migration 0038), and parsed only Claude Code's hook
+payload schema in `session_hook.py`. Running Codex, Gemini CLI, or Antigravity
+(`agy`) beside Claude Code left those sessions invisible on the sessions page
+or reduced them to `unknown` orphan workers with no attention state.
+
+Two needs must stay separate: observing a session a person opens in a terminal
+(owned by the harness process, observed through its native hooks) and driving a
+session the hub starts (where Agent Client Protocol applies for Codex, Gemini
+CLI, and `agy`, and the unmodified `claude` binary on the person's machine
+applies for Claude Code).
+
+**Decision.**
+
+- **Host contract and presence discovery.** `cli/src/mycelium_cli/agent_host.py`
+  defines the `AgentHostAdapter` protocol and structured `HostCapabilities`
+  (`live_registry`, `lifecycle_events`, `context_injection`, `wake`,
+  `usage_export`, `hub_session_id`). Built-in adapters live as independent
+  modules under `cli/src/mycelium_cli/hosts/` (`claude_code`, `codex`,
+  `gemini_cli`, `agy`) and external adapters may register under the
+  `mycelium_cli.agent_hosts` entry-point group. `discover_hosts` scans by
+  presence and isolates every import or contract error so one broken adapter
+  never stops the others.
+- **One hook entry point, mapped by state.** `mycelium-hook --host <h>`
+  (defaulting to `claude_code` for existing settings files) delegates payload
+  parsing and `SessionStart` context formatting to the chosen adapter, stays
+  standard-library-only on the fast path, and exits 0 on every fault, an
+  adapter's own `SystemExit` included, so it never breaks the observed session.
+  It loads only the adapter of the host it was asked for: a fault or a slow
+  import in one adapter does not reach the sessions of another. Permission and
+  turn-end events are mapped to Mycelium states (`working`,
+  `blocked:permission`, `blocked:question`, `your_turn`, `close`) rather than
+  assumed to share event names: `PermissionRequest` and `Interrupt` on Codex,
+  which has no `Notification`, `StopFailure` or `PostToolUseFailure` (rev.
+  c618b10), so a question asked in a Codex session and a failed turn are not
+  told apart; `BeforeAgent`/`AfterTool`/`Notification`/`AfterAgent` on Gemini
+  CLI; strict protojson camelCase `SessionStart`/`PreInvocation`/
+  `PostToolUse`/`Stop` on `agy`, where a subagent is told by
+  `rootConversationId` and a turn's end by `fullyIdle`.
+- **What `agy` leaves to be inferred.** It repeats `PreInvocation` with the same
+  `lastUserInput` when a subagent returns, so a repeated prompt is dropped until
+  the turn ends and is a new prompt after. The reply is read in a bounded tail
+  of the transcript, back to the turn's `USER_INPUT`: a turn that ended in an
+  error or was cancelled with no text has none.
+- **Each host's hooks file in its own shape.** The adapter holds the one table
+  of its events, the key they sit under (`hooks`; on `agy` the name of the hook,
+  `mycelium`, beside the person's own) and its unit of time (milliseconds on
+  Gemini CLI, seconds elsewhere). Events at the top level made `agy` skip the
+  whole file, and seconds written for Gemini CLI would have killed every hook
+  after 5 to 30 ms; both were found by verification on 2026-12-19.
+- **Schema and surface parity (migration 0103).** `SessionAgent` and
+  `ck_agent_sessions_agent` widen to the closed set
+  `('claude_code', 'codex', 'gemini_cli', 'agy')` (an earlier note misread
+  `models/agent_session.py:140` as an unconstrained string; line 98 carried the
+  check constraint, so migration 0103 is required and applied). `agent_sessions`
+  gains a nullable `model` column. `sessions.list` (REST and MCP),
+  `workers_list` (REST and MCP), the web sessions page, and `mycelium sessions`
+  all surface host, model, and declared missing capabilities (for example,
+  `wake unavailable` / `sveglia non disponibile`) from one core rule, held in
+  parity with CLI adapters by a contract test.
+- **Piloting boundary and packaging guard.** Hub-started session piloting via
+  ACP (`agent-client-protocol`) is deferred until the first consumer exists.
+  `claude-agent-sdk` and the proprietary `claude` binary never enter Mycelium's
+  images or manifests, enforced by an automated test.
+
+**Consequences.**
+
+- Sessions from `claude_code`, `codex`, `gemini_cli`, and `agy` appear together
+  on the sessions page and in `workers_list` with honest capability gaps.
+- Adding another harness means dropping one adapter module and widening the
+  closed `SessionAgent` enum, without rewriting hook routing or UI logic.
+
+**Alternatives rejected.**
+
+- **Third-party Python hook-normaliser packages (`agentseam`, `openhook`,
+  `agenthooksprotocol`).** Early alpha or async, missing permission waits,
+  `StopFailure`, and `agy`'s strict protojson `injectSteps`/`fullyIdle`
+  semantics, and incompatible with the synchronous stdlib-only fast path.
+- **Bundling `claude-agent-sdk` or `claude-agent-acp` for Claude piloting.**
+  Bundles the proprietary Claude Code binary (139–149 MB) under commercial
+  terms and ties execution to API keys rather than the user's own `claude`
+  subscription binary.
+
+**Limits.**
+
+- Hosts without a live process registry (`codex`, `gemini_cli`, `agy`) cannot
+  be reconciled against killed terminals; `agy` also emits no `SessionEnd` or
+  permission `Notification`, so a killed `agy` terminal relies on the server's
+  gone-quiet and idle-sweep windows.
+- `agy 1.5.32`'s ACP stdio server (`agy acp --stdio`, measured live on
+  2026-12-17) supports ACP v1 `initialize`, `session/new`, `session/list`,
+  `session/load`, and `session/resume`, and refuses unstable v2 `quota/status`
+  with `-32601 Method not found`.

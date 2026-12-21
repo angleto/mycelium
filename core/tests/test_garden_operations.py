@@ -29,11 +29,11 @@ async def _token() -> str:
 
 
 async def test_a_malformed_id_is_refused_with_a_code_before_anything_runs() -> None:
-    out = await execute_tool("garden_review_approve", {"note_id": "not-an-id"})
+    out = await execute_tool("garden_review_read", {"note_id": "not-an-id"})
     err = out["error"]
     assert err["code"] == "operation.invalid_argument"
     assert "note_id" in err["detail"]
-    assert err["params"]["operation"] == "garden.review.approve"
+    assert err["params"]["operation"] == "garden.review.read"
 
 
 async def test_an_out_of_bounds_argument_is_refused_with_a_code() -> None:

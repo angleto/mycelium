@@ -124,8 +124,8 @@ rejected: it is not a contract either, and the shadow reads no text.
 tells a manual compaction from an automatic one, and `PostToolUseFailure`,
 which Claude Code fires instead of `PostToolUse` when a tool call fails. The
 second was read by both handlers and missing from the installer until 2.4.30.
-Each handler now declares the events it reads (`session_hook.READS`,
-`reset_shadow.EVENTS`), ignores any other one, and a test holds the
+Each handler now declares the events it reads (`hook_events` of the Claude
+Code adapter, `reset_shadow.EVENTS`), ignores any other one, and a test holds the
 installer to their union.
 
 **What is never recorded.** Prompt text, file content and paths. The project

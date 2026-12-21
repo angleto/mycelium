@@ -27,21 +27,20 @@ extra key accepted.
 from __future__ import annotations
 
 import json
-import os
-import sys
 import uuid
 from typing import Any
 
 import pytest
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.memory import create_connected_server_and_client_session
+from tests_helpers import live_api, stdio_agent, stdio_params
 
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
-from mycelium_mcp.gateway import _AUTH_PARAMS, describe_tools, execute_tool, gateway
-from mycelium_mcp.server import _PRINCIPAL
+from mycelium_mcp.gateway import describe_tools, execute_tool, gateway, search_tools
+from mycelium_mcp.server import _PRINCIPAL, AUTH_PARAMS
 from mycelium_mcp.server import mcp as registry
 
 _IMPOSSIBLE = "zz-no-task-has-this-title-" + uuid.uuid4().hex
@@ -99,13 +98,16 @@ async def test_misplaced_keys_join_the_arguments_already_given() -> None:
     with pytest.raises(ToolError) as caught:
         await gateway.call_tool(
             "execute_tool",
-            {"name": "list_tasks", "arguments": {"limit": 5}, "project": "x"},
+            {"name": "list_tasks", "arguments": {"limit": 5}, "open_only": True, "project": "x"},
         )
     err = _envelope(caught.value)
-    assert err["unknown"] == ["project"]
+    assert err["unknown"] == ["open_only", "project"]
+    # ``project`` is not an argument of ``list_tasks`` either: moved into the
+    # example, it would be refused again.
     assert err["example"] == (
-        "execute_tool(name='list_tasks', arguments={'limit': 5, 'project': 'x'})"
+        "execute_tool(name='list_tasks', arguments={'limit': 5, 'open_only': True})"
     )
+    assert "'project' is not an argument of list_tasks" in err["detail"]
 
 
 async def test_a_null_beside_name_is_still_a_key_in_the_wrong_place() -> None:
@@ -165,10 +167,10 @@ async def test_an_unknown_inner_key_is_named_with_the_tool_and_an_example() -> N
 
 
 async def test_a_tool_with_no_arguments_refuses_any() -> None:
-    res = await execute_tool(name="whoami", arguments={"verbose": True})
+    res = await execute_tool(name="memory_status", arguments={"verbose": True})
     err = res["error"]
     assert err["unknown"] == ["verbose"] and err["accepted"] == []
-    assert err["example"] == "execute_tool(name='whoami', arguments={})"
+    assert err["example"] == "execute_tool(name='memory_status', arguments={})"
 
 
 async def test_credential_arguments_are_refused_where_they_would_be_ignored() -> None:
@@ -246,7 +248,7 @@ def test_auth_params_are_the_ones_the_registry_declares() -> None:
     with_auth = [
         t.name
         for t in registry._tool_manager.list_tools()
-        if set(_AUTH_PARAMS) <= set(t.parameters.get("properties", {}))
+        if set(AUTH_PARAMS) <= set(t.parameters.get("properties", {}))
     ]
     assert len(with_auth) > 300
 
@@ -265,15 +267,65 @@ async def test_the_refusal_reaches_a_client_as_an_error_result() -> None:
 
 
 async def test_the_stdio_entrypoint_refuses_an_extra_key() -> None:
-    """The stdio process itself, spawned as a host spawns it."""
-    params = StdioServerParameters(
-        command=sys.executable, args=["-m", "mycelium_mcp.main"], env=dict(os.environ)
-    )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+    """The stdio process itself, spawned as a host spawns it: a bridge to a
+    running server (docs/adr/0117), whose registry surface refuses the key.
+    The credential pair, which that surface hides from its schemas, is not
+    listed among what the tool takes."""
+    async with admin_session() as s:
+        p = await signup(
+            s,
+            email=f"{uuid.uuid4().hex[:10]}@example.test",
+            password="pw-strong-123",
+            org_name="ArgShapeStdio",
+        )
+    raw = await stdio_agent(p.token, p.org_id)
+    async with (
+        live_api() as origin,
+        stdio_client(stdio_params(raw, origin)) as (read, write),
+        ClientSession(read, write) as session,
+    ):
         await session.initialize()
-        ok = await session.call_tool("ping", {})
-        bad = await session.call_tool("ping", {"verbose": True})
-    assert not ok.isError
+        ok = await session.call_tool("count_tasks", {"open_only": True})
+        bad = await session.call_tool("count_tasks", {"project": "x"})
+    assert not ok.isError, ok
     assert bad.isError
     err = _envelope(Exception(bad.content[0].text))  # type: ignore[union-attr]
-    assert err["tool"] == "ping" and err["unknown"] == ["verbose"]
+    assert err["tool"] == "count_tasks" and err["unknown"] == ["project"]
+    assert not set(AUTH_PARAMS) & set(err["accepted"])
+
+
+@pytest.mark.parametrize("name", ["execute_tool", "describe_tools", "search_tools"])
+async def test_discovery_answers_for_the_surface_s_own_tools(name: str) -> None:
+    """Measured on 2.6 before: ``describe_tools(['execute_tool'])`` answered
+    ``unknown tool; call search_tools first`` and ``search_tools('execute')``
+    did not find it, so a caller that wrote ``args`` for ``arguments`` could
+    not read the right name through the surface."""
+    (described,) = await describe_tools([name])
+    published = {t.name: t.inputSchema for t in await gateway.list_tools()}[name]
+    assert set(described["inputSchema"]["properties"]) == set(published["properties"])
+    assert described["inputSchema"]["additionalProperties"] is False
+    found = await search_tools(name.replace("_", " "), limit=5)
+    assert name in {f["name"] for f in found}, found
+    ran = await execute_tool(name=name, arguments={})
+    assert "call it directly" in ran["error"]
+
+
+async def test_the_example_of_a_misplaced_slip_is_a_call_both_levels_take() -> None:
+    """``Q`` beside ``name``: moved as written, the inner level would refuse
+    it again."""
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool("execute_tool", {"name": "count_tasks", "Q": "x"})
+    err = _envelope(caught.value)
+    assert err["unknown"] == ["Q"]
+    assert "'arguments'" not in err["detail"] or "did you mean 'q'" in err["detail"]
+    assert "{'q': 'x'}" in err["example"], err["example"]
+
+
+@pytest.mark.parametrize("name", ["no_such_tool", "count_tasks"])
+async def test_a_credential_beside_name_is_never_repeated(name: str) -> None:
+    secret = "mycelium_at_" + "s3cr3t" * 4
+    with pytest.raises(ToolError) as caught:
+        await gateway.call_tool("execute_tool", {"name": name, "token": secret})
+    err = _envelope(caught.value)
+    assert secret not in json.dumps(err)
+    assert "omit it" in err["detail"]

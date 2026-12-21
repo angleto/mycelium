@@ -47,7 +47,8 @@ body cannot inject markup.
 | `@91cf6aaa` | the chip of the task or note whose id starts with those 8 hex digits; a longer id (more UUID groups, up to the full UUID) works too (ADR-0096) |
 | `@task:91cf6aaa`, `@note:91cf6aaa`, `@tag:91cf6aaa` | the same, naming only that kind: an id of another kind is a broken reference, shown as written with a wavy underline |
 | `@angeloleto`, `@user:angeloleto` | the chip of a person or an agent, by handle, with the display name; an untyped `@word` that is nobody's handle stays text, a typed `@user:` that names nobody is a broken reference |
-| `` `91cf6aaa` ``, `[label](@task:<uuid>)` | the older forms (ADR-0038, ADR-0073), still read until the stored bodies are rewritten to `@` (task 17013870); do not write them |
+| `[label](@task:<uuid>)` | the older mention form (ADR-0073), still read; do not write it, write `@` |
+| `` `91cf6aaa` ``, `91cf6aaa` | code and text, not a reference: the backticked and bare forms were rewritten to `@` in every stored body on 2026-12-14 and are no longer read (task 17013870) |
 | `![name](/attachments/<id>/download)` | the attachment inline: image, audio, video, or text preview |
 | `![alt](file.png)` | same, resolved by filename against the note's or task's own attachments |
 | ` ```mermaid ` | live diagram, in the reader and in the editor |

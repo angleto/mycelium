@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.services import text_patch
@@ -38,6 +40,7 @@ async def _tenant() -> tuple[str, str]:
             org_name="WriteEcho",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.token, str(r.org_id)
 
 

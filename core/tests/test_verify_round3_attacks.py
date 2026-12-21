@@ -14,7 +14,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select
-from test_escalation import _open, _resolve, _waiting  # type: ignore[import-not-found]
+from test_escalation import _open, _waiting, resolve  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -28,6 +28,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 from test_verification_record import AGENT as REC_AGENT  # type: ignore[import-not-found]
 from test_verification_record import PERSON as REC_PERSON
 from test_verification_record import _org as _rec_org
+from tests_helpers import contract_passed, leave_handoff
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.models.note import NoteKind
@@ -146,7 +147,11 @@ async def test_a_model_cannot_purge_the_project_of_a_waiting_task(_embedder: Non
     not delete it. Purging its project (archive, then DELETE
     /projects/{id}, reachable by an agent token with ``delete:taxonomy`` or
     no scope) hard-deletes every task in it, the waiting one included, and
-    its escalation with it."""
+    its escalation with it.
+
+    theory/Escalate.sym, ``ESC_STEP_KEEPS`` for a purge: observed failing on 2026-12-08 with the
+    waiting_guard triggers disabled.
+    """
     o = await _rec_org()
     task_id, _, _ = await _waiting(o)
     async with o.session(REC_PERSON) as s:  # type: ignore[attr-defined]
@@ -194,6 +199,7 @@ async def _spent_and_resolved(o: object) -> tuple[uuid.UUID, uuid.UUID]:
     async with o.session(REC_AGENT) as s:  # type: ignore[attr-defined]
         from mycelium_core.models.task_lease import LeaseRelease
 
+        await leave_handoff(s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=w)
         await leases_svc.release(
             s,
             org_id=o.org,  # type: ignore[attr-defined]
@@ -213,7 +219,7 @@ async def _spent_and_resolved(o: object) -> tuple[uuid.UUID, uuid.UUID]:
             seconds=60,
         )
     assert await _open(o, task_id) is not None  # type: ignore[arg-type]
-    await _resolve(o, task_id)  # type: ignore[arg-type]
+    await resolve(o, task_id)  # type: ignore[arg-type]
     assert await _open(o, task_id) is None  # type: ignore[arg-type]
     return task_id, w
 
@@ -283,6 +289,7 @@ async def test_three_concurrent_checkers_cannot_close_a_cycle_of_duplicates(
                     state_id=o.states["duplicate"],
                     worker_id=worker,
                     duplicate_of=other,
+                    report=await contract_passed(s, task_id, o.states["duplicate"], None),
                 )
                 read[i].set()
                 await asyncio.wait_for(

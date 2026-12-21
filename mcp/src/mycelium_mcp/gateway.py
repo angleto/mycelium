@@ -36,6 +36,7 @@ import math
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -53,18 +54,24 @@ from mycelium_core.embedder import (
 )
 from mycelium_core.errors import DomainError, jsonable_params
 from mycelium_core.i18n import MessageCode
-from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.services import billing
 from mycelium_mcp.arg_shape import (
     ClosedArgsFastMCP,
+    Nested,
+    Shape,
     render_call,
     unknown_argument_error,
 )
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
-from mycelium_mcp.server import _INSTRUCTIONS_BODY, _PRINCIPAL, _scope_permits
+from mycelium_mcp.server import (
+    _INSTRUCTIONS_BODY,
+    _PRINCIPAL,
+    AUTH_PARAMS,
+    _scope_permits,
+    scope_refusal,
+)
 from mycelium_mcp.server import mcp as _registry
-from mycelium_mcp.tool_scopes import TOOL_SCOPES, UNMAPPED, required_scope_for_call
 
 _log = logging.getLogger("mycelium.mcp.gateway")
 
@@ -81,21 +88,36 @@ _log = logging.getLogger("mycelium.mcp.gateway")
 #: keeps the catalogue's descriptions surface-neutral instead of rewriting
 #: every one of them.
 _CALLING_GATEWAY = (
-    "CALLING CONVENTION, read this before your first call: the only tools on this "
-    "surface are search_tools, describe_tools, execute_tool and ping. Every other "
-    "Mycelium tool -- 'whoami', 'help', 'memory_write', the whole catalogue -- is NOT a "
-    "tool here: you run it as execute_tool(name='<tool>', arguments={...}). Tool descriptions "
-    "and tool results name a tool together with its arguments in the compact source-like "
-    "form a reader expects -- a write_hint spelling out memory_write and its parameters, "
-    "for instance. That is the tool's name and signature, it is never a tool you can call "
-    "directly. Find tools with search_tools, load their schemas with describe_tools, and "
-    "read the platform documentation with "
+    "CALLING CONVENTION, read before your first call: this surface has only search_tools, "
+    "describe_tools, execute_tool and ping. Every other Mycelium tool ('whoami', 'help', "
+    "'memory_write', the whole catalogue) runs as execute_tool(name='<tool>', "
+    "arguments={...}); a tool written with its arguments in a description or a result is a "
+    "name and a signature, never a tool you can call directly. Find tools with search_tools, "
+    "their schemas with describe_tools, and the documentation with "
     "execute_tool(name='help', arguments={'topic': '<topic>'})."
 )
+
 
 # The convention comes FIRST here, unlike on the registry surface. The body's
 # second sentence is an imperative -- run 'whoami' -- and an instruction on how
 # to act is worth nothing after the instruction to act.
+def _target_shape(outer: Mapping[str, Any]) -> Shape:
+    """What the tool an ``execute_tool`` call names takes, for the example of a
+    refused call. The credential pair is always supplied by this surface, so a
+    value written for it is neither moved nor repeated. The keys are left
+    unknown for a tool that does not exist or that the caller's scope refuses:
+    a refusal does not hand out the schema ``describe_tools`` would not."""
+    name = outer.get("name")
+    tool = _registry._tool_manager.get_tool(name) if isinstance(name, str) else None
+    if tool is None or not _scope_permits(tool.name):
+        return Shape(tool=str(name), accepted=None, injected=AUTH_PARAMS)
+    return Shape(
+        tool=tool.name,
+        accepted=[p for p in tool.parameters.get("properties", {}) if p not in AUTH_PARAMS],
+        injected=AUTH_PARAMS,
+    )
+
+
 # Closed arguments, as on the registry (task 675955a7; see ``arg_shape``), with
 # one difference in the refusal: a key written beside ``execute_tool``'s
 # ``name`` is almost always an argument of the tool being run, written one
@@ -105,7 +127,7 @@ _CALLING_GATEWAY = (
 gateway: FastMCP = ClosedArgsFastMCP(
     "mycelium",
     instructions=f"{_CALLING_GATEWAY} {_INSTRUCTIONS_BODY}",
-    nested_arguments={"execute_tool": "arguments"},
+    nested_arguments={"execute_tool": Nested("arguments", _target_shape)},
 )
 
 # A platform usage fee denominated in payload tokens for the MCP gateway
@@ -372,11 +394,6 @@ async def _meter_io(tool: str, request: Any, result: Any) -> None:
         _log.warning("mcp_io metering failed for tool=%s", tool, exc_info=True)
 
 
-# Tool args carried only for the legacy stdio flow; under HTTP/OAuth the
-# principal comes from the bearer, so these are injected as empties at
-# dispatch time and stripped from every schema the LLM sees.
-_AUTH_PARAMS: tuple[str, ...] = ("token", "org_id")
-
 #: Argument names that take a task or a note id, and which kind each one
 #: takes. These are the two kinds ``lookup.resolve_prefix`` can expand, and
 #: they are the same names ``_shorten_entity_ids`` writes short on the way out:
@@ -410,7 +427,8 @@ _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
     # set_task_state: the task a closing move names as the original
     # (docs/adr/0102).
     "duplicate_of": ("task",),
-    # task_decide: the tasks a person's decision is about, element by element.
+    # task_decide: the tasks a person's decision names, expanded element by
+    # element like ``source_note_ids``.
     "task_ids": ("task",),
     "note_id": ("note",),
     "parent_note_id": ("note",),
@@ -444,9 +462,6 @@ _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
 #: its parent is another annotation) is left alone for the same reason.
 _PREFIX_ARGS_BY_KIND: dict[str, tuple[str, dict[str, tuple[str, ...]]]] = {
     "resource_id": ("kind", {"task_description": ("task",)}),
-    # garden_proposal_decide / _reopen (ADR-0075): a synthesis is a note; a
-    # link proposal and a fact are kinds resolve_prefix cannot reach.
-    "id": ("kind", {"synthesis": ("note",)}),
     # connections (ADR-0077): each end names its kind beside its id.
     "this_id": ("this_kind", {"note": ("note",), "task": ("task",)}),
     "that_id": ("that_kind", {"note": ("note",), "task": ("task",)}),
@@ -587,6 +602,16 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # from the declaration; the rule orders the bucket next to navigation,
     # which holds the per-mechanism link tools.
     ("connections", ("connection", "connect_items")),
+    # A person's acts that MCP proposes (task 6568cd4d) and the questions put
+    # to a person (docs/adr/0122): the registry-bound suggestion, workflow and
+    # decision tools declare these domains; the last two rules only name the
+    # bucket and take no hand-written tool.
+    ("decisions", ("decision_",)),
+    ("annotations", ()),
+    ("workflows", ()),
+    # Problem reports with Mycelium (docs/adr/0130): registry-bound, domain
+    # from the declaration.
+    ("reports", ()),
     # Navigation/relations must come next: link/relation/resolve tools
     # also contain "note"/"task" in their names, so they would otherwise
     # be swallowed by the notes/tasks rules below.
@@ -603,6 +628,9 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # read is registry-bound and declares its domain; the worker tools are
     # hand-written and land here by name instead of in misc.
     ("sessions", ("worker",)),
+    # Oggi (task dae41bb8): registry-bound, domain from its declaration; the
+    # rule only names the bucket.
+    ("attention", ()),
     # Notifications (docs/adr/0082): notify_self is registry-bound and declares
     # its domain; the hand-written preference, dispatch and reminder tools land
     # here by name. Before orchestration, whose "dispatch" would take
@@ -716,6 +744,35 @@ def _catalog() -> list[dict[str, Any]]:
     return _catalog_cache
 
 
+def _own_tools() -> dict[str, Any]:
+    """The tools of this surface itself, by name: the way in to every other.
+    Discovery answers for them too, because a caller that misnames an argument
+    of ``execute_tool`` has no other way, from inside, to read the right one
+    (measured: ``describe_tools(['execute_tool'])`` said the tool was unknown).
+    A name the registry also has is the registry's."""
+    return {
+        t.name: t
+        for t in gateway._tool_manager.list_tools()
+        if _registry._tool_manager.get_tool(t.name) is None
+    }
+
+
+def _searchable() -> list[dict[str, Any]]:
+    """What ``search_tools`` ranks: the catalogue, and this surface's tools."""
+    own = []
+    for t in _own_tools().values():
+        summary = _summary(t.description)
+        own.append(
+            {
+                "name": t.name,
+                "summary": summary,
+                "domain": _domain_for(t.name),
+                "text": _searchable_text(t.name, _domain_for(t.name), summary),
+            }
+        )
+    return [*_catalog(), *own]
+
+
 def _normalize(vec: list[float]) -> list[float]:
     norm = math.sqrt(sum(x * x for x in vec))
     return [x / norm for x in vec] if norm > 0 else vec
@@ -741,7 +798,7 @@ async def _ensure_index() -> None:
     async with _index_lock:
         if _index is None:  # still unbuilt after acquiring the lock
             emb = get_embedder()
-            cat = _catalog()
+            cat = _searchable()
             # Single batched forward pass: SentenceTransformer handles
             # ~140 short strings in one encode() call. The per-call
             # Python+tokenizer overhead dominated the previous sequential
@@ -769,11 +826,11 @@ def _strip_auth(schema: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     out = dict(schema)
     props = dict(out.get("properties", {}))
-    for p in _AUTH_PARAMS:
+    for p in AUTH_PARAMS:
         props.pop(p, None)
     out["properties"] = props
     if "required" in out:
-        out["required"] = [r for r in out["required"] if r not in _AUTH_PARAMS]
+        out["required"] = [r for r in out["required"] if r not in AUTH_PARAMS]
     return out
 
 
@@ -851,7 +908,8 @@ async def search_tools(
     ``graph_focus_context``) are never penalized, so a domain-scoped query
     always reaches them.
     """
-    cat = {m["name"]: m for m in _catalog()}
+    cat = {m["name"]: m for m in _searchable()}
+    own = _own_tools()
     # Every tool is a candidate; ``domain`` only down-ranks off-domain tools
     # (task 26efb287). The old hard prefilter hid a strong cross-domain
     # answer outright; the penalty keeps it reachable while the requested
@@ -861,7 +919,7 @@ async def search_tools(
     # tool it could not call -- defence-in-depth over the ``execute_tool`` gate
     # and better ergonomics (no dead search hits). Full-access callers keep the
     # whole catalog.
-    names = [n for n in cat if _scope_permits(n)]
+    names = [n for n in cat if n in own or _scope_permits(n)]
     if embedder_available():
         await _ensure_index()
         index = _index or {}
@@ -903,25 +961,17 @@ async def describe_tools(names: list[str], minimal: bool = True) -> list[dict[st
     semantics. Pass ``minimal=False`` for the verbatim Pydantic output.
     """
     out: list[dict[str, Any]] = []
+    own = _own_tools()
     for name in names:
-        tool = _registry._tool_manager.get_tool(name)
+        tool = own.get(name) or _registry._tool_manager.get_tool(name)
         if tool is None:
             out.append({"name": name, "error": "unknown tool; call search_tools first"})
             continue
-        if not _scope_permits(name):
+        if name not in own and not _scope_permits(name):
             # Don't hand out the schema of a tool this assistant can't call
-            # (task c19f2f63, enabler B). Same two readings as the execute
-            # envelope: "scope denied" invites a request for a bigger scope,
-            # which for a HUMAN_ONLY tool is a request nobody can grant.
+            # (task c19f2f63, enabler B).
             out.append(
-                {
-                    "name": name,
-                    "error": (
-                        "not callable by an assistant credential; a person can do it"
-                        if TOOL_SCOPES.get(name) is HUMAN_ONLY
-                        else "scope denied; not permitted by this assistant's scope"
-                    ),
-                }
+                {"name": name, "error": "scope denied; not permitted by this assistant's scope"}
             )
             continue
         schema = _strip_auth(tool.parameters)
@@ -961,50 +1011,22 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
       carries the constraint context (valid values, limits)."""
     tool = _registry._tool_manager.get_tool(name)
     if tool is None:
+        if name in _own_tools():
+            return {"error": f"{name} is a tool of this surface: call it directly"}
         return {"error": f"unknown tool: {name}; call search_tools first"}
     # Per-tool scope gate (task c19f2f63, enabler B). ``execute_tool`` is the
     # sole path to a concrete tool over the HTTP transport, so this is the
     # security chokepoint. Deny BEFORE validating args / running, so a forbidden
     # call leaks neither the arg schema nor any side effect. A bare token holds
-    # every scope key but is still refused a tool reserved to a person; only a
-    # person's own session passes everything. The concrete args are
+    # every scope key; an act reserved to a person is not a tool on this
+    # surface at all (``tool_scopes``). The concrete args are
     # passed so an argument-dependent tool (DYNAMIC_TOOL_SCOPES, e.g. the
     # text_block / list_attachments kind multiplexers) is gated on the scope its
     # SPECIFIC call needs, not a single coarse key.
     args = dict(arguments or {})
-    if not _scope_permits(name, args):
-        req = required_scope_for_call(name, args)
-        # Two refusals that must not read the same, because they imply
-        # opposite next actions. "your scope is too small" tells an agent to
-        # ask for a key; HUMAN_ONLY means no key exists, so the same wording
-        # would send it to ask for something nobody can grant, and it would
-        # ask again.
-        #
-        # ``req`` is also not JSON-serialisable here: it is a sentinel, so a
-        # branch that only handled UNMAPPED would put an enum member in the
-        # envelope. That is the failure mode of a refusal path -- it is the
-        # path nobody exercises until it matters.
-        if req is HUMAN_ONLY:
-            return {
-                "error": {
-                    "code": MessageCode.MCP_SCOPE_DENIED.value,
-                    "detail": (
-                        "this tool is not callable by an assistant credential; "
-                        "a person can do it from the app"
-                    ),
-                    "tool": name,
-                    "required_scope": None,
-                    "scope_would_not_help": True,
-                }
-            }
-        return {
-            "error": {
-                "code": MessageCode.MCP_SCOPE_DENIED.value,
-                "detail": "this assistant's scope does not permit this tool",
-                "tool": name,
-                "required_scope": req if req is not UNMAPPED else None,
-            }
-        }
+    refusal = scope_refusal(name, args)
+    if refusal is not None:
+        return refusal
     # Keys first, against the schema describe_tools publishes, so what a client
     # reads and what is enforced are one list (task 675955a7). After the scope
     # gate, because the refusal lists the accepted keys and a caller that may
@@ -1018,14 +1040,16 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     # the in-process person path (the evaluation harness's human actors), the
     # pair is how the call authenticates, so it passes.
     props = (tool.parameters or {}).get("properties", {})
-    auth = [p for p in _AUTH_PARAMS if p in props]
+    auth = [p for p in AUTH_PARAMS if p in props]
     bound = _PRINCIPAL.get() is not None
     refusal = unknown_argument_error(
-        tool=name,
-        given=args,
-        accepted=[p for p in props if p not in _AUTH_PARAMS],
-        injected=auth if bound else (),
-        tolerated=() if bound else auth,
+        args,
+        Shape(
+            tool=name,
+            accepted=[p for p in props if p not in AUTH_PARAMS],
+            injected=auth if bound else (),
+            tolerated=() if bound else auth,
+        ),
         render=lambda fixed: render_call("execute_tool", {"name": name, "arguments": fixed}),
         hint=f"call describe_tools(['{name}']) for the input schema",
     )

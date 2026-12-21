@@ -14,10 +14,12 @@ server sees of them.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import uuid
 from collections.abc import Iterator
 
 import pytest
+import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import func, select, text
 
@@ -469,11 +471,13 @@ async def test_the_page_puts_who_needs_the_person_first(_embedder: None) -> None
 
     assert [(v.project, v.group) for v in views] == [
         # Blocked cannot go on at all: first, whatever its age.
-        ("symbolum", "needs_you"),
+        ("symbolum", "asks_you"),
         # Then the finished ones, who has waited longest first. Three hours
         # of silence is waiting, not death: a waiting session sends nothing.
-        ("kiwi", "needs_you"),
-        ("cylock", "needs_you"),
+        # They asked nothing (no turn at all), so they are below the first
+        # group of the attention order, not in it.
+        ("kiwi", "finished_unseen"),
+        ("cylock", "finished_unseen"),
         ("humus", "working"),
         (None, "working"),
         ("mycelium", "quiet"),
@@ -496,6 +500,113 @@ async def test_a_session_shows_the_tasks_its_agent_holds(_embedder: None) -> Non
     assert view.worker_ids == [w.id]
     assert view.label == "cc-humus"
     assert [t.title for t in view.held] == ["Fix the sweep"]
+
+
+async def _age_lease(org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID, by: dt.timedelta) -> None:
+    """Move the taking of the task's live lease into the past. Simulated
+    rather than waited out, as the table's owner with its triggers off: a
+    possession keeps its start (``task_leases_only_forward``), which is the
+    point of the table, and nothing but a test may move it."""
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    try:
+        with engine.begin() as c:
+            c.execute(text("SET LOCAL session_replication_role = replica"))
+            n = c.execute(
+                text(
+                    "UPDATE task_leases SET acquired_at = now() - make_interval(secs => :by) "
+                    "WHERE org_id = :o AND task_id = :t AND released_at IS NULL RETURNING id"
+                ),
+                {"by": by.total_seconds(), "o": org, "t": task_id},
+            ).all()
+    finally:
+        engine.dispose()
+    assert len(n) == 1
+
+
+async def _held_by(
+    org: uuid.UUID, user: uuid.UUID, idle: dt.timedelta
+) -> tuple[AgentWorker, uuid.UUID, str]:
+    """A session whose worker holds one task, taken ``idle`` ago and not
+    written on since. Returns the worker, the task and the agent's token."""
+    hooks, agent = str(uuid.uuid4()), str(uuid.uuid4())
+    _, key = await _open(org, user, hooks, f"stale-{uuid.uuid4().hex[:6]}")
+    w = await _worker(org, user, agent, key, label="holder")
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Held")
+    async with _as(org, user, agent) as s:
+        await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task.id, worker_id=w.id)
+    await _age_lease(org, user, task.id, idle)
+    return w, task.id, agent
+
+
+async def _comment_as(
+    org: uuid.UUID, user: uuid.UUID, token: str, worker: uuid.UUID, task_id: uuid.UUID
+) -> None:
+    async with tenant_session(
+        str(org), str(user), actor_kind="mcp_token", actor_subject_id=token, worker_id=worker
+    ) as s:
+        await tasks_svc.add_comment(s, org_id=org, actor_id=user, task_id=task_id, body="progress")
+
+
+def _held(views: list[svc.SessionView], task_id: uuid.UUID) -> svc.HeldTask:
+    (held,) = [t for v in views for t in v.held if t.task_id == task_id]
+    return held
+
+
+async def test_a_hold_with_no_write_of_its_worker_past_the_limit_is_stale(
+    _embedder: None,
+) -> None:
+    org, user = await _org()
+    _, task_id, _ = await _held_by(org, user, svc.STALE_HOLD_AFTER + dt.timedelta(minutes=1))
+
+    held = _held(await _overview(org, user), task_id)
+
+    assert held.stale
+    assert dt.datetime.now(dt.UTC) - held.idle_since > svc.STALE_HOLD_AFTER
+
+
+async def test_a_hold_within_the_limit_is_not_stale(_embedder: None) -> None:
+    org, user = await _org()
+    _, task_id, _ = await _held_by(org, user, svc.STALE_HOLD_AFTER - dt.timedelta(minutes=1))
+
+    assert not _held(await _overview(org, user), task_id).stale
+
+
+async def test_a_write_of_the_holder_on_the_task_ends_the_stale_hold(_embedder: None) -> None:
+    org, user = await _org()
+    w, task_id, agent = await _held_by(org, user, svc.STALE_HOLD_AFTER + dt.timedelta(minutes=1))
+    assert _held(await _overview(org, user), task_id).stale
+
+    await _comment_as(org, user, agent, w.id, task_id)
+
+    held = _held(await _overview(org, user), task_id)
+    assert not held.stale
+    assert dt.datetime.now(dt.UTC) - held.idle_since < dt.timedelta(minutes=1)
+
+
+async def test_a_write_of_another_worker_on_the_task_leaves_the_hold_stale(
+    _embedder: None,
+) -> None:
+    org, user = await _org()
+    _, task_id, agent = await _held_by(org, user, svc.STALE_HOLD_AFTER + dt.timedelta(minutes=1))
+    # The same credential, as every session on a machine shares it: what
+    # tells the writer apart is the worker alone.
+    other = await _worker(org, user, agent, None, label="other")
+
+    await _comment_as(org, user, agent, other.id, task_id)
+
+    assert _held(await _overview(org, user), task_id).stale
+
+
+async def test_a_write_of_the_holder_elsewhere_leaves_the_hold_stale(_embedder: None) -> None:
+    org, user = await _org()
+    w, task_id, agent = await _held_by(org, user, svc.STALE_HOLD_AFTER + dt.timedelta(minutes=1))
+    async with tenant_session(str(org), str(user)) as s:
+        elsewhere = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Other")
+
+    await _comment_as(org, user, agent, w.id, elsewhere.id)
+
+    assert _held(await _overview(org, user), task_id).stale
 
 
 async def test_a_worker_in_no_session_is_listed_not_hidden(_embedder: None) -> None:

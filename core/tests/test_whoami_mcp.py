@@ -130,8 +130,10 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                 # A NULL perimeter riding a project TAG, the way task blobs are
                 # filed by design: labelled by its tag, not as projectless.
                 (None, [beta.id], "agent memory index protocol operational state tagged"),
-                # Two project tags: both named, not whichever came first.
-                (None, [beta.id, alpha.id], "agent memory index protocol operational state both"),
+                # A blob in two projects is not written here: the database
+                # refuses the second project tag (migration 0081), and the
+                # migration refuses to run while one exists, so the label of
+                # such a blob is no longer a case.
             ):
                 await memory.write_blob(
                     s,
@@ -142,6 +144,7 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
                     operation_id=f"w-{uuid.uuid4().hex}",
                     namespace="agent",
                     channel_key="agent",
+                    reach=memory.Reach.workspace,
                     tag_ids=tag_ids,
                 )
         reset = _PRINCIPAL.set((user, org, None))
@@ -152,26 +155,14 @@ async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None
     finally:
         set_embedder_override(None)
 
-    by_text = {e["blob"]["text"].rsplit(" ", 1)[-1]: e for e in me["memory_lane"]["recall"]}
-    assert set(by_text) == {"alpha", "beta", "tagged", "both"}
-    assert by_text["alpha"]["from_projects"] == ["Alpha"]
-    assert by_text["beta"]["from_projects"] == ["Beta"]
-    assert by_text["tagged"]["from_projects"] == ["Beta"]
-    assert by_text["both"]["from_projects"] == ["Alpha", "Beta"]
-    assert all(len(e["written_on"]) == 10 for e in by_text.values())
+    by_text = {e["text"].rsplit(" ", 1)[-1]: e for e in me["memory_lane"]["recall"]}
+    assert set(by_text) == {"alpha", "beta", "tagged"}
+    assert by_text["alpha"]["origin"] == "Alpha"
+    assert by_text["beta"]["origin"] == "Beta"
+    assert by_text["tagged"]["origin"] == "Beta"
+    assert all(len(e["date"]) == 10 for e in by_text.values())
+    assert all("tags" not in e for e in by_text.values())
     assert "hypothesis" in me["memory_lane"]["recall_scope"]
-
-
-def test_a_perimeter_whose_project_is_gone_is_named_not_dropped() -> None:
-    """An empty list means "no project"; an entry whose perimeter points at a
-    project tag that no longer resolves has one, so it is named by its id."""
-    from mycelium_core.models.memory_blob import MemoryBlob
-    from mycelium_mcp.server import _recall_projects
-
-    gone = uuid.uuid4()
-    blob = MemoryBlob(project_id=gone)
-    assert _recall_projects(blob, None, {}) == [f"unknown project {str(gone)[:8]}"]
-    assert _recall_projects(MemoryBlob(project_id=None), None, {}) == []
 
 
 async def test_the_assigned_inbox_of_an_agent_token_is_the_assistants() -> None:

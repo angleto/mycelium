@@ -76,7 +76,8 @@ the broken scale.
 
 Every test double for a reranker now returns a [0,1] score. Three of them
 returned logits; the one in `test_eval_offline` went red the moment the
-contract was fixed, which is the whole argument for TST-01 in one line.
+contract was fixed, which is the whole argument in one line for a test double
+that implements the real contract rather than a convenient one.
 
 The measured numbers for both candidates are unchanged, because both
 checkpoints already applied the sigmoid the provider now applies itself, and

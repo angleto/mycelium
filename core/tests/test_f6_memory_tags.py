@@ -9,9 +9,12 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
+import pytest
 from _fake_embedder import FakeEmbedder
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.tag import TagKind
 from mycelium_core.services import billing, taxonomy
 from mycelium_core.services import memory as mem
@@ -170,6 +173,45 @@ async def test_consolidate_unions_member_tags() -> None:
         )
         tagmap = await mem.tags_by_blob(s, blob_ids=[concept.id])
     assert {t.id for t in tagmap[concept.id]} == {a.id, b.id}
+
+
+async def test_consolidate_refuses_members_tagged_with_two_projects() -> None:
+    """Two NULL-perimeter blobs tagged P and Q are members of two projects
+    (ADR-0114): consolidating them crosses a subject, as two scalars would.
+    Before, the scalar-only check let them through and the concept took
+    both project tags, which the database now refuses (migration 0081)."""
+    org, user = await _org()
+    async with tenant_session(str(org), str(user)) as s:
+        await _seed_billing(s, org, user)
+        p = await taxonomy.create_project(s, org_id=org, actor_id=user, name="P")
+        q = await taxonomy.create_project(s, org_id=org, actor_id=user, name="Q")
+        members = [
+            (
+                await mem.write_blob(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    project_id=None,
+                    text_body=text,
+                    operation_id=f"m-{text}",
+                    tag_ids=[tag],
+                    embedder=_FAKE,
+                )
+            ).id
+            for text, tag in (("in p", p.id), ("in q", q.id))
+        ]
+    with pytest.raises(DomainError) as err:
+        async with tenant_session(str(org), str(user)) as s:
+            await mem.consolidate(
+                s,
+                org_id=org,
+                actor_id=user,
+                project_id=None,
+                blob_ids=members,
+                operation_id="c-pq",
+                embedder=_FAKE,
+            )
+    assert err.value.code == MessageCode.MEMORY_CROSS_SUBJECT
 
 
 async def test_attach_detach_blob_tag_idempotent() -> None:

@@ -127,12 +127,6 @@ describe('the chip', () => {
     expect(host.querySelector('a')).toBeNull()
     expect(host.querySelector('.md-ref--unresolved')?.textContent).toBe('@deadbeef')
   })
-
-  it('a backticked code that names nothing stays code', async () => {
-    _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, RESOLVE_ID)
-    await render(<EntityRef code="deadbeef" written="deadbeef" fallback="code" />)
-    expect(host.querySelector('code.md-prefix--unresolved')?.textContent).toBe('deadbeef')
-  })
 })
 
 // The app's interceptor (AppShell mounts it) over the chip as drawn.

@@ -56,6 +56,11 @@ async def test_an_instruction_over_rest_is_answered_by_the_agent_and_closed_by_t
     doc = {"doc_kind": "task_description", "doc_id": str(task_id)}
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        # The agent writes on the task as a working session of its own
+        # (docs/adr/0115): it opens one and names it on every call.
+        r = await c.post("/tasks/workers", headers=_h(agent, org), json={"label": "w"})
+        assert r.status_code == 200, r.text
+        as_agent = {**_h(agent, org), "X-Mycelium-Worker": str(r.json()["id"])}
         r = await c.post(
             "/annotations/comment",
             headers=_h(person, org),
@@ -73,7 +78,7 @@ async def test_an_instruction_over_rest_is_answered_by_the_agent_and_closed_by_t
 
         r = await c.post(
             "/annotations/suggestion",
-            headers=_h(agent, org),
+            headers=as_agent,
             json={
                 **doc,
                 "original_text": "friday",
@@ -86,7 +91,7 @@ async def test_an_instruction_over_rest_is_answered_by_the_agent_and_closed_by_t
 
         # The agent finds it in its own inbox, with no handle passed: the
         # calling identity is the assistant, not the token's owner.
-        inbox = (await c.get("/annotations/assigned", headers=_h(agent, org))).json()
+        inbox = (await c.get("/annotations/assigned", headers=as_agent)).json()
         assert [a["id"] for a in inbox] == [ins["id"]]
         mine = (await c.get("/annotations/assigned", headers=_h(person, org))).json()
         assert mine == []
@@ -94,14 +99,14 @@ async def test_an_instruction_over_rest_is_answered_by_the_agent_and_closed_by_t
         # The agent cannot close or reassign the instruction it was given...
         r = await c.post(
             f"/annotations/{ins['id']}/resolve",
-            headers=_h(agent, org),
+            headers=as_agent,
             json={"expected_version": ins["version"]},
         )
         assert r.status_code == 403, r.text
         assert r.json()["code"] == _RESERVED
         r = await c.post(
             f"/annotations/{ins['id']}/assign",
-            headers=_h(agent, org),
+            headers=as_agent,
             json={"expected_version": ins["version"], "clear": True},
         )
         assert r.status_code == 403, r.text
@@ -110,7 +115,7 @@ async def test_an_instruction_over_rest_is_answered_by_the_agent_and_closed_by_t
         # ...but it can answer on it, and the person closes it.
         r = await c.post(
             "/annotations/comment",
-            headers=_h(agent, org),
+            headers=as_agent,
             json={**doc, "body": "done in one suggestion", "parent_id": ins["id"]},
         )
         assert r.status_code == 200, r.text

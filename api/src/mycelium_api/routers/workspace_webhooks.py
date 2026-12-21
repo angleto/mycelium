@@ -33,12 +33,13 @@ from mycelium_api.schemas import (
     WebhookEndpointUpdateIn,
     WorkspaceWebhookIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.webhook import WebhookEndpoint
 from mycelium_core.services import webhooks as svc
 
-router = APIRouter(tags=["workspace-webhooks"])
+router = APIRouter(route_class=StepKeyRoute, tags=["workspace-webhooks"])
 
 
 async def _assert_workspace_scope(ctx: TenantCtx, endpoint_id: uuid.UUID) -> None:

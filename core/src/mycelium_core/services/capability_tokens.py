@@ -24,10 +24,11 @@ from dataclasses import dataclass
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.db import admin_session, deadline
+from mycelium_core.db import admin_session, deadline, disarm_needs_worker
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.capability_token import CapabilityToken
 from mycelium_core.models.membership import Role
+from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
 from mycelium_core.services.rbac import require_role
 
@@ -310,6 +311,44 @@ async def _call_authenticate_fn(
         resource_kind=row[4],
         resource_id=row[5],
     )
+
+
+async def arm_worker(session: AsyncSession, *, principal: AuthenticatedCapability) -> None:
+    """Write the redemption as the worker that minted the capability.
+
+    A capability is a minting session's act carried out by whoever holds
+    the URL: the agent hands it to a shell, the shell writes. The worker of
+    the minting call is on the row (stamped by the database, migration
+    0079), and it is declared here with the rule every other door applies
+    (``agent_workers.declare``), matched against the agent token that minted
+    it rather than the capability, which no worker was opened by. A worker
+    closed since is refused like a closed worker anywhere else.
+
+    A capability minted with no worker writes with none, and one minted by
+    a model's credential with none is then refused on a task like the model
+    would have been (``task.write.needs_worker``); one minted by a person is
+    the person's delegation, and is not asked for a worker it could not
+    have."""
+    row = (
+        await session.execute(
+            select(CapabilityToken.worker_id, CapabilityToken.minted_by_agent_token_id).where(
+                CapabilityToken.id == principal.token_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        return
+    worker_id, minted_by = row
+    if worker_id is not None and minted_by is not None:
+        await workers_svc.declare(
+            session,
+            org_id=principal.org_id,
+            actor_id=principal.user_id,
+            worker_id=worker_id,
+            delegated_by_token_id=minted_by,
+        )
+    elif minted_by is None:
+        await disarm_needs_worker(session)
 
 
 async def consume(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
