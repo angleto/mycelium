@@ -673,6 +673,7 @@ class MessageCode(enum.StrEnum):
     # Problem reports (docs/adr/0130)
     REPORT_OFF = "report.off"
     REPORT_DESTINATION_UNSET = "report.destination_unset"
+    REPORT_DESTINATION_UNFIT = "report.destination_unfit"
     REPORT_SETTINGS_INVALID = "report.settings_invalid"
     REPORT_NOT_FOUND = "report.not_found"
     REPORT_WITHDRAWN = "report.withdrawn"
@@ -2280,6 +2281,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Problem reports are on, but where they go is not set: the platform"
             " administrator sets the workspace, the project and the person under Platform."
         ),
+        MessageCode.REPORT_DESTINATION_UNFIT: (
+            "Problem reports cannot be received now ({reason}): the platform administrator"
+            " sets a new destination under Platform."
+        ),
         MessageCode.REPORT_SETTINGS_INVALID: "Report settings refused: {detail}.",
         MessageCode.REPORT_NOT_FOUND: "No such report.",
         MessageCode.REPORT_WITHDRAWN: (
@@ -2859,6 +2864,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.REPORT_DESTINATION_UNSET: (
             "Le segnalazioni sono attive, ma non è stabilito dove vanno: l'amministratore della"
             " piattaforma imposta workspace, progetto e persona in Piattaforma."
+        ),
+        MessageCode.REPORT_DESTINATION_UNFIT: (
+            "Le segnalazioni non si possono ricevere ora ({reason}): l'amministratore della"
+            " piattaforma imposta una nuova destinazione in Piattaforma."
         ),
         MessageCode.REPORT_SETTINGS_INVALID: "Impostazioni delle segnalazioni rifiutate: {detail}.",
         MessageCode.REPORT_NOT_FOUND: "Segnalazione inesistente.",

@@ -93,7 +93,9 @@ made on both sides.
    stays and the assignee decides. The reporter may withdraw a report; that is
    a message and a request, never a state change.
 10. **The reporter is notified in their own workspace,** through the channels
-    they proved there (ADR-0082), and the operator's assignee in theirs. Each
+    they proved there (ADR-0082), and the task's owner in theirs: the
+    person accountable for the task, as for an escalation, who follows a
+    transfer of the task where an assignee may be a model. Each
     message records when the reporter first read it.
 11. **The task is recognised by its report,** not by a tag that could be
     removed by hand: the task window shows the reporter and the conversation,

@@ -58,7 +58,7 @@ from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.membership import Role
 from mycelium_core.models.system_settings import SystemSettings
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.user import User
 from mycelium_core.models.user_report import (
@@ -70,6 +70,8 @@ from mycelium_core.models.user_report import (
 )
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import person_notify
+from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.rbac import require_role
 
 #: The actor kind of what a report writes in the handling workspace.
@@ -186,6 +188,32 @@ async def destination(session: AsyncSession) -> Destination:
     return Destination(row.report_org_id, row.report_project_tag_id, row.report_user_id)
 
 
+async def _unfit_destination(
+    session: AsyncSession, *, org_id: uuid.UUID, project_tag_id: uuid.UUID, user_id: uuid.UUID
+) -> str | None:
+    """Why this destination cannot take a report now, or None. Read inside
+    the destination's workspace. Asked when the administrator sets it and
+    again on every filing, because a project archived or a person removed
+    since then leaves the settings naming something that no longer takes
+    work, and the foreign keys catch only a deletion."""
+    try:
+        await require_role(session, org_id, user_id, Role.member)
+    except (ForbiddenError, NotFoundError):
+        return "the person is not a member"
+    status = (
+        await session.execute(
+            select(Tag.status).where(
+                Tag.id == project_tag_id, Tag.org_id == org_id, Tag.kind == TagKind.project
+            )
+        )
+    ).scalar_one_or_none()
+    if status is None:
+        return "not a project of that workspace"
+    if status != TAG_ACTIVE:
+        return "the project is archived"
+    return None
+
+
 async def configure(
     session: AsyncSession,
     *,
@@ -204,25 +232,11 @@ async def configure(
                 MessageCode.REPORT_SETTINGS_INVALID, detail="workspace, project and person"
             )
         async with as_tenant(session, org_id=org_id, user_id=user_id):
-            try:
-                await require_role(session, org_id, user_id, Role.member)
-            except (ForbiddenError, NotFoundError) as exc:
-                raise DomainError(
-                    MessageCode.REPORT_SETTINGS_INVALID, detail="the person is not a member"
-                ) from exc
-            project = (
-                await session.execute(
-                    select(Tag.id).where(
-                        Tag.id == project_tag_id,
-                        Tag.org_id == org_id,
-                        Tag.kind == TagKind.project,
-                    )
-                )
-            ).scalar_one_or_none()
-            if project is None:
-                raise DomainError(
-                    MessageCode.REPORT_SETTINGS_INVALID, detail="not a project of that workspace"
-                )
+            unfit = await _unfit_destination(
+                session, org_id=org_id, project_tag_id=project_tag_id, user_id=user_id
+            )
+        if unfit is not None:
+            raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail=unfit)
     row.report_mode = report_mode.value
     row.report_org_id = org_id
     row.report_project_tag_id = project_tag_id
@@ -371,9 +385,15 @@ async def file(
     handle = await _handle(session, reporter_id)
     agent = await agent_label(session, agent_token_id)
 
-    from mycelium_core.services import tasks as tasks_svc
-
     async with _in_handler(session, org_id=dest.org_id, user_id=dest.user_id):
+        unfit = await _unfit_destination(
+            session,
+            org_id=dest.org_id,
+            project_tag_id=dest.project_tag_id,
+            user_id=dest.user_id,
+        )
+        if unfit is not None:
+            raise ConflictError(MessageCode.REPORT_DESTINATION_UNFIT, reason=unfit)
         language = await person_notify.language_of(session, dest.user_id)
         now = dt.datetime.now(dt.UTC)
         description = render(
@@ -666,9 +686,14 @@ async def reply(
     message answers every open question. Each is a request: what happens to
     the task is the handling workspace's."""
     report = await _own(session, reporter_id=reporter_id, report_id=report_id)
-    if report.withdrawn_at is not None:
-        raise ConflictError(MessageCode.REPORT_WITHDRAWN)
     text_ = clean(body)[:MESSAGE_MAX_CHARS]
+    if report.withdrawn_at is not None:
+        # Withdrawing again changes nothing and is answered as done, so a
+        # retried request is not an error; anything else on a withdrawn
+        # report is refused.
+        if action is ReporterAction.withdraw and not text_:
+            return await _view(session, report, as_reporter=True)
+        raise ConflictError(MessageCode.REPORT_WITHDRAWN)
     if not text_ and action is None:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
     size = _bytes(text_)
@@ -713,15 +738,17 @@ async def _tell_handler(
     """Tell the handling workspace what the reporter wrote, and carry out the
     one action that moves the task: ``still_broken`` asks it back to the
     initial state, and when the workflow refuses, the message says so."""
-    from mycelium_core.services import tasks as tasks_svc
-    from mycelium_core.services import workflow as workflow_svc
 
     user_id = await _handler_user(session, report)
     async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
-        language = await person_notify.language_of(session, user_id)
         task = (
             await session.execute(select(Task).where(Task.id == report.task_id))
         ).scalar_one_or_none()
+        # Told is the task's owner, the person accountable for it, as an
+        # escalation is: it follows a transfer of the task, and an assignee
+        # may be a model. The person reports were filed under only writes.
+        told = task.owner_id if task is not None else user_id
+        language = await person_notify.language_of(session, told)
         lines = [message.body] if message.body else []
         action = ReporterAction(message.action) if message.action else None
         if action is not None:
@@ -762,7 +789,7 @@ async def _tell_handler(
             await person_notify.tell(
                 session,
                 org_id=report.handler_org_id,
-                person_id=user_id,
+                person_id=told,
                 kind=NOTIFY_KIND_FROM_REPORTER,
                 title=render(
                     MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE,

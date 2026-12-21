@@ -22,6 +22,7 @@ from mycelium_core.errors import ConflictError, ForbiddenError, QuotaExceededErr
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.body_reference import BodyReference
+from mycelium_core.models.notification import Notification
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.user_report import (
@@ -32,6 +33,7 @@ from mycelium_core.models.user_report import (
 )
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import memberships as mem_svc
 from mycelium_core.services import readiness
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -254,6 +256,36 @@ async def test_a_destination_must_be_a_project_of_that_workspace_and_a_member() 
                 project_tag_id=w.project,
                 user_id=w.rep_user,  # not a member of the operator's workspace
             )
+
+
+async def test_an_archived_destination_project_refuses_filing_and_configuring() -> None:
+    """Observed failing on 2026-12-21 with the project's status left out of
+    the destination check: the report was filed into the archived project."""
+    w = await _world()
+    async with w.operator() as s:  # type: ignore[attr-defined]
+        await s.execute(text("UPDATE tags SET status = 'archived' WHERE id = :t"), {"t": w.project})
+    with pytest.raises(ConflictError) as exc:
+        await w.file(body="Nobody receives this")
+    assert exc.value.code == MessageCode.REPORT_DESTINATION_UNFIT
+    async with w.operator() as s:  # type: ignore[attr-defined]
+        n = (
+            await s.execute(
+                select(func.count()).select_from(Task).where(Task.title == "Nobody receives this")
+            )
+        ).scalar_one()
+    assert n == 0
+    from mycelium_core.errors import DomainError
+
+    with pytest.raises(DomainError) as exc2:
+        async with admin_session() as s:
+            await svc.configure(
+                s,
+                report_mode=svc.ReportMode.here,
+                org_id=w.op_org,
+                project_tag_id=w.project,
+                user_id=w.op_user,
+            )
+    assert exc2.value.code == MessageCode.REPORT_SETTINGS_INVALID
 
 
 async def test_a_failure_after_the_task_is_created_leaves_neither() -> None:
@@ -513,10 +545,40 @@ async def test_resolved_then_still_broken_puts_the_task_back_to_be_worked() -> N
     assert (await w.task_of(view.id)).state_id == await w.state("todo")
 
 
-async def test_still_broken_where_the_workflow_refuses_the_way_back_tells_the_operator() -> None:
+async def test_still_broken_where_the_workflow_refuses_the_way_back_tells_the_owner() -> None:
+    """The seeded workflow has no way from done back to todo. The task stays
+    where it is, the message is kept, and the task's owner is told why.
+
+    Reports are filed under a colleague and the task is then handed to the
+    workspace's owner, so the person told can only be the task's owner. (A
+    notification goes to the channels a person proved in that workspace: the
+    colleague, just added, has none there, so the owner is the one with a
+    channel, and telling the colleague instead leaves no row at all.)
+    Observed failing on 2026-12-21 with the service telling the person
+    reports are filed under."""
     w = await _world()
+    email = f"{uuid.uuid4().hex[:10]}@example.test"
+    async with admin_session() as s:
+        colleague = (
+            await signup(s, email=email, password="pw-strong-123", org_name="Colleague")
+        ).user_id
+    async with w.operator() as s:  # type: ignore[attr-defined]
+        await mem_svc.add_member(s, org_id=w.op_org, actor_id=w.op_user, email=email, role="member")
+    async with admin_session() as s:
+        await svc.configure(
+            s,
+            report_mode=svc.ReportMode.here,
+            org_id=w.op_org,
+            project_tag_id=w.project,
+            user_id=colleague,
+        )
     view = await w.file()
     task = await w.task_of(view.id)
+    assert task.owner_id == colleague
+    async with w.operator() as s:  # type: ignore[attr-defined]
+        await s.execute(
+            text("UPDATE tasks SET owner_id = :u WHERE id = :t"), {"u": w.op_user, "t": task.id}
+        )
     await w.move(task.id, "in_progress")
     await w.move(task.id, "done")
     async with w.reporter() as s:  # type: ignore[attr-defined]
@@ -534,7 +596,19 @@ async def test_still_broken_where_the_workflow_refuses_the_way_back_tells_the_op
                 select(UserReportMessage.action).where(UserReportMessage.report_id == view.id)
             )
         ).scalar_one()
+        told = list(
+            (
+                await s.execute(
+                    select(Notification.body).where(
+                        Notification.kind == svc.NOTIFY_KIND_FROM_REPORTER,
+                        Notification.user_id == w.op_user,
+                    )
+                )
+            ).scalars()
+        )
     assert message == ReporterAction.still_broken.value
+    assert told
+    assert all("does not let the task go back to todo" in b for b in told)
 
 
 async def test_confirm_and_withdraw_are_recorded_and_a_withdrawn_report_takes_nothing_more() -> (
@@ -551,6 +625,20 @@ async def test_confirm_and_withdraw_are_recorded_and_a_withdrawn_report_takes_no
             s, reporter_id=w.rep_user, report_id=view.id, body="", action=ReporterAction.withdraw
         )
         assert withdrawn.phase is svc.Phase.withdrawn
+    async with w.reporter() as s:  # type: ignore[attr-defined]
+        again = await svc.reply(
+            s, reporter_id=w.rep_user, report_id=view.id, body="", action=ReporterAction.withdraw
+        )
+        assert again.phase is svc.Phase.withdrawn
+        assert again.withdrawn_at == withdrawn.withdrawn_at
+        n = (
+            await s.execute(
+                select(func.count())
+                .select_from(UserReportMessage)
+                .where(UserReportMessage.report_id == view.id)
+            )
+        ).scalar_one()
+    assert n == 2  # confirm and the first withdrawal: the second wrote nothing
     with pytest.raises(ConflictError) as exc:
         async with w.reporter() as s:  # type: ignore[attr-defined]
             await svc.reply(s, reporter_id=w.rep_user, report_id=view.id, body="again", action=None)
