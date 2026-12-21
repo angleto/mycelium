@@ -67,7 +67,10 @@ logos, by reportlab's decode check.
    that is not what its name says is dropped, or the file is refused when it
    could not be drawn without it. A WebP keeps one picture, or one in each
    frame when its header says it is an animation: a second one is drawn by no
-   decoder, and only its label says what it is.
+   decoder, and only its label says what it is. A PNG is held to the order its
+   specification gives: one picture, the palette only of a picture that uses
+   one, as many frames as the animation declares, and nothing that describes
+   the picture after it. A JPEG table that no scan follows is dropped.
 3. When EXIF orientation is 2 to 8 the image is decoded, the orientation is
    applied to the pixels and the image is encoded again (JPEG with its own
    quantisation tables, WebP lossless when it was), and the result must pass
@@ -126,10 +129,17 @@ What this does not protect against, and where it stops holding:
 - Bytes hidden inside the picture data itself: after the last coded block of a
   JPEG scan or of a compressed stream, or inside a colour profile. No camera
   or editor writes metadata there, and finding it needs a full decode.
+- Bytes in a table that is well formed and that the picture does not use: a
+  JPEG quantisation or Huffman table no scan names, the common palette of a
+  GIF whose frames all have their own.
 - The ICC profile's description, which can name a device model.
 - Rows and objects stored before this record, except those the maintenance
   commands move. Cleaning them in place, and deciding what to do with a
   stored HEIC, is not part of this record.
+- An animated PNG with an orientation, a default picture that is not a frame
+  and a first frame smaller than the canvas is refused as unreadable: the
+  decoder used to rotate it draws that frame over the default picture. An
+  upright one is stored.
 - A 16-bit-per-channel RGB PNG with an orientation is reduced to 8 bits when
   it is rotated (Pillow decodes it as 8-bit); an upright one is untouched.
 - Past 50 million pixels nothing is stored; the limit is a deployment
@@ -187,4 +197,5 @@ the same machine under load, `make_storable` alone:
 | JPEG, 94 MB of stuffed zeros in one scan | 18.2 s | 1.7 s |
 | GIF, 94 MB of one-byte sub-blocks | 8.2 s | refused in 0.4 s |
 | PNG, 94 MB of empty chunks | 6.3 s | refused in 1.9 s |
+| PNG, orientation 6, 357 bytes, no picture of its own | never ended | refused before any decode |
 | WebP, orientation 6, 4 MB of 1x1 frames | 220 s | refused before any decode |

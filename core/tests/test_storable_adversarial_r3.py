@@ -17,55 +17,34 @@ import zlib
 
 import _image_fixtures as fx
 import pytest
+from _apng_fixtures import (
+    BLUE,
+    CLEAR,
+    EXIF,
+    GREEN,
+    HEIGHT,
+    MAX_PIXELS,
+    RED,
+    STILL,
+    WIDTH,
+    chunk,
+    control,
+    count,
+    frame,
+    pixels,
+    png,
+)
 from PIL import Image
 
 from mycelium_core.storable import ImageRefused, make_storable
-
-MAX_PIXELS = 50_000_000
-EXIF = b"Exif\x00\x00" + fx.build_exif(orientation=1)
-WIDTH, HEIGHT = 8, 6
-
-
-def _chunk(kind: bytes, payload: bytes) -> bytes:
-    crc = struct.pack(">I", zlib.crc32(kind + payload))
-    return struct.pack(">I", len(payload)) + kind + payload + crc
-
-
-def _pixels(colour: tuple[int, ...], width: int = WIDTH, height: int = HEIGHT) -> bytes:
-    return zlib.compress((b"\x00" + bytes(colour) * width) * height)
-
-
-def _control(sequence: int, width: int = WIDTH, height: int = HEIGHT, ops: int = 0) -> bytes:
-    """An ``fcTL`` at the corner, 100 ms; ``ops`` is disposal << 8 | blend."""
-    fields = struct.pack(">IIIIIHHH", sequence, width, height, 0, 0, 10, 100, ops)
-    return _chunk(b"fcTL", fields)
-
-
-def _frame(sequence: int, data: bytes) -> bytes:
-    return _chunk(b"fdAT", struct.pack(">I", sequence) + data)
-
-
-def _count(frames: int) -> bytes:
-    return _chunk(b"acTL", struct.pack(">II", frames, 0))
-
-
-def _png(*chunks: bytes, orientation: int = 1, colour_type: int = 6) -> bytes:
-    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, colour_type, 0, 0, 0)
-    exif = _chunk(b"eXIf", fx.build_exif(orientation=orientation)) if orientation != 1 else b""
-    body = _chunk(b"IHDR", header) + exif + b"".join(chunks) + _chunk(b"IEND", b"")
-    return b"\x89PNG\r\n\x1a\n" + body
-
-
-RED, BLUE, GREEN, CLEAR = (255, 0, 0, 255), (0, 0, 255, 255), (0, 255, 0, 255), (0, 0, 0, 0)
-STILL = _chunk(b"IDAT", _pixels(RED))
 
 
 @pytest.mark.parametrize("declared", [0, 1, 2])
 def test_a_rotated_png_whose_picture_is_only_a_frame_ends(declared: int) -> None:
     """In a process of its own with a CPU limit: the loop has no way out, and
     a thread that runs it cannot be stopped."""
-    frames = _control(0) + _frame(1, _pixels(RED)) + _control(2) + _frame(3, _pixels(BLUE))
-    data = _png(_count(declared), frames, orientation=6)
+    frames = control(0) + frame(1, pixels(RED)) + control(2) + frame(3, pixels(BLUE))
+    data = png(count(declared), frames, orientation=6)
     code = (
         "import sys\n"
         "from mycelium_core.storable import ImageRefused, make_storable\n"
@@ -84,17 +63,17 @@ def test_a_rotated_png_whose_picture_is_only_a_frame_ends(declared: int) -> None
     assert done.returncode == 0, done.stderr.decode()[-300:]
 
 
-ANIMATED = _control(0) + STILL + _control(1) + _frame(2, _pixels(BLUE))
-GRAY = _chunk(b"IDAT", zlib.compress((b"\x00" + bytes(WIDTH)) * HEIGHT))
+ANIMATED = control(0) + STILL + control(1) + frame(2, pixels(BLUE))
+GRAY = chunk(b"IDAT", zlib.compress((b"\x00" + bytes(WIDTH)) * HEIGHT))
 UNDRAWN = {
-    "a frame past the declared count": _png(_count(2), ANIMATED, _control(3), _frame(4, EXIF)),
-    "a frame when the count comes after the picture": _png(
-        STILL, _count(1), _control(0), _frame(1, EXIF)
+    "a frame past the declared count": png(count(2), ANIMATED, control(3), frame(4, EXIF)),
+    "a frame when the count comes after the picture": png(
+        STILL, count(1), control(0), frame(1, EXIF)
     ),
-    "a frame when the count is zero": _png(_count(0), STILL, _control(0), _frame(1, EXIF)),
-    "a still picture after the frames": _png(_count(2), ANIMATED, _chunk(b"IDAT", EXIF)),
-    "a palette of a grey picture": _png(
-        _chunk(b"PLTE", EXIF.ljust(768, b"\x00")[:768]), GRAY, colour_type=0
+    "a frame when the count is zero": png(count(0), STILL, control(0), frame(1, EXIF)),
+    "a still picture after the frames": png(count(2), ANIMATED, chunk(b"IDAT", EXIF)),
+    "a palette of a grey picture": png(
+        chunk(b"PLTE", EXIF.ljust(768, b"\x00")[:768]), GRAY, colour_type=0
     ),
 }
 
@@ -150,15 +129,15 @@ def test_the_default_picture_does_not_show_through_the_frames(
     picture is. The control is the same animation without one."""
     if default:
         chunks = [
-            STILL, _control(0, ops=ops), _frame(1, _pixels(first)),
-            _control(2, 2, 2, ops=1), _frame(3, _pixels(GREEN, 2, 2)),
+            STILL, control(0, ops=ops), frame(1, pixels(first)),
+            control(2, 2, 2, ops=1), frame(3, pixels(GREEN, 2, 2)),
         ]  # fmt: skip
     else:
         chunks = [
-            _control(0, ops=ops), _chunk(b"IDAT", _pixels(first)),
-            _control(1, 2, 2, ops=1), _frame(2, _pixels(GREEN, 2, 2)),
+            control(0, ops=ops), chunk(b"IDAT", pixels(first)),
+            control(1, 2, 2, ops=1), frame(2, pixels(GREEN, 2, 2)),
         ]  # fmt: skip
-    stored = make_storable(_png(_count(2), *chunks, orientation=3), max_pixels=MAX_PIXELS)
+    stored = make_storable(png(count(2), *chunks, orientation=3), max_pixels=MAX_PIXELS)
     with Image.open(io.BytesIO(stored)) as im:
         im.seek(shown + bool(getattr(im, "default_image", False)))
         im.load()

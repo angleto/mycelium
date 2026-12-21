@@ -82,7 +82,7 @@ import io
 import re
 import struct
 import zlib
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -461,6 +461,8 @@ def _walk_jpeg(data: bytes) -> _Walked:
     # Component id to the share of the picture's samples it holds.
     components: dict[int, float] = {}
     samples = 0.0
+    # Where in ``out`` the tables are that no scan has followed yet.
+    unused: list[int] = []
     pieces = _Pieces()
     while True:
         pieces.one()
@@ -488,6 +490,7 @@ def _walk_jpeg(data: bytes) -> _Walked:
                 samples += components[component] * width * height
             end = _jpeg_scan_end(data, end)
             out.append(data[pos:end])
+            unused.clear()
         elif marker in _JPEG_SOF:
             count = payload[5] if len(payload) > 5 else 0
             if components or count == 0 or len(payload) != 6 + 3 * count:
@@ -502,6 +505,7 @@ def _walk_jpeg(data: bytes) -> _Walked:
         elif marker in _JPEG_TABLES:
             if not _jpeg_tables_are_exact(marker, payload):
                 raise _Malformed
+            unused.append(len(out))
             out.append(data[pos:end])
         elif marker == 0xE0:
             # JFIF without a thumbnail stays, its fourteen bytes and no more; a
@@ -528,35 +532,33 @@ def _walk_jpeg(data: bytes) -> _Walked:
         pos = end
     if samples == 0:  # no scan, or a frame with no area
         raise _Malformed
+    for index in unused:
+        out[index] = b""
     if icc:
         _jpeg_place_icc(out, icc)
     return _Walked(b"".join(out), width, height, exif, decode_samples=int(samples))
 
 
-# The chunks kept, with the lengths their specification allows them. Everything
-# else, text and EXIF included, is dropped, and so is an ancillary chunk of
-# another length, or a second one of the same type: it is not what its name
-# says. A critical chunk (upper-case first letter) that is unknown or of a
-# wrong length cannot be dropped without breaking the decode, so it makes the
-# file unreadable rather than silently damaged; the same holds for the chunks
-# an animation is made of.
-_PNG_ONCE: dict[bytes, frozenset[int]] = {
-    b"IHDR": frozenset({13}),
-    b"PLTE": frozenset(range(3, 769, 3)),
-    b"IEND": frozenset({0}),
-    b"tRNS": frozenset(range(1, 257)),
-    b"cHRM": frozenset({32}),
-    b"gAMA": frozenset({4}),
-    b"sBIT": frozenset({1, 2, 3, 4}),
-    b"sRGB": frozenset({1}),
-    b"cICP": frozenset({4}),
-    b"mDCV": frozenset({24}),
-    b"cLLI": frozenset({8}),
-    b"bKGD": frozenset({1, 2, 6}),
-    b"pHYs": frozenset({9}),
-    b"acTL": frozenset({8}),
+# The channels of a picture, by its colour type: grey, colour, palette, grey
+# with alpha, colour with alpha. The bit depths each allows are beside them.
+_PNG_CHANNELS = {0: 1, 2: 3, 3: 3, 4: 2, 6: 4}
+_PNG_DEPTHS = {
+    0: frozenset({1, 2, 4, 8, 16}),
+    2: frozenset({8, 16}),
+    3: frozenset({1, 2, 4, 8}),
+    4: frozenset({8, 16}),
+    6: frozenset({8, 16}),
 }
-_PNG_REQUIRED = frozenset({b"IHDR", b"PLTE", b"IEND", b"acTL", b"fcTL"})
+# Ancillary chunks whose length does not depend on the picture.
+_PNG_FIXED = {
+    b"cHRM": 32,
+    b"gAMA": 4,
+    b"sRGB": 1,
+    b"cICP": 4,
+    b"mDCV": 24,
+    b"cLLI": 8,
+    b"pHYs": 9,
+}
 # What a decoder needs to show the colours as meant, beside the profile.
 _PNG_COLOUR = frozenset({b"cHRM", b"gAMA", b"sRGB", b"cICP", b"mDCV", b"cLLI"})
 
@@ -586,66 +588,204 @@ def _png_icc(chunk: bytes) -> bytes:
     return _png_chunk(b"iCCP", name + b"\x00\x00" + zlib.compress(profile))
 
 
-def _walk_png(data: bytes) -> _Walked:
-    n = len(data)
+def _png_chunks(data: bytes, pieces: _Pieces) -> Iterator[tuple[bytes, bytes, bytes]]:
+    """(type, payload, whole chunk) of each chunk, ``IEND`` included and last;
+    what follows it is dropped."""
     pos = 8
-    out = [_PNG_SIGNATURE]
-    width = height = 0
-    frames = 0
-    exif: bytes | None = None
-    seen: set[bytes] = set()
-    pieces = _Pieces()
-    while True:
+    ctype = b""
+    while ctype != b"IEND":
         pieces.one()
-        if pos + 12 > n:
+        if pos + 12 > len(data):
             raise _Malformed
-        length = int.from_bytes(data[pos : pos + 4], "big")
+        end = pos + 12 + int.from_bytes(data[pos : pos + 4], "big")
+        if end > len(data):
+            raise _Malformed
         ctype = data[pos + 4 : pos + 8]
-        end = pos + 12 + length
-        if end > n or (ctype == b"IHDR") != (pos == 8):
-            raise _Malformed
-        if ctype == b"IHDR":
-            width = int.from_bytes(data[pos + 8 : pos + 12], "big")
-            height = int.from_bytes(data[pos + 12 : pos + 16], "big")
-        if ctype == b"IDAT":
-            out.append(data[pos:end])
-        elif ctype == b"fdAT":
-            # A frame's pixels, which only an animation has: in a still
-            # picture no decoder reads them.
-            if b"fcTL" in seen and b"acTL" in seen:
-                out.append(data[pos:end])
-        elif ctype == b"eXIf":
-            if exif is None:
-                exif = data[pos + 8 : end - 4]
-        elif ctype == b"iCCP":
-            if ctype not in seen:
-                out.append(_png_icc(data[pos:end]))
-        elif (ctype == b"fcTL" and length == 26) or (
-            ctype not in seen and length in _PNG_ONCE.get(ctype, ())
-        ):
-            out.append(data[pos:end])
-            frames += ctype == b"fcTL"
-        elif ctype in _PNG_REQUIRED or ctype[:1].isupper():
-            raise _Malformed
-        seen.add(ctype)
+        yield ctype, data[pos + 8 : end - 4], data[pos:end]
         pos = end
-        if ctype == b"IEND":
-            break
+
+
+@dataclass(frozen=True)
+class _PngHeader:
+    width: int
+    height: int
+    depth: int
+    colour: int
+
+
+def _png_header(payload: bytes) -> _PngHeader:
+    if len(payload) != 13:
+        raise _Malformed
+    width, height, depth, colour, compression, filters, interlace = struct.unpack(
+        ">IIBBBBB", payload
+    )
+    if depth not in _PNG_DEPTHS.get(colour, ()) or compression or filters or interlace > 1:
+        raise _Malformed
     if width == 0 or height == 0:
         raise _Malformed
-    return _Walked(b"".join(out), width, height, exif, frames=max(1, frames))
+    return _PngHeader(width, height, depth, colour)
+
+
+def _png_ancillary_fits(ctype: bytes, length: int, header: _PngHeader, palette: int) -> bool:
+    """Whether an ancillary chunk has the length its specification gives it in
+    this picture, and so can be what its name says."""
+    if ctype == b"tRNS":
+        if header.colour == 3:
+            return 1 <= length <= palette
+        return length == {0: 2, 2: 6}.get(header.colour)
+    if ctype == b"bKGD":
+        return length == {0: 2, 4: 2, 2: 6, 6: 6, 3: 1}[header.colour]
+    if ctype == b"sBIT":
+        return length == _PNG_CHANNELS[header.colour]
+    return length == _PNG_FIXED.get(ctype)
+
+
+def _walk_png(data: bytes) -> _Walked:
+    """Keep what the picture is made of, in the one order the specification
+    allows: header, what describes the picture, the picture, its frames, end.
+
+    A chunk that a decoder needs and that is out of its place makes the file
+    unreadable. A chunk that no decoder draws is dropped whatever its label:
+    an ancillary one after the picture, of another length or a second time; a
+    palette in a picture without one; frames when there is no animation, or
+    past the number it declares."""
+    chunks = _png_chunks(data, _Pieces())
+    first, payload, whole = next(chunks)
+    if first != b"IHDR":
+        raise _Malformed
+    header = _png_header(payload)
+    out = [_PNG_SIGNATURE, whole]
+    exif: bytes | None = None
+    seen: set[bytes] = set()
+    palette = declared = 0
+    # The picture is one run of IDAT; ``closed`` when another chunk ends it.
+    pictured = closed = False
+    # Frames of the animation, and whether the last one has its pixels: a
+    # frame before the picture is drawn from it.
+    frames = 0
+    filled = True
+    surplus = False
+    for ctype, payload, whole in chunks:
+        if ctype != b"IDAT" and pictured:
+            closed = True
+        if ctype == b"IDAT":
+            if closed or (header.colour == 3 and not palette):
+                raise _Malformed
+            pictured = filled = True
+            out.append(whole)
+        elif ctype == b"IHDR":
+            raise _Malformed
+        elif ctype == b"PLTE":
+            colours, broken = divmod(len(payload), 3)
+            if broken or not 1 <= colours <= 256:
+                raise _Malformed
+            if header.colour == 3:  # elsewhere it is a suggestion, or forbidden
+                if palette or pictured or colours > 1 << header.depth:
+                    raise _Malformed
+                palette = colours
+                out.append(whole)
+        elif ctype == b"acTL":
+            if len(payload) != 8:
+                raise _Malformed
+            if not pictured and not declared:
+                declared = int.from_bytes(payload[:4], "big")
+                if declared:
+                    out.append(whole)
+        elif ctype == b"fcTL":
+            if frames < declared:
+                if not filled or len(payload) != 26 or (frames and not pictured):
+                    raise _Malformed
+                if not _png_frame_fits(payload, header, whole_canvas=not pictured):
+                    raise _Malformed
+                frames += 1
+                filled = False
+                out.append(whole)
+            else:
+                surplus = True
+        elif ctype == b"fdAT":
+            if declared and not surplus:
+                if not frames or not pictured or len(payload) < 4:
+                    raise _Malformed
+                filled = True
+                out.append(whole)
+        elif ctype == b"eXIf":
+            if exif is None:
+                exif = payload
+        elif ctype == b"IEND":
+            if payload:
+                raise _Malformed
+            out.append(whole)
+        elif ctype[:1].isupper():
+            raise _Malformed
+        elif not pictured and ctype not in seen:
+            if ctype == b"iCCP":
+                out.append(_png_icc(whole))
+            elif _png_ancillary_fits(ctype, len(payload), header, palette):
+                out.append(whole)
+            seen.add(ctype)
+    if not pictured or not filled or frames != declared:
+        raise _Malformed
+    return _Walked(b"".join(out), header.width, header.height, exif, frames=max(1, frames))
+
+
+def _png_frame_fits(payload: bytes, header: _PngHeader, *, whole_canvas: bool) -> bool:
+    width, height, left, top = (int.from_bytes(payload[i : i + 4], "big") for i in (4, 8, 12, 16))
+    if payload[24] > 2 or payload[25] > 1:  # disposal and blend
+        return False
+    if whole_canvas:  # drawn from the picture itself
+        return (width, height, left, top) == (header.width, header.height, 0, 0)
+    return (
+        width > 0 and height > 0 and left + width <= header.width and top + height <= header.height
+    )
+
+
+def _png_apart(data: bytes) -> tuple[bytes, bytes] | None:
+    """For a walked animation whose picture is none of its frames: the picture
+    alone, and the animation alone, its first frame become its picture. None
+    for any other PNG.
+
+    Pillow draws the first frame over that picture, where the specification
+    starts from a clear canvas, so the two are decoded one by one. A first
+    frame smaller than the canvas cannot be a picture, and is refused."""
+    head: list[bytes] = []
+    picture: list[bytes] = []
+    animation: list[bytes] = []
+    count = b""
+    sequence = frames = 0
+    for ctype, payload, whole in _png_chunks(data, _Pieces()):
+        if ctype == b"acTL":
+            count = whole
+        elif ctype == b"IDAT":
+            if frames:
+                return None
+            picture.append(whole)
+        elif ctype == b"fcTL":
+            frames += 1
+            if frames == 1 and picture:
+                header = _png_header(data[16:29])
+                if not _png_frame_fits(payload, header, whole_canvas=True):
+                    raise _Malformed
+            animation.append(_png_chunk(ctype, struct.pack(">I", sequence) + payload[4:]))
+            sequence += 1
+        elif ctype == b"fdAT":
+            if frames == 1:
+                animation.append(_png_chunk(b"IDAT", payload[4:]))
+            else:
+                animation.append(_png_chunk(ctype, struct.pack(">I", sequence) + payload[4:]))
+                sequence += 1
+        elif ctype != b"IEND":
+            head.append(whole)
+    if not frames:
+        return None
+    end = _png_chunk(b"IEND", b"")
+    start = _PNG_SIGNATURE + b"".join(head)
+    return start + b"".join(picture) + end, start + count + b"".join(animation) + end
 
 
 def _png_with_colour_of(source: bytes, rotated: bytes) -> bytes:
     """``rotated`` with the colour chunks of ``source``, both already walked.
     Pillow's encoder writes the profile and none of these."""
-    colour = []
-    pos = 8
-    while source[pos + 4 : pos + 8] != b"IDAT":
-        end = pos + 12 + int.from_bytes(source[pos : pos + 4], "big")
-        if source[pos + 4 : pos + 8] in _PNG_COLOUR:
-            colour.append(source[pos:end])
-        pos = end
+    colour = [w for c, _, w in _png_chunks(source, _Pieces()) if c in _PNG_COLOUR]
     after_header = 8 + 12 + 13
     return rotated[:after_header] + b"".join(colour) + rotated[after_header:]
 
@@ -752,6 +892,7 @@ def _riff_chunks(data: bytes, start: int, stop: int, pieces: _Pieces) -> list[tu
 
 
 _VP8X_ANIMATION = 0x02
+_VP8X_ALPHA = 0x10
 _VP8X_ICC = 0x20
 _VP8X_EXIF = 0x08
 _VP8X_XMP = 0x04
@@ -779,11 +920,14 @@ def _webp_alpha_is_one(payload: bytes, width: int, height: int) -> bool:
     return payload[0] & 0x03 == 1 or len(payload) == 1 + width * height
 
 
-def _webp_picture(chunks: list[tuple[bytes, bytes]]) -> tuple[bytes, int, int, bool]:
+def _webp_picture(
+    chunks: list[tuple[bytes, bytes]], *, transparent: bool
+) -> tuple[bytes, int, int, bool]:
     """The one picture among ``chunks``, with its size and whether it is
     lossless: the first bitstream, and for a lossy one the transparency
-    before it. A second one, or a plane with no picture to apply to, is drawn
-    by no decoder, so it is not kept: only its label says it is a picture."""
+    before it, when the file's header declares one. A second picture, or a
+    plane with no picture to apply to or that the header denies, is not kept:
+    only its label says what it is."""
     alpha: bytes | None = None
     for fourcc, payload in chunks:
         if fourcc == b"ALPH" and alpha is None:
@@ -794,7 +938,7 @@ def _webp_picture(chunks: list[tuple[bytes, bytes]]) -> tuple[bytes, int, int, b
         elif fourcc == b"VP8 ":
             width, height = _vp8_size(payload)
             picture = _riff_chunk(fourcc, payload)
-            if alpha is not None:
+            if alpha is not None and transparent:
                 if not _webp_alpha_is_one(alpha, width, height):
                     raise _Malformed
                 picture = _riff_chunk(b"ALPH", alpha) + picture
@@ -817,13 +961,9 @@ def _walk_webp(data: bytes) -> _Walked:
     chunks = _riff_chunks(data, 12, riff_end, pieces)
     # The header says which of the two a file is, a picture or an animation,
     # and a decoder reads the chunks of that one only.
-    animated = (
-        chunks[0][0] == b"VP8X"
-        and bool(chunks[0][1][:1])
-        and bool(chunks[0][1][0] & _VP8X_ANIMATION)
-        if chunks
-        else False
-    )
+    flags = chunks[0][1][0] if chunks and chunks[0][0] == b"VP8X" and chunks[0][1] else 0
+    animated = bool(flags & _VP8X_ANIMATION)
+    transparent = bool(flags & _VP8X_ALPHA)
     for index, (fourcc, payload) in enumerate(chunks):
         if fourcc == b"VP8X":
             # First, once, and written last: its flags say what was kept.
@@ -843,9 +983,12 @@ def _walk_webp(data: bytes) -> _Walked:
             if len(payload) < 16:
                 raise _Malformed
             # An animation's bitstreams live inside its frames, one in each.
-            picture, w, h, frame_lossless = _webp_picture(
-                _riff_chunks(payload, 16, len(payload), pieces)
-            )
+            inner = _riff_chunks(payload, 16, len(payload), pieces)
+            # The players draw a frame's plane without asking the header, so
+            # one the header denies can be neither dropped nor believed.
+            if not transparent and any(c == b"ALPH" for c, _ in inner):
+                raise _Malformed
+            picture, w, h, frame_lossless = _webp_picture(inner, transparent=transparent)
             if (w, h) != (_u24le(payload, 6) + 1, _u24le(payload, 9) + 1):
                 raise _Malformed
             lossless = lossless or frame_lossless
@@ -862,7 +1005,7 @@ def _walk_webp(data: bytes) -> _Walked:
         if not frames:
             raise _Malformed
     else:
-        picture, w, h, lossless = _webp_picture(chunks)
+        picture, w, h, lossless = _webp_picture(chunks, transparent=transparent)
         if header is not None and (w, h) != (width, height):
             raise _Malformed
         width, height = w, h
@@ -952,14 +1095,24 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
     _refuse_too_many_frames(walked, walked.frames, max_pixels)
     method = _transpose_method(orientation)
     try:
-        with Image.open(io.BytesIO(walked.data), formats=[_PIL_FORMAT[fmt]]) as im:
+        # An animated PNG may open with a picture for readers that do not play
+        # it, which is no frame of the animation.
+        apart = _png_apart(walked.data) if fmt is ImageFormat.PNG else None
+        opening = []
+        if apart is not None:
+            with Image.open(io.BytesIO(apart[0]), formats=["PNG"]) as still:
+                still.load()
+                turned = still.transpose(method)
+                turned.info = {
+                    k: v for k, v in still.info.items() if k == "transparency" and v is not None
+                }
+                opening.append(turned)
+        moving = walked.data if apart is None else apart[1]
+        with Image.open(io.BytesIO(moving), formats=[_PIL_FORMAT[fmt]]) as im:
             if im.size != (walked.width, walked.height):
                 raise _Malformed
             n_frames = int(getattr(im, "n_frames", 1))
             _refuse_too_many_frames(walked, n_frames, max_pixels)
-            # An animated PNG may open with a picture for readers that do not
-            # play it, which is no frame of the animation.
-            apart = bool(getattr(im, "default_image", False))
             icc = im.info.get("icc_profile")
             loop = im.info.get("loop", 0)
             frames = []
@@ -988,16 +1141,17 @@ def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int
                 options["lossless"] = walked.lossless
                 if not walked.lossless:
                     options["quality"] = 90
-            if fmt is ImageFormat.PNG and "transparency" in frames[0].info:
-                options["transparency"] = frames[0].info["transparency"]
-            if n_frames > 1:
+            pictures = opening + frames
+            if fmt is ImageFormat.PNG and "transparency" in pictures[0].info:
+                options["transparency"] = pictures[0].info["transparency"]
+            if len(pictures) > 1:
                 options.update(
-                    save_all=True, append_images=frames[1:], duration=durations, loop=loop
+                    save_all=True, append_images=pictures[1:], duration=durations, loop=loop
                 )
-                if apart:
-                    options.update(default_image=True, duration=durations[1:])
+                if opening:
+                    options["default_image"] = True
             buffer = io.BytesIO()
-            frames[0].save(buffer, _PIL_FORMAT[fmt], **options)
+            pictures[0].save(buffer, _PIL_FORMAT[fmt], **options)
     except (ImageRefused, _Malformed):
         raise
     except Exception as exc:
