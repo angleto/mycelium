@@ -60,7 +60,12 @@ KNOWN_GAPS: dict[str, str] = {
 
 #: Arguments a tool declares for its own surface only (they shape the answer,
 #: never which rows come back). Listed so a new one is a visible decision.
-_EXTRAS: dict[str, set[str]] = {"list_notes": {"fields"}}
+_EXTRAS: dict[str, set[str]] = {
+    "list_notes": {"fields"},
+    # Where a reading longer than one answer goes on (read_budget.report).
+    "report_read": {"offset"},
+    "task_report": {"offset"},
+}
 
 
 def _extras(name: str, op: ops.Operation) -> set[str]:
