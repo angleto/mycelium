@@ -227,19 +227,20 @@ describe('table cells render their inline markup', () => {
     expect(view.state.sliceDoc()).toBe(src)
   })
 
-  it('a backticked id and an @ reference in a cell are the editor chip', async () => {
+  it('an @ reference in a cell is the editor chip, a backticked id is code', async () => {
     _clearCacheForTest()
     const src = 'prima\n\n| a | b |\n|---|---|\n| `91cf6aaa` | `npm run` |\n| @91cf6aaa | @task:abcd1234 |\n\ndopo\n'
     const view = open(src)
     putCaret(view, 0)
     // The chip layer decorates asynchronously, as in a paragraph.
     await vi.waitFor(() =>
-      expect(view.contentDOM.querySelectorAll('.cm-md-tcell [data-entity-prefix]')).toHaveLength(3),
+      expect(view.contentDOM.querySelectorAll('.cm-md-tcell [data-entity-prefix]')).toHaveLength(2),
     )
     const chips = Array.from(view.contentDOM.querySelectorAll('.cm-md-tcell [data-entity-prefix]'))
-    expect(chips.map((c) => c.getAttribute('data-entity-prefix'))).toEqual(['91cf6aaa', '91cf6aaa', 'abcd1234'])
-    expect(chips.map((c) => c.getAttribute('data-entity-kind'))).toEqual([null, null, 'task'])
-    // Plain code that is not an id carries no chip attribute.
+    expect(chips.map((c) => c.getAttribute('data-entity-prefix'))).toEqual(['91cf6aaa', 'abcd1234'])
+    expect(chips.map((c) => c.getAttribute('data-entity-kind'))).toEqual([null, 'task'])
+    // Code in a cell, an id or not, carries no chip attribute (task 17013870).
+    expect(cells(view)[2].querySelector('[data-entity-prefix]')).toBeNull()
     expect(cells(view)[3].querySelector('[data-entity-prefix]')).toBeNull()
     expect(view.state.sliceDoc()).toBe(src)
   })

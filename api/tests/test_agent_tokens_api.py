@@ -190,8 +190,7 @@ async def test_non_owner_cannot_mint() -> None:
             s.add(Membership(org_id=owner.org_id, user_id=member.user_id, role=Role.member))
             await s.flush()
 
-        async with admin_session() as s:
-            member_pair = await login(s, email=member_email, password="pw-strong-123")
+        member_pair = await login(email=member_email, password="pw-strong-123")
         headers = {
             "Authorization": f"Bearer {member_pair.access_token}",
             "X-Workspace-Id": str(owner.org_id),

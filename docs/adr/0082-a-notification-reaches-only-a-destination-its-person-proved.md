@@ -98,3 +98,16 @@ target last.
 - Who may *read* a preference: unchanged, a person reads their own.
 - Delivery health (whether a channel actually works): a separate defect,
   Mycelium task 70fc3547.
+
+## Amendment (2026-12-13, task 1aa26d26): what waits for a person is sent the same way
+
+Three kinds of message join the reminders and the confirmations: an
+escalation opened on a task the person owns (`escalation`), a decision past
+a deadline (`decision_deadline`), and a session that has waited for its
+person (`session_waiting`); confirmations keep `person_confirmation`. They
+go only to the channels this ADR admits: on, and with a destination the
+person proved, a device for Web Push. A person with none of them is told
+nothing, and the decision is still listed where it waits. Each kind is
+capped at ten an hour per person and channel (ADR-0104 amendment of the same
+date).
+

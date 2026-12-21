@@ -100,6 +100,14 @@ export function TaskChecks({ taskId, version }: { taskId: string; version: numbe
                         <span className={Number(cmd.exit_code) === 0 ? 'ok' : 'error'}>
                           {t('checks.exit', { code: cmd.exit_code })}
                         </span>
+                        {cmd.checked_count != null && (
+                          <>
+                            {' '}
+                            <span className={cmd.checked_count === 0 ? 'error' : undefined}>
+                              {t('checks.checked', { count: cmd.checked_count })}
+                            </span>
+                          </>
+                        )}
                       </li>
                     ))}
                   </ul>

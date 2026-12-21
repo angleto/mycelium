@@ -36,6 +36,10 @@ function row(over: Partial<SessionRow> = {}): SessionRow {
     heard_at: ago(5),
     group: 'working',
     held: [],
+    turn: null,
+    touched: [],
+    touched_more: 0,
+    seen_at: null,
     can_send: false,
     ...over,
   }
@@ -62,15 +66,15 @@ describe('waited', () => {
 describe('sessionState', () => {
   it('tells a permission from a question, with how long it has waited', () => {
     expect(
-      sessionState(row({ attention: 'blocked', blocked_on: 'permission', attention_since: ago(12 * 60), group: 'needs_you' }), NOW, t),
+      sessionState(row({ attention: 'blocked', blocked_on: 'permission', attention_since: ago(12 * 60), group: 'asks_you' }), NOW, t),
     ).toBe('Waiting for a permission · 12 min')
     expect(
-      sessionState(row({ attention: 'blocked', blocked_on: 'question', attention_since: ago(90), group: 'needs_you' }), NOW, t),
+      sessionState(row({ attention: 'blocked', blocked_on: 'question', attention_since: ago(90), group: 'asks_you' }), NOW, t),
     ).toBe('Waiting for an answer · 1 min')
   })
 
   it('says a finished session waits for the next instruction', () => {
-    expect(sessionState(row({ attention: 'your_turn', attention_since: ago(3 * 3600), group: 'needs_you' }), NOW, t)).toBe(
+    expect(sessionState(row({ attention: 'your_turn', attention_since: ago(3 * 3600), group: 'finished_unseen' }), NOW, t)).toBe(
       'Finished, waiting for your next instruction · 3 h',
     )
   })
@@ -97,22 +101,52 @@ describe('sessionName and sessionMeta', () => {
     expect(sessionName(row({ project: null, label: 'cc-humus' }), t)).toBe('cc-humus')
   })
 
-  it('repeats nothing the name already says', () => {
+  it('repeats nothing the name already says and shows host, model and missing capabilities', () => {
     const r = row({ project: null, machine: 'lab', title: null, label: null, heard_at: ago(120) })
     expect(sessionName(r, t)).toBe('lab')
-    expect(sessionMeta(r, NOW, t)).toEqual(['heard 2 min ago'])
-    expect(sessionMeta(row({ title: 'fix-sweep', heard_at: ago(120) }), NOW, t)).toEqual([
+    expect(sessionMeta(r, NOW, t)).toEqual(['Claude Code', 'heard 2 min ago'])
+    expect(
+      sessionMeta(
+        row({
+          agent: 'agy',
+          model: 'gemini-4-neon-high',
+          title: 'fix-sweep',
+          missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
+          heard_at: ago(120),
+        }),
+        NOW,
+        t,
+      ),
+    ).toEqual([
+      'Antigravity (agy)',
+      'gemini-4-neon-high',
       'lab',
       'fix-sweep',
+      'no live registry',
+      'wake unavailable',
+      'no hub session id',
       'heard 2 min ago',
     ])
+    const tIt = i18n.getFixedT('it')
+    expect(
+      sessionMeta(
+        row({
+          agent: 'codex',
+          model: 'gpt-5-codex',
+          missing_capabilities: ['wake'],
+          heard_at: ago(60),
+        }),
+        NOW,
+        tIt,
+      ),
+    ).toContain('sveglia non disponibile')
   })
 })
 
 describe('sessionTone', () => {
   it('marks blocked apart from a finished turn', () => {
-    expect(sessionTone(row({ attention: 'blocked', blocked_on: 'permission', group: 'needs_you' }))).toBe('blocked')
-    expect(sessionTone(row({ attention: 'your_turn', group: 'needs_you' }))).toBe('turn')
+    expect(sessionTone(row({ attention: 'blocked', blocked_on: 'permission', group: 'asks_you' }))).toBe('blocked')
+    expect(sessionTone(row({ attention: 'your_turn', group: 'finished_unseen' }))).toBe('turn')
     expect(sessionTone(row())).toBe('working')
     expect(sessionTone(row({ group: 'quiet' }))).toBe('quiet')
   })
@@ -122,6 +156,7 @@ describe('messageState', () => {
   const msg = (over: Partial<SessionMessage>): SessionMessage => ({
     id: '00000000-0000-4000-8000-0000000000m1',
     session_id: '00000000-0000-4000-8000-0000000000aa',
+    kind: 'text',
     body: 'rebase onto 2.4',
     status: 'queued',
     status_since: '2026-11-26T12:41:00Z',

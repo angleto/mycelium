@@ -14,9 +14,13 @@ floors), tuned live from the SPA:
 - ``autonomous_daily_credit_cap`` (default 0 = unlimited): pause once
   today's system spend reaches it.
 
-``status`` is read at the top of each per-workspace tick; a paused
-workspace is skipped (and the skip is logged + observable as the
-``autonomous_spend_today`` garden-health sensor).
+``status`` is read at the top of each per-workspace tick, with the
+server's own grant; a paused workspace is skipped and the skip is logged
+(its reason, never the figures). The owner reads the same status through
+:func:`status_for` (``GET /billing/autonomous-budget``, the
+``billing_autonomous_budget`` tool). It used to be a garden-health sensor,
+which every member reads, and the spend and the cap went with it
+(task 2d7930d4, docs/adr/0109).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.models.organization import Organization
 from mycelium_core.services import billing
+from mycelium_core.services.economics import EconomicGrant, require_owner
 
 ENABLED_KEY = "autonomous_jobs_enabled"
 DAILY_CAP_KEY = "autonomous_daily_credit_cap"
@@ -69,6 +74,7 @@ async def _settings(session: AsyncSession, org_id: uuid.UUID) -> tuple[bool, Dec
 async def status(
     session: AsyncSession,
     *,
+    grant: EconomicGrant,
     org_id: uuid.UUID,
     now: datetime.datetime | None = None,
 ) -> AutonomousBudgetStatus:
@@ -88,7 +94,9 @@ async def status(
         return AutonomousBudgetStatus(
             paused=False, reason=None, spent_today=Decimal(0), cap=None, enabled=True
         )
-    spent = await billing.system_spend_since(session, org_id=org_id, since=_start_of_utc_day(now))
+    spent = await billing.system_spend_since(
+        session, grant=grant, org_id=org_id, since=_start_of_utc_day(now)
+    )
     if spent >= cap:
         return AutonomousBudgetStatus(
             paused=True, reason="budget_exceeded", spent_today=spent, cap=cap, enabled=True
@@ -98,4 +106,16 @@ async def status(
     )
 
 
-__all__ = ["DAILY_CAP_KEY", "ENABLED_KEY", "AutonomousBudgetStatus", "status"]
+async def status_for(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    now: datetime.datetime | None = None,
+) -> AutonomousBudgetStatus:
+    """The autonomous budget's status, for the owner (``services.economics``)."""
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await status(session, grant=grant, org_id=org_id, now=now)
+
+
+__all__ = ["DAILY_CAP_KEY", "ENABLED_KEY", "AutonomousBudgetStatus", "status", "status_for"]

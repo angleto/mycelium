@@ -659,24 +659,27 @@ async def test_c_transport_refuses_plain_http_and_literal_internal() -> None:
 
 
 async def test_b_a_row_planted_before_the_deploy_is_never_contacted() -> None:
-    """A row the old code stored (an internal https address, which 0064's
-    https rule keeps) dispatched with the production sender over a recording
-    network: never contacted, pruned, owner row released. Observed on
-    1bb4dd4f: GREEN."""
+    """A row whose address is internal, dispatched with the production sender
+    over a recording network: never contacted, pruned, owner row released.
+    Observed on 1bb4dd4f: GREEN. The database refuses an internal address as
+    a key since each service has its own grammar (38a3f0d8), so the row is
+    planted under a push service's key: the address is what the send reads."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c)
     org, user = a["workspace_id"], a["user_id"]
     planted = "https://169.254.169.254/latest/bare_cli"
+    key = f"https://fcm.googleapis.com/fcm/send/planted{uuid.uuid4().hex}"
     _owner_sql(
-        "INSERT INTO push_endpoint_owners (endpoint, user_id) VALUES (:e, :u)", e=planted, u=user
+        "INSERT INTO push_endpoint_owners (endpoint, user_id) VALUES (:e, :u)", e=key, u=user
     )
     _owner_sql(
         "INSERT INTO push_subscriptions"
         " (id, org_id, user_id, endpoint, endpoint_key, p256dh, auth) "
-        "VALUES (gen_random_uuid(), :o, :u, :e, :e, :k, :a)",
+        "VALUES (gen_random_uuid(), :o, :u, :e, :n, :k, :a)",
         o=org,
         u=user,
         e=planted,
+        n=key,
         k=P256DH,
         a=AUTH,
     )
@@ -703,7 +706,7 @@ async def test_b_a_row_planted_before_the_deploy_is_never_contacted() -> None:
         await nf.dispatch_pending(s, org_id=uuid.UUID(org), actor_id=uuid.UUID(user), sender=sender)
     assert net.requests == []
     assert _owner_sql("SELECT 1 FROM push_subscriptions WHERE endpoint = :e", e=planted) == []
-    assert _owner_sql("SELECT 1 FROM push_endpoint_owners WHERE endpoint = :e", e=planted) == []
+    assert _owner_sql("SELECT 1 FROM push_endpoint_owners WHERE endpoint = :e", e=key) == []
 
 
 # --- f. Telegram relink ------------------------------------------------------------

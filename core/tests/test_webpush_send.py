@@ -244,7 +244,7 @@ async def test_dispatch_prunes_a_stored_row_on_a_service_no_longer_listed(
     """A device registered on a push service the deployment has since taken
     off its list: the dispatcher hands it to no sender, whichever is wired,
     and removes it. A row naming no push service at all cannot be stored:
-    its key fails the database CHECK, and migration 0064 deleted the old
+    its key fails the database CHECK, and migration 0111 deleted the old
     ones."""
     monkeypatch.setenv("MYCELIUM_WEBPUSH_PUSH_SERVICE_HOSTS", '["fcm.googleapis.com"]')
     get_settings.cache_clear()

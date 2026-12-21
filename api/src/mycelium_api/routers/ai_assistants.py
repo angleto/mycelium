@@ -27,6 +27,7 @@ from mycelium_api.schemas import (
     ConnectorInfoOut,
     ScopeCatalogEntry,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.mcp_scopes import SCOPE_CATALOG
 from mycelium_core.models.agent_token import AgentToken, WorkspaceBinding
 from mycelium_core.models.ai_assistant import AiAssistant
@@ -34,7 +35,7 @@ from mycelium_core.models.ai_assistant_oauth_grant import AiAssistantOAuthGrant
 from mycelium_core.oauth.redirects import redirect_target
 from mycelium_core.services import ai_assistants as svc
 
-router = APIRouter(prefix="/ai-assistants", tags=["ai-assistants"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/ai-assistants", tags=["ai-assistants"])
 
 
 # --- Connector info -----------------------------------------------------

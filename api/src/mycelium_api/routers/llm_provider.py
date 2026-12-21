@@ -16,10 +16,11 @@ from fastapi import APIRouter, Depends
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.schemas import LLMProviderOut, LLMProviderSetIn, ScalewayModelsOut
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.org_llm_provider import LLMProviderKind, OrgLLMProvider
 from mycelium_core.services import llm_resolver, scaleway
 
-router = APIRouter(prefix="/llm-provider", tags=["billing"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/llm-provider", tags=["billing"])
 
 
 def _out(row: OrgLLMProvider | None) -> LLMProviderOut:

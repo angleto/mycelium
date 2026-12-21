@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from mycelium_core.models.index_scope import IndexScope
+from mycelium_core.models.ingest_connector import RoutingReason, RoutingState
 from mycelium_core.models.note import NoteKind, NoteStatus
 from mycelium_core.models.tag import TagKind
 
@@ -150,6 +151,30 @@ class NoteListOut(_NoteCommon):
     transcript: str | None = None
 
 
+class NoteRoutingOut(BaseModel):
+    """What the router of the inbound connector that delivered the note
+    decided about it (docs/adr/0107). ``state`` ``pending`` until the worker
+    decides; then ``routed`` (moved out of ``fallback_project_id`` into
+    ``suggested_project_id``), ``kept`` (left in the fallback, with the
+    project the router would have chosen when it had one) or ``skipped``.
+    Moving the note is how a person reverses or confirms it, and the move is
+    recorded as feedback for the router's next evaluation."""
+
+    connector_id: uuid.UUID
+    connector_name: str
+    state: RoutingState
+    reason: RoutingReason | None = None
+    #: Cosine similarity of the note to the chosen project, and its lead
+    #: over the second.
+    score: float | None = None
+    margin: float | None = None
+    #: The classifier and its version.
+    model: str | None = None
+    suggested_project_id: uuid.UUID | None = None
+    fallback_project_id: uuid.UUID | None = None
+    decided_at: datetime.datetime | None = None
+
+
 class NoteOut(_NoteCommon):
     """The single-note projection: everything, body included."""
 
@@ -164,6 +189,9 @@ class NoteOut(_NoteCommon):
     # caller asked for the outline of a long note (``include_part_bodies``
     # false): enough to choose which part to read.
     outline: list[NotePartRow] | None = None
+    # The inbound connector's routing decision, when a connector with
+    # routing on delivered the note (docs/adr/0107); null otherwise.
+    ingest_routing: NoteRoutingOut | None = None
 
 
 class NotePartRow(BaseModel):

@@ -219,7 +219,7 @@ async def test_unlinked_mention_refuses_a_title_too_common_to_be_evidence() -> N
 async def test_unlinked_mention_skips_a_pair_already_joined_in_the_text() -> None:
     w = await _ws()
     target = await _note(w, "Spore print", "how to read one")
-    await _note(w, "Lab", f"A spore print, see `{str(target)[:8]}`.")
+    await _note(w, "Lab", f"A spore print, see @{str(target)[:8]}.")
     async with tenant_session(str(w.org), str(w.user)) as s:
         report = await link_proposers.run_unlinked_mention(s, org_id=w.org)
     assert report.submitted == 0
@@ -230,7 +230,7 @@ async def test_link_add_puts_its_candidates_on_the_seam(monkeypatch: pytest.Monk
     monkeypatch.setattr(get_settings(), "graph_written_references_enabled", True)
     w = await _ws()
     target = await _note(w, "Target")
-    citing = await _note(w, "Citing", f"see `{str(target)[:8]}`")
+    citing = await _note(w, "Citing", f"see @{str(target)[:8]}")
     async with tenant_session(str(w.org), str(w.user)) as s:
         report = await link_proposers.run_link_add(s, org_id=w.org)
     assert report.submitted == 1

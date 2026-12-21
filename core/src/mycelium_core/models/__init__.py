@@ -11,7 +11,14 @@ from mycelium_core.models.adjudication import (
 )
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 from mycelium_core.models.agent_session import AgentSession
+from mycelium_core.models.agent_session_exchange import (
+    AgentSessionExchange,
+    AgentSessionMute,
+    AgentSessionSeen,
+    SessionAlertPref,
+)
 from mycelium_core.models.agent_session_message import AgentSessionMessage
+from mycelium_core.models.agent_session_reset import AgentSessionBoundary, SessionResetProject
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.ai_assistant_oauth_grant import AiAssistantOAuthGrant
@@ -24,6 +31,8 @@ from mycelium_core.models.annotation import (
 )
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.attachment import Attachment
+from mycelium_core.models.auth_login_failures import AuthLoginFailures
+from mycelium_core.models.auth_throttle import AuthThrottle
 from mycelium_core.models.auth_tokens import (
     EmailVerificationToken,
     PasswordResetToken,
@@ -59,8 +68,11 @@ from mycelium_core.models.classification_personal_prior_snapshot import (
     ClassificationPersonalPriorSnapshot,
 )
 from mycelium_core.models.client_profile import ClientProfile
+from mycelium_core.models.comment_index_pointer import CommentIndexPointer
+from mycelium_core.models.contract import TaskCommitment, TaskContractRevision
+from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.delegated_decision import DelegatedDecision
-from mycelium_core.models.dependency import DependencyType, TaskDependency
+from mycelium_core.models.dependency import DependencyType, RemovedDependency, TaskDependency
 from mycelium_core.models.device_authorization import DeviceAuthorization
 from mycelium_core.models.dispatch_request import (
     ACTIVE_DISPATCH_STATUSES,
@@ -90,6 +102,7 @@ from mycelium_core.models.google_calendar import (
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
+    IngestConnectorRouteProject,
     IngestConnectorTag,
     IngestConnectorTagRole,
     IngestItem,
@@ -175,6 +188,7 @@ from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.proposal_check import ProposalCheck
 from mycelium_core.models.push_subscription import PushEndpointOwner, PushSubscription
 from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
+from mycelium_core.models.report_source import ReportFeedEntry, ReportSource, ReportSourceToken
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.sdi_mandate import SdiMandate, SdiMandateStatus
 from mycelium_core.models.sdi_notification import InvoiceNotification, ReceivedInvoiceNotification
@@ -207,12 +221,14 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.telegram import TelegramLink, TelegramLinkCode, TelegramUpdate
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
+from mycelium_core.models.user_report import UserReport, UserReportMessage
 from mycelium_core.models.verification import (
     FailureCause,
     Verification,
     VerificationOutcome,
 )
 from mycelium_core.models.webhook import WebhookDelivery, WebhookEndpoint
+from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
 from mycelium_core.models.workflow import (
     WorkflowDefinition,
     WorkflowState,
@@ -238,7 +254,11 @@ __all__ = [
     "AgentRun",
     "AgentRunStatus",
     "AgentSession",
+    "AgentSessionBoundary",
+    "AgentSessionExchange",
     "AgentSessionMessage",
+    "AgentSessionMute",
+    "AgentSessionSeen",
     "AgentToken",
     "AgentWorker",
     "AiAssistantOAuthGrant",
@@ -246,6 +266,8 @@ __all__ = [
     "AnnotationUIState",
     "ApiIdempotency",
     "Attachment",
+    "AuthLoginFailures",
+    "AuthThrottle",
     "AutonomousDispatch",
     "Base",
     "BillingConfig",
@@ -264,12 +286,14 @@ __all__ = [
     "ClassificationPersonalPriorSnapshot",
     "ClientProfile",
     "ClientRegistration",
+    "CommentIndexPointer",
     "ConservationAdhesion",
     "ConservationStatus",
     "ConstraintKind",
     "CostBasis",
     "CreditLedger",
     "DecisionKind",
+    "DecisionRequest",
     "DefaultRateCard",
     "DelegatedDecision",
     "DependencyType",
@@ -301,6 +325,7 @@ __all__ = [
     "IdentityKind",
     "IndexScope",
     "IngestConnector",
+    "IngestConnectorRouteProject",
     "IngestConnectorTag",
     "IngestConnectorTagRole",
     "IngestItem",
@@ -377,6 +402,10 @@ __all__ = [
     "RecurrenceFreq",
     "ReferenceMigrationLedger",
     "RefreshToken",
+    "RemovedDependency",
+    "ReportFeedEntry",
+    "ReportSource",
+    "ReportSourceToken",
     "RevokedToken",
     "Role",
     "Schedule",
@@ -386,6 +415,8 @@ __all__ = [
     "SdiStatus",
     "SdiTransmissionCounter",
     "SearchClick",
+    "SessionAlertPref",
+    "SessionResetProject",
     "StorageKind",
     "StorageRate",
     "SystemSettings",
@@ -395,6 +426,8 @@ __all__ = [
     "Task",
     "TaskChecklistItem",
     "TaskCollaborator",
+    "TaskCommitment",
+    "TaskContractRevision",
     "TaskDependency",
     "TaskEscalation",
     "TaskHandoff",
@@ -416,11 +449,14 @@ __all__ = [
     "UsageRecord",
     "User",
     "UserCalendar",
+    "UserReport",
+    "UserReportMessage",
     "Verification",
     "VerificationOutcome",
     "Wallet",
     "WebhookDelivery",
     "WebhookEndpoint",
+    "WorkHandoffBasis",
     "WorkflowDefinition",
     "WorkflowState",
     "WorkflowTransition",

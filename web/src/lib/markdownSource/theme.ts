@@ -206,9 +206,21 @@ const visualFaces = EditorView.theme({
     position: 'absolute',
   },
   '.cm-md-trow--head': {
-    fontWeight: '700',
     borderBottom: '2px solid var(--border)',
     backgroundColor: 'color-mix(in srgb, var(--text) 5%, transparent)',
+  },
+  // The header's weight goes on its cells, never on the row. The row's
+  // max-width is written in `ch` (`rowTemplate` in tableGrid.ts), and `ch`
+  // resolves against the row's own font: a bold row measured a wider `ch` in
+  // any face whose bold digits are wider (DejaVu Sans is one), so a table
+  // narrower than the editor drew its header wider than its body and the
+  // `fr` columns of the two no longer met. Measured in Chromium on a
+  // five-column table in DejaVu Sans: header row 1027px, body rows 948px,
+  // column edges up to 66px apart; with the weight on the cells, every row
+  // 948px and every edge the same. A table wider than the editor hid it,
+  // since there every row is clamped to the editor's width.
+  '.cm-md-th': {
+    fontWeight: '700',
   },
   '.cm-md-tcell': {
     gridRow: '1',

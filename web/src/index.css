@@ -3033,10 +3033,6 @@ button.btn--danger:hover {
 .dag__title--link:hover {
   text-decoration: underline;
 }
-.dag__lbl--btn {
-  cursor: pointer;
-  text-decoration: underline;
-}
 
 /* ---- markdown editor / view ---- */
 .mde {
@@ -3143,27 +3139,6 @@ button.btn--danger:hover {
   font-style: italic;
   color: var(--muted);
 }
-/* Prefix mention chip (task b9924a0d): backticked UUID-prefix in note
-   markdown resolves to a clickable chip with a kind glyph and the
-   entity title. Pending state keeps a code-like look so the layout
-   doesn't reflow when the lookup resolves; unresolved (no entity in
-   the workspace) stays as a muted code so the reader still sees the
-   prefix instead of empty space. */
-.md-prefix {
-  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.92em;
-  background: var(--surface-2);
-  padding: var(--sp-2) var(--sp-6);
-  border-radius: var(--radius-4);
-}
-.md-prefix--pending {
-  color: var(--muted);
-}
-.md-prefix--unresolved {
-  color: var(--muted);
-  text-decoration: line-through dotted;
-  text-decoration-color: var(--muted);
-}
 /* A reference written with `@` (ADR-0096) before it resolves, and when it
    names nothing: the text as written, never code. */
 .md-ref--pending {
@@ -3174,6 +3149,7 @@ button.btn--danger:hover {
   text-decoration: underline wavy;
   text-decoration-color: var(--muted);
 }
+/* The chip of a resolved reference (EntityRef): kind glyph and title. */
 .md-prefix-chip .chip__glyph {
   font-size: 0.85em;
   margin-right: var(--sp-4);
@@ -3374,9 +3350,45 @@ button.btn--danger:hover {
   color: var(--muted);
   font-size: 0.8rem;
 }
+/* The comment that found a task (docs/adr/0120): its own line under the
+   title, indented to the title's start, two lines at most. */
+.cmdk__row:has(> .cmdk__snippet) {
+  flex-wrap: wrap;
+}
+.cmdk__snippet {
+  flex-basis: 100%;
+  padding-left: calc(var(--sp-16) + var(--sp-8));
+}
+.cmdk__snippet,
+.kanban__snippet,
+.taskrow__snippet {
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.search-snippet__hl {
+  background: none;
+  color: var(--text-h);
+  font-weight: 600;
+}
+.tasklist .taskrow--snippet {
+  flex-wrap: wrap;
+}
+.taskrow__snippet {
+  flex-basis: 100%;
+}
 .cmdk__empty {
   padding: var(--sp-12);
   color: var(--muted);
+}
+.cmdk__more {
+  padding: var(--sp-4) var(--sp-8);
+  text-align: center;
 }
 .cmdk__section {
   padding: var(--sp-8) var(--sp-8) var(--sp-4);
@@ -5927,6 +5939,59 @@ button.btn--danger:hover {
   background: var(--accent-weak);
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
+}
+/* A wait, at the top of the held task and wherever one was just ended. */
+.waitnotice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  padding: var(--sp-8) var(--sp-12);
+  margin-bottom: var(--sp-8);
+  background: var(--accent-weak);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+}
+/* The undo stays in view wherever the wait was ended: the row that ended it
+   can be far down a long list, and an undo out of sight is not one. */
+.waitnotice--ended {
+  max-height: 40vh;
+  overflow-y: auto;
+  position: fixed;
+  left: 50%;
+  bottom: max(var(--sp-16), env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 1200;
+  width: max-content;
+  max-width: min(40rem, calc(100vw - 2 * var(--sp-16)));
+  margin: 0;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.waitnotice__list {
+  list-style: none;
+  flex: 1;
+  margin: 0;
+  padding: 0;
+}
+.waitnotice__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+}
+.waitnotice__row + .waitnotice__row {
+  margin-top: var(--sp-8);
+}
+.waitnotice__text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .taskdetail__headeractions {
   display: flex;
@@ -8602,6 +8667,16 @@ button.btn--danger:hover {
   border-style: dashed;
   border-color: var(--border);
 }
+/* What a task waits for, in the same slot and size: outlined, since it says
+   the row is not ready rather than that somebody is on it. */
+.waitbadge {
+  color: var(--muted);
+  background: transparent;
+  border-color: var(--border);
+}
+.leasebadge--idle {
+  border-style: dashed;
+}
 
 /* The sessions page (docs/adr/0078). A row leads with the name and the
    state in words; the colour is a mark at the start of the row, never the
@@ -8614,6 +8689,17 @@ button.btn--danger:hover {
   gap: var(--sp-4);
 }
 .sessionspage__head .hint {
+  margin: 0;
+}
+/* Which waiting sessions tell the person when they are away: a choice made
+   once, so a plain select beside the intro, not a control on every row. */
+.sessionspage__alerts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.sessionspage__alerts .err {
   margin: 0;
 }
 .sessionspage__group {
@@ -8764,6 +8850,76 @@ button.btn--danger:hover {
 .sessionrow__notask,
 .sessionrow__meta {
   font-size: 0.82rem;
+}
+
+.sessionrow__taskstate {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* A stale hold: the one fact on the task line a glance has to pick out. */
+.sessionrow__stale {
+  font-size: 0.82rem;
+  color: var(--err);
+}
+
+/* The last turn of a session (docs/adr/0079, amendment of 2026-12-08): what
+   was asked, where things stand, and what the session asks back. */
+.sessionturn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  margin: var(--sp-4) 0;
+  min-width: 0;
+}
+.sessionturn p {
+  margin: 0;
+}
+.sessionturn__prompt {
+  font-size: 0.82rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sessionturn__who {
+  font-weight: 600;
+}
+.sessionturn__status {
+  font-weight: 500;
+  color: var(--text-h);
+}
+.sessionturn__ask {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sessionturn__ask--question {
+  padding-left: var(--sp-8);
+  border-left: 2px solid var(--info);
+}
+.sessionturn__whole > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.sessionturn__reply {
+  margin-top: var(--sp-4);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.88rem;
+}
+.sessionactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  margin-top: var(--sp-4);
+}
+.sessionactions__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
 }
 
 /* Writing to a session (docs/adr/0079): one line, and the last few sent. */
@@ -8917,4 +9073,164 @@ button.btn--danger:hover {
   margin-top: var(--sp-2);
   padding-left: var(--sp-8);
   color: var(--text);
+}
+
+/* Oggi (task dae41bb8): the home. Groups in the order the person acts,
+   rows drawn like the sessions page's, so a session row placed here by
+   the shared SessionItem reads the same as every other row. */
+.todaypage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-16);
+}
+.todaypage__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+.todaypage__timer {
+  margin: 0;
+  color: var(--muted);
+}
+.todaygroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.todaygroup__title {
+  margin: 0;
+  font-family: var(--sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.todaygroup--asks_you .todaygroup__title {
+  color: var(--text);
+}
+.todaygroup__more {
+  margin: 0;
+  font-style: italic;
+}
+.todaylist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.todayrow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  padding: var(--sp-12) var(--sp-16);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--muted);
+  border-radius: var(--radius-8);
+}
+.todaygroup--asks_you .todayrow {
+  border-left-color: var(--info);
+}
+.todayrow--blocked {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 5%, var(--surface));
+}
+.todayrow__line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+}
+.todayrow__label {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.todayrow__title {
+  font-weight: 600;
+}
+.todayrow__since {
+  margin-left: auto;
+  font-size: 0.8rem;
+}
+.todayrow__detail {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.todayrow__actions,
+.todayrow__decide {
+  display: flex;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.todayrow__decide input {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+/* A decision request (docs/adr/0122): the decisions page, a row of Oggi
+   and an open escalation draw the same component. Each option is a block
+   with the button that answers with it; the recommended one is marked by
+   a border in the accent and a label, never by its place in the list. */
+.decisionrequest {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.decisionrequest__question {
+  margin: 0;
+}
+.decisionrequest__context {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.decisionrequest__options {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.decisionrequest__option {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-8) var(--sp-12);
+  background: var(--surface);
+}
+.decisionrequest__option--recommended {
+  border-color: var(--accent);
+}
+.decisionrequest__recommended {
+  margin-left: var(--sp-8);
+  padding: var(--sp-2) var(--sp-8);
+  border-radius: var(--radius-pill);
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.decisionrequest__consequence {
+  margin: var(--sp-4) 0 0;
+}
+.decisionrequest__fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--sp-4) var(--sp-12);
+  margin: var(--sp-8) 0 0;
+}
+.decisionrequest__field {
+  display: contents;
+}
+.decisionrequest__field dd {
+  margin: 0;
+}
+.decisionrequest__other {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
 }

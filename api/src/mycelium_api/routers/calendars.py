@@ -17,9 +17,10 @@ from mycelium_api.schemas import (
     HolidayOut,
     UserCalendarIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import calendar as svc
 
-router = APIRouter(tags=["calendars"])
+router = APIRouter(route_class=StepKeyRoute, tags=["calendars"])
 
 
 @router.post("/calendars", response_model=CalendarOut)

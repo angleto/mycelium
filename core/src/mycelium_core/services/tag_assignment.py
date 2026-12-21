@@ -12,9 +12,10 @@ project is the truth, the client is derived from it.
 This module is the ONLY place allowed to INSERT or DELETE a
 ``task_tags`` / ``note_tags`` row whose tag is of kind client or
 project. Routing every door (HTTP, MCP, CLI, importers) through here is
-what makes the invariant hold; ``generic`` and ``memory_channel`` tags
-stay unconstrained many-to-many and go through ``attach_generic`` /
-``detach_generic``.
+what makes the invariant hold; ``generic`` tags stay unconstrained
+many-to-many and go through ``attach_generic`` / ``detach_generic``.
+``memory_channel`` tags belong to memory blobs only and are refused on
+notes and tasks (``CHANNEL_NOT_ENTITY_TAG``).
 
 Not in scope: RBAC and entity existence. The calling service keeps its
 ``require_role`` + ``get_task`` / ``get_note`` gate before delegating
@@ -37,19 +38,21 @@ from sqlalchemy.orm import InstrumentedAttribute, aliased
 
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.project_profile import ProjectProfile
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, taxonomy
+from mycelium_core.services import audit, routing_feedback, taxonomy
 
 Entity = Literal["task", "note"]
 
-_STRUCTURAL_KINDS: tuple[TagKind, ...] = (TagKind.client, TagKind.project)
-# Free-form facets: no cardinality rule, no cross-check with the client
-# or the project. A memory channel is just another facet here (its own
-# vocabulary rules live in taxonomy).
-_FREEFORM_KINDS: tuple[TagKind, ...] = (TagKind.generic, TagKind.memory_channel)
+_STRUCTURAL_KINDS = STRUCTURAL_TAG_KINDS
+# Free-form entity facets: only ``generic`` tags may be attached to notes
+# and tasks. ``memory_channel`` tags classify memory blobs (and indexers
+# stamp the system channel on index blobs); allowing them on notes or tasks
+# leaked note/task index blobs into the agent memory lane.
+_FREEFORM_KINDS: tuple[TagKind, ...] = (TagKind.generic,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +68,16 @@ class Structural:
     client_tag_id: uuid.UUID
     project_tag_id: uuid.UUID | None
     generic_ids: tuple[uuid.UUID, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class OnlyFrom:
+    """A move conditional on where the entity is: applied only while its
+    project is still ``project_tag_id`` (None: no project). The router of an
+    inbound connector reads a note's project, scores it, then moves it; a
+    person's move committed in between must win (docs/adr/0107)."""
+
+    project_tag_id: uuid.UUID | None
 
 
 def _junction(
@@ -183,6 +196,8 @@ async def resolve_structural(
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     if client_tag_id is not None and kinds[client_tag_id] is not TagKind.client:
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
+    if any(kinds[t] is TagKind.memory_channel for t in ordered):
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
     projects = [t for t in ordered if kinds[t] is TagKind.project]
     clients = [t for t in ordered if kinds[t] is TagKind.client]
     if len(clients) > 1:
@@ -219,9 +234,19 @@ async def set_structural(
     entity_id: uuid.UUID,
     structural: Structural,
     on_create: bool = False,
-) -> None:
+    only_from: OnlyFrom | None = None,
+) -> bool:
     """Write the resolved pair, replacing whatever client/project rows
-    the entity had. Free-form tags are left alone.
+    the entity had. Free-form tags are left alone. False, with nothing
+    written, only when ``only_from`` names a project the entity is no
+    longer in.
+
+    A note's row is locked first (``FOR UPDATE``), so two moves of one note
+    are serialised: each reads the project the other wrote, never the one
+    both started from. Without it a conditional move could check, see the
+    project it expected, and then overwrite a move committed after the
+    check. Only notes: a task's moves go through the workflow, which has its
+    own row discipline.
 
     ``on_create`` suppresses the audit row: the entity's own ``create``
     row already records the genesis, and ``attach_tag`` is in the
@@ -230,7 +255,11 @@ async def set_structural(
     on it", forging exactly the spurious clique between everything made
     in one session that the aggregator excludes ``create`` to avoid.
     """
+    if entity == "note":
+        await session.execute(select(Note.id).where(Note.id == entity_id).with_for_update(of=Note))
     current = await _current_structural(session, entity=entity, entity_id=entity_id)
+    if only_from is not None and _pick(current, TagKind.project) != only_from.project_tag_id:
+        return False
     desired = [structural.client_tag_id]
     if structural.project_tag_id is not None:
         desired.append(structural.project_tag_id)
@@ -238,7 +267,7 @@ async def set_structural(
         # Idempotent re-assignment: nothing to write, nothing to log,
         # and the blobs already sit on the right perimeter -- the same
         # early exit the previous duplicate-row attach path took.
-        return
+        return True
     if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
         # Another project may be another workflow: a model moving a waiting
         # task there moved its state and could pick a higher threshold
@@ -259,15 +288,38 @@ async def set_structural(
     for tag_id in desired:
         session.add(_link(entity, org_id=org_id, entity_id=entity_id, tag_id=tag_id))
     await session.flush()
-    if entity == "note" and _pick(current, TagKind.project) != structural.project_tag_id:
+    if entity == "task":
+        # The task's blob carries its tags, and its project tag is what puts
+        # it in a project under ADR-0114: it follows the move here, where the
+        # junction is final. Lazy import: task_search reaches tasks.
+        from mycelium_core.services import task_search
+
+        await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
+    if entity == "note":
         # A project change moves the note's retrieval perimeter: re-scope
         # its indexed blobs now so peers see it immediately (task
         # 1d152747), and only once the final state is written -- reading
-        # it between the DELETE and the INSERT would scope to nothing.
-        # Lazy import: note_search imports notes, notes imports us.
+        # it between the DELETE and the INSERT would scope to nothing. A
+        # client change alone moves no perimeter, but the blobs carry the
+        # note's client tag and it follows too (ADR-0114). Lazy import:
+        # note_search imports notes, notes imports us.
         from mycelium_core.services import note_search
 
-        await note_search.rescope_note_blobs(session, org_id=org_id, note_id=entity_id)
+        if _pick(current, TagKind.project) != structural.project_tag_id:
+            await note_search.rescope_note_blobs(session, org_id=org_id, note_id=entity_id)
+        else:
+            await note_search.sync_note_blob_tags(session, note_ids=[entity_id])
+        if not on_create:
+            # A note an inbound connector's router decided about, moved by
+            # somebody: the label its next evaluation reads (docs/adr/0107).
+            await routing_feedback.on_note_project_changed(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                note_id=entity_id,
+                from_project=_pick(current, TagKind.project),
+                to_project=structural.project_tag_id,
+            )
     if entity == "task" and _pick(current, TagKind.project) != structural.project_tag_id:
         # Another project may mean another workflow, and a state of the old
         # one would leave the task unable to move (task e052b320). A no-op
@@ -279,7 +331,7 @@ async def set_structural(
             session, org_id=org_id, actor_id=actor_id, task_id=entity_id, cause="project_moved"
         )
     if on_create:
-        return
+        return True
     await audit.log(
         session,
         org_id=org_id,
@@ -294,6 +346,7 @@ async def set_structural(
             ),
         },
     )
+    return True
 
 
 async def attach_generic(
@@ -313,7 +366,10 @@ async def attach_generic(
     ``on_create`` suppresses the audit row for the same reason it does in
     ``set_structural``: tagging at birth is genesis, and the pre-invariant
     create paths wrote these junction rows with no audit row at all."""
-    if await _kind_of(session, tag_id) not in _FREEFORM_KINDS:
+    kind = await _kind_of(session, tag_id)
+    if kind is TagKind.memory_channel:
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
+    if kind not in _FREEFORM_KINDS:
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     try:
         # Savepoint: re-attaching the same pair is idempotent, the
@@ -323,6 +379,10 @@ async def attach_generic(
             await session.flush()
     except IntegrityError:
         return
+    if entity == "task":
+        from mycelium_core.services import task_search
+
+        await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
     if on_create:
         return
     await audit.log(
@@ -347,10 +407,17 @@ async def detach_generic(
     """Remove a free-form facet. Detaching a client or a project is not
     done here: for a task it is refused (TAG_STRUCTURAL_REQUIRED, the
     caller's gate), for a note's project it is ``clear_project``."""
-    if await _kind_of(session, tag_id) not in _FREEFORM_KINDS:
+    kind = await _kind_of(session, tag_id)
+    if kind is TagKind.memory_channel:
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
+    if kind not in _FREEFORM_KINDS:
         raise DomainError(MessageCode.TAG_KIND_MISMATCH)
     model, owner = _junction(entity)
     await session.execute(delete(model).where(owner == entity_id, model.tag_id == tag_id))
+    if entity == "task":
+        from mycelium_core.services import task_search
+
+        await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
     await audit.log(
         session,
         org_id=org_id,
@@ -369,11 +436,13 @@ async def move_to_project(
     entity: Entity,
     entity_id: uuid.UUID,
     project_tag_id: uuid.UUID,
-) -> None:
+    only_from: OnlyFrom | None = None,
+) -> bool:
     """Attach a project = MOVE. A project of another client re-points
     the entity at that client too, atomically; it is deliberately not an
     error, because "this work is now for that project" is the user's
-    intent and the client merely follows the project."""
+    intent and the client merely follows the project. False when
+    ``only_from`` no longer holds (see ``set_structural``)."""
     structural = await resolve_structural(
         session,
         org_id=org_id,
@@ -381,13 +450,14 @@ async def move_to_project(
         entity=entity,
         project_tag_id=project_tag_id,
     )
-    await set_structural(
+    return await set_structural(
         session,
         org_id=org_id,
         actor_id=actor_id,
         entity=entity,
         entity_id=entity_id,
         structural=structural,
+        only_from=only_from,
     )
 
 
@@ -446,9 +516,9 @@ async def rebind_project_client(
 
     Deleting EVERY client row of a carrier (not only the previous
     client's) also repairs a carrier that had already drifted onto a
-    third client. Blobs are deliberately not re-scoped: a note's
-    retrieval perimeter is its project (``memory_blobs.project_id``,
-    docs/adr/0021), which this operation leaves untouched. No
+    third client. No blob changes perimeter, since the project is left
+    untouched, but the blobs of every task and note re-tagged here carry
+    their source's client tag, and it follows (ADR-0114). No
     ``actor_id``, and no audit row: the semantic operation is the
     caller's ``reassign_project_client``, which logs it once with the
     previous and the new client; one row per dependent task would
@@ -495,6 +565,14 @@ async def rebind_project_client(
         )
     )
     await session.flush()
+    from mycelium_core.services import note_search, task_search
+
+    await task_search.sync_task_blob_tags(
+        session, task_ids=select(TaskTag.task_id).where(TaskTag.tag_id == project_tag_id)
+    )
+    await note_search.sync_note_blob_tags(
+        session, note_ids=select(NoteTag.note_id).where(NoteTag.tag_id == project_tag_id)
+    )
 
 
 async def clear_project(

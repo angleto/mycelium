@@ -170,6 +170,52 @@ async def test_stage_injects_linked_note_with_graph_provenance() -> None:
         assert ctx.extras["graph_diag"] == {"ran": True, "contributed": 1}
 
 
+async def test_stage_injects_nothing_outside_the_search_perimeter() -> None:
+    """A link crosses projects; the search's perimeter does not. Seed in P,
+    linked note in Q, search filtered on P: the linked note's blob is not
+    injected. Added by the correction of task ba568e20."""
+    from mycelium_core.services import taxonomy
+
+    org, user = await _org()
+    async with tenant_session(str(org), str(user)) as s:
+        p = await taxonomy.create_project(s, org_id=org, actor_id=user, name="P")
+        q = await taxonomy.create_project(s, org_id=org, actor_id=user, name="Q")
+        seed = (
+            await nt.create_note(
+                s,
+                org_id=org,
+                actor_id=user,
+                kind=NoteKind.text,
+                title="seed",
+                text="alpha beta gamma seed body",
+                project_id=p.id,
+            )
+        ).id
+        linked = (
+            await nt.create_note(
+                s,
+                org_id=org,
+                actor_id=user,
+                kind=NoteKind.text,
+                title="linked",
+                text="carbonara pancetta pecorino unrelated",
+                project_id=q.id,
+            )
+        ).id
+        await _link(s, org, seed, linked, "related")
+    async with tenant_session(str(org), str(user)) as s:
+        seed_blob = await _blob_of(s, org, seed)
+        linked_blob = await _blob_of(s, org, linked)
+        pool = [Candidate(blob_id=seed_blob, score=1.0, scores_by_stage={"rrf": 1.0})]
+        pool += [Candidate(blob_id=uuid.uuid4(), score=0.5 - i * 0.05) for i in range(4)]
+        ctx = _ctx(s, org, user)
+        ctx.project_id = p.id
+        ctx.project_pred = memory._project_pred(p.id)
+        out = await GraphProximityStage().run("alpha beta gamma", ctx, pool)
+        assert linked_blob not in {c.blob_id for c in out}
+        assert ctx.extras["graph_diag"]["contributed"] == 0
+
+
 async def test_stage_boosts_existing_candidate_without_duplicating() -> None:
     """A graph-reached note that is ALSO already in the pool is boosted
     (its aggregate grows, a ``graph`` rank is recorded) but not duplicated

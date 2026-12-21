@@ -28,8 +28,8 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.models.project_profile import ProjectProfile
+from mycelium_core.services import authorship
 from mycelium_core.services import escalations as escalations_svc
-from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.taxonomy import create_project
@@ -92,9 +92,7 @@ async def test_two_raises_of_one_reason_at_once_do_not_fail(_embedder: None) -> 
 
     async def first() -> None:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            await escalations_svc.after_spend(
-                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=None
-            )
+            await escalations_svc.after_spend(s, org_id=o.org, actor_id=o.user, task_id=task_id)
             first_inserted.set()
             await release_first.wait()
 
@@ -102,9 +100,7 @@ async def test_two_raises_of_one_reason_at_once_do_not_fail(_embedder: None) -> 
         await first_inserted.wait()
         try:
             async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-                await escalations_svc.after_spend(
-                    s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=None
-                )
+                await escalations_svc.after_spend(s, org_id=o.org, actor_id=o.user, task_id=task_id)
         except BaseException as exc:  # what the second writer gets
             errors.append(exc)
 
@@ -234,7 +230,11 @@ async def test_a_model_does_not_hide_a_round_only_a_person_closes(
     the task or the task leaves the station" (ADR-0104). It stops no model,
     so a model may archive or delete the task: the escalation stays open on
     a task no list shows, and the round no model may close is gone from the
-    person's view without anyone deciding it."""
+    person's view without anyone deciding it.
+
+    theory/Escalate.sym, ``MODEL_ARCHIVES_NO_ROUND``: observed failing on 2026-12-08, for
+    archive and delete, with trg_tasks_waiting_guard disabled.
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
@@ -277,7 +277,11 @@ async def test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_th
     works the task, a checker sends it back to ``working``, a model deletes
     it (``unattributed`` stops no model), a person makes ``working`` a
     station, the task is restored: it sits in a station, its round needs a
-    person, no model may close it, the queue skips it, and nothing is open."""
+    person, no model may close it, the queue skips it, and nothing is open.
+
+    theory/Escalate.sym, ``RESTORED_IS_SHOWN``: observed failing on 2026-12-08 with the
+    person's view reading only open escalations.
+    """
     from mycelium_core.models.task import Task
     from mycelium_core.models.workflow import WorkflowState
     from mycelium_core.services.verifications import CheckReport, FailureCause
@@ -355,7 +359,7 @@ async def test_a_restored_task_in_a_round_only_a_person_closes_is_in_front_of_th
         )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         needs_person = (
-            await s.execute(select(leases_svc.round_needs_person()).where(Task.id == task_id))
+            await s.execute(select(authorship.round_needs_person()).where(Task.id == task_id))
         ).scalar_one()
         # Adapted in the eighth correction: what is in front of the person is
         # the list of tasks waiting for them, derived from the moves.

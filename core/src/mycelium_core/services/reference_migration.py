@@ -21,9 +21,9 @@ The rule (design note 140d5339, section 4):
   One that names nothing is not a reference and is left as it is: a commit
   hash, a colour, a number.
 * What is read as a reference is decided by
-  :func:`reference_extract.extract_references`, the reader of the
-  projection, so code blocks, inline code that is not a code, link
-  destinations and URLs are never touched.
+  :func:`reference_extract.extract_legacy_references`: the projection's
+  reading plus the retired forms, so code blocks, inline code that is not a
+  code, link destinations and URLs are never touched.
 * The code is kept as it was written when the ``@`` form of it names the
   same entity; otherwise the full id is written, which always does. A mention
   keeps its full id, and a mention of a tag keeps its type, which the ``@``
@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from mycelium_core.services.md_anchor import normalise_line_endings
-from mycelium_core.services.reference_extract import Reference, extract_references
+from mycelium_core.services.reference_extract import Reference, extract_legacy_references
 
 LEGACY = ("chip", "bare", "mention")
 
@@ -191,7 +191,7 @@ async def _target(ref: Reference, resolve: Resolver, known: Known) -> tuple[Targ
 
 async def _named(norm: str, resolve: Resolver, known: Known) -> set[Target]:
     out: set[Target] = set()
-    for ref in extract_references(norm):
+    for ref in extract_legacy_references(norm):
         target, _ = await _target(ref, resolve, known)
         if target is not None:
             out.add(target)
@@ -214,7 +214,7 @@ async def plan_body(
         return plan
     norm = normalise_line_endings(body)
     src = _source_offsets(body)
-    refs = extract_references(norm)
+    refs = extract_legacy_references(norm)
     plan.named_before = await _named(norm, resolve, picks)
 
     # Candidates: legacy occurrences that name one entity.
@@ -254,7 +254,9 @@ async def plan_body(
             cur = ref.end
         out.append(norm[cur:])
         candidate = "".join(out)
-        at_spans = {(r.start, r.end): r for r in extract_references(candidate) if r.syntax == "at"}
+        at_spans = {
+            (r.start, r.end): r for r in extract_legacy_references(candidate) if r.syntax == "at"
+        }
         failed: dict[int, SkipReason] = {}
         ordered = sorted(wanted, key=lambda w: w[0].start)
         for i, ((_ref, target, _new), span) in enumerate(zip(ordered, placed, strict=True)):

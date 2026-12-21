@@ -49,10 +49,6 @@ from mycelium_core.push_endpoints import endpoint_refusal
 
 _log = logging.getLogger("mycelium.notifications.webpush")
 
-#: Seconds for one push, connection included. A push service answers in
-#: well under a second; the dispatcher runs per item and a stuck one must not
-#: hold the tick.
-SEND_TIMEOUT_SECONDS = 10.0
 #: How long the push service keeps a message for a device that is offline.
 #: 0 is what ``pywebpush.webpush`` sent by default, kept as it was.
 PUSH_TTL_SECONDS = 0
@@ -151,7 +147,7 @@ class WebPushNotificationSender:
         try:
             async with httpx.AsyncClient(
                 transport=transport,
-                timeout=SEND_TIMEOUT_SECONDS,
+                timeout=settings.webpush_timeout_seconds,
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
@@ -173,7 +169,6 @@ class WebPushNotificationSender:
 
 __all__ = [
     "PUSH_TTL_SECONDS",
-    "SEND_TIMEOUT_SECONDS",
     "WebPushGone",
     "WebPushNotificationSender",
     "WebPushRefused",

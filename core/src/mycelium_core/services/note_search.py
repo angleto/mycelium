@@ -69,19 +69,21 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import delete, event, func, select, update
+from sqlalchemy import Select, delete, event, func, select, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, object_session
 
 from mycelium_core.embed_dims import EMBED_DIM
 from mycelium_core.embedder import Embedder, EmbedResult, EmbedSide, get_embedder
+from mycelium_core.models.comment_index_pointer import CommentIndexPointer
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
-from mycelium_core.services import body_references
+from mycelium_core.services import body_references, comment_search
+from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import (
     Chunk,
     approx_tokens,
@@ -95,7 +97,7 @@ logger = logging.getLogger(__name__)
 
 _DIRTY_KEY = "note_search_dirty"
 _DELETED_KEY = "note_search_deleted"
-# Budget for the WHOLE part, shared across its chunks: see _embed_chunks.
+# Budget for the WHOLE part, shared across its chunks: see embed_chunks.
 _EMBED_TIMEOUT_S = 2.0
 # Ceiling on embed CALLS per part per commit. The deadline alone does not
 # bound them: with a fast embedder it lets through as many as the document
@@ -273,8 +275,14 @@ async def delete_part_index_now(session: AsyncSession, part_id: uuid.UUID) -> No
     Call this BEFORE a hard ``DELETE`` of the part row: the pointer's
     ``part_id`` FK is ``ON DELETE CASCADE``, so once the part row goes the
     pointer set is gone and a deferred :func:`flush_note_search_dirty` can
-    no longer resolve the blobs to delete (it would orphan them)."""
+    no longer resolve the blobs to delete (it would orphan them).
+
+    The part's annotations go in the same cascade, so their blobs are erased
+    here too, while the rows still say which they are (docs/adr/0120)."""
     await _drop_part_blobs(session, part_id)
+    await erase_blobs_for_sources(
+        session, sources=await comment_search.sources_of_parts(session, [part_id])
+    )
 
 
 async def _drop_part_blobs(session: AsyncSession, part_id: uuid.UUID) -> None:
@@ -359,7 +367,7 @@ async def _load_pointers(session: AsyncSession, part_id: uuid.UUID) -> list[Note
 
 
 @dataclass(frozen=True)
-class _EmbeddedChunk:
+class EmbeddedChunk:
     """One chunk of the part with whatever vector the budget could pay
     for. ``vector is None`` means keyword-only: the FTS branch still
     covers the blob and the ``embedding_migration`` worker fills the
@@ -371,7 +379,7 @@ class _EmbeddedChunk:
     model_id: str
 
 
-async def _embed_chunks(chunks: Sequence[Chunk]) -> list[_EmbeddedChunk]:
+async def embed_chunks(chunks: Sequence[Chunk]) -> list[EmbeddedChunk]:
     """Embed the part's chunks under ONE budget for the part.
 
     Two bounds, and both are needed. The 2 s deadline is shared across
@@ -395,16 +403,16 @@ async def _embed_chunks(chunks: Sequence[Chunk]) -> list[_EmbeddedChunk]:
     embedder = get_embedder()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _EMBED_TIMEOUT_S
-    out: list[_EmbeddedChunk] = []
+    out: list[EmbeddedChunk] = []
     for chunk in chunks:
         remaining = deadline - loop.time()
         if chunk.index >= _EMBED_MAX_CHUNKS or remaining <= 0.0:
-            out.append(_EmbeddedChunk(chunk.index, chunk.text, None, _NO_EMBED_MODEL))
+            out.append(EmbeddedChunk(chunk.index, chunk.text, None, _NO_EMBED_MODEL))
             continue
         vector, model_id, _tokens = await _safe_embed(
             _TimeoutEmbedder(embedder, remaining), chunk.text
         )
-        out.append(_EmbeddedChunk(chunk.index, chunk.text, vector, model_id))
+        out.append(EmbeddedChunk(chunk.index, chunk.text, vector, model_id))
     return out
 
 
@@ -459,9 +467,9 @@ async def _resync_part_blob(
         return
 
     chunks = pick_chunker(namespace="note", text=text_body).chunks(text_body)
-    embedded = await _embed_chunks(chunks)
-    project_id = await _project_of_note(session, note_id=part.note_id)
-    tag_ids = await _index_tag_ids(session, org_id=part.org_id, note_id=part.note_id)
+    embedded = await embed_chunks(chunks)
+    project_id = await project_of_note(session, note_id=part.note_id)
+    tag_ids = await index_tag_ids(session, org_id=part.org_id, note_id=part.note_id)
 
     if pointers:
         await _reconcile_blob_set(
@@ -484,7 +492,7 @@ async def _resync_part_blob(
         )
 
 
-async def _project_of_note(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
+async def project_of_note(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
     from mycelium_core.services.notes import project_tag_for_note
 
     return await project_tag_for_note(session, note_id=note_id)
@@ -495,7 +503,7 @@ def _new_chunk_blob(
     *,
     part: NotePart,
     project_id: uuid.UUID | None,
-    chunk: _EmbeddedChunk,
+    chunk: EmbeddedChunk,
 ) -> uuid.UUID:
     """Stage one blob for one chunk and return its id.
 
@@ -569,7 +577,7 @@ async def _write_chunk_blobs(
     *,
     part: NotePart,
     project_id: uuid.UUID | None,
-    chunks: Sequence[_EmbeddedChunk],
+    chunks: Sequence[EmbeddedChunk],
     tag_ids: Sequence[uuid.UUID],
 ) -> dict[int, uuid.UUID]:
     """Blobs first, then everything that points at them. Two flushes for
@@ -637,7 +645,7 @@ async def _create_blob_set(
     *,
     session: AsyncSession,
     part: NotePart,
-    embedded: Sequence[_EmbeddedChunk],
+    embedded: Sequence[EmbeddedChunk],
     project_id: uuid.UUID | None,
     tag_ids: Sequence[uuid.UUID],
     content_hash_value: str,
@@ -656,7 +664,7 @@ async def _reconcile_blob_set(
     session: AsyncSession,
     part: NotePart,
     pointers: Sequence[NotePartIndexPointer],
-    embedded: Sequence[_EmbeddedChunk],
+    embedded: Sequence[EmbeddedChunk],
     project_id: uuid.UUID | None,
     tag_ids: Sequence[uuid.UUID],
     content_hash_value: str,
@@ -731,8 +739,15 @@ async def _refresh_pointers_note(
     part: NotePart,
 ) -> None:
     """A part moved to another note (merge) but its body is unchanged:
-    re-point the whole set + re-scope every chunk's project, no re-embed."""
-    project_id = await _project_of_note(session, note_id=part.note_id)
+    re-point the whole set + re-scope every chunk's project, no re-embed.
+
+    The structural tags move with the scalar (:func:`sync_note_blob_tags`):
+    a part merged out of a project into a personal note kept the project's
+    tag and so stayed a member of it (ADR-0114), and one merged into a note
+    of another project was refused by the database at commit, its scalar
+    against its old tag (migration 0081). Observed failing before this by
+    ``test_note_chunked_index.test_the_perimeter_reaches_every_chunk``."""
+    project_id = await project_of_note(session, note_id=part.note_id)
     await session.execute(
         update(MemoryBlob)
         .where(
@@ -743,6 +758,8 @@ async def _refresh_pointers_note(
     )
     for pointer in pointers:
         pointer.note_id = part.note_id
+    await session.flush()
+    await sync_note_blob_tags(session, note_ids=[part.note_id])
 
 
 async def _part_ids_of_note(session: AsyncSession, note_id: uuid.UUID) -> list[uuid.UUID]:
@@ -788,28 +805,106 @@ async def rescope_note_blobs(
     1d152747). A note not yet flushed to the index has no pointers here and
     is scoped correctly by the deferred index at commit.
 
+    The blob's structural tags move with it (:func:`sync_note_blob_tags`):
+    a part blob is indexed with the note's tags, and a project filter admits
+    a NULL-perimeter blob that carries the project's tag (ADR-0114), so a
+    note taken out of its project, if it kept the tag, went back to the
+    personal perimeter and stayed a member of the project it had left
+    (``test_f6b_notes.test_unsharing_a_note_keeps_its_client_and_rescopes``,
+    observed failing on the ADR-0114 branch before this).
+
     Set-shaped already: the subquery selects the note's pointer rows, which
     is every chunk of every part, so a long part is rescoped whole."""
-    project_id = await _project_of_note(session, note_id=note_id)
+    project_id = await project_of_note(session, note_id=note_id)
+    # The UPDATE takes each blob's row lock, which ``attach_blob_tag`` also
+    # takes (``blob_locks``): a hand tag being written on one of these blobs
+    # is committed first and then seen by the tag sync below, or waits and
+    # sees the new scalar.
     await session.execute(
         update(MemoryBlob)
         .where(
             MemoryBlob.org_id == org_id,
             MemoryBlob.id.in_(
-                select(NotePartIndexPointer.blob_id).where(
+                select(NotePartIndexPointer.blob_id)
+                .where(
                     NotePartIndexPointer.note_id == note_id,
                     NotePartIndexPointer.org_id == org_id,
                 )
+                # Its annotations' blobs are in the note's perimeter too
+                # (docs/adr/0120).
+                .union(comment_search.blobs_of_notes([note_id]))
             ),
         )
         .values(project_id=project_id)
+    )
+    await sync_note_blob_tags(session, note_ids=[note_id])
+
+
+async def sync_note_blob_tags(
+    session: AsyncSession, *, note_ids: Sequence[uuid.UUID] | Select[tuple[uuid.UUID]]
+) -> None:
+    """Bring the structural tags of each indexed note's blobs in line with
+    the note's: a client or project tag the note no longer carries is
+    removed, and the note's are added. Facets are left alone, as everywhere
+    (:func:`_add_missing_blob_tags`): the row does not say whether a facet
+    was inherited or attached by hand. The same rule as
+    ``task_search.sync_task_blob_tags`` for a task's blob (ADR-0114).
+
+    ``note_ids`` is a sequence or a scalar subquery, so the bulk re-tag of
+    ``tag_assignment.rebind_project_client`` stays one statement.
+
+    The blobs are locked first (``blob_locks``): a hand tag written on one of
+    them at the same time is then either seen and removed here, or sees
+    this and is refused, instead of landing on a blob whose scalar it
+    contradicts."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    from mycelium_core.models.memory_blob import MemoryBlobTag
+    from mycelium_core.models.note_tag import NoteTag
+    from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
+
+    # The parts' blobs and the note's annotations' blobs (docs/adr/0120),
+    # which carry the note's tags for the same reason.
+    blob_note = union_all(
+        select(
+            NotePartIndexPointer.blob_id, NotePartIndexPointer.org_id, NotePartIndexPointer.note_id
+        ),
+        select(
+            CommentIndexPointer.blob_id, CommentIndexPointer.org_id, CommentIndexPointer.note_id
+        ).where(CommentIndexPointer.note_id.is_not(None)),
+    ).subquery("blob_note")
+    blobs = select(blob_note.c.blob_id).where(blob_note.c.note_id.in_(note_ids))
+    await lock_blobs_for_tagging(session, blobs)
+
+    structural = select(Tag.id).where(Tag.kind.in_(STRUCTURAL_TAG_KINDS))
+    owned_by_note = (
+        select(NoteTag.tag_id)
+        .join(blob_note, blob_note.c.note_id == NoteTag.note_id)
+        .where(blob_note.c.blob_id == MemoryBlobTag.blob_id)
+    )
+    await session.execute(
+        delete(MemoryBlobTag).where(
+            MemoryBlobTag.blob_id.in_(blobs),
+            MemoryBlobTag.tag_id.in_(structural),
+            MemoryBlobTag.tag_id.not_in(owned_by_note),
+        )
+    )
+    await session.execute(
+        pg_insert(MemoryBlobTag)
+        .from_select(
+            ["blob_id", "org_id", "tag_id"],
+            select(blob_note.c.blob_id, blob_note.c.org_id, NoteTag.tag_id)
+            .join(NoteTag, NoteTag.note_id == blob_note.c.note_id)
+            .where(blob_note.c.note_id.in_(note_ids), NoteTag.tag_id.in_(structural)),
+        )
+        .on_conflict_do_nothing()
     )
 
 
 # ---------------------------------------------------------------- tag wiring
 
 
-async def _index_tag_ids(
+async def index_tag_ids(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,

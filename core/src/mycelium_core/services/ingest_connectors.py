@@ -31,9 +31,12 @@ name. All of them are applied when the note or task is created and never
 again: removing ``inbox`` is how a person says an item was triaged, and a
 re-delivery putting it back would undo that every time the source re-sends.
 
-What this does not do (each is a decision, recorded in docs/adr/0086):
-choosing the project by content (phase 2), OAuth (phase 3), a per-connector
-rate limit, and an IP allowlist.
+A connector with routing on queues each note it creates unplaced for the
+router (``ingest_routing``, docs/adr/0107), which may move it out of the
+fallback into a project the connector allows, after the delivery has answered.
+
+What this does not do (each is a decision, recorded in docs/adr/0086): OAuth
+(phase 3, docs/adr/0091), a per-connector rate limit, and an IP allowlist.
 """
 
 from __future__ import annotations
@@ -60,19 +63,28 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import (
     IngestConnector,
     IngestConnectorMode,
+    IngestConnectorRouteProject,
     IngestConnectorTag,
     IngestConnectorTagRole,
     IngestItem,
     IngestKind,
     IngestOutcome,
+    RoutingState,
     SyncInterval,
 )
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, note_parts, notes, tag_assignment, tasks
+from mycelium_core.services import (
+    audit,
+    ingest_routing,
+    note_parts,
+    notes,
+    tag_assignment,
+    tasks,
+)
 from mycelium_core.services.rbac import require_role
 from mycelium_core.sources import get_adapter
 
@@ -226,6 +238,57 @@ async def tags_of(
         )
         for cid, by_role in lists.items()
     }
+
+
+#: The projects one connector may route into (docs/adr/0107). A connector
+#: that could route anywhere would not need the list; the bound keeps it a
+#: choice somebody made, project by project.
+MAX_ROUTE_PROJECTS = 50
+
+
+async def _validate_route_projects(
+    session: AsyncSession, *, org_id: uuid.UUID, tag_ids: Sequence[uuid.UUID]
+) -> list[uuid.UUID]:
+    """The ids, deduped, if each is an active project of the workspace. An
+    archived project is refused here and skipped by the router
+    (``ingest_routing``), so archiving one later stops it receiving notes
+    without anybody editing the list."""
+    ids = _dedupe(tag_ids)
+    if len(ids) > MAX_ROUTE_PROJECTS:
+        raise UnprocessableError(MessageCode.INGEST_TOO_MANY_ROUTES, limit=MAX_ROUTE_PROJECTS)
+    if not ids:
+        return ids
+    rows = await session.execute(
+        select(Tag.id, Tag.kind, Tag.status).where(Tag.org_id == org_id, Tag.id.in_(ids))
+    )
+    found: dict[uuid.UUID, tuple[TagKind, str]] = {
+        tag_id: (kind, status) for tag_id, kind, status in rows
+    }
+    for tag_id in ids:
+        if found.get(tag_id) != (TagKind.project, TAG_ACTIVE):
+            raise UnprocessableError(MessageCode.INGEST_ROUTE_NOT_PROJECT, tag_id=str(tag_id))
+    return ids
+
+
+async def route_projects_of(
+    session: AsyncSession, connector_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, list[uuid.UUID]]:
+    """Each connector's allowed projects, ordered by name. A connector with
+    none is absent from the map."""
+    if not connector_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(IngestConnectorRouteProject.connector_id, Tag.id)
+            .join(Tag, Tag.id == IngestConnectorRouteProject.project_tag_id)
+            .where(IngestConnectorRouteProject.connector_id.in_(connector_ids))
+            .order_by(Tag.name, Tag.id)
+        )
+    ).all()
+    out: dict[uuid.UUID, list[uuid.UUID]] = {}
+    for connector_id, tag_id in rows:
+        out.setdefault(connector_id, []).append(tag_id)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -494,6 +557,8 @@ async def update(
     unplaced_tag_ids: Sequence[uuid.UUID] | None = None,
     sync_interval: SyncInterval | None = None,
     type_from_speakers: bool | None = None,
+    routing_enabled: bool | None = None,
+    route_project_ids: Sequence[uuid.UUID] | None = None,
 ) -> IngestConnector:
     """Edit the configuration. ``default_project_tag_id=None`` clears it;
     omitting it leaves it. A tag list replaces the stored one whole (``[]``
@@ -537,6 +602,22 @@ async def update(
         diff["default_project_tag_id"] = (
             str(default_project_tag_id) if default_project_tag_id else None
         )
+    if routing_enabled is not None:
+        row.routing_enabled = routing_enabled
+        diff["routing_enabled"] = routing_enabled
+    if route_project_ids is not None:
+        ids = await _validate_route_projects(session, org_id=org_id, tag_ids=route_project_ids)
+        await session.execute(
+            delete(IngestConnectorRouteProject).where(
+                IngestConnectorRouteProject.connector_id == row.id
+            )
+        )
+        session.add_all(
+            IngestConnectorRouteProject(org_id=org_id, connector_id=row.id, project_tag_id=t)
+            for t in ids
+        )
+        await session.flush()
+        diff["route_project_ids"] = [str(t) for t in ids]
     for role, requested in (
         (IngestConnectorTagRole.default, default_tag_ids),
         (IngestConnectorTagRole.unplaced, unplaced_tag_ids),
@@ -780,6 +861,10 @@ class DeliveryResult:
     target_id: uuid.UUID | None
     outcome: IngestOutcome
     project_tag_id: uuid.UUID | None
+    #: Where the item stands with the router now (docs/adr/0107); None when
+    #: nobody asked to route it. Read from the item on every answer, never
+    #: from the stored snapshot, so a replay says what happened since.
+    routing_state: RoutingState | None = None
 
     def snapshot(self) -> dict[str, Any]:
         return {
@@ -873,7 +958,7 @@ async def deliver(
     ).scalar_one()
 
     if claimed_id is not None:
-        return await _create_target(
+        created = await _create_target(
             session,
             connector=connector,
             item=item,
@@ -881,6 +966,7 @@ async def deliver(
             actor_id=actor_id,
             named_tags=named_tags,
         )
+        return _with_routing(created, item)
 
     if item.kind != delivery.kind.value:
         raise UnprocessableError(
@@ -891,10 +977,16 @@ async def deliver(
         )
     if item.payload_sha256 == digest and item.response_snapshot:
         replayed = DeliveryResult.from_snapshot(item.response_snapshot)
-        return replace(replayed, outcome=IngestOutcome.unchanged)
-    return await _apply_changed(
+        return _with_routing(replace(replayed, outcome=IngestOutcome.unchanged), item)
+    changed = await _apply_changed(
         session, connector=connector, item=item, delivery=delivery, actor_id=actor_id
     )
+    return _with_routing(changed, item)
+
+
+def _with_routing(result: DeliveryResult, item: IngestItem) -> DeliveryResult:
+    state = RoutingState(item.routing_state) if item.routing_state else None
+    return replace(result, routing_state=state)
 
 
 def _project_for(connector: IngestConnector, delivery: Delivery) -> uuid.UUID | None:
@@ -1029,6 +1121,9 @@ async def _create_target(
             )
         item.note_id = note.id
         target_id, version = note.id, int(note.version)
+        if connector.routing_enabled and delivery.project_tag_id is None:
+            # The sender did not place it: the router may (docs/adr/0107).
+            ingest_routing.enqueue(item, fallback_project_id=project)
     else:
         task = await tasks.create_task(
             session,
@@ -1197,6 +1292,7 @@ async def _apply_changed(
 
 __all__ = [
     "MAX_CONNECTOR_TAGS",
+    "MAX_ROUTE_PROJECTS",
     "RAW_PREFIX",
     "UNCHANGED",
     "AuthenticatedConnector",
@@ -1214,6 +1310,7 @@ __all__ = [
     "load_connector",
     "revoke",
     "rotate",
+    "route_projects_of",
     "tags_of",
     "update",
 ]

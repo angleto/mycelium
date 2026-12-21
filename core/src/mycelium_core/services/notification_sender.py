@@ -28,8 +28,8 @@ never clobbered.
 from __future__ import annotations
 
 from mycelium_core.models.notification import NotificationChannelKind
-from mycelium_core.notification_channel import NotificationSender
-from mycelium_core.services.mailer import OutboundEmail, get_mailer
+from mycelium_core.notification_channel import ChannelUnavailable, NotificationSender
+from mycelium_core.services.mailer import MailTransportError, OutboundEmail, get_mailer
 from mycelium_core.services.notifications_telegram import TelegramNotificationSender
 from mycelium_core.services.notifications_webpush import WebPushNotificationSender
 
@@ -41,14 +41,19 @@ class EmailNotificationSender:
     ``title`` the subject, ``body`` the text). Any other channel is a
     per-item failure recorded by the dispatcher on the notification row's
     ``last_error`` -- the safe outcome when, e.g., a user has a telegram
-    pref but the bot is not configured on this deploy."""
+    pref but the bot is not configured on this deploy. A relay that cannot
+    be used at all is ``ChannelUnavailable``, so the dispatcher can warn the
+    person on another channel."""
 
     async def send(
         self, *, channel: NotificationChannelKind, target: str, title: str, body: str
     ) -> None:
         if channel is not NotificationChannelKind.email:
             raise RuntimeError(f"no sender configured for channel {channel.value}")
-        await get_mailer().send(OutboundEmail(to=target, subject=title, body=body))
+        try:
+            await get_mailer().send(OutboundEmail(to=target, subject=title, body=body))
+        except MailTransportError as exc:
+            raise ChannelUnavailable(channel, str(exc)) from exc
 
 
 def build_notification_sender() -> NotificationSender:

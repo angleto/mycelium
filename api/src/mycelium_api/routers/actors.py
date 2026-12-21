@@ -16,9 +16,10 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.services import actors as svc
 
-router = APIRouter(prefix="/actors", tags=["actors"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/actors", tags=["actors"])
 
 
 class ActorOut(BaseModel):

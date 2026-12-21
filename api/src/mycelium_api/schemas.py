@@ -10,11 +10,12 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mycelium_core.models.agent_run import AgentRunStatus
+from mycelium_core.models.agent_session import HostCapability, SessionAgent
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.ai_assistant import AssistantRuntime
 from mycelium_core.models.billing import CostBasis, RateUnit, StorageKind
 from mycelium_core.models.budget import BudgetPeriod
-from mycelium_core.models.dependency import DependencyType
+from mycelium_core.models.dependency import REASON_MAX, DependencyType
 from mycelium_core.models.dispatch_request import AutonomousDispatch, DispatchStatus
 from mycelium_core.models.email import EmailAccountStatus, EmailProvider
 from mycelium_core.models.executor import ExecutorKind
@@ -23,6 +24,7 @@ from mycelium_core.models.ingest_connector import (
     IngestConnectorMode,
     IngestKind,
     IngestOutcome,
+    RoutingState,
     SyncInterval,
     SyncOutcome,
 )
@@ -35,6 +37,7 @@ from mycelium_core.models.invoice import (
     SdiStatus,
 )
 from mycelium_core.models.mcp_connection import McpConnectionStatus
+from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.note import NoteKind, TurnRole
 from mycelium_core.models.notification import (
     NotificationChannelKind,
@@ -67,7 +70,10 @@ from mycelium_core.operations.notes_views import (
 from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
+from mycelium_core.services.economics import Economic
+from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
+from mycelium_core.services.waits import Hold
 
 
 class SignupIn(BaseModel):
@@ -88,6 +94,8 @@ class SignupOut(BaseModel):
     token: str | None = None
     refresh_token: str | None = None
     email_verification_required: bool = False
+    # With a session, the device token ``TokenOut`` describes.
+    device_token: str | None = None
 
 
 class LoginIn(BaseModel):
@@ -96,6 +104,10 @@ class LoginIn(BaseModel):
     # A terminal's session (docs/adr/0084): it ends
     # ``terminal_session_max_seconds`` after the login instead of sliding.
     terminal: bool = False
+    # The device token this client got at its last login to this account
+    # (docs/adr/0128): failed attempts then count against this device, not
+    # against the address. Anything else is treated as no token.
+    device_token: str | None = Field(default=None, max_length=200)
 
 
 class TokenOut(BaseModel):
@@ -109,6 +121,11 @@ class TokenOut(BaseModel):
     # Set for a terminal's session (docs/adr/0084): it ends then, however it
     # is refreshed. Absent for the web's, which slide.
     ends_at: datetime.datetime | None = None
+    # Set when a session begins (a login, a confirmed address) on a client
+    # that did not present a valid device token of this account
+    # (docs/adr/0128): the client keeps it and sends it with its next login to
+    # this address.
+    device_token: str | None = None
 
 
 class RefreshIn(BaseModel):
@@ -239,6 +256,10 @@ class LoginMfaIn(BaseModel):
     password: str = Field(min_length=1, max_length=200)
     totp_code: str = Field(min_length=6, max_length=12)
     terminal: bool = False
+    # The device token this client got at its last login to this account
+    # (docs/adr/0128): failed attempts then count against this device, not
+    # against the address. Anything else is treated as no token.
+    device_token: str | None = Field(default=None, max_length=200)
 
 
 class MfaSetupOut(BaseModel):
@@ -300,7 +321,13 @@ class WorkspaceSettings(BaseModel):
     # the daily system-spend cap (0 = unlimited) that pause the autonomous
     # garden sweep + embedding backfill without touching user actions.
     autonomous_jobs_enabled: bool = True
-    autonomous_daily_credit_cap: float = 0.0
+    # The cap is an amount of credits, so the owner's (docs/adr/0109): null
+    # for anyone else. A bare number read from the settings bag is withheld
+    # (see ``_withhold_bare_cap``); ``GET /workspaces/me`` puts the value
+    # back through the caller's grant.
+    autonomous_daily_credit_cap: Economic[float] = Field(
+        default_factory=lambda: Economic.of(None, None)
+    )
     # ADR-0076 phase B: the garden decisions handed over to assistants.
     # Empty by default: every decision is the person's.
     garden_delegation: list[str] = Field(default_factory=list)
@@ -311,6 +338,14 @@ class WorkspaceSettings(BaseModel):
     # current cap and bound its input. Placeholders here; never the bag.
     attachment_max_bytes: int = 0
     attachment_max_bytes_ceiling: int = 0
+
+    @field_validator("autonomous_daily_credit_cap", mode="before")
+    @classmethod
+    def _withhold_bare_cap(cls, v: object) -> object:
+        """Fail closed: the settings bag stores a bare number, and a bare
+        number reaching this field without a grant is withheld rather than
+        published. Only ``Economic.of(grant, value)`` shows it."""
+        return v if isinstance(v, Economic) else Economic.of(None, None)
 
 
 class WorkspaceOut(BaseModel):
@@ -333,6 +368,11 @@ class WorkspaceOut(BaseModel):
     # The owner's personal workspace (docs/adr/0101): only its owner is a
     # member and no account-wide credential reaches it.
     personal: bool = False
+    # Whether the caller, as the request acts (the "act as" lever, admin
+    # mode), reads the workspace's economic data (docs/adr/0100, 0109). The
+    # server's answer, which the web app reads instead of deducing it from
+    # ``my_role``: a mirror of the rule in the client is a second copy of it.
+    reads_economics: bool = False
 
 
 class MemberOut(BaseModel):
@@ -644,11 +684,12 @@ class ClientOut(BaseModel):
     sdi_code: str | None
     pec: str | None
     invoice_series: str | None
-    payment_iban: str | None
+    # The owner's (docs/adr/0109): null for anyone else.
+    payment_iban: Economic[str]
     description: str | None
     default_billable: bool
-    hourly_rate: Decimal | None
-    agent_hourly_rate: Decimal | None
+    hourly_rate: Economic[Decimal]
+    agent_hourly_rate: Economic[Decimal]
     currency: str
     timezone: str | None
     default_payment_conditions_code: str | None
@@ -684,7 +725,8 @@ class ProjectOut(BaseModel):
     # serialising it as a legal ``null`` is what let the SPA build
     # client-less project pickers; it now fails loudly instead.
     client_tag_id: uuid.UUID
-    budget: Decimal | None
+    # The owner's (docs/adr/0109): null for anyone else.
+    budget: Economic[Decimal]
     color: str | None
     description: str | None
 
@@ -732,7 +774,7 @@ class TaskCreateIn(BaseModel):
     # no privilege to fence off here.
     index_scope: IndexScope = IndexScope.org
     budget_id: uuid.UUID | None = None
-    # Free-form facets only (kind generic / memory_channel). Structural
+    # Free-form facets only (kind generic; memory_channel tags are refused). Structural
     # ids are still accepted here for the callers that predate the two
     # fields below -- the choke-point classifies the bag by kind either
     # way (docs/adr/0003) -- but naming them is what makes the request
@@ -865,6 +907,9 @@ class StateOut(BaseModel):
     # What a model names to enter it when it closes the work (migration
     # 0060): check, duplicate_of or person_decision.
     close_evidence: CloseEvidence = CloseEvidence.check
+    # A task here has not been started yet (migration 0088): what the
+    # readiness gate reads. The initial state always is one.
+    awaits_start: bool = False
     is_hidden: bool = False
     description: str | None = None
 
@@ -1015,7 +1060,7 @@ class TaskOut(BaseModel):
     executor_kind: ExecKind
     estimate_effort_h: Decimal | None
     required_capabilities: list[str] = Field(default_factory=list)
-    monetary_cost: Decimal | None
+    monetary_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     location: str | None
     necessity: Necessity
     index_scope: IndexScope
@@ -1033,6 +1078,9 @@ class TaskOut(BaseModel):
     created_at: datetime.datetime
     updated_at: datetime.datetime
     version: int
+    # The task's round of verification (migration 0100), which an executor's
+    # step keys name (docs/executor-contract.md); MCP's get_task answers it too.
+    check_round: int = 0
     tags: list[TagBrief] = Field(default_factory=list)
     # Appointment unification (migration 0094, ADR-0008 addendum). When
     # both are set the task is a calendar appointment; the calendar
@@ -1050,6 +1098,18 @@ class TaskOut(BaseModel):
     # ``PATCH /tasks/{id}`` payload can never overwrite the checklist
     # by accident.
     checklist: list[TaskChecklistItemOut] = Field(default_factory=list)
+    # What holds this task back from starting now (finish-to-start not
+    # finished, start-to-start not started): the task waited for, why and who
+    # said so; empty when it may be started or has started already. Read with
+    # the same rule that refuses an agent's start with ``task.held_back``,
+    # so a reader knows before it takes the task (task c0010da1).
+    held_back_by: list[Hold] = Field(
+        default_factory=list,
+        description=(
+            "The waits that keep this task from starting, each with its reason; "
+            "empty when it may be started."
+        ),
+    )
 
 
 class CommentCreateIn(BaseModel):
@@ -1110,6 +1170,12 @@ class AnnotationOut(BaseModel):
     # Caller-scoped card collapse state (annotation_ui_state, migration
     # 0084; mirrors ``NotePartOut.ui_collapsed``). Default false = expanded.
     ui_collapsed: bool = False
+    # Whether the caller may edit or delete it, by the rule the edit and the
+    # deletion enforce (``annotations.ChangeRights``): the author or the
+    # person who owns the authoring assistant, an admin, never a model on an
+    # instruction, nobody on a decision record. A surface offers Edit and Delete only
+    # where this is true, so it never offers an act the server refuses.
+    can_change: bool
 
 
 class AnnotationUIStateIn(BaseModel):
@@ -1205,6 +1271,8 @@ class WorkflowStateSpecIn(BaseModel):
     checks_work: bool | None = None
     # Omitted: asks for nothing beyond the check (migration 0060).
     close_evidence: CloseEvidence | None = None
+    # Omitted: awaits a start exactly when initial (migration 0088).
+    awaits_start: bool | None = None
 
 
 class TransitionIn(BaseModel):
@@ -1236,6 +1304,9 @@ class WorkflowStateEditIn(BaseModel):
     # Omitted: an existing state keeps its value, a new one asks for nothing
     # beyond the check (``workflow._close_evidence``).
     close_evidence: CloseEvidence | None = None
+    # Omitted: an existing state keeps its value, a new one awaits a start
+    # exactly when initial (``workflow._awaits_start``).
+    awaits_start: bool | None = None
 
 
 class WorkflowPatchIn(BaseModel):
@@ -1268,6 +1339,7 @@ class WorkflowDocStateIn(BaseModel):
     # A string, checked by ``workflow_io.normalize`` so an unknown value is
     # the document's error with its code, not a shape error.
     close_evidence: str | None = None
+    awaits_start: bool | None = None
 
 
 class WorkflowDocTransitionIn(BaseModel):
@@ -1291,6 +1363,8 @@ class WorkflowDocIn(BaseModel):
     name: str
     description: str | None = None
     escalate_after_failures: int | None = None
+    escalation_at_risk_hours: int | None = None
+    escalation_overdue_hours: int | None = None
     states: list[WorkflowDocStateIn] = Field(default_factory=list)
     transitions: list[WorkflowDocTransitionIn] = Field(default_factory=list)
 
@@ -1303,6 +1377,10 @@ class WorkflowOut(BaseModel):
     # Send-backs from a checking station that return a task to a person
     # (docs/adr/0104).
     escalate_after_failures: int = 3
+    # Hours an escalation stays open before its owner is told it is at
+    # risk, and then late (task 1aa26d26).
+    escalation_at_risk_hours: int = 24
+    escalation_overdue_hours: int = 72
     version: int
 
 
@@ -1316,15 +1394,7 @@ class DependencyCreateIn(BaseModel):
     successor_id: uuid.UUID
     type: DependencyType
     lag_working_minutes: int = 0
-
-
-class DependencyOut(BaseModel):
-    id: uuid.UUID
-    predecessor_id: uuid.UUID
-    successor_id: uuid.UUID
-    type: DependencyType
-    lag_working_minutes: int
-    version: int
+    reason: str = Field(min_length=1, max_length=REASON_MAX, description="Why the successor waits.")
 
 
 class TaskRelationCreateIn(BaseModel):
@@ -1414,7 +1484,7 @@ class RecomputeOut(BaseModel):
     count: int
     # Projections so policies are comparable (docs/adr/0025).
     makespan_minutes: int
-    projected_credit_cost: Decimal
+    projected_credit_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     policy: SchedulePolicy
     # Count of llm tasks with no admissible executor (P2 dispatch gaps).
     unassignable_count: int = 0
@@ -1438,7 +1508,7 @@ class ScheduleOut(BaseModel):
     slack_minutes: int | None
     on_logical_critical_path: bool
     # Projected LLM credit cost (docs/adr/0025, P1).
-    projected_cost: Decimal
+    projected_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     # No estimate: the duration is unknown and the task was placed as a point.
     estimate_missing: bool = False
     # The dates depend on an unknown duration: they are the earliest possible.
@@ -1470,8 +1540,8 @@ class ExecutorOut(BaseModel):
     provider: str | None
     model_id: str | None
     max_parallel: int
-    credit_budget: Decimal | None
-    credit_rate_per_hour: Decimal
+    credit_budget: Economic[Decimal]  # the owner's (docs/adr/0109), else null
+    credit_rate_per_hour: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     enabled: bool
     capability_tags: list[str] = Field(default_factory=list)
     version: int
@@ -1519,7 +1589,7 @@ class AgentRunOut(BaseModel):
     executor_id: uuid.UUID | None
     status: AgentRunStatus
     steps: int
-    credits_spent: Decimal
+    credits_spent: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     started_at: datetime.datetime | None
     ended_at: datetime.datetime | None
     error: str | None
@@ -1573,8 +1643,10 @@ class WorkerOut(BaseModel):
     last_seen_at: datetime.datetime | None
     closed_at: datetime.datetime | None
     session_id: uuid.UUID | None = None
+    host: SessionAgent | Literal["unknown"] = "unknown"
     model: str | None = None
     provider: str | None = None
+    missing_capabilities: list[HostCapability] = Field(default_factory=list)
 
 
 class WorkerClosedOut(BaseModel):
@@ -1587,6 +1659,18 @@ class LeaseAcquireIn(BaseModel):
     ttl_seconds: int | None = None
     # Owner only: take a task back from whoever is holding it.
     preempt: bool = False
+    # The commit and repository the work starts from, frozen by the take
+    # that detaches the attempt's commitment (``contracts.detach``).
+    base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    repository: str | None = Field(default=None, min_length=1, max_length=500)
+    # Whether the answer carries the task's context and the take marks the
+    # handoffs of its finished predecessors as read. Left out, an agent gets
+    # it and a person does not (``task_context.on_take``).
+    include_context: bool | None = Field(
+        default=None,
+        description="Return the task's context with the take. Default: yes for an agent, no "
+        "for a person.",
+    )
 
 
 class LeaseRenewIn(BaseModel):
@@ -1612,6 +1696,18 @@ class LeasePullIn(BaseModel):
     # worker authored in the task's current round (``round_author``). ON by
     # default. It keys on the worker id, so distinct workers are enough.
     exclude_own_handoffs: bool = True
+    # The commit and repository the work starts from, frozen by the take
+    # that detaches the attempt's commitment (``contracts.detach``).
+    base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
+    repository: str | None = Field(default=None, min_length=1, max_length=500)
+    # Whether the answer carries the task's context and the take marks the
+    # handoffs of its finished predecessors as read. Left out, an agent gets
+    # it and a person does not (``task_context.on_take``).
+    include_context: bool | None = Field(
+        default=None,
+        description="Return the task's context with the take. Default: yes for an agent, no "
+        "for a person.",
+    )
 
 
 class LeaseOut(BaseModel):
@@ -1636,11 +1732,37 @@ class LeaseOut(BaseModel):
     release_reason: str | None
     fence: int
     version: int
+    # When the holder last wrote on the task (None: not since the take), and
+    # since when it has not, once that exceeds ``task_lease_idle_seconds``:
+    # a lease lives as long as its worker (migration 0098), so this is how a
+    # person sees a worker alive and no longer working on the task.
+    touched_at: datetime.datetime | None = None
+    idle_since: datetime.datetime | None = None
+    # What holds the leased task back from starting, as on ``TaskOut``:
+    # taking a task is not starting it (docs/adr/0113), so a lease on a
+    # held-back task is granted, and this says so at the take rather than
+    # at the refused start (task c0010da1).
+    held_back_by: list[Hold] = Field(
+        default_factory=list,
+        description=(
+            "The waits that keep the leased task from starting, each with its "
+            "reason; empty when it may be started."
+        ),
+    )
+
+
+class LeaseTakenOut(LeaseOut):
+    context: TaskContext | None = Field(
+        default=None, description="What the worker needs to work the task, when asked for."
+    )
 
 
 class LeasePullOut(BaseModel):
     task: TaskOut
     lease: LeaseOut
+    context: TaskContext | None = Field(
+        default=None, description="What the worker needs to work the task, when asked for."
+    )
 
 
 # --- P5: closed-loop dispatch + approval gates (docs/adr/0025) ---
@@ -1660,7 +1782,7 @@ class DispatchRequestOut(BaseModel):
     executor_id: uuid.UUID | None = None
     executor_name: str | None = None
     status: DispatchStatus
-    projected_credit_cost: Decimal
+    projected_credit_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     agent_run_id: uuid.UUID | None = None
     requested_at: datetime.datetime
     decided_at: datetime.datetime | None = None
@@ -1695,7 +1817,7 @@ class DispatchTickOut(BaseModel):
     skipped: int
     failed: int
     projected_makespan_minutes: int
-    projected_credit_cost: Decimal
+    projected_credit_cost: Economic[Decimal]  # the owner's (docs/adr/0109), else null
 
 
 # --- F4: time tracking (FR-5, docs/adr/0002) ---
@@ -1731,11 +1853,15 @@ class TimeStopIn(BaseModel):
 class TimePauseIn(BaseModel):
     # Pause a specific task's running timer; omit to pause the serial one.
     task_id: uuid.UUID | None = None
+    # An agent pauses its worker's timer, and only that one (docs/adr/0083).
+    worker_id: uuid.UUID | None = None
 
 
 class TimeResumeIn(BaseModel):
     # Resume a specific task's paused timer; omit to resume the serial one.
     task_id: uuid.UUID | None = None
+    # An agent resumes its worker's timer, and only that one (docs/adr/0083).
+    worker_id: uuid.UUID | None = None
 
 
 class TimeManualIn(BaseModel):
@@ -1785,7 +1911,7 @@ class TimeEntryOut(BaseModel):
     executor_kind: ExecKind
     billable: bool
     parallel: bool
-    rate_snapshot: Decimal | None
+    rate_snapshot: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     currency: str
     memo: str | None
     # Provenance: the work note this time was logged in (Proposal A),
@@ -1814,7 +1940,7 @@ class ReportRowOut(BaseModel):
     label: str | None
     seconds: int
     billable_seconds: int
-    amount: Decimal
+    amount: Economic[Decimal]  # the owner's (docs/adr/0109), else null
     currency: str
 
 
@@ -2150,7 +2276,7 @@ class UsageOut(BaseModel):
     basis: CostBasis
     units_in: Decimal
     units_out: Decimal
-    credits: Decimal
+    credits: Economic[Decimal]  # the owner's (docs/adr/0109), else null
 
 
 class LedgerOut(BaseModel):
@@ -2263,10 +2389,17 @@ class MemoryWriteIn(BaseModel):
     # and ``channel_tag_id`` are given they must resolve to the same
     # channel. Manual writes stay channel-optional (omit both).
     channel_key: str | None = Field(default=None, max_length=64)
+    # How far the memory is recalled from (docs/adr/0123). Required on the
+    # ``agent`` channel (memory.reach_required); elsewhere ``project``.
+    reach: Reach | None = None
 
 
 class MemorySearchIn(BaseModel):
+    # A project: its members plus every memory with reach ``workspace``.
+    # Omitted: every project (docs/adr/0123).
     project_id: uuid.UUID | None = None
+    # Only the blobs written in no project; not combinable with project_id.
+    no_project: bool = False
     query: str = Field(min_length=1)
     operation_id: str = Field(min_length=1, max_length=128)
     limit: int = Field(default=10, gt=0, le=100)
@@ -2319,11 +2452,34 @@ class MemoryBlobOut(BaseModel):
     # and the LLM that produced the text (None for a human author).
     created_by: uuid.UUID | None = None
     origin_model_id: str | None = None
+    # How far it is recalled from (docs/adr/0123); ``project_id`` is its
+    # origin either way.
+    reach: Reach = Reach.project
     tags: list[TagBrief] = Field(default_factory=list)
+
+
+class MemoryNearOut(BaseModel):
+    """A memory a write resembled (docs/adr/0123)."""
+
+    blob_id: uuid.UUID
+    origin_project_id: uuid.UUID | None
+    reach: Reach
+    similarity: float
+
+
+class MemoryWriteOut(MemoryBlobOut):
+    """The memory a write left: a new one, or the existing one it updated
+    (``deduplicated``). ``similar_elsewhere``: near-duplicates in other
+    projects that stayed separate because both are project facts."""
+
+    deduplicated: MemoryNearOut | None = None
+    similar_elsewhere: list[MemoryNearOut] = Field(default_factory=list)
 
 
 class MemoryHitOut(BaseModel):
     blob: MemoryBlobOut
+    # The name of the project the memory comes from; None: no project.
+    origin_project: str | None = None
     rrf: float
     # Winning chunk index inside a multi-chunk note (paragraph-split via
     # ParagraphChunker); 0 for whole-doc blobs. Used by the SPA to deep-
@@ -3443,6 +3599,9 @@ class NotificationOut(BaseModel):
     status: NotificationStatus
     created_at: datetime.datetime
     sent_at: datetime.datetime | None = None
+    # Why the last attempt failed, as the channel reported it; None unless
+    # ``status`` is failed (task ee2e7db3).
+    last_error: str | None = None
 
 
 class DispatchOut(BaseModel):
@@ -3794,6 +3953,13 @@ class SearchIn(BaseModel):
     tag_ids: list[uuid.UUID] = Field(default_factory=list)
     channel_keys: list[str] = Field(default_factory=list)
     limit: int = Field(default=20, gt=0, le=100)
+    # Pages the ranked list: the page after the first ``offset`` hits of the
+    # same order (task cf2e1540). Bounded because each page re-retrieves
+    # ``offset + limit`` deep, so a page costs more the deeper it is: the
+    # deepest (400 + 100) retrieves five times what the first 100-row page
+    # does. Not measured against how far people scroll; a caller that needs
+    # more than 500 rows of one ranking needs a filter, not a page.
+    offset: int = Field(default=0, ge=0, le=400)
     include_archived: bool = False
     include_deleted: bool = False
     rerank: bool = False
@@ -3865,6 +4031,10 @@ class SearchHit(BaseModel):
     # sections that did not get the row; empty for a task or blob hit, and
     # for a note that matched with a single part.
     other_part_ids: list[uuid.UUID] = Field(default_factory=list)
+    # The comment that won the row, when the task or note matched best
+    # through one of its comments (docs/adr/0120): the snippet is that
+    # comment's. A comment never has a row of its own.
+    comment_id: uuid.UUID | None = None
 
 
 class SearchClickIn(BaseModel):
@@ -4069,6 +4239,11 @@ class IngestConnectorUpdateIn(BaseModel):
     sync_interval: SyncInterval | None = None
     #: Pull only: tag a note memo, call or meeting from how many people speak.
     type_from_speakers: bool | None = None
+    #: Route what it delivers unplaced into an allowed project by content
+    #: (docs/adr/0107).
+    routing_enabled: bool | None = None
+    #: The projects it may route into; replaces the stored list whole.
+    route_project_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
 
 
 class IngestPullConnectorCreateIn(BaseModel):
@@ -4182,6 +4357,13 @@ class IngestConnectorOut(BaseModel):
     #: Where the takeover stands, counted from the items on every read: null
     #: without a takeover, or once the replaced connector is deleted.
     takeover: IngestTakeoverTallyOut | None = None
+    #: Routes what it delivers unplaced by content (docs/adr/0107). Off by
+    #: default.
+    routing_enabled: bool = False
+    #: The projects it may route into, ordered by name. Routing on with an
+    #: empty list moves nothing: every note stays in the fallback with its
+    #: suggestion.
+    route_project_ids: list[uuid.UUID] = Field(default_factory=list)
 
 
 class IngestConnectorCreateOut(IngestConnectorOut):
@@ -4296,3 +4478,8 @@ class IngestDeliveryOut(BaseModel):
     target_id: uuid.UUID | None
     outcome: IngestOutcome
     project_tag_id: uuid.UUID | None
+    #: Where the item stands with the connector's router (docs/adr/0107):
+    #: ``pending`` until the worker decides, then ``routed``, ``kept`` or
+    #: ``skipped``. Null when the connector does not route, or the sender
+    #: named the project.
+    routing_state: RoutingState | None = None

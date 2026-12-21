@@ -290,6 +290,7 @@ async def test_recurrence_excludes_dependencies_and_spawns() -> None:
             predecessor_id=a.id,
             successor_id=b.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         with pytest.raises(DomainError):  # recurrence + deps mutually exclusive
             await nf.create_recurrence(

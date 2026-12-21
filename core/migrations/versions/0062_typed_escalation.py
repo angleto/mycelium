@@ -51,7 +51,7 @@ person, and what stops the agents meanwhile.
 ``task_round_needs_person(task, round)``
     Whether a model whose principal nobody named worked in the round, so
     only a person may close it: the one definition the services read
-    (``task_leases.round_needs_person``) and the trigger on ``tasks`` reads.
+    (``authorship.round_needs_person``) and the trigger on ``tasks`` reads.
     A task in such a round, in any state but one that closes the work, is
     not deleted, archived or soft-deleted by a model: the round would be gone
     from the person's view without anyone deciding it (eighth and ninth
@@ -241,7 +241,7 @@ $fn$
 
 # A round only a person may close: a model's move, not out of a checking
 # station, holding nothing, for a principal nobody named, in this round of
-# the task (``task_leases.round_needs_person`` reads this function). Not
+# the task (``authorship.round_needs_person`` reads this function). Not
 # inlined by the planner (its SET search_path forbids it, and a body with a
 # subquery is not inlined either): each row calls it, an index scan on
 # task_moves(task_id, work_round). Measured with EXPLAIN ANALYZE on the test

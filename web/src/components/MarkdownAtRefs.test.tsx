@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
@@ -80,5 +80,22 @@ describe('MarkdownView reads @ references', () => {
     expect(host.querySelector('code')?.textContent).toBe('@91cf6aaa')
     expect(host.textContent).toContain('x@91cf6aaa.com')
     expect(host.textContent).toContain('@angeloleto')
+  })
+
+  it('reads a backticked or bare id as code and text, and asks nothing about it', () => {
+    // Task 17013870 point 6: the backticked form of ADR-0038 and bare ids
+    // are no references since the migration to @. The cache would resolve
+    // 91cf6aaa, so a chip here would be a regression, and a lookup of a
+    // commit hash is the call the acceptance forbids.
+    const fetched = vi.spyOn(globalThis, 'fetch')
+    render('Fatto in `91cf6aaa`, poi 91cf6aaa e il commit `8597b7ee`.')
+    expect(host.querySelector('a')).toBeNull()
+    expect(host.querySelector('[data-entity-prefix]')).toBeNull()
+    expect(Array.from(host.querySelectorAll('code')).map((c) => c.textContent)).toEqual([
+      '91cf6aaa',
+      '8597b7ee',
+    ])
+    expect(fetched).not.toHaveBeenCalled()
+    fetched.mockRestore()
   })
 })

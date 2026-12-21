@@ -407,6 +407,9 @@ export function NotificationsRoute() {
                 >
                   {t(`notif.status.${n.status}`)}
                 </span>
+                {n.last_error && (
+                  <span className="err"> · {n.last_error}</span>
+                )}
                 {n.created_at && (
                   <span className="muted">
                     {' '}

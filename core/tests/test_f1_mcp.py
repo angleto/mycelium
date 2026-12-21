@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
@@ -28,6 +30,7 @@ async def test_mcp_tools_reuse_service_layer() -> None:
             org_name="MCP",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     tag = await create_tag(token=token, org_id=org, kind="generic", name="mcp-tag")
     await create_task(token=token, org_id=org, title="via-mcp", tag_ids=[tag["id"]])
     titles = [t["title"] for t in (await list_tasks(token=token, org_id=org))["items"]]
@@ -45,6 +48,7 @@ async def test_get_task_and_list_carry_tags() -> None:
             org_name="MCP-tags",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     tag = await create_tag(token=token, org_id=org, kind="generic", name="surf-tag")
     created = await create_task(token=token, org_id=org, title="tagged", tag_ids=[tag["id"]])
 
@@ -71,6 +75,7 @@ async def test_list_tasks_free_text_q() -> None:
             org_name="MCP-q",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     tag = await create_tag(token=token, org_id=org, kind="generic", name="invoice-tag")
     by_title = await create_task(token=token, org_id=org, title="Send the invoice")
     by_desc = await create_task(
@@ -110,6 +115,7 @@ async def test_list_tasks_date_window_and_sort() -> None:
             org_name="MCP-dates",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     days = {"-1": "2027-03-14", "0": "2027-03-15", "+1": "2027-03-16"}
     ids: dict[str, str] = {}
     for k, d in days.items():
@@ -153,6 +159,7 @@ async def test_list_notes_date_window_and_sort() -> None:
             org_name="MCP-note-dates",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
     a = await create_note(token=token, org_id=org, kind="text", title="Zeta note", text="z")
     b = await create_note(token=token, org_id=org, kind="text", title="Alpha note", text="a")
     ours = {a["id"], b["id"]}

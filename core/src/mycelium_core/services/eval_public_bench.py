@@ -2,7 +2,7 @@
 (task cc4653bd, Track B3 / WS-E1 follow-up).
 
 The goal is numbers COMPARABLE to the public memory-system claims
-(Mem0/Zep/Cognee report LOCOMO / LongMemEval): parse the published dataset
+(published results are reported on LOCOMO / LongMemEval): parse the published dataset
 shapes into (a) ingestion units written through the real ``memory.write_blob``
 (provenance ``(source_kind, source_id)`` per session/turn, session dates in a
 header line so temporal questions are answerable from the stored text) and

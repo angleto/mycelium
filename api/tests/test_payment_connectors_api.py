@@ -563,16 +563,18 @@ async def test_clear_api_key_disarms_the_second_factor() -> None:
 # --- authorization ---------------------------------------------------------
 
 
-async def test_a_member_may_list_but_never_mutate() -> None:
+async def test_a_member_is_refused_connectors_read_and_write() -> None:
     async with _client() as c:
         owner, member, _org, issuer = await _setup(c)
         made = await _create_keyed(c, owner, issuer, invoice_mode="draft")
         cid = made["id"]
 
-        # Reading is an operator's job, so the list stays open to a member.
+        # A connector is how the workspace is paid: reading it is the owner's
+        # (docs/adr/0109), so a member is refused the list too, before any
+        # lookup, with the same code as every economic read.
         lst = await c.get(_base(issuer), headers=member)
-        assert lst.status_code == 200
-        assert [r["id"] for r in lst.json()] == [cid]
+        assert lst.status_code == 403, lst.text
+        assert lst.json()["code"] == "economics.owner_only"
 
         refused = {
             "create": await c.post(
@@ -973,7 +975,7 @@ async def test_another_workspace_can_neither_see_nor_touch_this_connector() -> N
 
 async def test_events_are_scoped_to_their_connector_and_hide_the_raw_payload() -> None:
     async with _client() as c:
-        owner, member, org, issuer = await _setup(c)
+        owner, _member, org, issuer = await _setup(c)
         first = (await _create(c, owner, issuer))["id"]
         second = (await _create(c, owner, issuer))["id"]
 
@@ -981,8 +983,9 @@ async def test_events_are_scoped_to_their_connector_and_hide_the_raw_payload() -
         await _ingest(org, first, event_id="evt_two", event_type="charge.refunded")
         await _ingest(org, second, event_id="evt_other")
 
-        # A member triages, so the list is not owner-gated.
-        r = await c.get(f"{_base(issuer)}/{first}/events", headers=member)
+        # The events are payments: the owner's (docs/adr/0109); a member is
+        # refused them (test_a_member_is_refused_connectors_read_and_write).
+        r = await c.get(f"{_base(issuer)}/{first}/events", headers=owner)
         assert r.status_code == 200, r.text
         rows: list[dict[str, Any]] = r.json()
         assert {row["provider_event_id"] for row in rows} == {"evt_one", "evt_two"}
@@ -993,12 +996,12 @@ async def test_events_are_scoped_to_their_connector_and_hide_the_raw_payload() -
         assert all("payload" not in row for row in rows)
 
         # The sibling connector's ledger is its own.
-        other = (await c.get(f"{_base(issuer)}/{second}/events", headers=member)).json()
+        other = (await c.get(f"{_base(issuer)}/{second}/events", headers=owner)).json()
         assert {row["provider_event_id"] for row in other} == {"evt_other"}
 
         # status= filters within the connector, it does not widen the scope.
         empty = await c.get(
-            f"{_base(issuer)}/{first}/events", headers=member, params={"status": "needs_attention"}
+            f"{_base(issuer)}/{first}/events", headers=owner, params={"status": "needs_attention"}
         )
         assert empty.status_code == 200 and empty.json() == []
 
@@ -1013,7 +1016,7 @@ async def test_events_name_the_counterpart_the_payload_named() -> None:
     human recognises a counterpart by.
     """
     async with _client() as c:
-        owner, member, org, issuer = await _setup(c)
+        owner, _member, org, issuer = await _setup(c)
         cid = (await _create(c, owner, issuer))["id"]
 
         await _ingest(org, cid, event_id="evt_named", payload=_invoice_paid("evt_named"))
@@ -1032,7 +1035,7 @@ async def test_events_name_the_counterpart_the_payload_named() -> None:
         )
 
         rows: list[dict[str, Any]] = (
-            await c.get(f"{_base(issuer)}/{cid}/events", headers=member)
+            await c.get(f"{_base(issuer)}/{cid}/events", headers=owner)
         ).json()
         by_id = {row["provider_event_id"]: row for row in rows}
 
@@ -1048,7 +1051,7 @@ async def test_a_native_connector_names_its_counterpart_in_its_own_dialect() -> 
     reading a native payload with the Stripe mapper would find nothing, and an
     empty column would look like a payload that named nobody."""
     async with _client() as c:
-        owner, member, org, issuer = await _setup(c)
+        owner, _member, org, issuer = await _setup(c)
         cid = (await _create(c, owner, issuer, provider="mycelium"))["id"]
 
         await _ingest(
@@ -1067,7 +1070,7 @@ async def test_a_native_connector_names_its_counterpart_in_its_own_dialect() -> 
         )
 
         rows: list[dict[str, Any]] = (
-            await c.get(f"{_base(issuer)}/{cid}/events", headers=member)
+            await c.get(f"{_base(issuer)}/{cid}/events", headers=owner)
         ).json()
         assert [row["counterpart_name"] for row in rows] == ["Beta Srl"]
         assert [row["counterpart_email"] for row in rows] == ["beta@beta.test"]
@@ -1075,7 +1078,7 @@ async def test_a_native_connector_names_its_counterpart_in_its_own_dialect() -> 
 
 async def test_deliveries_are_scoped_and_refused_only_is_the_security_view() -> None:
     async with _client() as c:
-        owner, member, org, issuer = await _setup(c)
+        owner, _member, org, issuer = await _setup(c)
         first = (await _create(c, owner, issuer))["id"]
         second = (await _create(c, owner, issuer))["id"]
 
@@ -1084,7 +1087,7 @@ async def test_deliveries_are_scoped_and_refused_only_is_the_security_view() -> 
         await _delivery(org, first, outcome="signature_invalid", http_status=401)
         await _delivery(org, second, outcome="accepted", http_status=200)
 
-        r = await c.get(f"{_base(issuer)}/{first}/deliveries", headers=member)
+        r = await c.get(f"{_base(issuer)}/{first}/deliveries", headers=owner)
         assert r.status_code == 200, r.text
         rows: list[dict[str, Any]] = r.json()
         assert sorted(row["outcome"] for row in rows) == [
@@ -1100,7 +1103,7 @@ async def test_deliveries_are_scoped_and_refused_only_is_the_security_view() -> 
         refused = (
             await c.get(
                 f"{_base(issuer)}/{first}/deliveries",
-                headers=member,
+                headers=owner,
                 params={"refused_only": "true"},
             )
         ).json()
@@ -1111,19 +1114,19 @@ async def test_deliveries_are_scoped_and_refused_only_is_the_security_view() -> 
         only_dup = (
             await c.get(
                 f"{_base(issuer)}/{first}/deliveries",
-                headers=member,
+                headers=owner,
                 params={"outcome": "duplicate"},
             )
         ).json()
         assert [row["outcome"] for row in only_dup] == ["duplicate"]
 
-        other = (await c.get(f"{_base(issuer)}/{second}/deliveries", headers=member)).json()
+        other = (await c.get(f"{_base(issuer)}/{second}/deliveries", headers=owner)).json()
         assert [row["outcome"] for row in other] == ["accepted"]
 
 
 async def test_retry_rearms_a_parked_event_and_refuses_a_live_one() -> None:
     async with _client() as c:
-        owner, member, org, issuer = await _setup(c)
+        owner, _member, org, issuer = await _setup(c)
         # enabled: a disabled connector short-circuits every event to 'ignored',
         # which would never reach the quarantine this test needs.
         cid = (await _create(c, owner, issuer, enabled=True))["id"]
@@ -1141,7 +1144,7 @@ async def test_retry_rearms_a_parked_event_and_refuses_a_live_one() -> None:
         assert before["attempt_count"] == 1
         assert before["last_error"] == "payload_invalid"
 
-        r = await c.post(f"{_base(issuer)}/{cid}/events/{parked_id}/retry", headers=member)
+        r = await c.post(f"{_base(issuer)}/{cid}/events/{parked_id}/retry", headers=owner)
         assert r.status_code == 200, r.text
         rearmed = r.json()
         assert rearmed["status"] == "pending"
@@ -1299,7 +1302,7 @@ async def test_the_received_payload_is_readable_per_event() -> None:
     turned away, is attacker-controlled and keeps only a digest.
     """
     async with _client() as c:
-        owner, member, org, issuer = await _setup(c)
+        owner, _member, org, issuer = await _setup(c)
         cid = (await _create(c, owner, issuer))["id"]
         await _ingest(org, cid, event_id="evt_look", payload=_invoice_paid("evt_look"))
         rows = (await c.get(f"{_base(issuer)}/{cid}/events", headers=owner)).json()
@@ -1310,7 +1313,7 @@ async def test_the_received_payload_is_readable_per_event() -> None:
         # one a decision rather than a side effect.
         assert "payload" not in rows[0]
 
-        r = await c.get(f"{_base(issuer)}/{cid}/events/{event_id}/payload", headers=member)
+        r = await c.get(f"{_base(issuer)}/{cid}/events/{event_id}/payload", headers=owner)
         assert r.status_code == 200, r.text
         body = json.loads(r.text)
         assert body["id"] == "evt_look"
@@ -1421,10 +1424,11 @@ async def test_the_row_advertises_only_actions_the_server_will_honour() -> None:
     shown for every status except ``done`` while the service accepts three, and
     "Make sendable" was shown to every role while its route is owner-only.
     """
-    from mycelium_api.routers.payment_connectors import _event_out, _LinkedDrafts
+    from mycelium_api.routers.payment_connectors import _event_out
     from mycelium_core.models.membership import Role
     from mycelium_core.models.payment_connector import PaymentConnectorEvent
     from mycelium_core.services import payment_connectors as svc
+    from mycelium_core.services.payment_connectors import LinkedDrafts
 
     def _row(status: str, **kw: object) -> PaymentConnectorEvent:
         return PaymentConnectorEvent(
@@ -1463,7 +1467,7 @@ async def test_the_row_advertises_only_actions_the_server_will_honour() -> None:
         _row("dead", invoice_id=inv),
         provider="stripe",
         role=Role.owner,
-        linked=_LinkedDrafts(
+        linked=LinkedDrafts(
             drafts=frozenset({inv}), shadow_drafts=frozenset(), recomposable_drafts=frozenset()
         ),
     )
@@ -1476,7 +1480,7 @@ async def test_the_row_advertises_only_actions_the_server_will_honour() -> None:
         shadow_row,
         provider="stripe",
         role=Role.owner,
-        linked=_LinkedDrafts(
+        linked=LinkedDrafts(
             drafts=frozenset({inv}),
             shadow_drafts=frozenset({inv}),
             recomposable_drafts=frozenset({inv}),
@@ -1487,7 +1491,7 @@ async def test_the_row_advertises_only_actions_the_server_will_honour() -> None:
         shadow_row,
         provider="stripe",
         role=Role.owner,
-        linked=_LinkedDrafts(
+        linked=LinkedDrafts(
             drafts=frozenset({inv}), shadow_drafts=frozenset(), recomposable_drafts=frozenset()
         ),
     )
@@ -1499,9 +1503,10 @@ async def test_recompose_is_offered_only_for_a_draft_with_nothing_spent_on_it() 
     deleting that draft would burn a fiscal number and destroy the NomeFile
     dedupe that makes a resend safe. The row must not offer it, and the server
     refuses it anyway."""
-    from mycelium_api.routers.payment_connectors import _event_out, _LinkedDrafts
+    from mycelium_api.routers.payment_connectors import _event_out
     from mycelium_core.models.membership import Role
     from mycelium_core.models.payment_connector import PaymentConnectorEvent
+    from mycelium_core.services.payment_connectors import LinkedDrafts
 
     inv = uuid.uuid4()
 
@@ -1520,10 +1525,10 @@ async def test_recompose_is_offered_only_for_a_draft_with_nothing_spent_on_it() 
             invoice_id=inv,
         )
 
-    untouched = _LinkedDrafts(
+    untouched = LinkedDrafts(
         drafts=frozenset({inv}), shadow_drafts=frozenset(), recomposable_drafts=frozenset({inv})
     )
-    spent = _LinkedDrafts(
+    spent = LinkedDrafts(
         drafts=frozenset({inv}), shadow_drafts=frozenset(), recomposable_drafts=frozenset()
     )
     assert _event_out(

@@ -11,6 +11,7 @@ import base64
 import uuid
 
 import pytest
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError
@@ -30,6 +31,7 @@ async def _signup() -> tuple[uuid.UUID, uuid.UUID, str]:
             org_name="MCPATT",
         )
     assert r.token is not None
+    await stdio_agent(r.token, r.org_id)
     return r.org_id, r.user_id, r.token
 
 

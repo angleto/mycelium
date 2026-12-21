@@ -40,7 +40,7 @@ os.environ["MYCELIUM_TELEGRAM_BOT_TOKEN"] = "test:token"
 os.environ["MYCELIUM_TELEGRAM_BOT_USERNAME"] = "mycelium_test_bot"
 os.environ["MYCELIUM_TELEGRAM_WEBHOOK_SECRET"] = "wh-secret-1234"
 
-from tests_helpers import web_push_keys
+from tests_helpers import stdio_agent, web_push_keys
 
 from mycelium_api import route_scopes
 from mycelium_api.main import app
@@ -768,14 +768,13 @@ async def test_prefs_from_a_cli_token_write_only_the_callers_own_switch() -> Non
 
 
 async def test_mcp_pref_reaches_only_the_callers_proved_address() -> None:
-    # The stdio tool takes a person's session token only (an agent token is
-    # refused there and connects over HTTP, where the same service runs).
     b_email = _email()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c)
         b = await _signup(c, b_email)
         org = a["workspace_id"]
         await _add(a, org, b_email)
+        await stdio_agent(b["token"], org)
     out = await set_notification_pref(token=b["token"], org_id=org, channel="email", enabled=True)
     assert out == {"channel": "email", "enabled": True, "target": b_email}
 

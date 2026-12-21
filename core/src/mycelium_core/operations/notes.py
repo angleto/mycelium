@@ -24,9 +24,10 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.note import Note
 from mycelium_core.models.tag import Tag
-from mycelium_core.operations import Kind, OpCtx, operation, paging
+from mycelium_core.operations import Kind, OpCtx, Target, operation, paging
 from mycelium_core.operations.notes_views import (
     NoteGetIn,
     NoteListOut,
@@ -34,11 +35,12 @@ from mycelium_core.operations.notes_views import (
     NotePartOut,
     NotePartRow,
     NotePartsIn,
+    NoteRoutingOut,
     NotesListIn,
     NotesPage,
     TagBrief,
 )
-from mycelium_core.services import note_inert, text_patch
+from mycelium_core.services import ingest_routing, note_inert, text_patch
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import note_pins as pins_svc
@@ -225,7 +227,7 @@ async def get(ctx: OpCtx, p: NoteGetIn) -> NoteOut:
         parts = [part_out(r, ui_collapsed=ui.get(r.id, False)) for r in rows]
     else:
         outline = [part_row(r, with_body=False, ui_collapsed=ui.get(r.id, False)) for r in rows]
-    return note_out(
+    out = note_out(
         n,
         tagmap.get(n.id, []),
         primary_task_id=pid,
@@ -236,6 +238,21 @@ async def get(ctx: OpCtx, p: NoteGetIn) -> NoteOut:
         include_transcript=p.include_transcript and p.include_part_bodies,
         outline=outline,
     )
+    routing = await ingest_routing.routing_of_note(ctx.session, note_id=n.id)
+    if routing is not None:
+        out.ingest_routing = NoteRoutingOut(
+            connector_id=routing.connector_id,
+            connector_name=routing.connector_name,
+            state=routing.state,
+            reason=routing.reason,
+            score=routing.score,
+            margin=routing.margin,
+            model=routing.model,
+            suggested_project_id=routing.suggested_project_id,
+            fallback_project_id=routing.fallback_project_id,
+            decided_at=routing.decided_at,
+        )
+    return out
 
 
 @operation(
@@ -443,3 +460,36 @@ async def unpin(ctx: OpCtx, p: NotePinIn) -> NotePinOut:
     note, archived or in the bin, so a pin can always be removed."""
     await pins_svc.unpin(ctx.session, org_id=ctx.org_id, user_id=ctx.actor_id, note_id=p.note_id)
     return NotePinOut(note_id=p.note_id, pinned=False)
+
+
+class NoteEraseIn(BaseModel):
+    note_id: uuid.UUID
+
+
+class NoteErasedOut(BaseModel):
+    note_id: uuid.UUID
+    memory_blobs_deleted: int
+    audio_ref: str | None = Field(
+        description="The stored audio to delete out of band, if the note had one."
+    )
+
+
+@operation(
+    "notes.gdpr_erase",
+    domain=NOTES,
+    kind=Kind.DESTRUCTIVE,
+    access=HUMAN_ONLY,
+    params=NoteEraseIn,
+    result=NoteErasedOut,
+    targets=(Target("notes", "note_id"),),
+)
+async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
+    """Erase a note for good, under the GDPR: its memory blobs and
+    conversation turns, then the note. Unlike deleting it, nothing can bring
+    it back. A person's act."""
+    res = await notes_svc.gdpr_erase_note(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, note_id=p.note_id
+    )
+    return NoteErasedOut(
+        note_id=p.note_id, memory_blobs_deleted=res.memory_blobs_deleted, audio_ref=res.audio_ref
+    )

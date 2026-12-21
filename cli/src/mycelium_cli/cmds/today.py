@@ -1,4 +1,6 @@
-"""``mycelium today`` — running timer + tasks scheduled for today (or a chosen date)."""
+"""``mycelium today``: what waits for you, read from the server's Oggi
+operation (``attention.today``, task dae41bb8); ``mycelium week``: the
+tasks scheduled in the next seven days."""
 
 from __future__ import annotations
 
@@ -6,103 +8,87 @@ import datetime as dt
 from typing import Any
 
 import typer
+from rich.console import Group as RichGroup
+from rich.text import Text
 
 from mycelium_cli.cmds._common import client, get_json, short_id
 from mycelium_cli.http import CLIError
-from mycelium_cli.ui import emit_json, emit_table, info, json_mode
+from mycelium_cli.ui import emit_json, emit_table, info, json_mode, out
 
 
-def today(
-    date_spec: str | None = typer.Option(
-        None,
-        "--date",
-        "-d",
-        help="Day to show (YYYY-MM-DD, 'today', 'tomorrow', or +/-N days). Default: today.",
-    ),
-    tz: str | None = typer.Option(
-        None,
-        "--tz",
-        help="Override local timezone (e.g. Europe/Rome). Defaults to system.",
-    ),
-) -> None:
-    """Tasks due/scheduled on the chosen day + any currently running timer.
-
-    Includes pending reminders that fire today, and highlights appointments
-    (tasks with start_at + duration_minutes).
-    """
-    target = _parse_date(date_spec, _tz(tz))
+def fetch() -> dict[str, Any]:
+    """The answer of GET /today: what waits for the person, already grouped,
+    ordered and worded by the server (``attention.today``)."""
     with client() as c:
-        running = get_json(c.get("/time/running"))
-        tasks = get_json(c.get("/tasks", params={"include_archived": "false"}))
+        page: dict[str, Any] = get_json(c.get("/today"))
+    return page
 
-    relevant = [t for t in tasks if _is_on(t, target)]
-    relevant.sort(
-        key=lambda t: (
-            t.get("start_at") or "9999",
-            -int(t.get("priority", 3)),
-        )
-    )
 
-    appointments = [t for t in relevant if t.get("start_at") and t.get("duration_minutes")]
-    deadlines = [t for t in relevant if not (t.get("start_at") and t.get("duration_minutes"))]
-
+def today() -> None:
+    """What waits for you, in the order you act on it: what asks you
+    something, what is addressed to you, what finished and you have not
+    seen, and today's agenda. The same answer the web's Oggi page and the
+    badge read, in the language chosen in Mycelium."""
+    page = fetch()
     if json_mode():
-        emit_json(
-            {
-                "date": target.isoformat(),
-                "running": running,
-                "appointments": appointments,
-                "deadlines": deadlines,
-            }
-        )
+        emit_json(page)
         return
+    out().print(render(page))
 
-    if running:
-        emit_table(
-            "Running",
-            ["task_id", "started_at", "memo"],
-            [
-                (short_id(r.get("task_id")), r.get("started_at"), r.get("memo") or "")
-                for r in running
-            ],
+
+def _at(raw: str | None, now: dt.datetime) -> str:
+    """When a row started waiting, without words: the clock time today,
+    the day and time before. Words would need the person's language, and
+    the server renders those; a time reads the same in every one."""
+    if not raw:
+        return ""
+    at = dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone()
+    if at.date() == now.astimezone().date():
+        return at.strftime("%H:%M")
+    return at.strftime("%m-%d %H:%M")
+
+
+def render(page: dict[str, Any]) -> RichGroup:
+    """The groups in the server's order, each with the server's title; a
+    row is its word, its title and since when; the line under it, dim, is
+    what it asks or says. Empty groups are not drawn."""
+    now = dt.datetime.fromisoformat(str(page["now"]).replace("Z", "+00:00"))
+    parts: list[Any] = []
+    timer = page.get("timer")
+    if timer:
+        parts.append(
+            Text(
+                f"{timer['label']}: {timer.get('task_title') or ''} · "
+                f"{_at(timer['started_at'], now)}",
+                style="bold cyan",
+            )
         )
-    else:
-        info("[dim]no running timer.[/dim]")
-
-    if appointments:
-        emit_table(
-            f"Appointments ({target.isoformat()})",
-            ["id", "title", "when", "pri", "with"],
-            [
-                (
-                    short_id(t.get("id")),
-                    _truncate(t.get("title", ""), 60),
-                    _appt_when(t),
-                    t.get("priority"),
-                    t.get("assignee_handle") or "",
-                )
-                for t in appointments
-            ],
-        )
-
-    if deadlines:
-        emit_table(
-            f"Due / scheduled ({target.isoformat()})",
-            ["id", "title", "state", "due", "pri"],
-            [
-                (
-                    short_id(t.get("id")),
-                    _truncate(t.get("title", ""), 60),
-                    t.get("state"),
-                    t.get("due_date") or "",
-                    t.get("priority"),
-                )
-                for t in deadlines
-            ],
-        )
-
-    if not appointments and not deadlines:
-        info(f"[dim]nothing scheduled for {target.isoformat()}.[/dim]")
+    shown = False
+    for g in page["groups"]:
+        if not g["items"] and not g.get("more"):
+            continue
+        shown = True
+        style = "bold yellow" if g["key"] == "asks_you" else "bold"
+        parts.append(Text(""))
+        parts.append(Text(g["title"], style=style))
+        for i in g["items"]:
+            word_style = "red" if i.get("blocked") else ("yellow" if g["key"] == "asks_you" else "")
+            line = Text("  ")
+            line.append(i["label"], style=word_style)
+            if i.get("title"):
+                line.append(f"  {i['title']}", style="bold")
+            when = _at(i.get("since"), now)
+            if when:
+                line.append(f"  {when}", style="dim")
+            parts.append(line)
+            if i.get("detail"):
+                detail = " ".join(str(i["detail"]).split())
+                parts.append(Text(f"    {_truncate(detail, 160)}", style="dim"))
+        for m in g.get("more") or []:
+            parts.append(Text(f"  {m['label']}", style="dim italic"))
+    if not shown:
+        parts.append(Text(page["empty"], style="dim"))
+    return RichGroup(*parts)
 
 
 def week(
@@ -191,16 +177,6 @@ def _parse_date(spec: str | None, tz: dt.tzinfo) -> dt.date:
 
 def _monday_of(d: dt.date) -> dt.date:
     return d - dt.timedelta(days=d.weekday())
-
-
-def _is_on(task: dict[str, Any], day: dt.date) -> bool:
-    due = task.get("due_date")
-    if isinstance(due, str) and due[:10] == day.isoformat():
-        return True
-    start = task.get("start_at")
-    if isinstance(start, str) and start[:10] == day.isoformat():
-        return True
-    return False
 
 
 def _in_range(task: dict[str, Any], start: dt.date, end: dt.date) -> bool:

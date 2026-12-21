@@ -29,20 +29,14 @@ proof
   fix FS SS dl dl2 tm tm2 st st2 iq iq2
   fix t
   assume h1 h2 hr
-  cases hc : (?p. ~dl2 p /\ ((FS p t /\ ~tm2 p) \/ (SS p t /\ ~st2 p /\ iq2 p /\ ~tm2 p)))
-  case neg:
-    by exact hc
-  case pos:
-    obtain p hp from hc
-    have i1 : (~dl2 p /\ ~tm2 p) ==> (~dl p /\ ~tm p) by apply h1
-    have i2 : (~dl2 p /\ ~st2 p /\ iq2 p /\ ~tm2 p) ==> (~dl p /\ ~st p /\ iq p /\ ~tm p) by apply h2
-    have hold : ?q. ~dl q /\ ((FS q t /\ ~tm q) \/ (SS q t /\ ~st q /\ iq q /\ ~tm q))
-    proof
-      witness p
-      by lra from hp, i1, i2
-    qed
-    by lra from hold, hr
-  end
+  assume hc
+  obtain p hp from hc
+  have hold : ?q. ~dl q /\ ((FS q t /\ ~tm q) \/ (SS q t /\ ~st q /\ iq q /\ ~tm q))
+  proof
+    witness p
+    by auto from hp, h1 p, h2 p
+  qed
+  by auto from hold, hr
 qed
 
 -- Reopening a finished predecessor holds its FS successor back again,
@@ -56,7 +50,7 @@ proof
   fix p t
   assume hf hd ht
   witness p
-  by lra from hf, hd, ht
+  by auto from hf, hd, ht
 qed
 
 define MEM : num -> nlist -> bool
@@ -84,9 +78,8 @@ proof
       case left:
         fix p
         assume hp
-        have hm : E p t ==> opn p ==> MEM p NNIL by apply hM
         have hf : ~MEM p NNIL by simp [MEM]
-        by lra from hm, hp, hf
+        by auto from hM p t, hp, hf
       case right:
         witness NNIL
         by rewrite WALK
@@ -105,43 +98,24 @@ proof
     have hsub : !u v. K u v ==> E u v
     proof
       fix u v
-      have e : K u v = (E u v /\ ~(u = x)) by apply hK
-      rewrite e
-      by auto
+      by auto from hK u v
     qed
-    have hAK : !z zs y. ~WALK K (NCONS z zs) y y
-    proof
-      have hk : (!u v. K u v ==> E u v) ==> (!z zs y. ~WALK E (NCONS z zs) y y) ==> (!z zs y. ~WALK K (NCONS z zs) y y) by apply DEL_KEEPS
-      by lra from hk, hsub, hA
-    qed
+    have hAK : !z zs y. ~WALK K (NCONS z zs) y y by exact DEL_KEEPS hsub hA
     have hMK : !u v. K u v ==> opn u ==> MEM u xs
     proof
       fix u v
       assume hk ho
-      have e : K u v = (E u v /\ ~(u = x)) by apply hK
-      have hki : K u v ==> (E u v /\ ~(u = x))
-      proof
-        rewrite e
-        by auto
-      qed
-      have hkv : E u v /\ ~(u = x) by auto from hki, hk
-      have hm : E u v ==> opn u ==> MEM u (NCONS x xs) by apply hM
-      have em : MEM u (NCONS x xs) = (u = x \/ MEM u xs) by rewrite MEM
-      have hmm : MEM u (NCONS x xs) by auto from hm, hkv, ho
-      have hoi : MEM u (NCONS x xs) ==> (u = x \/ MEM u xs)
-      proof
-        rewrite em
-        by auto
-      qed
-      have hor : u = x \/ MEM u xs by auto from hoi, hmm
-      by lra from hor, hkv
+      have hkv : E u v /\ ~(u = x) by auto from hK u v, hk
+      have hmm : MEM u (NCONS x xs) by auto from hM u v, hkv, ho
+      rewrite MEM at hmm
+      by auto from hmm, hkv
     qed
     -- Every walk in K is a walk in E.
     have hlift : !l a b. WALK K l a b ==> WALK E l a b
     proof
       fix l a b
-      have hk : (!u v. K u v ==> E u v) ==> WALK K l a b ==> WALK E l a b by apply WALK_MONO
-      by auto from hk, hsub
+      assume hw
+      by exact WALK_MONO hsub hw
     qed
     -- A task with no open K-predecessor whose only possible open
     -- E-predecessor is x.
@@ -153,31 +127,22 @@ proof
       assume hp
       cases hpx : p = x
       case pos:
-        have e : (E p r /\ opn p) = (E x r /\ opn x) by rewrite hpx
-        by lra from e, hx, hp
+        by auto from hpx, hp, hx
       case neg:
-        have e : K p r = (E p r /\ ~(p = x)) by apply hK
-        have hkp : K p r ==> ~opn p by apply hk
-        by lra from e, hp, hpx, hkp
+        by auto from hK p r, hp, hpx, hk p
       end
     qed
-    have h1 : (!z zs y. ~WALK K (NCONS z zs) y y) ==> (!u v. K u v ==> opn u ==> MEM u xs) ==> opn t ==> ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r t) by apply ih
-    have hr1 : ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r t) by auto from h1, hAK, hMK, ht
+    have hr1 : ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r t) by exact ih K opn t hAK hMK ht
     obtain r hr from hr1
     have hro : opn r by auto from hr
     have hrk : !p. K p r ==> ~opn p by auto from hr
     have hrw : ?l. WALK K l r t by auto from hr
     obtain l hl from hrw
-    have hlk : WALK K l r t ==> WALK E l r t by apply hlift
-    have hlE : WALK E l r t by auto from hlk, hl
+    have hlE : WALK E l r t by exact hlift l r t hl
     cases hxr : E x r /\ opn x
     case neg:
       witness r
-      have hre : !p. E p r ==> ~opn p
-      proof
-        have hk : (!p. K p r ==> ~opn p) ==> ~(E x r /\ opn x) ==> (!p. E p r ==> ~opn p) by apply hready
-        by lra from hk, hrk, hxr
-      qed
+      have hre : !p. E p r ==> ~opn p by exact hready r hrk hxr
       split
       case left:
         by exact hro
@@ -193,43 +158,31 @@ proof
     case pos:
       have hxo : opn x by auto from hxr
       have hex2 : E x r by auto from hxr
-      have h2 : (!z zs y. ~WALK K (NCONS z zs) y y) ==> (!u v. K u v ==> opn u ==> MEM u xs) ==> opn x ==> ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r x) by apply ih
-      have hr2 : ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r x) by auto from h2, hAK, hMK, hxo
+      have hr2 : ?r. opn r /\ (!p. K p r ==> ~opn p) /\ (?l. WALK K l r x) by exact ih K opn x hAK hMK hxo
       obtain r2 hr2b from hr2
       have hr2o : opn r2 by auto from hr2b
       have hr2k : !p. K p r2 ==> ~opn p by auto from hr2b
       have hr2w : ?l. WALK K l r2 x by auto from hr2b
       obtain l2 hl2 from hr2w
-      have hl2k : WALK K l2 r2 x ==> WALK E l2 r2 x by apply hlift
-      have hl2E : WALK E l2 r2 x by auto from hl2k, hl2
+      have hl2E : WALK E l2 r2 x by exact hlift l2 r2 x hl2
       -- x is not an E-predecessor of r2: with the walk from r2 to x it
       -- would close a cycle.
       have hnx : ~(E x r2 /\ opn x)
       proof
-        cases hc : E x r2
-        case neg:
-          by lra from hc
-        case pos:
-          have hcyc : WALK E (NCONS r2 l2) x x
-          proof
-            rewrite WALK
-            by auto from hc, hl2E
-          qed
-          have hn : ~WALK E (NCONS r2 l2) x x by apply hA
-          by lra from hn, hcyc
-        end
+        assume hc
+        have hcyc : WALK E (NCONS r2 l2) x x
+        proof
+          rewrite WALK
+          by auto from hc, hl2E
+        qed
+        by auto from hA r2 l2 x, hcyc
       qed
-      have hre2 : !p. E p r2 ==> ~opn p
-      proof
-        have hk : (!p. K p r2 ==> ~opn p) ==> ~(E x r2 /\ opn x) ==> (!p. E p r2 ==> ~opn p) by apply hready
-        by lra from hk, hr2k, hnx
-      qed
+      have hre2 : !p. E p r2 ==> ~opn p by exact hready r2 hr2k hnx
       have hxt : WALK E (NCONS r l) x t
       proof
         rewrite WALK
         by auto from hex2, hlE
       qed
-      have hj : WALK E l2 r2 x ==> WALK E (NCONS r l) x t ==> WALK E (NAPP l2 (NCONS r l)) r2 t by apply WALK_NAPP
       witness r2
       split
       case left:
@@ -240,7 +193,7 @@ proof
           by exact hre2
         case right:
           witness NAPP l2 (NCONS r l)
-          by auto from hj, hl2E, hxt
+          by exact WALK_NAPP hl2E hxt
         end
       end
     end
@@ -267,58 +220,21 @@ proof
   proof
     fix u v
     assume he ho
-    have e : ok u = (~dl u /\ ~tm u) by apply hO
-    have hm : E u v ==> ~dl u ==> ~tm u ==> MEM u ns by apply hM
-    have hoi : ok u ==> (~dl u /\ ~tm u)
-    proof
-      rewrite e
-      by auto
-    qed
-    have hou : ~dl u /\ ~tm u by auto from hoi, ho
-    by auto from hm, he, hou
+    by auto from hM u v, he, hO u, ho
   qed
-  have hot : ok t
-  proof
-    have e : ok t = (~dl t /\ ~tm t) by apply hO
-    rewrite e
-    by lra from hd, ht
-  qed
-  have hp : (!z zs x. ~WALK E (NCONS z zs) x x) ==> (!u v. E u v ==> ok u ==> MEM u ns) ==> ok t ==> ?r. ok r /\ (!p. E p r ==> ~ok p) /\ (?l. WALK E l r t) by apply PROGRESS
-  have hr : ?r. ok r /\ (!p. E p r ==> ~ok p) /\ (?l. WALK E l r t) by auto from hp, hA, hMO, hot
+  have hot : ok t by auto from hO t, hd, ht
+  have hr : ?r. ok r /\ (!p. E p r ==> ~ok p) /\ (?l. WALK E l r t) by exact PROGRESS ns E ok t hA hMO hot
   obtain r hrr from hr
   have hro : ok r by auto from hrr
   have hrp : !p. E p r ==> ~ok p by auto from hrr
   have hrw : ?l. WALK E l r t by auto from hrr
-  have eo : ok r = (~dl r /\ ~tm r) by apply hO
-  have hri : ok r ==> (~dl r /\ ~tm r)
-  proof
-    rewrite eo
-    by auto
-  qed
-  have hrdt : ~dl r /\ ~tm r by auto from hri, hro
+  have hrdt : ~dl r /\ ~tm r by auto from hO r, hro
   have hfree : ~(?p. ~dl p /\ ((FS p r /\ ~tm p) \/ (SS p r /\ ~st p /\ iq p /\ ~tm p)))
   proof
-    cases hc : (?p. ~dl p /\ ((FS p r /\ ~tm p) \/ (SS p r /\ ~st p /\ iq p /\ ~tm p)))
-    case neg:
-      by exact hc
-    case pos:
-      obtain p hpp from hc
-      have ee : E p r = (FS p r \/ SS p r) by apply hE
-      have hep : E p r
-      proof
-        rewrite ee
-        by lra from hpp
-      qed
-      have hnp : E p r ==> ~ok p by apply hrp
-      have eop : ok p = (~dl p /\ ~tm p) by apply hO
-      have hop : ok p
-      proof
-        rewrite eop
-        by lra from hpp
-      qed
-      by lra from hnp, hep, hop
-    end
+    assume hc
+    obtain p hpp from hc
+    by auto from hpp, hE p r, hrp p, hO p
   qed
   witness r
-  by lra from hrdt, hfree, hrw
+  by auto from hrdt, hfree, hrw
 qed
