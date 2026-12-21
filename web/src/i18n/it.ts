@@ -1262,11 +1262,11 @@ export const it: Catalog = {
   llmp: {
     title: 'Provider del modello AI',
     intro:
-      'Il modello generativo che il server usa per manutenere la memoria: distillazione, pattern, season, estrazione del grafo di conoscenza. Non è usato dalla ricerca. Scegli il modello locale integrato, oppure un provider hosted sulla chiave della piattaforma o sulla tua (BYOK). Una nuova chiave viene validata prima del salvataggio e non viene più mostrata.',
+      'Il modello generativo che il server usa: l\'assistente Telegram, le note conversazione, distillazione, pattern, season, estrazione del grafo di conoscenza. Non è usato dalla ricerca. Il server non ha un modello suo: scegli un provider hosted sulla chiave della piattaforma o sulla tua (BYOK), oppure nessuno, e allora non si genera nulla e l\'assistente lo dice. Una nuova chiave viene validata prima del salvataggio e non viene più mostrata.',
     current: 'Attivo ora: {{name}}',
     modelDefault: 'modello di default',
     provider: 'Provider',
-    provider_local: 'Locale (integrato)',
+    provider_local: 'Nessuno: nessun modello',
     provider_openai: 'OpenAI',
     provider_anthropic: 'Anthropic',
     provider_scaleway: 'Scaleway (EU)',

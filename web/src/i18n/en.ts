@@ -1264,11 +1264,11 @@ export const en = {
   llmp: {
     title: 'AI model provider',
     intro:
-      'The generative model the server uses to maintain memory: distillation, patterns, seasons, knowledge-graph extraction. It is not used by search. Choose the bundled local model, or a hosted provider on the platform key or your own (BYOK). A new key is validated before it is saved, and is never shown again.',
+      'The generative model the server uses: the Telegram assistant, conversation notes, distillation, patterns, seasons, knowledge-graph extraction. It is not used by search. The server runs no model of its own: choose a hosted provider on the platform key or your own (BYOK), or none, and then nothing is generated and the assistant says so. A new key is validated before it is saved, and is never shown again.',
     current: 'Active now: {{name}}',
     modelDefault: 'default model',
     provider: 'Provider',
-    provider_local: 'Local (bundled)',
+    provider_local: 'None: no model',
     provider_openai: 'OpenAI',
     provider_anthropic: 'Anthropic',
     provider_scaleway: 'Scaleway (EU)',

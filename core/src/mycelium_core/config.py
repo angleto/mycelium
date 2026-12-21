@@ -632,10 +632,11 @@ class Settings(BaseSettings):
     # it is stored on an ``email_responder_jobs`` row in state ``drafted``
     # and only SENT when a human approves it (the responder NEVER auto-sends
     # -- email is outward-facing/irreversible). Each draft is one metered LLM
-    # call through the per-org provider seam (``resolve_llm``), so a free
-    # local model costs nothing and a premium model debits credits exactly
-    # like the rest of the fleet. OFF by default: with no caller enabled no
-    # job is ever enqueued and behaviour is unchanged.
+    # call through the per-org provider seam (``resolve_llm``), debited in
+    # credits like the rest of the fleet; in a workspace with no provider
+    # the job ends ``failed`` with the reason and no draft. OFF by default:
+    # with no caller enabled no job is ever enqueued and behaviour is
+    # unchanged.
     # MYCELIUM_EMAIL_RESPONDER_ENABLED / MYCELIUM_EMAIL_RESPONDER_LOOP_INTERVAL_SECONDS.
     email_responder_enabled: bool = False
     email_responder_loop_interval_seconds: int = 60

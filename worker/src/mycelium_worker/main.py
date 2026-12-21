@@ -67,7 +67,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
        open registration and authorize endpoints write;
      - task-search embedding backfill (timed-out re-embed safety net);
      - note-search pointer backfill (back-catalogue indexing);
-     - revisions snapshot/retention/summary sweeps;
+     - revisions snapshot and retention sweeps;
      - fuel-path retention (ADR-0048: retrieval_trace / search_clicks
        windows -- hygiene, so NOT gated on the garden loop);
      - written-reference drift repair (ADR-0073: re-projects bodies whose
