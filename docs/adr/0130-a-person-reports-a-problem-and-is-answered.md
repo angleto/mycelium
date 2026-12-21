@@ -99,13 +99,16 @@ made on both sides.
    is kept, the reporter is answered as usual, and the task's owner is told
    and decides. The reporter may withdraw a report; that is a message and a
    request, never a state change. What follows a withdrawal that was being
-   written at the same time is refused as what follows one already written.
+   written at the same time, from either side, is refused as what follows one
+   already written: the operator's answer included, whose question would hold
+   a task nobody can release by answering.
 10. **The reporter is notified in their own workspace,** through the channels
     they proved there (ADR-0082), and the task's owner in theirs: the
     person accountable for the task, as for an escalation, who follows a
     transfer of the task where an assignee may be a model. When that person
-    has left the workspace, which hands over none of their tasks, an owner of
-    the workspace is told in their place and asks the task back. Each
+    has left the workspace or is a guest in it, neither of which hands over
+    their tasks, an owner of the workspace is told in their place and asks
+    the task back. A task deleted for good is told of the same way. Each
     message records when the reporter first read it.
 11. **The task is recognised by its report,** not by a tag that could be
     removed by hand: the task window shows the reporter and the conversation,

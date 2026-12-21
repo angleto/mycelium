@@ -691,6 +691,7 @@ class MessageCode(enum.StrEnum):
     REPORT_NOTIFY_ACTION_STILL_BROKEN = "report.notify.action_still_broken"
     REPORT_NOTIFY_ACTION_WITHDRAW = "report.notify.action_withdraw"
     REPORT_NOTIFY_REOPEN_REFUSED = "report.notify.reopen_refused"
+    REPORT_NOTIFY_TASK_DELETED = "report.notify.task_deleted"
     REPORT_NOTIFY_TO_REPORTER_TITLE = "report.notify.to_reporter_title"
     REPORT_NOTIFY_QUESTION_TITLE = "report.notify.question_title"
     REPORT_NOTIFY_RESOLVED_TITLE = "report.notify.resolved_title"
@@ -2336,6 +2337,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The task could not be put back to be worked from where it is: decide what to do"
             " with it."
         ),
+        MessageCode.REPORT_NOTIFY_TASK_DELETED: (
+            "The task of this report was deleted for good. If there is still work to do, open a"
+            " new task."
+        ),
         MessageCode.REPORT_NOTIFY_TO_REPORTER_TITLE: "Reply to your report: {title}",
         MessageCode.REPORT_NOTIFY_QUESTION_TITLE: "A question about your report: {title}",
         MessageCode.REPORT_NOTIFY_RESOLVED_TITLE: (
@@ -2948,6 +2953,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.REPORT_NOTIFY_ACTION_WITHDRAW: "Ha ritirato la segnalazione.",
         MessageCode.REPORT_NOTIFY_REOPEN_REFUSED: (
             "Il task non si è potuto rimettere in lavorazione da dov'è: decidi cosa farne."
+        ),
+        MessageCode.REPORT_NOTIFY_TASK_DELETED: (
+            "Il task di questa segnalazione è stato eliminato definitivamente. Se c'è ancora"
+            " lavoro da fare, apri un task nuovo."
         ),
         MessageCode.REPORT_NOTIFY_TO_REPORTER_TITLE: "Risposta alla tua segnalazione: {title}",
         MessageCode.REPORT_NOTIFY_QUESTION_TITLE: "Una domanda sulla tua segnalazione: {title}",

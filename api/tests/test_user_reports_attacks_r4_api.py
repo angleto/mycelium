@@ -10,11 +10,11 @@ import uuid
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 from test_user_reports_api import _configured, _h  # type: ignore[import-not-found]
 
 from mycelium_api.main import app
-from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.db import admin_session, as_tenant, tenant_session
 from mycelium_core.models.notification import Notification
 from mycelium_core.models.task import Task
 from mycelium_core.models.user_report import UserReport
@@ -92,8 +92,6 @@ async def test_the_reporters_own_role_does_not_decide_the_destination(acts_as: s
 
 @pytest.mark.parametrize("acts_as", ["guest", "member"])
 async def test_still_broken_reopens_whatever_role_the_reporter_acts_as(acts_as: str) -> None:
-    from sqlalchemy import text
-
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         op, rep, _project = await _configured(c)
         h = _h(rep["token"], rep["workspace_id"])
@@ -126,3 +124,19 @@ async def test_still_broken_reopens_whatever_role_the_reporter_acts_as(acts_as: 
         )
         print(acts_as, r.status_code, r.json().get("phase"))
         assert r.json()["phase"] == "received"
+
+
+async def test_what_a_request_says_of_itself_stays_in_its_workspace() -> None:
+    """The role, the project, the worker and the fence of a request mean
+    nothing in another workspace, and are back afterwards. Added by the
+    author with the correction of ``as_tenant``."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        op, rep, _project = await _configured(c)
+        async with tenant_session(rep["workspace_id"], rep["user_id"]) as s:
+            names = ("current_role", "current_project", "current_worker", "lease_fence")
+            for name in names:
+                await s.execute(text(f"SELECT set_config('app.{name}', 'home', true)"))
+            read = text("SELECT " + ", ".join(f"current_setting('app.{n}', true)" for n in names))
+            async with as_tenant(s, org_id=op["workspace_id"], user_id=op["user_id"]):
+                assert set((await s.execute(read)).one()) == {""}
+            assert set((await s.execute(read)).one()) == {"home"}

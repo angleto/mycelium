@@ -138,8 +138,10 @@ async def test_a_reply_after_the_bin_was_emptied() -> None:
         await trash_svc.purge_rows(s, task_ids=[task.id], note_ids=[])
     after = await _reply(w, view.id, "PURGED", ReporterAction.still_broken)
     assert after.phase is svc.Phase.wont_do
-    # Nobody is told: the task is gone, and with it who answers for it.
-    assert not any("PURGED" in b for b in await _told(w, w.op_user))
+    # The checker found that nobody was told, and left it to settle: an owner
+    # of the workspace is, since what a reporter writes reaches somebody.
+    (told,) = [b for b in await _told(w, w.op_user) if "PURGED" in b]
+    assert "deleted for good" in told
 
 
 async def test_caps() -> None:

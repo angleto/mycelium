@@ -76,7 +76,7 @@ from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import person_notify
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as workflow_svc
-from mycelium_core.services.rbac import require_role
+from mycelium_core.services.rbac import require_role, role_at_least
 
 #: The actor kind of what a report writes in the handling workspace.
 ACTOR_KIND = "user_report"
@@ -853,11 +853,7 @@ async def write_from_reporter(
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
     size = stored_size(text_, author_handle, by_agent, idempotency_key)
     await charge_bytes(size)
-    await _hold_task(session, report)
-    # Read again under its lock: a withdrawal this one waited for has
-    # committed since, and would otherwise be followed by the reopening of
-    # the task it withdrew.
-    await session.refresh(report, with_for_update={"key_share": True})
+    await _hold(session, report)
     if _already_withdrawn(report, action, text_):
         return
     message = UserReportMessage(
@@ -903,16 +899,23 @@ def _already_withdrawn(report: UserReport, action: ReporterAction | None, text_:
     raise ConflictError(MessageCode.REPORT_WITHDRAWN)
 
 
-async def _hold_task(session: AsyncSession, report: UserReport) -> None:
-    """Take the row of the report's task before anything is written on the
-    report. Whoever moves the task takes its row first and, through the
-    trigger that tells the source, the source's place in the feed second. A
-    message written first took them the other way round, and ``still_broken``
-    then waited for the task: the two deadlocked in 11 rounds of 12, and the
-    move of the person handling the report was the one undone."""
+async def _hold(session: AsyncSession, report: UserReport) -> None:
+    """Take the row of the report's task, then the report's, before anything
+    is written on the report by either side, and read the report again: a
+    withdrawal this call waited for has committed since, and nothing follows
+    a withdrawal, not the reopening of its task nor a question that would
+    hold it.
+
+    The task comes first because whoever moves the task takes its row first
+    and, through the trigger that tells the source, the source's place in the
+    feed second. A message written first took them the other way round, and
+    ``still_broken`` then waited for the task: the two deadlocked in 11 rounds
+    of 12, and the move of the person handling the report was the one
+    undone."""
     user_id = await _handler_user(session, report)
     async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
         await session.execute(select(Task.id).where(Task.id == report.task_id).with_for_update())
+    await session.refresh(report, with_for_update={"key_share": True})
 
 
 async def _reporter_named(session: AsyncSession, report: UserReport, language: str) -> str:
@@ -929,11 +932,12 @@ async def _reporter_named(session: AsyncSession, report: UserReport, language: s
     )
 
 
-async def _accountable(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> uuid.UUID:
+async def _accountable(session: AsyncSession, *, org_id: uuid.UUID, task: Task | None) -> uuid.UUID:
     """Who answers for the task: its owner, or an owner of the workspace when
-    that person is no longer a member. Leaving a workspace does not hand over
-    the tasks one owns, and what a reporter writes must reach somebody who is
-    there, and only them."""
+    that person has left it or is a guest in it, who can only read, and when
+    the task is gone. Neither leaving a workspace nor becoming a guest hands
+    over the tasks one owns, and what a reporter writes must reach somebody
+    who is there and can act on it."""
     members = (
         await session.execute(
             select(Membership.user_id, Membership.role)
@@ -941,7 +945,9 @@ async def _accountable(session: AsyncSession, *, org_id: uuid.UUID, task: Task) 
             .order_by(Membership.created_at, Membership.user_id)
         )
     ).all()
-    if any(user_id == task.owner_id for user_id, _ in members):
+    if task is not None and any(
+        user_id == task.owner_id and role_at_least(role, Role.member) for user_id, role in members
+    ):
         return task.owner_id
     owner: uuid.UUID = next(user_id for user_id, role in members if role is Role.owner)
     return owner
@@ -1003,11 +1009,7 @@ async def _tell_handler(
         # Told is the task's owner, the person accountable for it, as an
         # escalation is: it follows a transfer of the task, and an assignee
         # may be a model. The person reports were filed under only writes.
-        told = (
-            await _accountable(session, org_id=report.handler_org_id, task=task)
-            if task is not None
-            else user_id
-        )
+        told = await _accountable(session, org_id=report.handler_org_id, task=task)
         language = await person_notify.language_of(session, told)
         lines = [message.body] if message.body else []
         action = ReporterAction(message.action) if message.action else None
@@ -1022,29 +1024,30 @@ async def _tell_handler(
                     language,
                 )
             )
-        if (
-            action is ReporterAction.still_broken
-            and task is not None
-            and not await _asked_back(
+        if task is None:
+            # Deleted for good, after the bin: there is nothing to open or to
+            # ask back, and the words still reach somebody.
+            lines.append(render(MessageCode.REPORT_NOTIFY_TASK_DELETED, language))
+        else:
+            if action is ReporterAction.still_broken and not await _asked_back(
                 session, org_id=report.handler_org_id, task=task, actor_id=told
-            )
-        ):
-            lines.append(render(MessageCode.REPORT_NOTIFY_REOPEN_REFUSED, language))
-        if task is not None:
-            await person_notify.tell(
-                session,
-                org_id=report.handler_org_id,
-                person_id=told,
-                kind=NOTIFY_KIND_FROM_REPORTER,
-                title=render(
-                    MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE,
-                    language,
-                    reporter=await _reporter_named(session, report, language),
-                    title=task.title,
-                ),
-                body="\n".join([*lines, person_notify.task_url(task.id, report.handler_org_id)]),
-                dedupe_key=f"user_report:{report.id}:from:{message.id}",
-            )
+            ):
+                lines.append(render(MessageCode.REPORT_NOTIFY_REOPEN_REFUSED, language))
+            lines.append(person_notify.task_url(task.id, report.handler_org_id))
+        await person_notify.tell(
+            session,
+            org_id=report.handler_org_id,
+            person_id=told,
+            kind=NOTIFY_KIND_FROM_REPORTER,
+            title=render(
+                MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE,
+                language,
+                reporter=await _reporter_named(session, report, language),
+                title=task.title if task is not None else title_of(report.body),
+            ),
+            body="\n".join(lines),
+            dedupe_key=f"user_report:{report.id}:from:{message.id}",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1070,6 +1073,9 @@ async def answer(
     text_ = clean(body)[:MESSAGE_MAX_CHARS]
     if not text_:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
+    await _hold(session, report)
+    if report.withdrawn_at is not None:
+        raise ConflictError(MessageCode.REPORT_WITHDRAWN)
     agent = await agent_label(session, agent_token_id)
     message = UserReportMessage(
         id=uuid.uuid4(),
