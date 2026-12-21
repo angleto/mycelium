@@ -19,7 +19,7 @@ async function login(page: Page) {
   await page.locator('input[type=email]').fill(EMAIL)
   await page.locator('input[type=password]').fill(PASSWORD)
   await page.locator('button[type=submit]').click()
-  await page.waitForURL('**/notes', { timeout: 15_000 })
+  await page.waitForURL('**/today', { timeout: 15_000 })
 }
 
 test('a task is closed as a duplicate from its page, naming the original', async ({ page }) => {
@@ -92,6 +92,23 @@ test('a task is closed as a duplicate from its page, naming the original', async
     })
     expect(toCheck.ok(), `into check: ${toCheck.status()} ${await toCheck.text()}`).toBeTruthy()
 
+    // The body of a move, read in the page: the client clones each request to
+    // replay it after a 401, and Chromium reports no body for a request that
+    // was cloned (``postData()`` is null), so it is read from a copy here.
+    const moves: unknown[] = []
+    await page.exposeFunction('e2eMoveSent', (body: string) => moves.push(JSON.parse(body)))
+    await page.addInitScript((path) => {
+      const send = window.fetch
+      window.fetch = async (input, init) => {
+        if (input instanceof Request && input.method === 'POST' && input.url.endsWith(path)) {
+          const report = (window as unknown as { e2eMoveSent: (body: string) => Promise<void> })
+            .e2eMoveSent
+          await report(await input.clone().text())
+        }
+        return send(input, init)
+      }
+    }, `/tasks/${copy.id}/state`)
+
     await login(page)
     await page.goto(`/tasks/${copy.id}`)
     // The page's own control, not a row of the list the page may open over.
@@ -119,11 +136,10 @@ test('a task is closed as a duplicate from its page, naming the original', async
     )
     await evidence.getByRole('button', { name: /Close as same-as/ }).click()
     const response = await answered
-    expect(response.request().postDataJSON()).toMatchObject({
-      state_id: stateId('same-as'),
-      duplicate_of: original.id,
-    })
     expect(response.status()).toBe(200)
+    expect(moves).toEqual([
+      expect.objectContaining({ state_id: stateId('same-as'), duplicate_of: original.id }),
+    ])
 
     // The field is gone and the select reads the state the task is now in.
     await expect(evidence).toBeHidden()
