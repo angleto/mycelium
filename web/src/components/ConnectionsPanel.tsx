@@ -212,23 +212,24 @@ export function ConnectionsPanel({
               {g.rows.map((c) => (
                 <li key={c.handle} className="connections__row">
                   <span className="chip">{t(`itemConnections.kind.${c.other_kind}`)}</span>
-                  <Link
-                    to={c.other_kind === 'note' ? `/notes/${c.other_id}` : `/tasks/${c.other_id}`}
-                    className="connections__name"
-                  >
-                    {c.other_title || t('itemConnections.untitled')}
-                  </Link>
-                  {c.wait && (
-                    <span className="muted">
-                      {t(`itemConnections.depType.${c.wait.type}`)}
-                      {c.wait.lag_working_minutes
-                        ? ` · ${t('itemConnections.lag', { minutes: c.wait.lag_working_minutes })}`
-                        : ''}
-                      {c.wait.holding &&
-                        ` · ${t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`)}`}
-                    </span>
-                  )}
-                  {c.wait && <WaitWhy wait={c.wait} />}
+                  <div className="connections__body">
+                    <Link
+                      to={c.other_kind === 'note' ? `/notes/${c.other_id}` : `/tasks/${c.other_id}`}
+                    >
+                      {c.other_title || t('itemConnections.untitled')}
+                    </Link>
+                    {c.wait && (
+                      <span className="muted">
+                        {t(`itemConnections.depType.${c.wait.type}`)}
+                        {c.wait.lag_working_minutes
+                          ? ` · ${t('itemConnections.lag', { minutes: c.wait.lag_working_minutes })}`
+                          : ''}
+                        {c.wait.holding &&
+                          ` · ${t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`)}`}
+                      </span>
+                    )}
+                    {c.wait && <WaitWhy wait={c.wait} />}
+                  </div>
                   {c.wait ? (
                     <button
                       type="button"
