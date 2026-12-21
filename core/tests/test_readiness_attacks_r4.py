@@ -87,6 +87,7 @@ async def test_an_ss_predecessor_in_a_state_both_initial_and_terminal_holds_noth
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.SS,
+            reason="the order of the work",
         )
         # Ready.sym: SS holds back only a predecessor with ~tm p. This one is
         # finished, so the successor is free.

@@ -128,10 +128,20 @@ async def test_org_wide_edge_lists_are_bounded() -> None:
     b = await create_task(token=token, org_id=org, title="eb")
     c = await create_task(token=token, org_id=org, title="ec")
     await add_dependency(
-        token=token, org_id=org, predecessor_id=a["id"], successor_id=b["id"], type="FS"
+        token=token,
+        org_id=org,
+        predecessor_id=a["id"],
+        successor_id=b["id"],
+        type="FS",
+        reason="the order of the work",
     )
     await add_dependency(
-        token=token, org_id=org, predecessor_id=b["id"], successor_id=c["id"], type="FS"
+        token=token,
+        org_id=org,
+        predecessor_id=b["id"],
+        successor_id=c["id"],
+        type="FS",
+        reason="the order of the work",
     )
     await add_task_relation(token=token, org_id=org, task_id=a["id"], other_id=b["id"])
     await add_task_relation(token=token, org_id=org, task_id=a["id"], other_id=c["id"])

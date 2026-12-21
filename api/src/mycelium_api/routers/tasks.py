@@ -102,14 +102,15 @@ from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
-from mycelium_core.services import readiness as readiness_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as context_svc
 from mycelium_core.services import task_leases as lease_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as svc
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import Economic, EconomicGrant
+from mycelium_core.services.waits import Hold
 from mycelium_core.timewindow import split_due
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/tasks", tags=["tasks"])
@@ -226,7 +227,7 @@ def _out(
     verifier: tuple[str, str] | None = None,
     *,
     grant: EconomicGrant | None,
-    held_back_by: list[uuid.UUID],
+    held_back_by: list[Hold],
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -287,10 +288,10 @@ def _out(
     )
 
 
-async def _held_back(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[uuid.UUID]]:
+async def _held_back(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[Hold]]:
     """What holds each task back from starting, for every task a response
-    carries, in one query (``readiness.holding_back_by_task``)."""
-    return await readiness_svc.holding_back_by_task(ctx.session, task_ids=list(task_ids))
+    carries, in one query (``waits.holds``)."""
+    return await waits_svc.holds(ctx.session, org_id=ctx.org_id, task_ids=list(task_ids))
 
 
 def _note_out(
@@ -688,7 +689,7 @@ async def list_tasks(
 # ---------------------------------------------------------------------------
 
 
-def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[uuid.UUID]) -> LeaseOut:
+def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[Hold]) -> LeaseOut:
     return LeaseOut(
         id=x.id,
         task_id=x.task_id,

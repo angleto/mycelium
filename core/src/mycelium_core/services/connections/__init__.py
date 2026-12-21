@@ -28,13 +28,14 @@ import importlib
 import logging
 import pkgutil
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.services.waits import Wait
 
 log = logging.getLogger(__name__)
 
@@ -87,8 +88,9 @@ class Connection:
     other_title: str | None
     removable: bool
     created_at: dt.datetime | None = None
-    #: Mechanism-specific detail worth showing: a dependency's type and lag.
-    detail: dict[str, Any] = field(default_factory=dict)
+    #: The dependency itself, for ``depends_on``: both ends, why the one
+    #: waits, who set it, and whether it holds a start now.
+    wait: Wait | None = None
 
 
 @dataclass(frozen=True)

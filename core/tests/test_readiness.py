@@ -143,6 +143,7 @@ async def _pair(
         predecessor_id=pred.id,
         successor_id=succ.id,
         type=dep_type,
+        reason="the order of the work",
     )
     return pred.id, succ.id
 
@@ -306,7 +307,7 @@ async def test_the_connections_panel_says_which_dependency_still_holds() -> None
                 s, org_id=org, item=conn_svc.Item(kind=conn_svc.ItemKind.task, id=task_id)
             )
             return [
-                bool(c.detail.get("holding"))
+                c.wait is not None and c.wait.holding
                 for c in listing
                 if c.relation is conn_svc.Relation.depends_on
             ]
@@ -408,6 +409,7 @@ async def test_progress_of_a_predecessor_never_holds_a_ready_task_back() -> None
             predecessor_id=pred,
             successor_id=succ,
             type=DependencyType.SS,
+            reason="the order of the work",
         )
         await _move(s, org, user, pred, await _state(s, pred, initial=False, terminal=False))
         assert not await _blocked(s, org, succ), "started, out of the initial state"
@@ -561,6 +563,7 @@ async def _graph(
                 predecessor_id=p,
                 successor_id=q,
                 type=rng.choice(types),
+                reason="the order of the work",
             )
         except DomainError:
             pass  # a cycle refused, or the pair already linked
@@ -577,6 +580,7 @@ async def _graph(
                 predecessor_id=ring[i],
                 successor_id=ring[(i + 1) % 3],
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
         except DomainError as exc:
             assert exc.code == MessageCode.DEPENDENCY_CYCLE
@@ -623,6 +627,7 @@ async def _graph(
         predecessor_id=born,
         successor_id=after_born,
         type=DependencyType.SS,
+        reason="the order of the work",
     )
     # An FF pair and an SF pair, both tasks open: neither holds anything
     # back. Observed on 2026-12-12 over seeds 1..10, with FF holding back
@@ -724,6 +729,7 @@ async def _class_graph(s: AsyncSession, org: uuid.UUID, user: uuid.UUID) -> None
                 predecessor_id=pred,
                 successor_id=succ,
                 type=dep_type,
+                reason="the order of the work",
             )
         if dl:
             await _soft_delete(s, org, user, pred)

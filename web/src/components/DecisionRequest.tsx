@@ -5,6 +5,7 @@ import type { TFunction } from 'i18next'
 import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } from '../api/client'
 import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
+import { WaitWhy } from './Waits'
 
 // A question to a person is a record, answered once, from the person's own
 // session (docs/adr/0122). This is the one place the SPA shows one and
@@ -147,7 +148,17 @@ function FieldValue({ f }: { f: Field }) {
     <ul>
       {f.objects.map((o) => (
         <li key={o.id}>
-          {o.label ?? <em>{t('decisionRequest.gone')}</em>}{' '}
+          {o.wait ? (
+            <>
+              {t(`waits.sentence.${o.wait.type}`, {
+                successor: o.wait.successor_title,
+                predecessor: o.wait.predecessor_title,
+              })}{' '}
+              <WaitWhy wait={o.wait} />
+            </>
+          ) : (
+            (o.label ?? <em>{t('decisionRequest.gone')}</em>)
+          )}{' '}
           <span className="hint">{o.id.slice(0, 8)}</span>
         </li>
       ))}
@@ -206,7 +217,7 @@ function ActFields({
   )
 }
 
-type OptionText = { key: string; label: string; consequence: string }
+type OptionText = { key: string; label: string; consequence: string; kind: 'answer' | 'act' }
 
 /** The request's text as the person reads it: the context, the question,
  *  and each option by its label with its consequence, the recommended one
@@ -220,6 +231,7 @@ export function QuestionText<O extends OptionText>({
   recommended,
   recommendation,
   control,
+  records = false,
   children,
 }: {
   id: string
@@ -229,6 +241,10 @@ export function QuestionText<O extends OptionText>({
   recommended: string
   recommendation: string
   control: (o: O, recommended: boolean) => ReactNode
+  /** Say on each option that carries no act that picking it records the
+   *  answer and changes nothing: an agent's option can promise what only an
+   *  act does (docs/adr/0129). */
+  records?: boolean
   children?: ReactNode
 }) {
   const { t } = useTranslation()
@@ -256,6 +272,9 @@ export function QuestionText<O extends OptionText>({
                 <span className="decisionrequest__recommended">{t('decisionRequest.recommended')}</span>
               )}
               <p className="decisionrequest__consequence">{o.consequence}</p>
+              {records && o.kind === 'answer' && (
+                <p className="hint">{t('decisionRequest.recordsOnly')}</p>
+              )}
               {isRecommended && recommendation && (
                 <p className="hint">{t('decisionRequest.recommendation', { why: recommendation })}</p>
               )}
@@ -340,6 +359,7 @@ export function DecisionRequest({
         options={d.options}
         recommended={d.recommended}
         recommendation={d.recommendation}
+        records={d.subject === 'escalation'}
         control={(o, isRecommended) => (
           <>
             {open ? (

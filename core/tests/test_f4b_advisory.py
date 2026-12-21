@@ -573,6 +573,7 @@ async def test_what_now_dependency_block() -> None:
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         ids = {
             x.task_id
@@ -665,6 +666,7 @@ async def test_what_now_over_window_still_obeys_hard_filters() -> None:
             predecessor_id=pred.id,
             successor_id=succ.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         plan = await advisory.what_can_i_do_now(
             s,

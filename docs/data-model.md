@@ -48,9 +48,19 @@ org-scoped entity. Memory is partitioned by `org_id`.
     convention (e.g. `ctx:requires-computer`, `place:hardware`)
 - `task_assignees(task_id, user_id)`
 - `task_dependencies(id, org_id, predecessor_id, successor_id,
-  type[FS|SS|FF|SF], lag_working_minutes signed)`
+  type[FS|SS|FF|SF], lag_working_minutes signed, reason?)`; `reason` is why
+  the successor waits, asked of whoever sets one, null on those set before
+  migration 0108. Who set it is the `create` entry of `activity_log`,
+  who last put it back its latest `restore` entry (docs/adr/0129)
   - constraints: no self-dependency, unique(predecessor_id,
     successor_id, type), predecessor and successor same `org_id`
+- `removed_dependencies(id, org_id, predecessor_id, successor_id, type,
+  lag_working_minutes, reason?, set_at, removed_at)`: a dependency that was
+  removed, kept under its id so it can be put back equal; deleted when it is
+  put back, or with either task. Listed as an ended wait
+  (`GET /dependencies/ended`) while the same wait is neither in place nor
+  ended again later. Who ended it is the latest `delete` entry of
+  `activity_log` (docs/adr/0129)
 - `schedule(task_id PK, es, ef, ls, lf, slack (signed),
   on_logical_critical_path, scheduled_start, scheduled_end,
   estimate_missing, dates_lower_bound, due_margin_minutes,

@@ -64,12 +64,6 @@ _LABELS: dict[str, str] = {
         "(SELECT n.title FROM notes n WHERE n.id = t.target_note_id)"
     ),
     "delegated_decision": "t.kind || ': ' || coalesce(t.reason, '')",
-    # The edge as the person sees it on the board: what waits on what.
-    "task_dependencies": (
-        "(SELECT p.title FROM tasks p WHERE p.id = t.predecessor_id) || "
-        "' (' || t.type::text || ') -> ' || "
-        "(SELECT s.title FROM tasks s WHERE s.id = t.successor_id)"
-    ),
     "body_reference": "t.quote_exact",
 }
 

@@ -97,11 +97,11 @@ Invariant: no walk of one or more edges comes back to where it started.
 
 | operation | code (2.6, task 10cad1bb) | the invariant | test |
 |---|---|---|---|
-| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py:74-91` | kept (`ADD_KEEPS`) | `test_dependency_sequences.py::test_any_sequence_of_additions_and_removals_stays_acyclic` |
-| remove a dependency | `services/dependencies.py:116-129` | kept (`DEL_KEEPS`) | `test_dependency_sequences.py::test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk` |
+| add p -> s, refused when a walk leads from s to p (the empty one too, so p = s is refused) | `services/dependencies.py`, `_insert` (a new one, and a removed one put back) | kept (`ADD_KEEPS`) | `test_dependency_sequences.py::test_any_sequence_of_additions_and_removals_stays_acyclic` |
+| remove a dependency | `services/dependencies.py`, `remove_dependency` | kept (`DEL_KEEPS`) | `test_dependency_sequences.py::test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk` |
 | any sequence of the two, one at a time, from no dependencies | | holds (`EVERY_REACHABLE_ACYCLIC`) | `test_dependency_sequences.py::test_any_sequence_of_additions_and_removals_stays_acyclic` |
 | two additions at the same time, as the code ran before task 10cad1bb | a plain read of the graph with no lock | **broken** (`CONCURRENT_ADDS_BREAK`) | |
-| the same, with the workspace's graph locked from the read to the commit | `services/dependencies.py:78-88` | one addition at a time, so `EVERY_REACHABLE_ACYCLIC` applies | |
+| the same, with the workspace's graph locked from the read to the commit | `services/dependencies.py`, `_insert` | one addition at a time, so `EVERY_REACHABLE_ACYCLIC` applies | |
 
 The check is exactly the precondition the proof needs: `ADD_KEEPS` assumes
 nothing else. What broke it was the interleaving. Each addition read the

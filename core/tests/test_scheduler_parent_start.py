@@ -89,7 +89,13 @@ async def _dep(
     kind: DependencyType,
 ) -> None:
     await deps.add_dependency(
-        s, org_id=org, actor_id=actor, predecessor_id=pred, successor_id=succ, type=kind
+        s,
+        org_id=org,
+        actor_id=actor,
+        predecessor_id=pred,
+        successor_id=succ,
+        type=kind,
+        reason="the order of the work",
     )
 
 

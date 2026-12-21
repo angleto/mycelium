@@ -21,6 +21,8 @@ import { ChecklistPanel } from '../components/ChecklistPanel'
 import { CoordinationPanel } from '../components/CoordinationPanel'
 import { GardenSuggestionsPanel } from '../components/GardenSuggestionsPanel'
 import { ConnectionsPanel } from '../components/ConnectionsPanel'
+import { useEndWait } from '../components/useEndWait'
+import { WaitNotice } from '../components/Waits'
 import { WrittenBacklinksPanel } from '../components/WrittenBacklinksPanel'
 import { RevisionsPanel } from '../components/RevisionsPanel'
 import { TaskTimer } from '../components/TaskTimer'
@@ -264,6 +266,14 @@ export function TaskDetailRoute({
     }
     apply(data)
   }, [id, apply])
+
+  // A wait ended or put back changes the notice above and the connections
+  // below: the task is read again, and the panel with it.
+  const [waitsRead, setWaitsRead] = useState(0)
+  const { ask: endWait, askBack: putBack, ui: endedWaits } = useEndWait(async () => {
+    setWaitsRead((n) => n + 1)
+    await reload()
+  })
 
   useEffect(() => {
     let active = true
@@ -992,6 +1002,8 @@ export function TaskDetailRoute({
             to wait for something that had already happened. The verdict
             is the one predicate in shared/leases, the same the board
             badge reads. */}
+        <WaitNotice title={task.title} holds={task.held_back_by ?? []} ask={endWait} />
+        {endedWaits}
         {possession?.kind === 'held' && (
           <div className="taskdetail__held" role="status">
             <span>
@@ -1513,7 +1525,14 @@ export function TaskDetailRoute({
         {/* Every connection of the task, from every mechanism, in one panel
             (ADR-0077): subtasks, dependencies, related tasks, notes, and
             mentions written in a body. */}
-        <ConnectionsPanel kind="task" id={id} />
+        <ConnectionsPanel
+          kind="task"
+          id={id}
+          readAgain={waitsRead}
+          onChanged={() => void reload()}
+          endWait={endWait}
+          putBack={putBack}
+        />
         <WrittenBacklinksPanel targetKind="task" targetId={id} onlyAmbiguous />
         <div className="row">
           <button type="button" className="btn--sm" onClick={() => void openWorkNote()}>

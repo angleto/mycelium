@@ -17,12 +17,18 @@ import uuid
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
+from mycelium_core.i18n import DEFAULT_LOCALE
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.decision_request import DecisionRequest, OptionKind
-from mycelium_core.operations import Kind, OpCtx, get, operation
+from mycelium_core.models.dependency import TaskDependency
+from mycelium_core.models.user import User
+from mycelium_core.operations import Kind, OpCtx, Operation, get, operation
 from mycelium_core.services import decision_requests as svc
 from mycelium_core.services import person_acts
+from mycelium_core.services import waits as waits_svc
+from mycelium_core.services.waits import Wait
 
 DECISIONS = "decisions"
 
@@ -42,6 +48,9 @@ class DecisionIn(BaseModel):
 class ObjectOut(BaseModel):
     id: uuid.UUID
     label: str | None = Field(description="Its title or name; null if it is gone.")
+    wait: Wait | None = Field(
+        None, description="For a dependency: both tasks, why the one waits, and who said so."
+    )
 
 
 class FieldOut(BaseModel):
@@ -115,8 +124,26 @@ def _answer(row: DecisionRequest) -> AnswerOut | None:
     )
 
 
+async def _waits(ctx: OpCtx, op: Operation, params: dict[str, Any]) -> dict[str, tuple[str, Wait]]:
+    """The dependencies the act names, by id, each with its sentence in the
+    language the person chose: the same reader every other surface has."""
+    ids = [
+        uuid.UUID(str(params[t.field]))
+        for t in op.targets
+        if t.table == "task_dependencies" and params.get(t.field)
+    ]
+    if not ids:
+        return {}
+    language = (
+        await ctx.session.execute(select(User.language).where(User.id == ctx.actor_id))
+    ).scalar_one_or_none() or DEFAULT_LOCALE
+    found = await waits_svc.read(ctx.session, org_id=ctx.org_id, where=TaskDependency.id.in_(ids))
+    return {str(w.id): (waits_svc.sentence(w, language), w) for w in found}
+
+
 async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
     op = get(option["operation"])
+    waits = await _waits(ctx, op, option["params"])
     editable = set(option.get("editable") or ())
     return ActOut(
         operation=op.id,
@@ -127,7 +154,12 @@ async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
                 name=f.name,
                 label=f.label,
                 value=f.value,
-                objects=[ObjectOut(id=uuid.UUID(i), label=label) for i, label in f.objects],
+                objects=[
+                    ObjectOut(id=uuid.UUID(i), label=waits[i][0], wait=waits[i][1])
+                    if i in waits
+                    else ObjectOut(id=uuid.UUID(i), label=label)
+                    for i, label in f.objects
+                ],
                 editable=f.name in editable,
                 unset=f.unset,
             )

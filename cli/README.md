@@ -86,7 +86,10 @@ mycelium note edit n9z3 --task -            # '-' clears the link
 mycelium timer report                       # last 30d by project (hours + billable)
 mycelium timer report -g client --since 2026-05-01
 mycelium task graph                         # full ASCII dep tree
-mycelium task graph a1b2                    # focused: predecessors / blocks
+mycelium task graph a1b2                    # focused: what it waits for, what waits for it
+mycelium task wait a1b2 c3d4 --why "reads what it writes"   # a1b2 waits for c3d4 to finish
+mycelium task unwait a1b2 c3d4              # says what happens, asks, prints the undo
+mycelium task rewait <id>                   # puts that wait back as it was; `task show` lists the ended ones
 
 # Search + advisor
 mycelium search "release v1.2"

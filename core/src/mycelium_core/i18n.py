@@ -132,6 +132,14 @@ class MessageCode(enum.StrEnum):
     WORKFLOW_DOC_UNKNOWN_STATE = "workflow.doc_unknown_state"
     WORKFLOW_DOC_DUPLICATE_TRANSITION = "workflow.doc_duplicate_transition"
     DEPENDENCY_CYCLE = "dependency.cycle"
+    DEPENDENCY_EXISTS = "dependency.exists"
+    DEPENDENCY_NOT_REMOVED = "dependency.not_removed"
+    DEPENDENCY_REASON = "dependency.reason"
+    # A dependency in words, per type, on the page a person decides from.
+    WAIT_FS = "wait.fs"
+    WAIT_SS = "wait.ss"
+    WAIT_FF = "wait.ff"
+    WAIT_SF = "wait.sf"
     CALENDAR_NOT_FOUND = "calendar.not_found"
     EVENT_NOT_FOUND = "event.not_found"
     EVENT_OVERLAP = "event.overlap"
@@ -627,6 +635,7 @@ class MessageCode(enum.StrEnum):
     DECISION_OPT_CONFIRM_THEN = "decision.text.option.confirm.then"
     DECISION_OPT_DECLINE = "decision.text.option.decline"
     DECISION_OPT_DECLINE_THEN = "decision.text.option.decline.then"
+    DECISION_OPT_RECORDS = "decision.text.option.records"
     DECISION_REC_ACT = "decision.text.recommendation.act"
     SESSION_WAITING_TITLE = "notify.session.title"
     SESSION_WAITING_YOUR_TURN = "notify.session.your_turn"
@@ -882,6 +891,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The transition {from_state} -> {to_state} appears twice"
         ),
         MessageCode.DEPENDENCY_CYCLE: ("This dependency would create a cycle"),
+        MessageCode.DEPENDENCY_EXISTS: "This task already waits for that one",
+        MessageCode.DEPENDENCY_NOT_REMOVED: (
+            "There is no removed dependency with this id to put back"
+        ),
+        MessageCode.WAIT_FS: '"{successor}" waits for "{predecessor}" to finish',
+        MessageCode.WAIT_SS: '"{successor}" waits for "{predecessor}" to start',
+        MessageCode.WAIT_FF: (
+            '"{successor}" is planned to finish no earlier than "{predecessor}" finishes'
+        ),
+        MessageCode.WAIT_SF: (
+            '"{successor}" is planned to finish no earlier than "{predecessor}" starts'
+        ),
+        MessageCode.DEPENDENCY_REASON: (
+            "Say why the task has to wait, in at most {limit} characters: whoever meets the "
+            "wait later decides about it from this reason"
+        ),
         MessageCode.CALENDAR_NOT_FOUND: "Working calendar not found",
         MessageCode.EVENT_NOT_FOUND: "Event not found",
         MessageCode.EVENT_OVERLAP: ("Overlapping appointment for a participant (no ubiquity)"),
@@ -1724,7 +1749,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "until the predecessors let it: a finish-to-start predecessor is finished, a "
             "start-to-start one is started. Pick another task, move it to a state that "
             "still awaits its start, or propose ending the hold to the person with "
-            "release_dependency_hold"
+            "release_dependency_hold (the dependency id is in the task's held_back_by)"
         ),
         MessageCode.TASK_HOLD_RELEASE: (
             "This write would end a dependency that holds back tasks that have not "
@@ -1732,7 +1757,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "predecessor, or dropping it without closing its work. Ending a hold is a "
             "person's decision, and no agent makes it: propose it to the person with "
             "release_dependency_hold (the dependency id is in list_dependencies), or "
-            "escalate the task with your proposal"
+            "escalate the task with an option whose act is tasks.release_dependency_hold: an "
+            "option without the act records the person's answer and ends nothing"
         ),
         MessageCode.TASK_ESCALATED: (
             "This task is waiting for a person's decision ({reason}), and until a "
@@ -2180,6 +2206,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "{description}"
         ),
         MessageCode.DECISION_ACT_QUESTION: "Run this act: {summary}?",
+        MessageCode.DECISION_OPT_RECORDS: (
+            "(Your answer goes to the agents; by itself it changes nothing.)"
+        ),
         MessageCode.DECISION_OPT_CONFIRM: "Confirm",
         MessageCode.DECISION_OPT_CONFIRM_THEN: (
             "It runs now, as yours, recorded with who proposed it."
@@ -2232,6 +2261,23 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.DEPENDENCY_CYCLE: (
+            "Così i task si aspetterebbero a vicenda e nessuno potrebbe iniziare"
+        ),
+        MessageCode.DEPENDENCY_EXISTS: "Questo task aspetta già quell'altro",
+        MessageCode.DEPENDENCY_NOT_REMOVED: ("Nessuna attesa tolta con questo id da rimettere"),
+        MessageCode.WAIT_FS: "«{successor}» aspetta che finisca «{predecessor}»",
+        MessageCode.WAIT_SS: "«{successor}» aspetta che inizi «{predecessor}»",
+        MessageCode.WAIT_FF: (
+            "«{successor}» è pianificato per finire non prima che finisca «{predecessor}»"
+        ),
+        MessageCode.WAIT_SF: (
+            "«{successor}» è pianificato per finire non prima che inizi «{predecessor}»"
+        ),
+        MessageCode.DEPENDENCY_REASON: (
+            "Scrivi perché il task deve aspettare, in al massimo {limit} caratteri: chi "
+            "incontrerà l'attesa deciderà in base a questo motivo"
+        ),
         MessageCode.AUTH_LOGIN_DELAYED: (
             "Troppi accessi falliti per questo indirizzo; riprova tra {retry_after} secondi"
         ),
@@ -2248,7 +2294,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "predecessore, o abbandonarlo senza chiuderne il lavoro. Chiudere una "
             "trattenuta è una decisione di una persona, e nessun agente la prende: "
             "proponila alla persona con release_dependency_hold (l'id della dipendenza è "
-            "in list_dependencies), o scala il task con la tua proposta"
+            "in list_dependencies), o scala il task con un'opzione il cui atto è "
+            "tasks.release_dependency_hold: un'opzione senza l'atto registra la risposta "
+            "della persona e non scioglie niente"
         ),
         MessageCode.TASK_CHECK_COUNTED_NOTHING: (
             "Il comando {position} di questo rapporto non ha esaminato niente ({command}): "
@@ -2661,6 +2709,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "confermi. {description}"
         ),
         MessageCode.DECISION_ACT_QUESTION: "Eseguire questo atto: {summary}?",
+        MessageCode.DECISION_OPT_RECORDS: (
+            "(La risposta arriva agli agenti; da sola non cambia niente.)"
+        ),
         MessageCode.DECISION_OPT_CONFIRM: "Conferma",
         MessageCode.DECISION_OPT_CONFIRM_THEN: (
             "Viene eseguito ora, come atto tuo, registrando chi l'ha proposto."

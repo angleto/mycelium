@@ -101,6 +101,7 @@ async def test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk(
                 predecessor_id=p,
                 successor_id=q,
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
         with pytest.raises(DomainError) as closing:
             await dep_svc.add_dependency(
@@ -110,6 +111,7 @@ async def test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk(
                 predecessor_id=c,
                 successor_id=a,
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
         assert closing.value.code == MessageCode.DEPENDENCY_CYCLE
 
@@ -124,6 +126,7 @@ async def test_removing_a_dependency_keeps_the_graph_acyclic_and_frees_its_walk(
             predecessor_id=c,
             successor_id=a,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         edges = set(await _edges(s))
     assert edges == {(a, b), (c, a)}
@@ -168,6 +171,7 @@ async def test_any_sequence_of_additions_and_removals_stays_acyclic(seed: int) -
                         predecessor_id=p,
                         successor_id=q,
                         type=rng.choice(list(DependencyType)),
+                        reason="the order of the work",
                     )
                 except DomainError as exc:
                     assert exc.code == MessageCode.DEPENDENCY_CYCLE

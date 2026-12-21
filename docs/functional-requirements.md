@@ -26,7 +26,9 @@ task-tag association. RBAC and org-scope on all tags.
 Four dependency types (FS/SS/FF/SF) with lag/lead; semantics in the
 working-time inequalities (FR-4). Cycle detection before insertion, in
 the service layer. DB constraints: no self-dependency, unique
-(predecessor, successor, type), same org. DAG graph viewer (pan/zoom,
+(predecessor, successor, type), same org. Each one carries the reason
+whoever set it wrote; a held task says what it waits for, why and who said
+so, and ending a wait names both tasks and can be undone (docs/adr/0129). DAG graph viewer (pan/zoom,
 click opens the task, dagre/elkjs layered layout). "Blocked" is a
 non-persistent derived overlay, not a workflow state.
 

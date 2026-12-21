@@ -324,6 +324,7 @@ async def test_every_kind_lands_in_its_group_in_the_attention_order() -> None:
                 predecessor_id=pred,
                 successor_id=succ,
                 type=DependencyType.FS,
+                reason="the order of the work",
             )
         await _move(org, user, pred, "in_progress", "done")
 
