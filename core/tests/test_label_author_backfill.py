@@ -1,4 +1,4 @@
-"""0111 backfills who wrote each existing revision label (task 160c6565).
+"""The migration that adds the author of a revision label backfills it (task 160c6565).
 
 Every label that exists when the migration runs becomes ``model``, except the
 two fixed texts ``migrate_references`` writes, which become ``system``; a
@@ -38,7 +38,7 @@ def _revision(conn: sa.Connection, org: uuid.UUID, summary: str | None) -> uuid.
     return rid
 
 
-def test_0111_marks_existing_labels_as_the_models(own_migrated_database: str) -> None:
+def test_existing_labels_are_marked_as_the_models(own_migrated_database: str) -> None:
     engine = sa.create_engine(own_migrated_database, future=True)
     org = uuid.uuid4()
     try:

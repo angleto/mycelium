@@ -1,4 +1,4 @@
-"""Data round trip through 0111, RLS kept."""
+"""Data round trip through the migration of the label's author, RLS kept."""
 
 import uuid
 from pathlib import Path
