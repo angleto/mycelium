@@ -220,6 +220,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.telegram import TelegramLink, TelegramLinkCode, TelegramUpdate
 from mycelium_core.models.time_entry import TimeEntry, TimeSource
 from mycelium_core.models.user import User
+from mycelium_core.models.user_report import UserReport, UserReportMessage
 from mycelium_core.models.verification import (
     FailureCause,
     Verification,
@@ -443,6 +444,8 @@ __all__ = [
     "UsageRecord",
     "User",
     "UserCalendar",
+    "UserReport",
+    "UserReportMessage",
     "Verification",
     "VerificationOutcome",
     "Wallet",

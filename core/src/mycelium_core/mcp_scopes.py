@@ -328,6 +328,24 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
         "channels (e-mail, linked Telegram, subscribed browsers). Cannot reach "
         "anyone else. At most 30 per channel per hour.",
     ),
+    # Problem reports with Mycelium (docs/adr/0130): the reporter's side.
+    # Their own keys, because they reach another workspace: a report is
+    # filed into the one the platform administrator chose.
+    ScopeDef(
+        "reports:read",
+        "read",
+        "Read your problem reports",
+        "Read the problem reports this person filed with Mycelium, their phase "
+        "and the replies to them.",
+    ),
+    ScopeDef(
+        "reports:write",
+        "write",
+        "Report problems with Mycelium",
+        "File a problem report with Mycelium on this person's behalf, and write on "
+        "their reports: answer, confirm, say it is still broken, withdraw. The "
+        "report goes to whoever runs this installation.",
+    ),
     ScopeDef(
         "agent_runs:write",
         "write",

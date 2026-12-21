@@ -404,6 +404,15 @@ class Settings(BaseSettings):
     # MYCELIUM_ATTACHMENT_STREAM_MAX_BYTES.
     attachment_stream_max_bytes: int = 512 * 1024 * 1024
 
+    # What one person may store in the workspace that handles reports, per
+    # rolling day: the text of their reports and messages and the files they
+    # attach (docs/adr/0130). The cost a report imposes on that workspace is
+    # its bytes, so the limit is stated in bytes and each item is charged its
+    # own size; a count of reports would charge a one-line report and a
+    # screenshot the same. 20 MiB is two full-size screenshots a day and
+    # thousands of text reports. Override via MYCELIUM_USER_REPORT_BYTES_PER_DAY.
+    user_report_bytes_per_day: int = 20 * 1024 * 1024
+
     # Cap on the stored byte size of a note part / note body /
     # task.description (task 4ac39ecf). Every writer is under it:
     # the incremental helpers check the body they would PRODUCE, the
