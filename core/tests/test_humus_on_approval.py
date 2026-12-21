@@ -33,7 +33,6 @@ import pytest
 from _fake_ai import FakeLLM
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
-from tests_helpers import logged_as_system
 
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session, tenant_session
@@ -88,15 +87,14 @@ async def _seed_billing(s: object, org: uuid.UUID, user: uuid.UUID) -> None:
 async def _inert_source(s: object, org: uuid.UUID, user: uuid.UUID, *, title: str) -> Note:
     """An archived note aged past the quiet window: the only kind of note a
     distillation may mark humus."""
-    async with logged_as_system(s):
-        source = await nt.create_note(
-            s,  # type: ignore[arg-type]
-            org_id=org,
-            actor_id=user,
-            kind=NoteKind.text,
-            title=title,
-            text="a finished thought, archived and aged, worth distilling into atoms",
-        )
+    source = await nt.create_note(
+        s,  # type: ignore[arg-type]
+        org_id=org,
+        actor_id=user,
+        kind=NoteKind.text,
+        title=title,
+        text="a finished thought, archived and aged, worth distilling into atoms",
+    )
     source.is_archived = True
     await s.flush()  # type: ignore[attr-defined]
     await s.execute(  # type: ignore[attr-defined]

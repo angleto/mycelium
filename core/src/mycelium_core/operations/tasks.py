@@ -34,6 +34,7 @@ from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.contract import AssertionKind, ContractSection
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.services import contracts as contracts_svc
+from mycelium_core.services import handoff_form
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
@@ -458,7 +459,7 @@ class _HandoffTask(BaseModel):
     task_id: uuid.UUID = Field(description="The task the handoff is about.")
 
 
-class WorkHandoffWriteIn(handoff_svc.HandoffIn, _HandoffTask):
+class WorkHandoffWriteIn(handoff_form.HandoffIn, _HandoffTask):
     """The task first: a field declared here would come after the form's
     optional ones, and a tool's signature takes the fields in their order."""
 
@@ -466,7 +467,7 @@ class WorkHandoffWriteIn(handoff_svc.HandoffIn, _HandoffTask):
 class WorkHandoffOut(BaseModel):
     # First on purpose, as in the task's context: the one section that goes
     # stale by itself.
-    outside: list[handoff_svc.OutsideItem] = Field(
+    outside: list[handoff_form.OutsideItem] = Field(
         description="What lives outside Mycelium, each with its state when written and the "
         "command that reads it again."
     )
@@ -516,15 +517,15 @@ class LastWorkHandoffOut(BaseModel):
 
 def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
     text = h.sections.text
-    outside = text[handoff_svc.HandoffSection.outside]
+    outside = text[handoff_form.HandoffSection.outside]
     return WorkHandoffOut(
         outside=list(h.sections.outside),
         outside_text=outside,
         reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if outside else None,
-        done=text[handoff_svc.HandoffSection.done],
-        remaining=text[handoff_svc.HandoffSection.remaining],
-        decided=text[handoff_svc.HandoffSection.decided],
-        doubts=text[handoff_svc.HandoffSection.doubts],
+        done=text[handoff_form.HandoffSection.done],
+        remaining=text[handoff_form.HandoffSection.remaining],
+        decided=text[handoff_form.HandoffSection.decided],
+        doubts=text[handoff_form.HandoffSection.doubts],
         task_id=h.task_id,
         note_id=h.note_id,
         part_id=h.part_id,

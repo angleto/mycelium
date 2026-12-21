@@ -1583,15 +1583,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_HANDOFF_MISSING_OF_NO_TASK: (
             "No handoff of yours on this task counts in this round. One stands in part {part_id} "
-            "of note {note_id}, and it is no task's: when that part was added its note was linked "
-            "to no task, or to several, and whose it was cannot be told now. If it is this "
-            "task's, write it again with task_handoff_write (POST /tasks/handoff, mycelium task "
+            "of note {note_id}, and it is no task's: nothing on record says which one it was "
+            "written for (its note was linked to none or to several when the text became a "
+            "handoff, or the text came back from an old revision). If it is this task's, write "
+            "it again with task_handoff_write (POST /tasks/handoff, mycelium task "
             "handoff-write), task_id {task_id}, under your worker_id, then repeat this call"
         ),
         MessageCode.TASK_HANDOFF_OF_NO_TASK: (
-            "Part {part_id} of note {note_id} has the form of a handoff and is no task's: when "
-            "that part was added its note was linked to no task, or to several. Read it there. If "
-            "it is this task's, write it again with task_handoff_write (mycelium task "
+            "Part {part_id} of note {note_id} has the form of a handoff and is no task's: "
+            "nothing on record says which one it was written for (its note was linked to none or "
+            "to several when the text became a handoff, or the text came back from an old "
+            "revision). Read it there. If it is this task's, write it again with "
+            "task_handoff_write (mycelium task "
             "handoff-write), or add its text as a new part of a note linked to this task alone"
         ),
         MessageCode.TASK_HANDOFF_ASSERTION_UNKNOWN: (
@@ -1770,8 +1773,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "no handoff was written in the round you are checking; an earlier one, if any:"
         ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
-            "a part of the task's notes has the form of a handoff and is no task's, its note "
-            "having been linked to none or to several when it was added. Read it, and if it is "
+            "a part of the task's notes has the form of a handoff and is no task's: "
+            "nothing on record says which one it was written for. Read it, and if it is "
             "this task's write it again with task_handoff_write:"
         ),
         MessageCode.TASK_CONTRACT_MISSING: (
@@ -2510,16 +2513,19 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_HANDOFF_MISSING_OF_NO_TASK: (
             "Nessuna tua consegna su questo task vale in questo giro. Una si trova nella parte "
-            "{part_id} della nota {note_id}, e non è di nessun task: quando la parte è stata "
-            "aggiunta la nota non era collegata a nessun task, o lo era a più d'uno, e di chi "
-            "fosse non si può più stabilire. Se è di questo task, riscrivila con "
+            "{part_id} della nota {note_id}, e non è di nessun task: nulla di registrato dice "
+            "per quale è stata scritta (quando il testo è diventato una consegna la nota non era "
+            "collegata a nessun task o lo era a più d'uno, oppure il testo è tornato da una "
+            "vecchia revisione). Se è di questo task, riscrivila con "
             "task_handoff_write (POST /tasks/handoff, mycelium task handoff-write), task_id "
             "{task_id}, con il tuo worker_id, poi ripeti questa chiamata"
         ),
         MessageCode.TASK_HANDOFF_OF_NO_TASK: (
             "La parte {part_id} della nota {note_id} ha la forma di una consegna e non è di "
-            "nessun task: quando è stata aggiunta la nota non era collegata a nessun task, o lo "
-            "era a più d'uno. Leggila lì. Se è di questo task, riscrivila con task_handoff_write "
+            "nessun task: nulla di registrato dice per quale è stata scritta (quando il testo è "
+            "diventato una consegna la nota non era collegata a nessun task o lo era a più d'uno, "
+            "oppure il testo è tornato da una vecchia revisione). Leggila lì. Se è di questo "
+            "task, riscrivila con task_handoff_write "
             "(mycelium task handoff-write), oppure aggiungi il suo testo come nuova parte di una "
             "nota collegata solo a questo task"
         ),
@@ -2703,9 +2709,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "c'è:"
         ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
-            "una parte delle note del task ha la forma di una consegna e non è di nessun task, "
-            "perché quando è stata aggiunta la nota non era collegata a nessuno o lo era a più "
-            "d'uno. Leggila, e se è di questo task riscrivila con task_handoff_write:"
+            "una parte delle note del task ha la forma di una consegna e non è di nessun task: "
+            "nulla di registrato dice per quale è stata scritta. Leggila, e se è di questo task "
+            "riscrivila con task_handoff_write:"
         ),
         MessageCode.TASK_CONTRACT_MISSING: (
             "Questo task non ha un contratto, e un agente prende solo un task che dice cosa "

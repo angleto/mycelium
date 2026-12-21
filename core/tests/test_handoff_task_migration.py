@@ -9,7 +9,8 @@ Observed failing on 2026-12-21 on b1469025, whose backfill read the links of
 today: the handoff of a task unlinked since went to the task left. On
 2f167276: the other task purged before the write, the first part with no row,
 and the handoff in the bin. On c911fcea: the first part edited into a handoff,
-whose edit hid that it had no creation row.
+whose edit hid that it had no creation row. On 8b735222: the part written
+again while its note was linked to a second task, which went to the first.
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
     as_owner,
 )
-from tests_helpers import handoff_body, logged_as_system
+from tests_helpers import handoff_body
 
+from mycelium_core.errors import ConflictError
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_link import NoteTaskLink
@@ -38,6 +40,8 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
 from mycelium_core.services import candidates as candidates_svc
+from mycelium_core.services import entity_revisions as revisions_svc
+from mycelium_core.services import handoff_form
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
@@ -69,16 +73,28 @@ async def _note(o: _Org, *task_ids: uuid.UUID) -> uuid.UUID:
         return note.id
 
 
+def _unrecorded(part_id: uuid.UUID) -> None:
+    """The part as the version before the migration left it: no row says that
+    it became a handoff, or whose."""
+    as_owner(
+        sa.delete(ActivityLog).where(
+            ActivityLog.entity_id == part_id, ActivityLog.action == "handoff"
+        )
+    )
+
+
 async def _planted(o: _Org, note_id: uuid.UUID, worker: uuid.UUID) -> uuid.UUID:
     """A handoff as ``write`` left it before the migration: a part created
-    under the worker, its basis, and a creation row that names no task."""
+    under the worker, its basis, and the row of its creation."""
     async with o.session(AGENT, worker=worker) as s:
         part = await parts_svc.create_part(
             s,
             org_id=o.org,
             actor_id=o.user,
             note_id=note_id,
-            body=handoff_svc.compose(handoff_svc.HandoffIn.model_validate(handoff_body("planted"))),
+            body=handoff_form.compose(
+                handoff_form.HandoffIn.model_validate(handoff_body("planted"))
+            ),
         )
     as_owner(
         sa.insert(WorkHandoffBasis).values(
@@ -88,11 +104,7 @@ async def _planted(o: _Org, note_id: uuid.UUID, worker: uuid.UUID) -> uuid.UUID:
             note_revision_id=uuid.uuid4(),
         )
     )
-    as_owner(
-        update(ActivityLog)
-        .where(ActivityLog.entity_id == part.id)
-        .values(diff=ActivityLog.diff.op("-")("task_id"))
-    )
+    _unrecorded(part.id)
     return part.id
 
 
@@ -201,22 +213,19 @@ async def test_the_backfill_adds_its_row_once() -> None:
             org_id=o.org,
             actor_id=o.user,
             task_id=await _working(o, worker),
-            handoff=handoff_svc.HandoffIn.model_validate(handoff_body("after")),
+            handoff=handoff_form.HandoffIn.model_validate(handoff_body("after")),
         )
     _backfill()
     _backfill()
     async with o.session(PERSON) as s:
-        added = (
+        rows = (
             await s.execute(
-                select(ActivityLog.entity_id, func.count())
-                .where(
-                    ActivityLog.entity_id.in_([old, new.part_id]),
-                    ActivityLog.action == "attribute",
-                )
-                .group_by(ActivityLog.entity_id)
+                select(ActivityLog.entity_id, ActivityLog.actor_kind)
+                .where(ActivityLog.action == "handoff")
+                .order_by(ActivityLog.ts)
             )
         ).all()
-    assert [tuple(r) for r in added] == [(old, 1)]
+    assert [tuple(r) for r in rows] == [(new.part_id, "mcp_token"), (old, "system")]
 
 
 async def _empty_the_bin(o: _Org, task_id: uuid.UUID, *, then: bool = True) -> None:
@@ -267,11 +276,11 @@ async def _planted_as_text(o: _Org, note_id: uuid.UUID) -> uuid.UUID:
             actor_id=o.user,
             note_id=note_id,
             expected_version=note.version,
-            text=handoff_svc.compose(handoff_svc.HandoffIn.model_validate(handoff_body("text"))),
+            text=handoff_form.compose(handoff_form.HandoffIn.model_validate(handoff_body("text"))),
         )
     async with o.session(PERSON) as s:
         part_id = (await parts_svc.list_parts(s, org_id=o.org, note_id=note_id))[0].id
-    as_owner(sa.delete(ActivityLog).where(ActivityLog.entity_id == part_id))
+    _unrecorded(part_id)
     return part_id
 
 
@@ -315,13 +324,16 @@ async def test_a_handoff_in_the_bin_is_attributed_too() -> None:
     assert await _read(o, task_id) == part
 
 
-async def _saved_then_edited(
-    o: _Org, *before: uuid.UUID, between: uuid.UUID | None = None
-) -> tuple[uuid.UUID, uuid.UUID]:
-    """A note saved with an ordinary text, linked to ``before`` when it was,
-    whose first part is then edited into a handoff with the note linked to
-    ``between`` as well. As a version before this one left it: the part has
-    the row of its edit and none of its creation."""
+async def _link(o: _Org, note_id: uuid.UUID, task_id: uuid.UUID) -> None:
+    async with o.session(PERSON) as s:
+        await note_links_svc.ensure_artifact_link(
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=task_id
+        )
+
+
+async def _saved(o: _Org, *linked: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
+    """A note saved with an ordinary text: its first part has no row of its
+    own, only the note's."""
     async with o.session(PERSON) as s:
         note = await notes_svc.create_note(
             s,
@@ -329,63 +341,151 @@ async def _saved_then_edited(
             actor_id=o.user,
             kind=NoteKind.text,
             text="what I am about to do",
-            artifact_of=before[0] if before else None,
+            artifact_of=linked[0] if linked else None,
         )
-        note_id = note.id
+        part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note.id))[0]
+        return note.id, part.id
+
+
+async def _edited(o: _Org, part_id: uuid.UUID, body: str | None = None) -> None:
+    """The part written again, into a handoff unless ``body`` is given."""
     async with o.session(PERSON) as s:
-        if between is not None:
-            await note_links_svc.ensure_artifact_link(
-                s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=between
-            )
-    async with o.session(PERSON) as s:
-        part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note_id))[0]
-        part_id = part.id
+        part = await parts_svc.get_part(s, org_id=o.org, part_id=part_id)
         await parts_svc.update_part(
             s,
             org_id=o.org,
             actor_id=o.user,
             part_id=part_id,
             expected_version=part.version,
-            body=handoff_svc.compose(handoff_svc.HandoffIn.model_validate(handoff_body("edited"))),
+            body=body
+            or handoff_form.compose(handoff_form.HandoffIn.model_validate(handoff_body("edited"))),
         )
-    as_owner(
-        sa.delete(ActivityLog).where(
-            ActivityLog.entity_id == part_id, ActivityLog.action == "create"
-        )
-    )
+    _unrecorded(part_id)
+
+
+async def _told(o: _Org, task_id: uuid.UUID) -> handoff_svc.StrayHandoff | None:
     async with o.session(PERSON) as s:
-        left = (
-            (await s.execute(select(ActivityLog.action).where(ActivityLog.entity_id == part_id)))
-            .scalars()
-            .all()
-        )
-    assert left == ["update"]
-    return note_id, part_id
+        return await handoff_svc.of_no_task(s, org_id=o.org, task_id=task_id, since=None)
 
 
-async def test_a_first_part_edited_into_a_handoff_is_dated_by_its_insert() -> None:
-    """The row of an edit is not the row of a creation: it neither stands in
-    for the missing one nor hides the note's, which dates the insert. And the
-    links that count are those of the insert, as for a part added today."""
+async def test_a_part_written_again_is_of_the_task_it_was_of_all_along() -> None:
+    """The log does not say which write made it a handoff, and does not have
+    to when they would all give the same answer. When they would not, it is
+    nobody's and told."""
     o = await _org()
-    # Linked before the insert.
-    alone = await o.task()
-    _, in_alone = await _saved_then_edited(o, alone)
-    # Linked between the insert and the edit: nobody's, and told.
+    # One task from the insert to the last write, and a second one after it.
+    alone, after = await o.task(), await o.task()
+    note_id, in_alone = await _saved(o, alone)
+    await _edited(o, in_alone)
+    await _link(o, note_id, after)
+    # Linked between the insert and the edit.
     late = await o.task()
-    late_note, late_part = await _saved_then_edited(o, between=late)
-    # A second task linked between the two: still the first one's.
+    late_note, late_part = await _saved(o)
+    await _link(o, late_note, late)
+    await _edited(o, late_part)
+    # A second task linked between the two, still there or gone again.
     first, second = await o.task(), await o.task()
-    _, in_first = await _saved_then_edited(o, first, between=second)
+    both_note, both_part = await _saved(o, first)
+    await _link(o, both_note, second)
+    await _edited(o, both_part)
+    kept, passing = await o.task(), await o.task()
+    passed_note, passed_part = await _saved(o, kept)
+    await _link(o, passed_note, passing)
+    await _unlink(o, passed_note, passing)
+    await _edited(o, passed_part)
+    # Its own link gone for a while in between.
+    gap = await o.task()
+    gap_note, gap_part = await _saved(o, gap)
+    await _unlink(o, gap_note, gap)
+    await _link(o, gap_note, gap)
+    await _edited(o, gap_part)
 
     _backfill()
 
-    assert await _read(o, alone) == in_alone
-    assert await _read(o, late) is None
+    assert (await _read(o, alone), await _read(o, after)) == (in_alone, None)
+    for tasks, note, part in (
+        ((late,), late_note, late_part),
+        ((first, second), both_note, both_part),
+        ((kept,), passed_note, passed_part),
+        ((gap,), gap_note, gap_part),
+    ):
+        for task_id in tasks:
+            assert await _read(o, task_id) is None
+            assert await _told(o, task_id) == handoff_svc.StrayHandoff(note_id=note, part_id=part)
+
+
+async def test_a_handoff_corrected_and_then_put_in_the_bin_is_weighed_until_there() -> None:
+    o = await _org()
+    worker = await o.worker("w")
+    alone, first, second = await _working(o, worker), await _working(o, worker), await o.task()
+    of_one = await _planted(o, await _note(o, alone), worker)
+    shared = await _note(o, first)
+    of_two = await _planted(o, shared, worker)
+    await _link(o, shared, second)
+    for part in (of_one, of_two):
+        await _edited(o, part)
+        async with o.session(PERSON) as s:
+            await parts_svc.trash_part(s, org_id=o.org, actor_id=o.user, part_id=part)
+    _backfill()
+    for part in (of_one, of_two):
+        async with o.session(PERSON) as s:
+            await parts_svc.restore_part(s, org_id=o.org, actor_id=o.user, part_id=part)
+    assert await _read(o, alone) == of_one
+    assert (await _read(o, first), await _read(o, second)) == (None, None)
+
+
+async def test_a_part_of_a_note_put_back_to_a_revision_is_not_dated() -> None:
+    o = await _org()
+    worker = await o.worker("w")
+    task_id = await _working(o, worker)
+    note_id = await _note(o, task_id)
+    part = await _planted(o, note_id, worker)
     async with o.session(PERSON) as s:
-        told = await handoff_svc.of_no_task(s, org_id=o.org, task_id=late, since=None)
-    assert told == handoff_svc.StrayHandoff(note_id=late_note, part_id=late_part)
-    assert (await _read(o, first), await _read(o, second)) == (in_first, None)
+        revision = (
+            await revisions_svc.list_revisions(
+                s, entity_kind=revisions_svc.ENTITY_KIND_NOTE, entity_id=note_id, limit=1
+            )
+        )[0]
+        note = await notes_svc.get_note(s, org_id=o.org, note_id=note_id)
+        await notes_svc.restore_revision(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            note_id=note_id,
+            revision_id=revision.id,
+            expected_version=note.version,
+        )
+    _unrecorded(part)
+    _backfill()
+    assert await _read(o, task_id) is None
+    assert await _told(o, task_id) == handoff_svc.StrayHandoff(note_id=note_id, part_id=part)
+
+
+async def test_an_attributed_handoff_keeps_the_worker_and_the_round_of_its_insert() -> None:
+    """The row is the system's and of the day of the upgrade: whoever wrote
+    the handoff can still leave with it, and only in the round it is of."""
+    o = await _org()
+    worker, other = await o.worker("w"), await o.worker("other")
+    task_id = await _working(o, worker)
+    await _planted(o, await _note(o, task_id), worker)
+    _backfill()
+    async with o.session(PERSON) as s:
+        found = await handoff_svc.latest(s, org_id=o.org, task_id=task_id)
+    assert found is not None
+    assert (found.worker_id, found.this_round) == (worker, True)
+
+    async def may_leave(who: uuid.UUID) -> bool:
+        async with o.session(AGENT, worker=who) as s:
+            try:
+                await handoff_svc.assert_written(s, org_id=o.org, task_id=task_id, worker_id=who)
+            except ConflictError:
+                return False
+            return True
+
+    assert (await may_leave(worker), await may_leave(other)) == (True, False)
+    await o.move(PERSON, task_id, "closed")
+    await o.move(PERSON, task_id, "working")
+    assert await may_leave(worker) is False
 
 
 async def _candidates(o: _Org) -> tuple[list[dict[str, object]], set[object]]:
@@ -402,33 +502,28 @@ async def test_the_backfill_leaves_the_gardens_candidates_as_they_were() -> None
     one touched today does not become one.
 
     Observed failing on 2026-12-21 with the rows written as a person's
-    ``create`` instead of the system's ``attribute``: the aged note was no
+    ``create`` instead of the system's ``handoff``: the aged note was no
     longer a candidate."""
     o = await _org()
     task_id = await o.task()
     aged: list[tuple[uuid.UUID, uuid.UUID]] = []
     for days in (200, 0):
         async with o.session(PERSON) as s:
-            async with logged_as_system(s):
-                note = await notes_svc.create_note(
-                    s,
-                    org_id=o.org,
-                    actor_id=o.user,
-                    kind=NoteKind.text,
-                    text=handoff_svc.compose(
-                        handoff_svc.HandoffIn.model_validate(handoff_body("aged"))
-                    ),
-                    artifact_of=task_id,
-                )
+            note = await notes_svc.create_note(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                kind=NoteKind.text,
+                text=handoff_form.compose(
+                    handoff_form.HandoffIn.model_validate(handoff_body("aged"))
+                ),
+                artifact_of=task_id,
+            )
             note.is_archived = True
             await s.flush()
             part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note.id))[0]
             aged.append((note.id, part.id))
-        as_owner(
-            update(ActivityLog)
-            .where(ActivityLog.entity_id == part.id)
-            .values(diff=ActivityLog.diff.op("-")("task_id"))
-        )
+        _unrecorded(part.id)
         # An open task keeps its note alive whatever its age.
         await _unlink(o, note.id, task_id)
         if days:
@@ -446,6 +541,6 @@ async def test_the_backfill_leaves_the_gardens_candidates_as_they_were() -> None
 
     async with o.session(PERSON) as s:
         added = (
-            await s.execute(select(ActivityLog.entity_id).where(ActivityLog.action == "attribute"))
+            await s.execute(select(ActivityLog.entity_id).where(ActivityLog.action == "handoff"))
         ).scalars()
         assert set(added) == {old_part, fresh_part}

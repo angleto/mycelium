@@ -28,7 +28,6 @@ from _fake_ai import FakeLLM
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from tests_helpers import logged_as_system
 
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session, tenant_session
@@ -116,15 +115,14 @@ async def _inert_note(w: _World, title: str) -> uuid.UUID:
     would restart the note's liveness clock, and the activity log that
     clock reads is append-only, so it cannot be aged afterwards."""
     async with tenant_session(str(w.org), str(w.user)) as s:
-        async with logged_as_system(s):
-            n = await nt.create_note(
-                s,
-                org_id=w.org,
-                actor_id=w.user,
-                kind=NoteKind.text,
-                title=title,
-                text="a finished thought, archived and aged, worth distilling into atoms",
-            )
+        n = await nt.create_note(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            kind=NoteKind.text,
+            title=title,
+            text="a finished thought, archived and aged, worth distilling into atoms",
+        )
         n.is_archived = True
         await s.flush()
         await s.execute(

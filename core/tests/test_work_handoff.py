@@ -31,6 +31,9 @@ Observed failing on 2026-12-21 on 2f167276, where the first part of a note
 had no creation row: the handoff typed in the task's work note, as its body
 and in a part the title's autosave had left empty, and the one given as the
 text of a new work note.
+
+What happens to a part over time (edited into a handoff and out of one, put
+back, moved, its links changed) is in ``test_handoff_part_rows.py``.
 """
 
 from __future__ import annotations
@@ -56,13 +59,14 @@ from tests_helpers import handoff_body
 from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, UnprocessableError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import contracts as contracts_svc
+from mycelium_core.services import handoff_form
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
@@ -96,7 +100,7 @@ async def _write(
             org_id=o.org,
             actor_id=o.user,
             task_id=task_id,
-            handoff=handoff_svc.HandoffIn.model_validate({**handoff_body("the work"), **said}),
+            handoff=handoff_form.HandoffIn.model_validate({**handoff_body("the work"), **said}),
         )
 
 
@@ -149,8 +153,8 @@ async def _in_work(o: _Org, label: str = "author") -> tuple[uuid.UUID, uuid.UUID
 # --- the shape ---------------------------------------------------------------
 
 
-def _said(**over: Any) -> handoff_svc.HandoffIn:
-    return handoff_svc.HandoffIn.model_validate(
+def _said(**over: Any) -> handoff_form.HandoffIn:
+    return handoff_form.HandoffIn.model_validate(
         {
             "done": [
                 {
@@ -173,11 +177,11 @@ def _said(**over: Any) -> handoff_svc.HandoffIn:
 @pytest.mark.parametrize("locale", ["en", "it"])
 def test_what_is_written_is_read_back_in_every_language(locale: str) -> None:
     said = _said()
-    got = handoff_svc.parse(handoff_svc.compose(said, locale))
+    got = handoff_form.parse(handoff_form.compose(said, locale))
     assert got is not None
     assert got.outside == tuple(said.outside)
-    assert got.text[handoff_svc.HandoffSection.remaining] == "merge it"
-    done = got.text[handoff_svc.HandoffSection.done]
+    assert got.text[handoff_form.HandoffSection.remaining] == "merge it"
+    done = got.text[handoff_form.HandoffSection.done]
     assert "`6314aadc`" in done and "`pytest -q` exit 0" in done and "2" in done
 
 
@@ -186,22 +190,22 @@ def test_what_is_written_is_read_back_in_every_language(locale: str) -> None:
 )
 def test_a_command_survives_its_backticks(command: str) -> None:
     said = _said(outside=[{**_CLUSTER, "command": command}])
-    got = handoff_svc.parse(handoff_svc.compose(said))
+    got = handoff_form.parse(handoff_form.compose(said))
     assert got is not None and [i.command for i in got.outside] == [command]
 
 
 def test_a_heading_inside_a_section_does_not_end_it() -> None:
     said = _said(remaining="first\n## Doubts\nsecond", decided="```\n## Done\n```")
-    got = handoff_svc.parse(handoff_svc.compose(said))
+    got = handoff_form.parse(handoff_form.compose(said))
     assert got is not None
-    assert "second" in got.text[handoff_svc.HandoffSection.remaining]
-    assert got.text[handoff_svc.HandoffSection.decided] == "```\n## Done\n```"
-    assert got.text[handoff_svc.HandoffSection.doubts] == "the round"
+    assert "second" in got.text[handoff_form.HandoffSection.remaining]
+    assert got.text[handoff_form.HandoffSection.decided] == "```\n## Done\n```"
+    assert got.text[handoff_form.HandoffSection.doubts] == "the round"
 
 
 def test_empty_sections_read_back_empty() -> None:
-    got = handoff_svc.parse(
-        handoff_svc.compose(_said(remaining="", decided=" ", doubts="", outside=[]))
+    got = handoff_form.parse(
+        handoff_form.compose(_said(remaining="", decided=" ", doubts="", outside=[]))
     )
     assert got is not None and got.outside == ()
     assert [s.value for s, t in got.text.items() if not t] == [
@@ -223,16 +227,16 @@ def test_empty_sections_read_back_empty() -> None:
     ids=["prose", "no outside", "nothing under done", "quoted in a code block"],
 )
 def test_what_is_not_a_handoff(body: str) -> None:
-    assert handoff_svc.parse(body) is None
+    assert handoff_form.parse(body) is None
 
 
 def test_a_handoff_typed_by_hand_is_recognised() -> None:
-    got = handoff_svc.parse(
+    got = handoff_form.parse(
         "### Fuori dall\u2019hub\nCI 812 in corso\n### Fatto:\nx\n"
         "### RESTA\ny\n### Deciso\n-\n### Dubbi\n"
     )
     assert got is not None
-    assert got.text[handoff_svc.HandoffSection.outside] == "CI 812 in corso"
+    assert got.text[handoff_form.HandoffSection.outside] == "CI 812 in corso"
     assert got.outside == ()
 
 
@@ -333,7 +337,7 @@ async def test_a_part_in_the_same_form_is_a_handoff_however_it_was_added(_embedd
             s, org_id=o.org, actor_id=o.user, task_id=task_id
         )
         await parts_svc.create_part(
-            s, org_id=o.org, actor_id=o.user, note_id=note.id, body=handoff_svc.compose(_said())
+            s, org_id=o.org, actor_id=o.user, note_id=note.id, body=handoff_form.compose(_said())
         )
     await _pass_on(o, task_id, worker)
 
@@ -365,7 +369,7 @@ async def test_each_task_reads_its_own_handoff_from_a_shared_note(_embedder: Non
     mine = await _write(o, first, worker, remaining="the first task's")
     theirs = await _write(o, second, worker, remaining="the second task's")
 
-    remaining = handoff_svc.HandoffSection.remaining
+    remaining = handoff_form.HandoffSection.remaining
     for task_id, written, said in (
         (first, mine, "the first task's"),
         (second, theirs, "the second task's"),
@@ -389,7 +393,7 @@ async def test_another_tasks_handoff_in_a_shared_note_does_not_let_a_model_leave
     # Given the shape by hand in the shared note: whose it is, nothing says.
     async with o.session(AGENT, worker=worker) as s:
         await parts_svc.create_part(
-            s, org_id=o.org, actor_id=o.user, note_id=shared, body=handoff_svc.compose(_said())
+            s, org_id=o.org, actor_id=o.user, note_id=shared, body=handoff_form.compose(_said())
         )
     await _write(o, second, worker)
 
@@ -440,7 +444,7 @@ async def _purge(o: _Org, task_id: uuid.UUID) -> None:
 async def _by_hand(o: _Org, note_id: uuid.UUID, worker: uuid.UUID) -> uuid.UUID:
     async with o.session(AGENT, worker=worker) as s:
         part = await parts_svc.create_part(
-            s, org_id=o.org, actor_id=o.user, note_id=note_id, body=handoff_svc.compose(_said())
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, body=handoff_form.compose(_said())
         )
         return part.id
 
@@ -542,7 +546,7 @@ async def _typed_in_the_first_part(o: _Org, note_id: uuid.UUID) -> uuid.UUID:
             actor_id=o.user,
             part_id=part.id,
             expected_version=part.version,
-            body=handoff_svc.compose(_said()),
+            body=handoff_form.compose(_said()),
         )
         return part.id
 
@@ -557,7 +561,7 @@ async def test_a_handoff_typed_in_the_tasks_work_note_is_the_tasks(
     task_id, _ = await _in_work(o)
     note_id = await _shared_note(o, task_id)
     if typed == "as_the_body":
-        await _saved(o, note_id, handoff_svc.compose(_said()))
+        await _saved(o, note_id, handoff_form.compose(_said()))
     else:
         await _saved(o, note_id, "", title="renamed")
         await _typed_in_the_first_part(o, note_id)
@@ -570,7 +574,7 @@ async def test_a_handoff_given_as_a_new_work_notes_text_is_the_tasks(_embedder: 
     task_id, worker = await _in_work(o)
     async with o.session(AGENT, worker=worker) as s:
         note = await notes_svc.create_note_for_task(
-            s, org_id=o.org, actor_id=o.user, task_id=task_id, text=handoff_svc.compose(_said())
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, text=handoff_form.compose(_said())
         )
         note_id = note.id
     read = await _latest(o, task_id)
@@ -578,13 +582,11 @@ async def test_a_handoff_given_as_a_new_work_notes_text_is_the_tasks(_embedder: 
     await _pass_on(o, task_id, worker)
 
 
-async def test_a_handoff_in_a_part_older_than_the_link_is_told_and_not_guessed(
-    _embedder: None,
-) -> None:
-    """A note opened on its own, saved, linked to the task and then written
-    in. The part was no task's when it was added, and the links it has now do
-    not make it one's; but whoever typed it takes it for handed over, so the
-    reader of the task and the refusal both say where it stands."""
+async def test_a_handoff_older_than_the_link_is_told_and_not_guessed(_embedder: None) -> None:
+    """A handoff typed in a note opened on its own, linked to the task
+    afterwards. It was no task's when it was written, and the links it has
+    now do not make it one's; but whoever typed it takes it for handed over,
+    so the reader of the task and the refusal both say where it stands."""
     o = await _org()
     task_id, worker = await _in_work(o)
     async with o.session(PERSON) as s:
@@ -593,8 +595,8 @@ async def test_a_handoff_in_a_part_older_than_the_link_is_told_and_not_guessed(
         )
         note_id = note.id
     await _saved(o, note_id, "")
-    await _link(o, note_id, task_id)
     part_id = await _typed_in_the_first_part(o, note_id)
+    await _link(o, note_id, task_id)
 
     async def told() -> handoff_svc.StrayHandoff | None:
         last = await _latest(o, task_id)
@@ -644,7 +646,7 @@ async def test_the_next_round_asks_for_another(_embedder: None) -> None:
     await _pass_on(o, task_id, author)
     last = await _latest(o, task_id)
     assert last is not None and last.this_round is True
-    assert last.sections.text[handoff_svc.HandoffSection.remaining] == "round two"
+    assert last.sections.text[handoff_form.HandoffSection.remaining] == "round two"
 
 
 async def test_a_reopened_task_is_a_new_round(_embedder: None) -> None:
@@ -776,7 +778,7 @@ async def test_a_partial_handoff_outlives_the_lease_it_was_written_under(_embedd
         "went silent",
     )
     assert read.this_round
-    assert read.sections.text[handoff_svc.HandoffSection.remaining] == "half of it"
+    assert read.sections.text[handoff_form.HandoffSection.remaining] == "half of it"
     assert [i.command for i in read.sections.outside] == ["k3d cluster list"]
     # It is not the successor's: leaving takes one of its own.
     with pytest.raises(ConflictError):
@@ -794,10 +796,10 @@ async def test_the_context_opens_with_what_lives_outside(_embedder: None, locale
     order = [
         block.index(x)
         for x in (
-            handoff_svc.render(MessageCode.HANDOFF_OUTSIDE, locale),
-            handoff_svc.render(MessageCode.HANDOFF_REREAD_FIRST, locale),
+            render(MessageCode.HANDOFF_OUTSIDE, locale),
+            render(MessageCode.HANDOFF_REREAD_FIRST, locale),
             "k3d cluster list",
-            handoff_svc.render(MessageCode.HANDOFF_DONE, locale),
+            render(MessageCode.HANDOFF_DONE, locale),
             "merge it",
         )
     ]

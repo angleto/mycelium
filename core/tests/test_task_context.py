@@ -35,12 +35,12 @@ from mycelium_core.models.task_handoff import HandoffStatus, TaskHandoff
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
+from mycelium_core.services import handoff_form, quoting, taxonomy
 from mycelium_core.services import idempotency as idem_svc
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
-from mycelium_core.services import quoting, taxonomy
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as svc
 from mycelium_core.services import task_leases as leases_svc
@@ -121,7 +121,7 @@ async def _write(
             org_id=o.org,
             actor_id=o.user,
             task_id=task_id,
-            handoff=handoff_svc.HandoffIn.model_validate({**handoff_body(what), **more}),
+            handoff=handoff_form.HandoffIn.model_validate({**handoff_body(what), **more}),
         )
 
 
@@ -305,7 +305,7 @@ async def test_a_handoff_of_no_task_is_said_to_whoever_takes_it() -> None:
             org_id=o.org,
             actor_id=o.user,
             kind=NoteKind.text,
-            text=handoff_svc.compose(handoff_svc.HandoffIn.model_validate(handoff_body(DONE))),
+            text=handoff_form.compose(handoff_form.HandoffIn.model_validate(handoff_body(DONE))),
         )
         part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note.id))[0]
         await note_links_svc.ensure_artifact_link(
@@ -378,8 +378,8 @@ async def test_a_checker_always_gets_the_whole_handoff_of_the_round() -> None:
         update(NotePart)
         .where(NotePart.id == r.handoff.part_id)
         .values(
-            body=handoff_svc.compose(
-                handoff_svc.HandoffIn.model_validate(handoff_body(long[:3500]))
+            body=handoff_form.compose(
+                handoff_form.HandoffIn.model_validate(handoff_body(long[:3500]))
             )
         )
     )

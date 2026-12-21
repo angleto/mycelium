@@ -16,7 +16,6 @@ import uuid
 from decimal import Decimal
 
 from sqlalchemy import select, text
-from tests_helpers import logged_as_system
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.note import Note, NoteKind, NoteMaturity
@@ -113,8 +112,7 @@ async def test_note_has_open_work_false_when_task_archived() -> None:
 async def test_is_inert_true_for_archived_quiet_unworked() -> None:
     org, user = await _ws()
     async with tenant_session(str(org), str(user)) as s:
-        async with logged_as_system(s):
-            a = await _note(s, org, user, "arch")
+        a = await _note(s, org, user, "arch")
         a.is_archived = True
         await s.flush()
         await _age(s, a, 30)
@@ -124,8 +122,7 @@ async def test_is_inert_true_for_archived_quiet_unworked() -> None:
 async def test_is_inert_false_for_growing() -> None:
     org, user = await _ws()
     async with tenant_session(str(org), str(user)) as s:
-        async with logged_as_system(s):
-            g = await _note(s, org, user, "grow")
+        g = await _note(s, org, user, "grow")
         g.maturity = NoteMaturity.growing.value
         await s.flush()
         await _age(s, g, 30)
@@ -137,8 +134,7 @@ async def test_is_inert_false_when_open_work_or_recent() -> None:
     org, user = await _ws()
     async with tenant_session(str(org), str(user)) as s:
         # dormant + open task -> live (has work)
-        async with logged_as_system(s):
-            live = await _note(s, org, user, "dorm-live")
+        live = await _note(s, org, user, "dorm-live")
         live.maturity = NoteMaturity.dormant.value
         await s.flush()
         await _open_task_on(s, org, user, live)
@@ -159,8 +155,7 @@ async def test_is_inert_false_when_open_work_or_recent() -> None:
 async def test_tick_does_not_dormant_a_note_with_open_work() -> None:
     org, user = await _ws()
     async with tenant_session(str(org), str(user)) as s:
-        async with logged_as_system(s):
-            n = await _note(s, org, user, "live-old")
+        n = await _note(s, org, user, "live-old")
         await _open_task_on(s, org, user, n)
         n.maturity = NoteMaturity.growing.value
         await s.flush()
@@ -173,8 +168,7 @@ async def test_tick_does_not_dormant_a_note_with_open_work() -> None:
 async def test_tick_dormants_an_inert_old_note() -> None:
     org, user = await _ws()
     async with tenant_session(str(org), str(user)) as s:
-        async with logged_as_system(s):
-            n = await _note(s, org, user, "dead-old")
+        n = await _note(s, org, user, "dead-old")
         n.maturity = NoteMaturity.growing.value
         await s.flush()
         await _age(s, n, 120)

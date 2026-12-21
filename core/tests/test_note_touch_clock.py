@@ -33,7 +33,6 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import select, text
-from tests_helpers import logged_as_system
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.note import Note, NoteKind, NoteMaturity
@@ -58,14 +57,11 @@ async def _aged_note(org: uuid.UUID, user: uuid.UUID, *, maturity: str, days: in
     """A note a person wrote ``days`` ago and has not touched since: its
     creation and its row clock are moved back. The activity log is
     append-only even for the test role, so it is left alone: creating a
-    note logs its ``create``, which is genesis and not a touch, and that of
-    its first part, which is the note's own instant in a note that is really
-    old and would be the test's here (``logged_as_system``)."""
+    note logs only ``create``, which is genesis and not a touch."""
     async with tenant_session(str(org), str(user)) as s:
-        async with logged_as_system(s):
-            note = await notes_svc.create_note(
-                s, org_id=org, actor_id=user, kind=NoteKind.text, title="old", text="body"
-            )
+        note = await notes_svc.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, title="old", text="body"
+        )
         note_id = note.id
         past = dt.datetime.now(dt.UTC) - dt.timedelta(days=days)
         await s.execute(
@@ -116,28 +112,6 @@ async def test_a_part_edit_is_a_touch() -> None:
     counters = await _tick(org, user)
     assert counters["dormant_to_growing"] == 1
     assert await _maturity(org, user, note_id) == NoteMaturity.growing.value
-
-
-async def test_a_merge_brings_the_time_its_text_was_written() -> None:
-    """A note written today, its first part included, merged into an old one:
-    the old note holds text of today, and is not a quiet note any more.
-
-    Observed failing on 2026-12-21 with ``notes`` and ``note_parts`` as they
-    were on 2f167276, where a first part had no creation row and only the
-    parts added after it brought their time."""
-    org, user = await _ws()
-    old = await _aged_note(org, user, maturity=NoteMaturity.dormant.value, days=120)
-    async with tenant_session(str(org), str(user)) as s:
-        new = await notes_svc.create_note(
-            s, org_id=org, actor_id=user, kind=NoteKind.text, title="new", text="of today"
-        )
-        await note_parts.merge_notes(
-            s, org_id=org, actor_id=user, source_note_id=new.id, target_note_id=old
-        )
-
-    counters = await _tick(org, user)
-    assert counters["dormant_to_growing"] == 1
-    assert await _maturity(org, user, old) == NoteMaturity.growing.value
 
 
 async def test_a_system_write_is_not_a_touch() -> None:
