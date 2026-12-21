@@ -516,10 +516,26 @@ on one agent token shares. An escalation's row did not name its task.
 **Decision.**
 
 - The question of a proposed act names the objects its arguments name, read
-  by the server from the operation's declared targets: titles, with the short
-  id of a task or a note, and the count when there are several. Past ten it
-  says how many are left. Being in the question, it reaches the list, the
-  notification's body and the asker's status alike.
+  by the server from the operation's declared targets. Every object has a
+  name for each kind an act can touch (a fact by subject, relation and
+  object; a time entry by its task and start; a decision by its reason and
+  task) and always its short id, whatever its kind. Two different targets
+  never read alike: a test makes two objects with the same text for every
+  target of every proposable act, enumerated from the registry, and fails
+  for a new act whose objects have no name. An act that creates its object is
+  told by the name it gives it. Past ten objects the question says how many
+  are left, with a digest of which. Being in the question, it reaches the
+  list, the notification's body and the asker's status alike.
+- The act comes first, in the server's words, and everything somebody wrote
+  after it, each text between quotation marks (`services/shown_text.py`). The
+  text cannot contain those marks, a line break or a control or format
+  character: they are removed or replaced before it enters a sentence. The
+  same holds for a session's label, an agent token's name and the titles in
+  the messages about decisions and waiting sessions.
+- The API gives the objects of an act apart from the question (`about`), and
+  the web page draws the act, the objects, the task, the asker and the
+  session's label as separate elements, isolated from one another. Two
+  sessions may choose one label, so the session's short id is always shown.
 - The question says what the act does with a short label from the catalogue,
   in the person's language (`act.<operation id>`), as do the messages and the
   page. The first line of the operation's docstring was English everywhere
@@ -530,10 +546,13 @@ on one agent token shares. An escalation's row did not name its task.
   revisions). The application cannot rewrite it.
 - A request read back carries its escalation's task and its worker's label.
 
-**Alternatives rejected.** Composing the object in the web page: every other
-surface would still read the bare operation. Letting the proposing agent
-describe the object: the person would confirm on the word of the proposer,
-not on the arguments that run.
+**Alternatives rejected.** Isolating the titles with bidirectional marks
+alone: they stop a title from reordering the row, not from ending its
+sentence with words of its own. Isolating them in the web page alone: the
+same sentence goes out in notifications. Composing the object in the web
+page: every other surface would still read the bare operation. Letting the
+proposing agent describe the object: the person would confirm on the word of
+the proposer, not on the arguments that run.
 
 **Limits.**
 
@@ -541,6 +560,14 @@ not on the arguments that run.
   which a trigger forbids rewriting, and expires within 30 minutes. An open
   escalation names its task at once, because the task is read when the row
   is. The session behind an older request was never recorded.
-- The titles are those of the moment of the proposal.
+- The titles in the question are those of the moment of the proposal; the
+  objects the list shows are read with it.
+- Letters of one script that look like another's stay as written: such texts
+  are told apart by the short id. An option's label and an escalation's own
+  question and context are the agent's words by nature; the page says the
+  question is a question and keeps it apart from the server's words, and the
+  message carries it on lines of its own.
+- An act with no object (the level of session alerts) reads the same twice:
+  what differs is its value, which the request's page shows.
 - The full description on the request's page, and the one inside its context,
   are still the operation's docstring, in English in every language.

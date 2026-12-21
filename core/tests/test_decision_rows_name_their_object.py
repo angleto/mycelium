@@ -180,10 +180,11 @@ async def test_the_object_is_written_in_the_persons_language(_embedder: None) ->
         {"kind": "wontfix", "task_ids": [str(one), str(two)], "reason": "superato"},
     )
     question = (await _listed(o))[str(asked)]["question"]
-    assert question.startswith("Eseguire questo atto su 2 oggetti: "), question
+    assert question.startswith(
+        "Eseguire questo atto: Decidere che il lavoro non sarà fatto? Su 2 oggetti: "
+    ), question
+    # The act whole and first: not the docstring's first line, English and cut.
     assert "Uno" in question and "Due" in question, question
-    # The act too, whole: not the docstring's first line, English and cut.
-    assert question.endswith(": Decidere che il lavoro non sarà fatto?"), question
     run = next(x for x in (await _listed(o))[str(asked)]["options"] if x["kind"] == "act")
     assert run["act"]["summary"] == "Decidere che il lavoro non sarà fatto"
 

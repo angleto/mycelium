@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -44,42 +45,100 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.base import Base
+from mycelium_core.services.shown_text import clean, quoted
 
-#: What names an object to the person reading an act, per table: the
-#: words they know it by, never its id alone.
-_LABELS: dict[str, str] = {
-    "tasks": "t.title",
-    "notes": "t.title",
-    "workflow_defs": "t.name",
-    "workflow_states": "t.name",
-    "tags": "t.name",
-    "comments": "coalesce(t.proposed_text, t.body)",
-    "time_entries": (
-        "coalesce(t.memo, '') || ' (' || to_char(t.started_at, 'YYYY-MM-DD HH24:MI') || ')'"
+
+def _cut(expr: str, limit: int = 200) -> str:
+    return (
+        f"CASE WHEN length({expr}) > {limit} THEN left({expr}, {limit}) || '\u2026' ELSE {expr} END"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _Name:
+    """What a person knows an object of one table by. ``parts``: SQL texts,
+    each written by somebody and so each quoted on its own; a null one is
+    left out. ``cites``: for a part that names another task or note, the SQL
+    of its id, or ``NULL``."""
+
+    parts: tuple[str, ...]
+    between: str = " \u00b7 "
+    cites: tuple[str, ...] = ()
+
+
+# Every table and column below is written in this module, none comes from a
+# caller: what the S608 suppressions here rest on. The ids are bound.
+def _title_of(table: str, column: str) -> str:
+    cut = _cut("x.title", 80)
+    return f"(SELECT {cut} FROM {table} x WHERE x.id = {column})"  # noqa: S608 (literals, above)
+
+
+def _entity(column: str) -> str:
+    cut = _cut("x.name", 80)
+    return f"(SELECT {cut} FROM kg_entity x WHERE x.id = {column})"  # noqa: S608 (literals, above)
+
+
+#: The name of an object, for every table a target of an act names: a table
+#: missing here fails core/tests/test_act_rows_differ.py. The short id is not
+#: part of it: :func:`objects` gives one to every kind.
+_NAMES: dict[str, _Name] = {
+    "tasks": _Name((_cut("t.title"),)),
+    "notes": _Name((_cut("t.title"),)),
+    "workflow_defs": _Name((_cut("t.name"),)),
+    "workflow_states": _Name((_cut("t.name"),)),
+    "tags": _Name((_cut("t.name"),)),
+    "comments": _Name((_cut("coalesce(t.proposed_text, t.body)"),)),
+    # An entry often has no memo: the task it is on is what tells it.
+    "time_entries": _Name(
+        (
+            _cut("nullif(t.memo, '')"),
+            _title_of("tasks", "t.task_id"),
+            "to_char(t.started_at, 'YYYY-MM-DD HH24:MI')",
+        ),
+        cites=("NULL", "t.task_id", "NULL"),
     ),
-    "person_decisions": "t.reason",
-    "kg_edge": "t.predicate",
-    "link_proposal": (
-        "(SELECT n.title FROM notes n WHERE n.id = t.source_note_id) || ' -> ' || "
-        "(SELECT n.title FROM notes n WHERE n.id = t.target_note_id)"
+    # The reason and the first of the tasks it is about: reasons repeat.
+    "person_decisions": _Name(
+        (
+            _cut("t.reason"),
+            f"(SELECT {_cut('x.title', 80)} FROM person_decision_tasks d "  # noqa: S608 (above)
+            "JOIN tasks x ON x.id = d.task_id WHERE d.decision_id = t.id "
+            "ORDER BY x.id::text LIMIT 1)",
+        ),
+        cites=(
+            "NULL",
+            "(SELECT min(d.task_id::text) FROM person_decision_tasks d WHERE d.decision_id = t.id)",
+        ),
     ),
-    "delegated_decision": "t.kind || ': ' || coalesce(t.reason, '')",
-    "body_reference": "t.quote_exact",
-    # Both tasks, each cut on its own so the successor is never the half
-    # the cut drops, with the short ids a person cites them by.
-    "task_dependencies": (
-        "(SELECT left(p.title, 80) || ' (@' || left(p.id::text, 8) || ')' "
-        "FROM tasks p WHERE p.id = t.predecessor_id) || ' \u2192 ' || "
-        "(SELECT left(s.title, 80) || ' (@' || left(s.id::text, 8) || ')' "
-        "FROM tasks s WHERE s.id = t.successor_id)"
+    "kg_edge": _Name((_entity("t.subject_id"), "t.predicate", _entity("t.object_id")), " "),
+    "link_proposal": _Name(
+        (_title_of("notes", "t.source_note_id"), _title_of("notes", "t.target_note_id")),
+        " \u2192 ",
+        ("t.source_note_id", "t.target_note_id"),
     ),
+    "task_dependencies": _Name(
+        (_title_of("tasks", "t.predecessor_id"), _title_of("tasks", "t.successor_id")),
+        " \u2192 ",
+        ("t.predecessor_id", "t.successor_id"),
+    ),
+    "delegated_decision": _Name(("t.kind", "t.verdict", _cut("t.reason"))),
+    "body_reference": _Name(
+        (
+            "t.token",
+            _cut("t.quote_exact", 80),
+            "(SELECT coalesce("  # noqa: S608 (literals, above)
+            f"{_title_of('tasks', 's.task_id')}, "
+            f"(SELECT {_cut('x.title', 80)} FROM note_part p JOIN notes x ON x.id = p.note_id "
+            "WHERE p.id = s.note_part_id)) "
+            "FROM body_reference_source s WHERE s.id = t.source_id)",
+        )
+    ),
+    "agent_sessions": _Name((_cut("t.title"), "t.agent", "t.project", "t.machine")),
 }
 
 #: Tables whose objects a person cites by the first eight hex digits of the
-#: id after an @ (docs/adr/0096): two tasks may share a title, never an id.
+#: id after an @ (docs/adr/0096).
 _CITED = frozenset({"tasks", "notes"})
-
-_LABEL_MAX = 200
 
 
 def canonical(params: dict[str, Any]) -> str:
@@ -277,21 +336,38 @@ def _object(value: Any, titles: dict[str, str | None]) -> str:
     return title if title is not None else str(value)[:8]
 
 
-async def _labels(session: AsyncSession, table: str, ids: list[str]) -> dict[str, str | None]:
-    expr = _LABELS.get(table)
-    if expr is None or not ids:
+async def _read_names(
+    session: AsyncSession, table: str, ids: list[str]
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """Per object found, each part of its name with the id it cites, as
+    stored."""
+    name = _NAMES.get(table)
+    if name is None or not ids:
         return {}
+    cites = name.cites or ("NULL",) * len(name.parts)
+    parts = ", ".join(f"({p})::text" for p in name.parts)
+    cited = ", ".join(f"({c})::text" for c in cites)
     rows = (
         await session.execute(
-            # The table and the expression are this module's; the ids are bound.
+            # The table and the expressions are this module's; the ids are bound.
             text(
-                f"SELECT t.id::text, left({expr}, {_LABEL_MAX}) "  # noqa: S608
+                f"SELECT t.id::text, ARRAY[{parts}], ARRAY[{cited}] "  # noqa: S608
                 f"FROM {table} t WHERE t.id = ANY(:ids)"
             ),
             {"ids": [uuid.UUID(i) for i in ids]},
         )
     ).all()
-    return {r[0]: r[1] for r in rows}
+    return {r[0]: list(zip(r[1], r[2], strict=True)) for r in rows}
+
+
+async def _labels(session: AsyncSession, table: str, ids: list[str]) -> dict[str, str | None]:
+    """The name alone, for the page, which gives it a place of its own beside
+    the id."""
+    found = await _read_names(session, table, ids)
+    return {
+        i: _NAMES[table].between.join(clean(p) for p, _ in parts if p is not None) or None
+        for i, parts in found.items()
+    }
 
 
 def act_label(operation: str, lang: str) -> str:
@@ -302,19 +378,30 @@ def act_label(operation: str, lang: str) -> str:
     return render(MessageCode(f"act.{operation}"), lang)
 
 
-def _named(table: str, object_id: str, label: str | None) -> str:
-    short = object_id[:8]
-    if table in _CITED:
-        return f"{label} (@{short})" if label is not None else f"@{short}"
-    return label if label is not None else short
+def _named(table: str, object_id: str, parts: list[tuple[str | None, str | None]]) -> str:
+    """One object in a sentence: each part of its name between quotation
+    marks it cannot contain (``shown_text``), and always its short id, so two
+    objects of any kind read apart whatever they are called."""
+    words = []
+    for value, cites in parts:
+        cited = f"(@{cites[:8]})" if cites else ""
+        said = " ".join(x for x in (quoted(value) if value is not None else "", cited) if x)
+        if said:
+            words.append(said)
+    short = f"@{object_id[:8]}" if table in _CITED else object_id[:8]
+    return f"{_NAMES[table].between.join(words)} ({short})" if words else short
 
 
 async def objects(session: AsyncSession, operation: str, params: dict[str, Any]) -> list[str]:
     """Every object the act would touch with ``params``, as a person tells it
-    from another: its title or name, and for a task or a note the short id
-    it is cited by. Read from the operation's targets, so an act names what
-    its arguments name and nothing the proposer wrote about it. An object
-    gone, or not visible to this session, is its short id alone."""
+    from another: what they know it by, and its short id. Read from the
+    operation's targets, so an act names what its arguments name and nothing
+    the proposer wrote about it. An object gone, or not visible to this
+    session, is its short id alone. An act that creates its object has no
+    target: the name it gives the object is what tells it.
+
+    Eight hex digits of a random id: two objects of one name read alike once
+    in four billion pairs."""
     op = ops.get(operation)
     out: list[str] = []
     for target in op.targets:
@@ -322,8 +409,10 @@ async def objects(session: AsyncSession, operation: str, params: dict[str, Any])
         if not ids:
             continue
         table = _table(target, params)
-        labels = await _labels(session, table, ids)
-        out.extend(_named(table, i, labels.get(i)) for i in ids)
+        found = await _read_names(session, table, ids)
+        out.extend(_named(table, i, found.get(i, [])) for i in ids)
+    if not op.targets and isinstance(params.get("name"), str):
+        out.append(quoted(params["name"]))
     return out
 
 
@@ -407,7 +496,8 @@ async def proposer(
             )
         ).scalar_one_or_none()
         if handle:
-            who.append(f"assistant @{handle}")
+            plain = re.fullmatch(r"[\w.-]+", handle)
+            who.append(f"assistant @{handle if plain else quoted(handle)}")
     if subject is not None:
         name = (
             await session.execute(
@@ -415,7 +505,7 @@ async def proposer(
             )
         ).scalar_one_or_none()
         if name:
-            who.append(f"agent token '{name}'")
+            who.append(f"agent token {quoted(name)}")
     if kind == "mcp_token" and not who:
         who.append("an agent token")
     return ", ".join(who) or kind

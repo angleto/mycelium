@@ -38,6 +38,9 @@ const ASKED = '00000000-0000-4000-8000-00000000d002'
 
 type Decision = components['schemas']['mycelium_core__operations__decisions__DecisionOut']
 
+const RUN = { operation: 'tasks.set_budget', summary: 'Set the budget', description: '', fields: [] }
+const ROW = 'Run this act: Set the budget “Fix it” (@15457fa8)'
+
 function decision(id: string, question: string): Decision {
   return {
     id,
@@ -48,7 +51,7 @@ function decision(id: string, question: string): Decision {
     context: 'The task spent its budget.',
     question,
     options: [
-      { key: 'k-run', kind: 'act', label: 'Set it', consequence: 'The budget is set now, as yours.', act: null },
+      { key: 'k-run', kind: 'act', label: 'Set it', consequence: 'The budget is set now, as yours.', act: id === CONF ? RUN : null },
       { key: 'k-no', kind: 'answer', label: 'Leave it', consequence: 'Nothing runs.', act: null },
     ],
     recommended: 'Set it',
@@ -59,6 +62,7 @@ function decision(id: string, question: string): Decision {
     answer: null,
     asked_by: 'agent',
     worker: null,
+    about: id === CONF ? '“Fix it” (@15457fa8)' : null,
     created_at: ago(600),
     revised_at: null,
     expires_at: ago(-3600),
@@ -231,7 +235,7 @@ describe('TodayRoute', () => {
     await mount(<TodayRoute />)
     expect(text('h2')).toEqual(['Asks you something', 'Addressed to you', 'Today on the agenda'])
     expect(text('.todaygroup--asks_you .todayrow__title')).toEqual([
-      'Set the budget of Fix it',
+      ROW,
       'Task to verify',
     ])
     expect(host.textContent).toContain('4 more')
@@ -242,7 +246,7 @@ describe('TodayRoute', () => {
     const reads = fetchMock.mock.calls.length
     current = page({ groups: page().groups.map((g) => (g.key === 'asks_you' ? { ...g, items: g.items.slice(1) } : g)) })
     const link = [...host.querySelectorAll('a.todayrow__title')].find(
-      (a) => a.textContent === 'Set the budget of Fix it',
+      (a) => a.textContent === ROW,
     )
     expect(link?.getAttribute('href')).toBe(`/decisions/${CONF}`)
     await act(async () => {
@@ -253,7 +257,7 @@ describe('TodayRoute', () => {
       { path: '/api/decisions/answer', body: { decision_id: CONF, digest: 'abc', key: 'k-run', params: null } },
     ])
     expect(fetchMock.mock.calls.length).toBeGreaterThan(reads + 1)
-    expect(host.textContent).not.toContain('Set the budget of Fix it')
+    expect(host.textContent).not.toContain(ROW)
   })
 
   it("answers an escalation's question on its row only for the person it asks", async () => {

@@ -206,7 +206,7 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
         shown = (await _show(p, prop["decision_id"])).json()
         assert shown["status"] == "open"
         assert shown["subject"] == "act"
-        assert shown["asked_by"].startswith("agent token 'stdio-")
+        assert shown["asked_by"].startswith("agent token \u201cstdio-")
         act = _option(shown, "act")
         assert act["act"]["operation"] == "tasks.set_budget"
         by_name = _fields(shown)
@@ -378,7 +378,7 @@ async def test_an_agent_token_does_not_confirm() -> None:
             prop = await TOOLS["set_task_budget"](token="", org_id="", task_id=task["id"], tokens=5)
         assert prop["status"] == "pending"
         shown = (await _show(p, prop["decision_id"])).json()
-        assert "agent token 'cli'" in shown["asked_by"]
+        assert "agent token \u201ccli\u201d" in shown["asked_by"]
         for kind in ("act", "answer"):
             r = await c.post(
                 "/decisions/answer",

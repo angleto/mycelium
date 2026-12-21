@@ -75,6 +75,7 @@ from mycelium_core.services import workflow as wf
 from mycelium_core.services.decision_requests import OptionIn, RequestIn
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
+from mycelium_core.services.shown_text import IN_TITLE, quoted
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
@@ -402,7 +403,7 @@ async def tell_opened(session: AsyncSession, esc: TaskEscalation) -> int:
         org_id=esc.org_id,
         person_id=task.owner_id,
         kind=NOTIFICATION_KIND_ESCALATION,
-        title=render(MessageCode.ESCALATION_TITLE, lang, title=task.title),
+        title=render(MessageCode.ESCALATION_TITLE, lang, title=quoted(task.title, IN_TITLE)),
         body="\n".join(lines),
         dedupe_key=f"escalation:{esc.id}",
         task_id=esc.task_id,

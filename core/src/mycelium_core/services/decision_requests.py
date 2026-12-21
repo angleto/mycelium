@@ -678,36 +678,43 @@ def url(request_id: uuid.UUID, org_id: uuid.UUID) -> str:
 ACT_OBJECTS_SHOWN = 10
 
 
-async def _act_question(
-    session: AsyncSession, op: ops.Operation, params: dict[str, Any], lang: str
-) -> str:
-    """The question of a proposed act: what it does and the objects it would
-    touch, read by the server from the arguments it will run with, so two
-    acts of one operation on different objects never read alike (three
-    releases of different dependencies read word for word the same on
-    2026-12-21, task 5f5e8241). An act that names no object is its
-    operation alone."""
-    named = await person_acts.objects(session, op.id, params)
+async def act_objects(
+    session: AsyncSession, operation: str, params: dict[str, Any], lang: str
+) -> str | None:
+    """What an act would touch, as its question and its row in the list say
+    it: read by the server from the arguments it will run with, so two acts
+    of one operation on different objects never read alike (three releases of
+    different dependencies read word for word the same on 2026-12-21, task
+    5f5e8241). Past :data:`ACT_OBJECTS_SHOWN` it says how many are left and a
+    digest of which, since two long lists may share their first names. None
+    for an act that names no object."""
+    named = await person_acts.objects(session, operation, params)
     if not named:
-        return render(
-            MessageCode.DECISION_ACT_QUESTION, lang, summary=person_acts.act_label(op.id, lang)
-        )
-    shown = ", ".join(named[:ACT_OBJECTS_SHOWN])
-    if len(named) > ACT_OBJECTS_SHOWN:
+        return None
+    shown, rest = ", ".join(named[:ACT_OBJECTS_SHOWN]), named[ACT_OBJECTS_SHOWN:]
+    if rest:
         shown = render(
             MessageCode.DECISION_ACT_OBJECTS_MORE,
             lang,
             objects=shown,
-            more=len(named) - ACT_OBJECTS_SHOWN,
+            more=len(rest),
+            digest=hashlib.sha256("\n".join(rest).encode()).hexdigest()[:8],
         )
     if len(named) > 1:
         shown = render(MessageCode.DECISION_ACT_OBJECTS, lang, count=len(named), objects=shown)
-    return render(
-        MessageCode.DECISION_ACT_QUESTION_ON,
-        lang,
-        objects=shown,
-        summary=person_acts.act_label(op.id, lang),
-    )
+    return shown
+
+
+async def _act_question(
+    session: AsyncSession, op: ops.Operation, params: dict[str, Any], lang: str
+) -> str:
+    """The question of a proposed act: the act first, in the server's words,
+    then what it touches, whose names somebody else wrote."""
+    label = person_acts.act_label(op.id, lang)
+    objects = await act_objects(session, op.id, params, lang)
+    if objects is None:
+        return render(MessageCode.DECISION_ACT_QUESTION, lang, summary=label)
+    return render(MessageCode.DECISION_ACT_QUESTION_ON, lang, objects=objects, summary=label)
 
 
 #: The kind of the message that tells a person an act waits for them.

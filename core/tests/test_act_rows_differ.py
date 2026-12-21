@@ -1,0 +1,382 @@
+"""Two proposals of one act on two objects never read the same, for every
+act that can be proposed (task 5f5e8241, second round).
+
+The verification of a23fe3ce found three acts whose rows were word for word
+the same on different objects (a fact by its predicate alone, a decision by
+its reason, a time entry by a memo it did not have) although hold releases
+had been fixed: the test named the acts it checked. Here the acts and their
+targets are the registry's. For each target two objects are made with the
+SAME text a person reads, so that only what the server adds can tell them
+apart, and a third way a person knows the object must be in the row.
+
+A new act fails here until its target can be made (``_MAKERS``), its other
+arguments are given (``_ARGUMENTS``) and its table has a name
+(``person_acts._NAMES``).
+
+Observed failing on a23fe3ce, four tests of six.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import os
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import sqlalchemy as sa
+from sqlalchemy import text
+from test_decision_rows_name_their_object import (  # type: ignore[import-not-found]
+    _listed,
+    _propose,
+    _titled,
+)
+from test_verification_record import (  # type: ignore[import-not-found]
+    PERSON,
+    _embedder,
+    _Org,
+    _org,
+)
+
+from mycelium_core import operations as ops
+from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.services import person_acts
+
+__all__ = ["_embedder"]
+
+#: Removed from a name before it is shown: twins the unique indexes admit.
+_UNSEEN = "\u200b"
+_TWINS = itertools.count(1)
+
+
+class _World:
+    """Writes the objects as the owner of the schema: what is under test is
+    how they are named, not how they come to be."""
+
+    def __init__(self, conn: sa.Connection, o: _Org, seed: uuid.UUID) -> None:
+        self.conn, self.org, self.user, self.seed = conn, o.org, o.user, seed
+        # The database takes a decision only from a person's session.
+        conn.execute(
+            text(
+                "SELECT set_config('app.current_org', :o, true), "
+                "set_config('app.current_user', :u, true), "
+                "set_config('app.current_actor_kind', 'human_api', true)"
+            ),
+            {"o": str(o.org), "u": str(o.user)},
+        )
+        self.state = conn.execute(
+            text(
+                "SELECT s.id FROM workflow_states s JOIN workflow_defs d ON d.id = s.workflow_id "
+                "WHERE d.org_id = :o AND s.is_initial LIMIT 1"
+            ),
+            {"o": self.org},
+        ).scalar_one()
+
+    def add(self, table: str, **values: Any) -> uuid.UUID:
+        row = {"id": uuid.uuid4(), "org_id": self.org, **values}
+        columns = ", ".join(row)
+        self.conn.execute(
+            # The table and columns are this file's; the values are bound.
+            text(
+                f"INSERT INTO {table} ({columns}) VALUES "  # noqa: S608 (literals, above)
+                f"({', '.join(':' + c for c in row)})"
+            ),
+            row,
+        )
+        return row["id"]
+
+    def unseen(self) -> str:
+        return _UNSEEN * next(_TWINS)
+
+    def task(self, title: str = "Port the CLI") -> uuid.UUID:
+        row = self.add("tasks", title=title, state_id=self.state, owner_id=self.user)
+        return self.filed("task_tags", "task_id", row)
+
+    def note(self, title: str = "Field notes") -> uuid.UUID:
+        return self.filed("note_tags", "note_id", self.add("notes", kind="text", title=title))
+
+    def filed(self, table: str, column: str, row: uuid.UUID) -> uuid.UUID:
+        """With the client and the project every task and note carries: those
+        of the seed task."""
+        self.conn.execute(
+            text(
+                f"INSERT INTO {table} ({column}, tag_id, org_id) "  # noqa: S608 (literals, above)
+                "SELECT :r, tag_id, org_id FROM task_tags WHERE task_id = :seed"
+            ),
+            {"r": row, "seed": self.seed},
+        )
+        return row
+
+    def entity(self, name: str) -> uuid.UUID:
+        name += self.unseen()
+        return self.add("kg_entity", entity_type="person", name=name, normalized_name=name.lower())
+
+    def fact(self) -> uuid.UUID:
+        return self.add(
+            "kg_edge",
+            subject_id=self.entity("Alice"),
+            predicate="member_of",
+            object_id=self.entity("Globex"),
+        )
+
+    def entry(self) -> uuid.UUID:
+        at = dt.datetime(2026, 12, 1, 9, tzinfo=dt.UTC)
+        return self.add(
+            "time_entries",
+            task_id=self.task("Bill the client"),
+            user_id=self.user,
+            started_at=at,
+            ended_at=at + dt.timedelta(hours=1),
+            source="manual",
+        )
+
+    def decision(self) -> uuid.UUID:
+        me = self.conn.execute(text("SELECT caller_person_identity(:o)"), {"o": self.org}).scalar()
+        row = self.add(
+            "person_decisions", kind="wontfix", reason="superseded", decided_by_identity_id=me
+        )
+        self.conn.execute(
+            text(
+                "INSERT INTO person_decision_tasks (org_id, decision_id, task_id, work_round) "
+                "VALUES (:o, :d, :t, 0)"
+            ),
+            {"o": self.org, "d": row, "t": self.task("Port the TUI")},
+        )
+        return row
+
+    def reference(self) -> uuid.UUID:
+        source = self.add(
+            "body_reference_source", task_id=self.task("Cites a code"), body_sha256="0" * 64
+        )
+        return self.add(
+            "body_reference",
+            source_id=source,
+            syntax="at",
+            token="1234abcd",
+            ordinal=0,
+            status="ambiguous",
+        )
+
+
+#: One object of each table, always with the same text, and what of it a
+#: person knows it by.
+_MAKERS: dict[str, tuple[Callable[[_World], uuid.UUID], tuple[str, ...]]] = {
+    "tasks": (lambda w: w.task(), ("Port the CLI",)),
+    "notes": (lambda w: w.note(), ("Field notes",)),
+    "workflow_defs": (
+        lambda w: w.add("workflow_defs", name="Review" + w.unseen()),
+        ("Review",),
+    ),
+    "tags": (lambda w: w.add("tags", kind="project", name="Atlas" + w.unseen()), ("Atlas",)),
+    "comments": (
+        lambda w: w.add(
+            "comments",
+            doc_kind="task_description",
+            task_id=w.task(),
+            kind="suggestion",
+            body="why",
+            proposed_text="use the short form",
+        ),
+        ("use the short form",),
+    ),
+    "time_entries": (lambda w: w.entry(), ("Bill the client", "2026-12-01")),
+    "person_decisions": (lambda w: w.decision(), ("superseded", "Port the TUI")),
+    "kg_edge": (lambda w: w.fact(), ("Alice", "member_of", "Globex")),
+    "link_proposal": (
+        lambda w: w.add(
+            "link_proposal",
+            proposer="similar",
+            source_note_id=w.note("Mosses"),
+            target_note_id=w.note("Lichens"),
+        ),
+        ("Mosses", "Lichens"),
+    ),
+    "task_dependencies": (
+        lambda w: w.add(
+            "task_dependencies",
+            predecessor_id=w.task("Design the schema"),
+            successor_id=w.task("Write the importer"),
+            type="FS",
+        ),
+        ("Design the schema", "Write the importer"),
+    ),
+    "delegated_decision": (
+        lambda w: w.add(
+            "delegated_decision",
+            kind="synthesis",
+            target_kind="synthesis",
+            target_id=w.note(),
+            verdict="approve",
+            reason="reads well",
+        ),
+        ("approve", "reads well"),
+    ),
+    "body_reference": (lambda w: w.reference(), ("1234abcd", "Cites a code")),
+    "agent_sessions": (
+        lambda w: w.add(
+            "agent_sessions",
+            opened_by_user_id=w.user,
+            agent="claude_code",
+            host_ref=uuid.uuid4().hex,
+            title="Fix the build",
+            attention="working",
+            attention_since=dt.datetime.now(dt.UTC),
+            join_key_hash=uuid.uuid4().hex * 2,
+            last_seen_at=dt.datetime.now(dt.UTC),
+        ),
+        ("Fix the build",),
+    ),
+}
+
+_STATES = [{"name": "queued", "ord": 0, "is_initial": True}, {"name": "over", "ord": 1}]
+
+#: The arguments an act requires besides the objects it touches.
+_ARGUMENTS: dict[str, dict[str, Any]] = {
+    "tasks.set_escalation_threshold": {"failures": 4},
+    "tasks.set_escalation_deadlines": {"at_risk_hours": 1, "overdue_hours": 2},
+    "tasks.decide": {"kind": "wontfix", "reason": "superseded"},
+    "garden.review.remove": {"expected_version": 1},
+    "garden.references.choose": {"target_kind": "task"},
+    "garden.link_proposals.shown": {"surface": "web"},
+    "garden.link_proposals.accept": {"kind": "related"},
+    "garden.proposals.decide": {"kind": "fact", "verdict": "accept"},
+    "garden.proposals.reopen": {"kind": "fact"},
+    "sessions.set_alerts": {"level": "all"},
+    "annotations.suggestion.accept": {"expected_version": 1},
+    "annotations.suggestion.reject": {"expected_version": 1},
+    "time.entry.update": {"expected_version": 1},
+    "workflows.create": {"name": "Review", "states": _STATES, "transitions": []},
+    "workflows.update": {"name": "Review", "states": _STATES, "transitions": []},
+    "workflows.set_project": {"expected_version": 1},
+}
+
+#: Acts with nothing to tell apart: they set one thing of the person's own,
+#: and two proposals differ by what they set it to, which the page shows.
+_NO_OBJECT = {"sessions.set_alerts"}
+
+
+def _proposable() -> list[ops.Operation]:
+    return [o for o in ops.load_all().values() if o.access is HUMAN_ONLY and o.only != "rest"]
+
+
+def _cases(op: ops.Operation) -> list[tuple[str, str, dict[str, Any]]]:
+    """(field, table, the arguments that pick that table) of every target
+    naming an object by an argument of its own."""
+    out: list[tuple[str, str, dict[str, Any]]] = []
+    for t in op.targets:
+        if "." in t.field:
+            continue  # an item inside an object already named, see below
+        if isinstance(t.table, str):
+            out.append((t.field, t.table, {}))
+        else:
+            out.extend((t.field, table, {str(t.by): k}) for k, table in t.table.items())
+    return out
+
+
+def test_every_target_of_every_act_has_a_name() -> None:
+    tables = {
+        table
+        for op in _proposable()
+        for t in op.targets
+        for table in ([t.table] if isinstance(t.table, str) else t.table.values())
+    }
+    assert "kg_edge" in tables and "tasks" in tables
+    assert sorted(tables - set(person_acts._NAMES)) == [], "tables whose objects have no name"
+    assert sorted(set(person_acts._NAMES) - tables) == [], "names of tables no act touches"
+
+
+def test_an_act_on_items_inside_an_object_names_the_object_too() -> None:
+    """The targets :func:`_cases` leaves out are inside one it covers."""
+    for op in _proposable():
+        if any("." in t.field for t in op.targets):
+            assert _cases(op), op.id
+
+
+def test_an_act_with_no_target_is_named_by_what_it_creates() -> None:
+    for op in _proposable():
+        if not op.targets and op.id not in _NO_OBJECT:
+            assert "name" in op.params.model_fields, op.id
+
+
+async def test_two_targets_give_two_rows_for_every_act(_embedder: None) -> None:
+    o = await _org()
+    seed = await _titled(o, "Seed")
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    asked: list[tuple[str, uuid.UUID, uuid.UUID, tuple[str, ...]]] = []
+    try:
+        for op in _proposable():
+            for field, table, picks in _cases(op):
+                make, known_by = _MAKERS[table]
+                with engine.begin() as conn:
+                    world = _World(conn, o, seed)
+                    # The other objects of the act stay the same in both.
+                    fixed = {
+                        f: str(_MAKERS[other][0](world))
+                        for f, other, _ in _cases(op)
+                        if f != field and op.params.model_fields[f].is_required()
+                    }
+                    twins = [make(world), make(world)]
+                many = "list" in str(op.params.model_fields[field].annotation)
+                first, second = [
+                    await _propose(
+                        o,
+                        op.id,
+                        {
+                            **_ARGUMENTS.get(op.id, {}),
+                            **fixed,
+                            **picks,
+                            field: [str(i)] if many else str(i),
+                        },
+                    )
+                    for i in twins
+                ]
+                asked.append((f"{op.id}.{field}:{table}", first, second, known_by))
+    finally:
+        engine.dispose()
+    rows: dict[str, dict[str, Any]] = {}
+    op = ops.get("decisions.show")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        ctx = ops.OpCtx(session=s, org_id=o.org, actor_id=o.user)
+        for _, first, second, _ in asked:
+            for i in (first, second):
+                rows[str(i)] = op.dump(await op(ctx, op.parse({"decision_id": str(i)})))
+    alike, unnamed = [], []
+    for case, first, second, known_by in asked:
+        a, b = rows[str(first)], rows[str(second)]
+        if a["question"] == b["question"] or a["about"] == b["about"]:
+            alike.append((case, a["question"]))
+        for said in (a["question"], a["about"]):
+            if any(word not in said for word in known_by):
+                unnamed.append((case, said))
+    assert len(asked) >= len([p for p in _proposable() if p.targets])
+    assert not alike, alike
+    assert not unnamed, unnamed
+
+
+async def test_two_new_workflows_are_two_rows(_embedder: None) -> None:
+    o = await _org()
+    args = _ARGUMENTS["workflows.create"]
+    first = await _propose(o, "workflows.create", {**args, "name": "Editorial"})
+    second = await _propose(o, "workflows.create", {**args, "name": "Legal"})
+    rows = await _listed(o)
+    assert "Editorial" in rows[str(first)]["question"]
+    assert "Legal" in rows[str(second)]["question"]
+
+
+async def test_two_long_lists_sharing_their_first_names_differ(_embedder: None) -> None:
+    """The row stops at ten names: past them it says which others."""
+    o = await _org()
+    seed = await _titled(o, "Seed")
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    try:
+        with engine.begin() as conn:
+            w = _World(conn, o, seed)
+            ids = sorted(str(w.task()) for _ in range(13))
+    finally:
+        engine.dispose()
+    act = {"kind": "wontfix", "reason": "superseded"}
+    first = await _propose(o, "tasks.decide", {**act, "task_ids": ids[:12]})
+    second = await _propose(o, "tasks.decide", {**act, "task_ids": [*ids[:11], ids[12]]})
+    rows = await _listed(o)
+    assert rows[str(first)]["question"] != rows[str(second)]["question"]

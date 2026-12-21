@@ -2305,9 +2305,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_DECISIONS_SHOW: "Read a request that asks you",
         MessageCode.ACT_DECISIONS_ANSWER: "Answer a request that asks you",
         MessageCode.DECISION_ACT_QUESTION: "Run this act: {summary}?",
-        MessageCode.DECISION_ACT_QUESTION_ON: "Run this act on {objects}: {summary}?",
+        MessageCode.DECISION_ACT_QUESTION_ON: "Run this act: {summary}? On {objects}",
         MessageCode.DECISION_ACT_OBJECTS: "{count} objects: {objects}",
-        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, and {more} more",
+        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, and {more} more (list {digest})",
         MessageCode.DECISION_OPT_RECORDS: (
             "(Your answer goes to the agents; by itself it changes nothing.)"
         ),
@@ -2902,9 +2902,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_DECISIONS_SHOW: "Leggere una richiesta rivolta a te",
         MessageCode.ACT_DECISIONS_ANSWER: "Rispondere a una richiesta rivolta a te",
         MessageCode.DECISION_ACT_QUESTION: "Eseguire questo atto: {summary}?",
-        MessageCode.DECISION_ACT_QUESTION_ON: "Eseguire questo atto su {objects}: {summary}?",
+        MessageCode.DECISION_ACT_QUESTION_ON: "Eseguire questo atto: {summary}? Su {objects}",
         MessageCode.DECISION_ACT_OBJECTS: "{count} oggetti: {objects}",
-        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, e altri {more}",
+        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, e altri {more} (elenco {digest})",
         MessageCode.DECISION_OPT_RECORDS: (
             "(La risposta arriva agli agenti; da sola non cambia niente.)"
         ),

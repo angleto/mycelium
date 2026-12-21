@@ -174,7 +174,7 @@ async def test_an_escalation_an_agent_opens_tells_the_owner_once() -> None:
     await _escalate(raw, tid, proposal="Split it: parser first, then the UI.")
 
     (note,) = await _notes(p, escalations.NOTIFICATION_KIND_ESCALATION)
-    assert note.title == "Your decision is needed: Ship the importer"
+    assert note.title == "Your decision is needed: “Ship the importer”"
     assert "An agent proposes to cut, split or drop the task." in note.body
     assert "Is the task split in two?" in note.body
     assert "/decisions/" in note.body and f"?workspace={p['workspace_id']}" in note.body
@@ -213,7 +213,7 @@ async def test_the_message_is_in_the_owners_language() -> None:
         )
     await _escalate(raw, tid)
     (note,) = await _notes(p, escalations.NOTIFICATION_KIND_ESCALATION)
-    assert note.title == "Serve una tua decisione: Rilascio"
+    assert note.title == "Serve una tua decisione: “Rilascio”"
     assert "Un agente propone di tagliare, dividere o abbandonare il task." in note.body
 
 
@@ -237,7 +237,7 @@ async def test_an_open_escalation_is_told_at_risk_then_late_and_stays_open(
     told = await _pass_at(monkeypatch, p, dt.timedelta(hours=25))
     assert told.escalations >= 1
     (at_risk,) = await _notes(p, kind)
-    assert at_risk.title == "Decision waiting for 24 hours: Decide the schema"
+    assert at_risk.title == "Decision waiting for 24 hours: “Decide the schema”"
     assert at_risk.dedupe_key is not None and at_risk.dedupe_key.startswith(
         f"escalation:{esc_id}:at_risk:"
     )
@@ -250,8 +250,8 @@ async def test_an_open_escalation_is_told_at_risk_then_late_and_stays_open(
     await _pass_at(monkeypatch, p, dt.timedelta(hours=73))
     titles = [n.title for n in await _notes(p, kind)]
     assert titles == [
-        "Decision waiting for 24 hours: Decide the schema",
-        "Decision late, waiting for 72 hours: Decide the schema",
+        "Decision waiting for 24 hours: “Decide the schema”",
+        "Decision late, waiting for 72 hours: “Decide the schema”",
     ]
     # Nothing was decided for the person.
     assert (await _open_escalation(p, esc_id)).resolved_at is None
@@ -408,7 +408,7 @@ async def test_a_blocked_session_is_told_after_a_minute_once_per_wait(
     told = await _pass_at(monkeypatch, p, dt.timedelta(seconds=70))
     assert told.sessions >= 1
     (note,) = await _session_alerts(p)
-    assert note.title == "A session is waiting for you: Refactor the parser"
+    assert note.title == "A session is waiting for you: “Refactor the parser”"
     assert note.body.startswith("It asks for a permission and cannot go on without you.")
     assert f"/sessions?workspace={p['workspace_id']}" in note.body
 

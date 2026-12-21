@@ -1,4 +1,3 @@
-import type { TFunction } from 'i18next'
 import { useEffect, useState } from 'react'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
@@ -9,18 +8,6 @@ import type { components } from '../shared'
 // component module exports components only.
 
 export type Decision = components['schemas']['mycelium_core__operations__decisions__DecisionOut']
-
-/** Who asked, as a person tells one request from another: the identity,
- * and the working session when the server recorded one. Sessions sharing
- * one agent token share its identity, so the identity alone read the same
- * on every row (task 5f5e8241). */
-export function askedByText(t: TFunction, d: Decision): string {
-  if (!d.worker) return t('decisionRequest.askedBy', { who: d.asked_by })
-  return t('decisionRequest.askedByWorker', {
-    who: d.asked_by,
-    worker: d.worker.label ?? d.worker.id.slice(0, 8),
-  })
-}
 
 // One read of a request, in the four states a caller has to draw: being
 // read, absent (no such request, or not addressed to this person: the

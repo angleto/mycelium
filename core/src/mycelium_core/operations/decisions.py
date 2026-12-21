@@ -21,7 +21,11 @@ from sqlalchemy import select
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_worker import AgentWorker
-from mycelium_core.models.decision_request import DecisionRequest, OptionKind
+from mycelium_core.models.decision_request import (
+    DecisionRequest,
+    DecisionSubject,
+    OptionKind,
+)
 from mycelium_core.models.dependency import TaskDependency
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.task import Task
@@ -29,6 +33,7 @@ from mycelium_core.operations import Kind, OpCtx, Operation, get, operation
 from mycelium_core.services import decision_requests as svc
 from mycelium_core.services import person_acts, person_notify
 from mycelium_core.services import waits as waits_svc
+from mycelium_core.services.shown_text import clean
 from mycelium_core.services.waits import Wait
 
 DECISIONS = "decisions"
@@ -99,7 +104,10 @@ class TaskRefOut(BaseModel):
 
 class WorkerRefOut(BaseModel):
     id: uuid.UUID
-    label: str | None = Field(description="The label the session opened its worker with.")
+    label: str | None = Field(
+        description="The label the session gave its worker, which two sessions may share: "
+        "show it as the session's words, with the id."
+    )
 
 
 class DecisionOut(BaseModel):
@@ -113,6 +121,10 @@ class DecisionOut(BaseModel):
     context: str
     question: str
     options: list[OptionOut]
+    about: str | None = Field(
+        description="For a proposed act, the objects it would touch, as its question names "
+        "them: apart from the act and from who asked, which are the server's words."
+    )
     recommended: str = Field(description="The label of the recommended option.")
     recommendation: str = Field(description="Why it is recommended.")
     admits_other: bool = Field(description="Whether an answer in the person's words is admitted.")
@@ -154,7 +166,17 @@ async def _waits(ctx: OpCtx, op: Operation, params: dict[str, Any]) -> dict[str,
         return {}
     language = await person_notify.language_of(ctx.session, ctx.actor_id)
     found = await waits_svc.read(ctx.session, org_id=ctx.org_id, where=TaskDependency.id.in_(ids))
-    return {str(w.id): (waits_svc.sentence(w, language), w) for w in found}
+    # Titles somebody else wrote, on the page a person decides from.
+    shown = [
+        w.model_copy(
+            update={
+                "predecessor_title": clean(w.predecessor_title),
+                "successor_title": clean(w.successor_title),
+            }
+        )
+        for w in found
+    ]
+    return {str(w.id): (waits_svc.sentence(w, language), w) for w in shown}
 
 
 async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
@@ -196,7 +218,15 @@ async def _escalated_task(ctx: OpCtx, row: DecisionRequest) -> TaskRefOut | None
             .where(TaskEscalation.id == row.escalation_id)
         )
     ).one_or_none()
-    return TaskRefOut(id=found.id, title=found.title) if found is not None else None
+    return TaskRefOut(id=found.id, title=clean(found.title)) if found is not None else None
+
+
+async def _about(ctx: OpCtx, row: DecisionRequest) -> str | None:
+    if row.subject != DecisionSubject.act.value:
+        return None
+    act = next(o for o in row.options if o["kind"] == OptionKind.act.value)
+    lang = await person_notify.language_of(ctx.session, ctx.actor_id)
+    return await svc.act_objects(ctx.session, act["operation"], act["params"], lang)
 
 
 async def _worker(ctx: OpCtx, row: DecisionRequest) -> WorkerRefOut | None:
@@ -205,7 +235,7 @@ async def _worker(ctx: OpCtx, row: DecisionRequest) -> WorkerRefOut | None:
     label = (
         await ctx.session.execute(select(AgentWorker.label).where(AgentWorker.id == row.worker_id))
     ).scalar_one_or_none()
-    return WorkerRefOut(id=row.worker_id, label=label)
+    return WorkerRefOut(id=row.worker_id, label=clean(label or "") or None)
 
 
 async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
@@ -230,6 +260,7 @@ async def decision_out(ctx: OpCtx, row: DecisionRequest) -> DecisionOut:
             )
             for o in row.options
         ],
+        about=await _about(ctx, row),
         recommended=(svc.option(row, row.recommended_key) or {}).get("label", ""),
         recommendation=row.recommendation,
         admits_other=row.admits_other,

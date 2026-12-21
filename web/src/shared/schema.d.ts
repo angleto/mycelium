@@ -23898,7 +23898,7 @@ export interface components {
             id: string;
             /**
              * Label
-             * @description The label the session opened its worker with.
+             * @description The label the session gave its worker, which two sessions may share: show it as the session's words, with the id.
              */
             label: string | null;
         };
@@ -24319,6 +24319,11 @@ export interface components {
             question: string;
             /** Options */
             options: components["schemas"]["OptionOut"][];
+            /**
+             * About
+             * @description For a proposed act, the objects it would touch, as its question names them: apart from the act and from who asked, which are the server's words.
+             */
+            about: string | null;
             /**
              * Recommended
              * @description The label of the recommended option.

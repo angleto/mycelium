@@ -3,8 +3,9 @@ import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 
 import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } from '../api/client'
-import { askedByText, fetchDecision, useDecision, type Decision } from '../lib/useDecision'
+import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
+import { DecisionAsker, DecisionTask } from './DecisionWords'
 import { WaitWhy } from './Waits'
 
 // A question to a person is a record, answered once, from the person's own
@@ -157,7 +158,7 @@ function FieldValue({ f }: { f: Field }) {
               <WaitWhy wait={o.wait} />
             </>
           ) : (
-            (o.label ?? <em>{t('decisionRequest.gone')}</em>)
+            (o.label ? <bdi>{o.label}</bdi> : <em>{t('decisionRequest.gone')}</em>)
           )}{' '}
           <span className="hint">{o.id.slice(0, 8)}</span>
         </li>
@@ -387,9 +388,14 @@ export function DecisionRequest({
       >
         <p className="hint">
           <span className="chip">{statusText(t, d.status)}</span>{' '}
-          {askedByText(t, d)}
+          <DecisionAsker d={d} />
           {d.expires_at && <> · {t('decisionRequest.expires', { when: when(d.expires_at) })}</>}
         </p>
+        {d.task && (
+          <p>
+            <DecisionTask d={d} />
+          </p>
+        )}
         {d.answer && (
           <p className="decisionrequest__answer" data-testid="decision-answer">
             {t('decisionRequest.answered', {

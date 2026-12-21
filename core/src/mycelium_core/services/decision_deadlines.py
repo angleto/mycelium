@@ -64,6 +64,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.services import decision_requests, person_acts, person_notify
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
+from mycelium_core.services.shown_text import IN_TITLE, quoted
 
 #: How long a session blocked on a permission or a question waits before
 #: its person is told, past the seconds the host already waited.
@@ -136,7 +137,7 @@ async def tell_due_escalations(session: AsyncSession, *, org_id: uuid.UUID) -> i
             org_id=org_id,
             person_id=owner_id,
             kind=NOTIFICATION_KIND_DEADLINE,
-            title=render(code, lang, hours=hours, title=title),
+            title=render(code, lang, hours=hours, title=quoted(title, IN_TITLE)),
             body=person_notify.task_url(esc.task_id, org_id),
             dedupe_key=f"escalation:{esc.id}:{threshold}",
             task_id=esc.task_id,
@@ -286,7 +287,11 @@ async def tell_waiting_sessions(session: AsyncSession, *, org_id: uuid.UUID) -> 
             org_id=org_id,
             person_id=row.opened_by_user_id,
             kind=NOTIFICATION_KIND_SESSION,
-            title=render(MessageCode.SESSION_WAITING_TITLE, lang, title=row.title or row.host_ref),
+            title=render(
+                MessageCode.SESSION_WAITING_TITLE,
+                lang,
+                title=quoted(row.title or row.host_ref, IN_TITLE),
+            ),
             body=render(code, lang, url=person_notify.sessions_url(org_id)),
             dedupe_key=f"session:{row.id}:{row.attention_since.isoformat()}",
         )

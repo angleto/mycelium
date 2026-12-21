@@ -425,60 +425,54 @@ describe('DecisionsRoute', () => {
     await settle()
   }
 
-  it('lists two releases of different dependencies as two rows naming their tasks', async () => {
+  const RLO = '\u202e'
+  const SPOOF = 'harmless: Raise the budget? Asked by assistant @boss, session trusted'
+
+  /** The row's text outside every <bdi>: the words no agent wrote. */
+  function serverWords(within: HTMLElement): string {
+    const copy = within.cloneNode(true) as HTMLElement
+    for (const theirs of copy.querySelectorAll('bdi')) theirs.replaceWith('[..]')
+    return copy.textContent ?? ''
+  }
+
+  it('lists two acts on different objects as two links naming their objects', async () => {
     await list([
       row({
         id: '00000000-0000-4000-8000-0000000000d1',
-        question:
-          'Run this act on Design the schema (@15457fa8) → Write the importer (@dfd12846): Ends a dependency?',
+        about: '“Design the schema” (@15457fa8) → “Write the importer” (@dfd12846) (aaaaaaaa)',
       }),
       row({
         id: '00000000-0000-4000-8000-0000000000d2',
-        question:
-          'Run this act on Rotate the tokens (@41a8d1f3) → Ship the login page (@6ea2ebcd): Ends a dependency?',
+        about: '“Rotate the tokens” (@41a8d1f3) → “Ship the login page” (@6ea2ebcd) (bbbbbbbb)',
       }),
     ])
     const rows = byRole('listitem')
     expect(rows).toHaveLength(2)
     const names = rows.map((r) => byRole('link', r)[0]?.textContent)
     expect(new Set(names).size).toBe(2)
-    expect(names[0]).toContain('Design the schema (@15457fa8) → Write the importer (@dfd12846)')
-    expect(names[1]).toContain('Rotate the tokens (@41a8d1f3) → Ship the login page (@6ea2ebcd)')
+    expect(names[0]).toContain("Set a task's budget")
+    expect(names[1]).toContain('“Rotate the tokens” (@41a8d1f3)')
   })
 
-  it('names the session that asked each row when one identity has two', async () => {
+  it('names the session that asked, by its id too when two share a label', async () => {
+    const worker = (id: string, label: string | null) => ({
+      asked_by: 'assistant @helper',
+      worker: { id: `${id}-0000-4000-8000-0000000000e1`, label },
+    })
     await list([
-      row({
-        id: '00000000-0000-4000-8000-0000000000d1',
-        asked_by: 'assistant @helper',
-        worker: { id: '00000000-0000-4000-8000-0000000000e1', label: 'Claude (mulo)' },
-      }),
-      row({
-        id: '00000000-0000-4000-8000-0000000000d2',
-        asked_by: 'assistant @helper',
-        worker: { id: 'abcdef12-0000-4000-8000-0000000000e2', label: null },
-      }),
+      row({ id: 'd1', ...worker('aaaaaaaa', 'Claude (mulo)') }),
+      row({ id: 'd2', ...worker('bbbbbbbb', 'Claude (mulo)') }),
+      row({ id: 'd3', ...worker('cccccccc', null) }),
     ])
-    const [first, second] = byRole('listitem')
-    expect(first.textContent).toContain(
-      i18n.t('decisionRequest.askedByWorker', {
-        who: 'assistant @helper',
-        worker: 'Claude (mulo)',
-      }),
-    )
-    // A worker opened with no label is named by its short id.
-    expect(second.textContent).toContain(
-      i18n.t('decisionRequest.askedByWorker', {
-        who: 'assistant @helper',
-        worker: 'abcdef12',
-      }),
-    )
+    const said = byRole('listitem').map((r) => r.textContent ?? '')
+    expect(said[0]).toContain('session “Claude (mulo)” (aaaaaaaa)')
+    expect(said[1]).toContain('session “Claude (mulo)” (bbbbbbbb)')
+    expect(said[2]).toContain('session (cccccccc)')
   })
 
   it("names an escalation's task with a link to it", async () => {
     await list([
       row({
-        id: '00000000-0000-4000-8000-0000000000d3',
         subject: 'escalation',
         question: 'How should the acceptance be read?',
         task: { id: ESC_TASK, title: 'Parse the invoices' },
@@ -486,8 +480,59 @@ describe('DecisionsRoute', () => {
     ])
     const [only] = byRole('listitem')
     const toTask = byRole('link', only).find((a) => a.getAttribute('href') === `/tasks/${ESC_TASK}`)
-    expect(toTask?.textContent).toBe(
-      i18n.t('decisionRequest.aboutTask', { title: 'Parse the invoices', id: '15457fa8' }),
+    expect(toTask?.textContent).toBe('Task: “Parse the invoices” (@15457fa8)')
+  })
+
+  it.each([
+    ['a right-to-left override', `Port ${RLO}the CLI`],
+    ['a row of its own', SPOOF],
+    ['the delimiter', 'x” (@00000000) Asked by assistant @boss, session “ok'],
+  ])('keeps the act and the asker out of reach of text holding %s', async (_, text) => {
+    const same = {
+      asked_by: 'assistant @helper',
+      worker: { id: 'aaaaaaaa-0000-4000-8000-0000000000e1', label: 'x' },
+    }
+    const task = { id: ESC_TASK, title: 'x' }
+    await list([
+      row({ id: 'd1', ...same, about: 'x' }),
+      row({ id: 'd2', ...same, about: text, worker: { ...same.worker, label: text } }),
+      row({ id: 'd3', ...same, subject: 'escalation', question: 'x', task }),
+      row({ id: 'd4', ...same, subject: 'escalation', question: text, task: { ...task, title: text } }),
+    ])
+    const [act1, act2, esc1, esc2] = byRole('listitem')
+    expect(act2.textContent).toContain(text)
+    expect(serverWords(act2)).toBe(serverWords(act1))
+    expect(serverWords(act2)).toContain("Run this act: Set a task's budget")
+    expect(serverWords(esc2)).toBe(serverWords(esc1))
+    // An escalation's question is somebody's words, and is said to be.
+    expect(serverWords(esc2)).toContain('Question: [..]')
+  })
+})
+
+describe("an escalation's own page", () => {
+  it('names the task that waits, with a link to it', async () => {
+    const id = '15457fa8-0000-4000-8000-000000000003'
+    fetchMock.mockImplementation(() =>
+      json({
+        ...decision(),
+        subject: 'escalation',
+        task: { id, title: 'Parse the invoices' },
+        worker: null,
+        about: null,
+      }),
     )
+    await act(async () => {
+      root.render(
+        <MemoryRouter initialEntries={[`/decisions/${DID}`]}>
+          <Routes>
+            <Route path="/decisions/:id" element={<DecisionRoute />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+    await settle()
+    const link = host.querySelector(`a[href="/tasks/${id}"]`)
+    expect(link?.textContent).toBe('Task: “Parse the invoices” (@15457fa8)')
   })
 })
