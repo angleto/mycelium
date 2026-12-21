@@ -1917,6 +1917,12 @@ async def set_state(
         channel="system",
         edit_session_id=None,
     )
+    if old_state_id != state_id and now_terminal:
+        # A function-local import: ``user_reports`` files its reports through
+        # this module, as ``task_leases`` above moves tasks through it.
+        from mycelium_core.services import user_reports as _reports
+
+        await _reports.tell_ended(session, task_id=task_id, state_id=state_id, version=new_version)
     if old_state_id != state_id:
         # Workspace webhooks (ADR-0090): task.state_changed, plus task.closed
         # into a terminal state. A no-op move (same state) is not an event.
