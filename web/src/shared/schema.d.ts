@@ -2427,8 +2427,8 @@ export interface paths {
          * Update Task Revision Summary
          * @description Set / clear the ``summary`` label on a revision. The summary is
          *     metadata decoupled from the snapshot: it can change on sealed
-         *     rows (the immutability trigger has a column allow-list since
-         *     migration 0010). No optimistic-lock guard: a stale write merely
+         *     rows (the immutability trigger compares a list of columns the
+         *     label is not in). No optimistic-lock guard: a stale write merely
          *     overwrites the previous label.
          */
         patch: operations["update_task_revision_summary_tasks__task_id__revisions__rev_id__patch"];

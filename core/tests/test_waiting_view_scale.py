@@ -457,6 +457,68 @@ async def _read_by_the_list(o: _Org) -> dict[str, dict[str, int]]:
     return out
 
 
+def _worker_moves_elsewhere(owner: sa.Engine, o: _Org, n: int) -> None:
+    """``n`` moves a worker made in another workspace."""
+    with owner.begin() as c:
+        c.execute(text("SET LOCAL session_replication_role = replica"))
+        worker = uuid.uuid4()
+        c.execute(
+            text("INSERT INTO agent_workers (id, org_id, opened_by_user_id) VALUES (:w, :o, :u)"),
+            {"w": worker, "o": o.org, "u": o.user},
+        )
+        c.execute(
+            text(
+                "WITH t AS (INSERT INTO tasks (id, org_id, title, state_id, owner_id, work_round)"
+                " SELECT gen_random_uuid(), :o, 'elsewhere', :s, :u, 1"
+                "   FROM generate_series(1, CAST(:n AS integer)) RETURNING id)"
+                " INSERT INTO task_moves (id, org_id, task_id, work_round, from_station,"
+                " mover_class, principal_named, worker_id, kind)"
+                " SELECT gen_random_uuid(), :o, t.id, 1, false, 'agent', true, :w, 'move' FROM t"
+            ),
+            {"o": o.org, "s": o.states["working"], "u": o.user, "w": worker, "n": n},
+        )
+
+
+async def test_the_moves_of_other_workspaces_workers_are_not_read(
+    _embedder: None, owner: sa.Engine
+) -> None:
+    """The rounds that need a person are read partly from the moves workers
+    made. Whichever side the planner starts that join from, it stays inside
+    the workspace. The nested loop and the sequential scan are turned off
+    because which side it starts from depends on how many moves the whole
+    installation has, and the bitmap because it hides, in nodes that name no
+    table, the index entries it reads: the list read 1,204 moves for this workspace's 20 in two
+    CI runs of 2026-12-21, and 20 in others. Observed failing without the
+    index of migration 0111: every move below read, none kept."""
+    mine, other = await _org(), await _org()
+    _worker_moves_elsewhere(owner, other, 1_200)
+    with owner.begin() as c:
+        # A hosted worker here, or the join has nothing to look for and the
+        # moves are never read at all.
+        c.execute(text("SET LOCAL session_replication_role = replica"))
+        c.execute(
+            text(
+                "INSERT INTO agent_workers (id, org_id, opened_by_user_id, hosted_kind,"
+                " hosted_key)"
+                " VALUES (gen_random_uuid(), :o, :u, 'agent_run', gen_random_uuid())"
+            ),
+            {"o": mine.org, "u": mine.user},
+        )
+    # Moves of this workspace's own, made by no worker: with few of them the
+    # planner reads the workspace's moves whole and the question is not put.
+    _bulk(owner, mine, 4_000, 0)
+    async with mine.session(PERSON) as s:  # type: ignore[attr-defined]
+        for path in ("nestloop", "seqscan", "bitmapscan"):
+            await s.execute(text(f"SET LOCAL enable_{path} = off"))
+        raw = (
+            await s.execute(
+                text("EXPLAIN (ANALYZE, FORMAT JSON) SELECT * FROM task_principal_work")
+            )
+        ).scalar_one()
+    plan = (json.loads(raw) if isinstance(raw, str) else raw)[0]["Plan"]
+    assert _rows_read(plan, "task_moves") == 0, plan
+
+
 async def test_what_the_list_reads_does_not_grow_with_the_workspace(
     _embedder: None, owner: sa.Engine
 ) -> None:
