@@ -1,4 +1,4 @@
-"""Adversarial verification of migration 0112 (task 70138d5e), on rows.
+"""Adversarial verification of the capability migration (task 70138d5e), on rows.
 
 Down to 0111 and back up with grants, assistants and memberships in every
 state the migration has to backfill: what the deploy does to grants that
@@ -74,7 +74,7 @@ def _h(raw: str) -> bytes:
 
 
 @pytest.mark.usefixtures("own_migrated_database")
-async def test_0112_down_and_up_with_rows() -> None:
+async def test_down_and_up_with_rows() -> None:
     sync_url = os.environ["MYCELIUM_DATABASE_URL_SYNC"]
     async with admin_session() as s:
         r = await signup(

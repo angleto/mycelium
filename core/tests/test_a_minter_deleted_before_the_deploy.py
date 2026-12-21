@@ -1,6 +1,6 @@
-"""Migration 0112 on a grant whose minter was deleted before it.
+"""The capability migration, on a grant whose minter was deleted before it.
 
-Before 0112, deleting an assistant cascaded to its agent tokens and emptied
+Before that migration, deleting an assistant cascaded to its agent tokens and emptied
 ``capability_tokens.minted_by_agent_token_id`` (SET NULL), so nothing on the
 grant said an agent had made it. Filling ``minted_by_agent`` from that id
 alone read such a grant as a person's, and it stayed valid after the deploy
@@ -63,7 +63,7 @@ def _h(raw: str) -> bytes:
 
 
 @pytest.mark.usefixtures("own_migrated_database")
-async def test_a_grant_whose_minter_was_deleted_before_0112_is_dead_after_it() -> None:
+async def test_a_grant_whose_minter_was_deleted_before_the_migration_is_dead_after_it() -> None:
     sync_url = os.environ["MYCELIUM_DATABASE_URL_SYNC"]
     async with admin_session() as s:
         r = await signup(
@@ -91,7 +91,7 @@ async def test_a_grant_whose_minter_was_deleted_before_0112_is_dead_after_it() -
     try:
         await asyncio.to_thread(_alembic, "downgrade", "0111")
         with engine.begin() as conn:
-            # Deleted the way it was before 0112: the assistant goes, its
+            # Deleted the way it was before the migration: the assistant goes, its
             # tokens cascade, the grant's reference is emptied.
             conn.execute(text("DELETE FROM ai_assistants WHERE id = :a"), {"a": assistant})
             emptied = conn.execute(
