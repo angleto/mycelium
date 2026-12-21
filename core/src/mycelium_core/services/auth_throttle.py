@@ -102,6 +102,11 @@ class AuthRouteClass(StrEnum):
     mail = "mail"
     password = "password"  # noqa: S105 -- a route class name, not a credential
     token = "token"  # noqa: S105 -- a route class name, not a credential
+    #: Another installation presents a pairing code (docs/adr/0130).
+    report_pair = "report_pair"
+    #: Another installation's signed call, charged before its signature is
+    #: checked, so a flood of forged tokens is bounded too.
+    report_signed = "report_signed"
 
 
 _UNATTRIBUTED = "unattributed"
@@ -139,6 +144,10 @@ def _origin_budget(route_class: AuthRouteClass) -> int:
             return s.auth_throttle_password_per_origin
         case AuthRouteClass.token:
             return s.auth_throttle_token_per_origin
+        case AuthRouteClass.report_pair:
+            return s.auth_throttle_report_pair_per_origin
+        case AuthRouteClass.report_signed:
+            return s.auth_throttle_report_signed_per_origin
 
 
 async def _charge(bucket: str) -> int:
@@ -164,6 +173,18 @@ async def charge_origin(route_class: AuthRouteClass, *, origin: str | None) -> N
             limit=budget,
         )
         raise QuotaExceededError(MessageCode.AUTH_RATE_LIMITED)
+
+
+async def charge_pairing_failure() -> bool:
+    """Count one wrong pairing code, whatever its origin; True once the
+    hour's failures reach ``report_pairing_failures_per_hour``, when the
+    caller voids every pending code. Committed on its own, so the failure
+    counts although the request that made it is refused."""
+    budget = get_settings().report_pairing_failures_per_hour
+    over = await _charge(_bucket("report_pairing_failures", "all")) >= budget
+    if over:
+        security_events.emit("report_intake.pairing_codes_voided", limit=budget)
+    return over
 
 
 async def charge_recipient(address: str) -> None:

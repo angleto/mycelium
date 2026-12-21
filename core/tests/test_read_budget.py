@@ -51,6 +51,7 @@ from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as nt
 from mycelium_core.services.auth import signup
 from mycelium_core.services.text_patch import body_sha256
+from mycelium_mcp import read_budget
 from mycelium_mcp.gateway import execute_tool
 from mycelium_mcp.server import _PRINCIPAL
 
@@ -310,6 +311,57 @@ async def test_a_long_proposal_is_cut_and_read_on_through_the_review_tools() -> 
 #: Field names that carry free text a person or a model wrote.
 _FREE_TEXT = {"body", "transcript", "text", "description", "summary", "content"}
 
+
+def _report(body: str, messages: list[str]) -> dict[str, Any]:
+    return {"body": body, "messages": [{"id": i, "body": m} for i, m in enumerate(messages)]}
+
+
+@pytest.mark.parametrize(
+    ("body", "messages"),
+    [
+        ("short", ["one", "two"]),
+        ("\u6f22" * 10_000, ["a" * 5_000, "", "line\n" * 1_000, "\u00e8" * 5_000]),
+        ("x", ["m" * 5_000] * 40),
+        ("x" * text_window.READ_BUDGET_BYTES, ["after", "last"]),
+    ],
+    ids=["short", "wide characters", "many messages", "body fills the budget"],
+)
+def test_a_report_is_read_whole_through_offsets(body: str, messages: list[str]) -> None:
+    """Every character once and in order, every message met, each answer
+    inside the budget. Observed failing on 2026-12-21 with ``next_offset``
+    counted from the message instead of from the report."""
+    got: dict[Any, str] = {}
+    offset = 0
+    for _ in range(100):
+        out = read_budget.report(_report(body, messages), offset=offset)
+        texts = [("body", out.get("body", "")), *((m["id"], m["body"]) for m in out["messages"])]
+        assert sum(len(t.encode()) for _, t in texts) <= text_window.READ_BUDGET_BYTES
+        for key, text in texts:
+            got[key] = got.get(key, "") + text
+        if "next_offset" not in out:
+            break
+        assert out["next_offset"] > offset
+        offset = out["next_offset"]
+    else:
+        pytest.fail("the reading never ended")
+    assert got == {"body": body, **dict(enumerate(messages))}
+
+
+def test_every_tool_that_returns_a_report_is_windowed() -> None:
+    """The guard below sees read operations only, and reading a report marks
+    it as read, so the report tools are pinned here: past the budget, each
+    says where to go on, and the two that read take it back."""
+    import inspect
+
+    from mycelium_mcp import tools_reports
+
+    source = inspect.getsource(tools_reports)
+    returning = [n for n in tools_reports.TOOLS if n != "report_availability"]
+    assert source.count("present=read_budget.report") == len(returning)
+    for name in ("report_read", "task_report"):
+        assert "offset" in inspect.signature(tools_reports.TOOLS[name]).parameters
+
+
 #: Each MCP-bound READ operation whose result has an unbounded free-text
 #: field, with what bounds it on this surface. A new one fails the test
 #: below until it is windowed or its text is shown to be short.
@@ -324,6 +376,7 @@ _ACCOUNTED: dict[str, str] = {
     # Tracked as task 0fa73a5c with the hand-written task tools (get_task's
     # full_description, task_pull's brief), which this registry walk cannot see.
     "tasks.work_digest": "open: task 0fa73a5c",
+    "reports.mine": "windowed: read_budget.reports, each read whole by report_read",
     # A comment's body is a capped preview; a confirmation's summary and
     # description are listed to persons only, so never on this surface.
     "attention.today": "short: COMMENT_PREVIEW; confirmations only to persons",
