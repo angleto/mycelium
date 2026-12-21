@@ -8,11 +8,13 @@ planted as they stood before it, with no task named anywhere.
 Observed failing on 2026-12-21 on b1469025, whose backfill read the links of
 today: the handoff of a task unlinked since went to the task left. On
 2f167276: the other task purged before the write, the first part with no row,
-and the handoff in the bin.
+and the handoff in the bin. On c911fcea: the first part edited into a handoff,
+whose edit hid that it had no creation row.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import uuid
 from pathlib import Path
@@ -27,13 +29,15 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _org,
     as_owner,
 )
-from tests_helpers import handoff_body
+from tests_helpers import handoff_body, logged_as_system
 
 from mycelium_core.models.activity_log import ActivityLog
+from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
+from mycelium_core.services import candidates as candidates_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
@@ -309,3 +313,139 @@ async def test_a_handoff_in_the_bin_is_attributed_too() -> None:
     async with o.session(PERSON) as s:
         await parts_svc.restore_part(s, org_id=o.org, actor_id=o.user, part_id=part)
     assert await _read(o, task_id) == part
+
+
+async def _saved_then_edited(
+    o: _Org, *before: uuid.UUID, between: uuid.UUID | None = None
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A note saved with an ordinary text, linked to ``before`` when it was,
+    whose first part is then edited into a handoff with the note linked to
+    ``between`` as well. As a version before this one left it: the part has
+    the row of its edit and none of its creation."""
+    async with o.session(PERSON) as s:
+        note = await notes_svc.create_note(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            kind=NoteKind.text,
+            text="what I am about to do",
+            artifact_of=before[0] if before else None,
+        )
+        note_id = note.id
+    async with o.session(PERSON) as s:
+        if between is not None:
+            await note_links_svc.ensure_artifact_link(
+                s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=between
+            )
+    async with o.session(PERSON) as s:
+        part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note_id))[0]
+        part_id = part.id
+        await parts_svc.update_part(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            part_id=part_id,
+            expected_version=part.version,
+            body=handoff_svc.compose(handoff_svc.HandoffIn.model_validate(handoff_body("edited"))),
+        )
+    as_owner(
+        sa.delete(ActivityLog).where(
+            ActivityLog.entity_id == part_id, ActivityLog.action == "create"
+        )
+    )
+    async with o.session(PERSON) as s:
+        left = (
+            (await s.execute(select(ActivityLog.action).where(ActivityLog.entity_id == part_id)))
+            .scalars()
+            .all()
+        )
+    assert left == ["update"]
+    return note_id, part_id
+
+
+async def test_a_first_part_edited_into_a_handoff_is_dated_by_its_insert() -> None:
+    """The row of an edit is not the row of a creation: it neither stands in
+    for the missing one nor hides the note's, which dates the insert. And the
+    links that count are those of the insert, as for a part added today."""
+    o = await _org()
+    # Linked before the insert.
+    alone = await o.task()
+    _, in_alone = await _saved_then_edited(o, alone)
+    # Linked between the insert and the edit: nobody's, and told.
+    late = await o.task()
+    late_note, late_part = await _saved_then_edited(o, between=late)
+    # A second task linked between the two: still the first one's.
+    first, second = await o.task(), await o.task()
+    _, in_first = await _saved_then_edited(o, first, between=second)
+
+    _backfill()
+
+    assert await _read(o, alone) == in_alone
+    assert await _read(o, late) is None
+    async with o.session(PERSON) as s:
+        told = await handoff_svc.of_no_task(s, org_id=o.org, task_id=late, since=None)
+    assert told == handoff_svc.StrayHandoff(note_id=late_note, part_id=late_part)
+    assert (await _read(o, first), await _read(o, second)) == (in_first, None)
+
+
+async def _candidates(o: _Org) -> tuple[list[dict[str, object]], set[object]]:
+    """All the garden proposes, and the notes it proposes to distill."""
+    async with o.session(PERSON) as s:
+        found = await candidates_svc.list_distillation_candidates(s, org_id=o.org)
+    everything = found["nodes"] + found["edges"]
+    return everything, {str(n["note_ids"]) for n in found["nodes"] if n["kind"] == "distill"}
+
+
+async def test_the_backfill_leaves_the_gardens_candidates_as_they_were() -> None:
+    """The rows it adds are about parts of notes nobody touched. An archived
+    note aged past the quiet window stays a candidate for distillation, and
+    one touched today does not become one.
+
+    Observed failing on 2026-12-21 with the rows written as a person's
+    ``create`` instead of the system's ``attribute``: the aged note was no
+    longer a candidate."""
+    o = await _org()
+    task_id = await o.task()
+    aged: list[tuple[uuid.UUID, uuid.UUID]] = []
+    for days in (200, 0):
+        async with o.session(PERSON) as s:
+            async with logged_as_system(s):
+                note = await notes_svc.create_note(
+                    s,
+                    org_id=o.org,
+                    actor_id=o.user,
+                    kind=NoteKind.text,
+                    text=handoff_svc.compose(
+                        handoff_svc.HandoffIn.model_validate(handoff_body("aged"))
+                    ),
+                    artifact_of=task_id,
+                )
+            note.is_archived = True
+            await s.flush()
+            part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note.id))[0]
+            aged.append((note.id, part.id))
+        as_owner(
+            update(ActivityLog)
+            .where(ActivityLog.entity_id == part.id)
+            .values(diff=ActivityLog.diff.op("-")("task_id"))
+        )
+        # An open task keeps its note alive whatever its age.
+        await _unlink(o, note.id, task_id)
+        if days:
+            as_owner(
+                update(Note)
+                .where(Note.id == note.id)
+                .values(created_at=func.now() - dt.timedelta(days=days))
+            )
+    (old_note, old_part), (_, fresh_part) = aged
+
+    before, distill = await _candidates(o)
+    assert distill == {str([str(old_note)])}
+    _backfill()
+    assert await _candidates(o) == (before, distill)
+
+    async with o.session(PERSON) as s:
+        added = (
+            await s.execute(select(ActivityLog.entity_id).where(ActivityLog.action == "attribute"))
+        ).scalars()
+        assert set(added) == {old_part, fresh_part}

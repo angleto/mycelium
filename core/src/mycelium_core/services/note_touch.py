@@ -29,7 +29,15 @@ append-only activity log, which records the actor's kind on every row:
   note is working on it. Co-activity leaves ``create`` out for its own reason
   (a bulk import would forge a co-work clique), which does not apply to the
   question of whether one note is alive. A note's own ``create`` is covered by
-  ``created_at`` and is not counted twice.
+  ``created_at`` and is not counted twice; its first part's, when the note is
+  saved with a text, has the same instant and changes nothing;
+- a merge brings into the target the touches of the parts it moves, the first
+  part's creation among them (it had no row before task 210eddd0, so the
+  first text of a merged note did not count while the parts added after it
+  did). An old note that takes in a text written today holds something being
+  worked on, and putting it to sleep would put that text to sleep with it.
+  The merge itself is not a touch: it moves text and writes none, so two old
+  notes merged today stay as old as what they say.
 
 What it does not cover. A part that has since been deleted no longer joins
 back to its note, so its touches stop counting: the clock can only read a

@@ -27,6 +27,17 @@ transaction, so it carries the instant the part was inserted at, and the
 worker: the part is weighed from it like the others. It is found by that
 instant and only among the writes that insert a first part.
 
+The instant that counts is the insert's, for a part edited since as for any
+other, though the text that is a handoff may have come with the edit. The
+service does the same with a part added from this version on: whose it is
+stands in the row of its creation, and no edit changes it. The instant of the
+edit was weighed and refused: the log says that a part was edited, not which
+edit gave it the form, so a comma corrected after a second task was linked
+would take a handoff from the task it was written for, or give it to the
+other. So a part inserted before its note had a task is nobody's, and told;
+and one inserted for a task stays that task's, a text written in it for a
+second task linked later included, which is the case this gets wrong.
+
 Left nobody's, readable as parts and no task's handoff
 (``work_handoff.of_no_task`` tells whoever reads the task that one stands
 there):
@@ -110,6 +121,7 @@ written AS (
     WHERE NOT EXISTS (
         SELECT 1 FROM activity_log c
         WHERE c.org_id = p.org_id AND c.entity = 'note_part' AND c.entity_id = p.id
+          AND c.action = 'create'
     )
 ),
 links AS (

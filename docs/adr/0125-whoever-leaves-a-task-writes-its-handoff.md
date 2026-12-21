@@ -146,7 +146,9 @@ those notes.
   of its tasks whose lease the writing worker held. A task purged by emptying
   the bin before the write no longer counts as linked: the log has both
   instants. A first part with no row of its own is dated by its note's row of
-  the same transaction, when there is one. The rest are nobody's, and told as
+  the same transaction, when there is one. A part edited since is weighed at
+  its insert, not at the edit, as the service does with a new one: the log
+  does not say which edit made it a handoff. The rest are nobody's, and told as
   above: a note then of several tasks whose writer held none or more than one
   of them; the same where one of them has been purged since, its leases with
   it; a note then of one task alone, where another once linked there had been

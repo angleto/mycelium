@@ -118,6 +118,28 @@ async def test_a_part_edit_is_a_touch() -> None:
     assert await _maturity(org, user, note_id) == NoteMaturity.growing.value
 
 
+async def test_a_merge_brings_the_time_its_text_was_written() -> None:
+    """A note written today, its first part included, merged into an old one:
+    the old note holds text of today, and is not a quiet note any more.
+
+    Observed failing on 2026-12-21 with ``notes`` and ``note_parts`` as they
+    were on 2f167276, where a first part had no creation row and only the
+    parts added after it brought their time."""
+    org, user = await _ws()
+    old = await _aged_note(org, user, maturity=NoteMaturity.dormant.value, days=120)
+    async with tenant_session(str(org), str(user)) as s:
+        new = await notes_svc.create_note(
+            s, org_id=org, actor_id=user, kind=NoteKind.text, title="new", text="of today"
+        )
+        await note_parts.merge_notes(
+            s, org_id=org, actor_id=user, source_note_id=new.id, target_note_id=old
+        )
+
+    counters = await _tick(org, user)
+    assert counters["dormant_to_growing"] == 1
+    assert await _maturity(org, user, old) == NoteMaturity.growing.value
+
+
 async def test_a_system_write_is_not_a_touch() -> None:
     org, user = await _ws()
     note_id = await _aged_note(org, user, maturity=NoteMaturity.seed.value, days=120)
