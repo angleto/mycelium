@@ -1,11 +1,12 @@
 """A handoff records the task it hands off (task 210eddd0, docs/adr/0125).
 
 The task a part is written for is named by the activity row of its creation
-(``diff.task_id``, ``note_parts.create_part``), and ``work_handoff`` reads
+(``diff.task_id``, ``note_part_rows.insert_part``), and ``work_handoff`` reads
 whose handoff a part is from there and from nowhere else. A creation row
 already written does not name it, and the log is append-only, so this adds
 beside it a row of its own, action ``attribute``, for each part in the form of
-a handoff whose task the records of its writing establish:
+a handoff whose task the records of its writing establish, in its note or in
+the bin:
 
 - the note was then linked as ``artifact`` to one task alone: that task;
 - it was then linked to several, all of them still there: the one whose lease
@@ -16,15 +17,35 @@ of every link and outlives both, joined with the links that are there. The
 links of today are evidence of today: a part written in a note of two tasks,
 one of them unlinked since, would go to the task that is left.
 
-Left nobody's, readable as parts and no task's handoff:
+The purge of a task takes its links without logging their removal. It shows in
+the log all the same: a task that went to the bin and never came back, and the
+bin emptied after that, was gone from that instant, and its link with it.
+
+The first part of a note, saved with the note's text, had no creation row
+before this version. The note's own row of that write is of the same
+transaction, so it carries the instant the part was inserted at, and the
+worker: the part is weighed from it like the others. It is found by that
+instant and only among the writes that insert a first part.
+
+Left nobody's, readable as parts and no task's handoff
+(``work_handoff.of_no_task`` tells whoever reads the task that one stands
+there):
 
 - a part in a note then linked to several tasks, whose writer held none or
   more than one of them, or was no worker;
-- the same where one of those tasks has been purged: its leases went with it,
-  so that the writer held only another cannot be known;
+- the same where one of those tasks has been purged since: its leases went
+  with it, so that the writer held only another cannot be known;
+- a part in a note then of one task alone, where another task once linked
+  there had been purged before in a way the log does not date for the task:
+  with its project or its client, or by the retention of the bin. The note
+  looks linked to both, and one of them is gone;
 - a part in a note then linked to no task, though it is linked to one now;
-- a part with no creation row: the first part of a note created with its
-  text, and what was written before the log named parts.
+- a part with no row of its own and none of its note at its instant: a first
+  part put back by a restore, which dates it anew, and what was written
+  before the log.
+
+A handoff that is in no note and not in the bin, only in a revision of its
+note, is not looked at: brought back from there, it is nobody's.
 
 What it cannot see: a link made before links were logged and gone since.
 
@@ -53,13 +74,17 @@ depends_on: str | Sequence[str] | None = None
 # revision: enough to leave the other parts out, since a part this adds a row
 # for and that is no handoff is still not read as one.
 BACKFILL = """
-WITH written AS (
-    SELECT p.id AS part_id, p.org_id, a.worker_id, a.ts,
-           (a.diff->>'note_id')::uuid AS note_id
-    FROM note_part p
-    JOIN activity_log a
-      ON a.org_id = p.org_id AND a.entity = 'note_part' AND a.entity_id = p.id
-     AND a.action = 'create'
+WITH parts AS (
+    SELECT id, org_id, body, created_at, coalesce(merged_from_note_id, note_id) AS born_in
+    FROM note_part
+    UNION ALL
+    -- The bin does not keep when a part was inserted.
+    SELECT id, org_id, body, NULL, coalesce(merged_from_note_id, note_id)
+    FROM note_part_trash
+),
+old AS (
+    SELECT p.*
+    FROM parts p
     WHERE (strpos(lower(p.body), 'outside the hub') > 0
            OR strpos(replace(lower(p.body), chr(8217), ''''), 'fuori dall''hub') > 0)
       AND NOT EXISTS (
@@ -67,6 +92,25 @@ WITH written AS (
           WHERE n.org_id = p.org_id AND n.entity = 'note_part' AND n.entity_id = p.id
             AND n.action IN ('create', 'attribute') AND n.diff->>'task_id' IS NOT NULL
       )
+),
+written AS (
+    SELECT p.id AS part_id, p.org_id, a.worker_id, a.ts,
+           (a.diff->>'note_id')::uuid AS note_id
+    FROM old p
+    JOIN activity_log a
+      ON a.org_id = p.org_id AND a.entity = 'note_part' AND a.entity_id = p.id
+     AND a.action = 'create'
+    UNION
+    SELECT p.id, p.org_id, a.worker_id, a.ts, a.entity_id
+    FROM old p
+    JOIN activity_log a
+      ON a.org_id = p.org_id AND a.entity = 'note' AND a.entity_id = p.born_in
+     AND a.ts = p.created_at
+     AND a.action IN ('create', 'update', 'append', 'transcribe')
+    WHERE NOT EXISTS (
+        SELECT 1 FROM activity_log c
+        WHERE c.org_id = p.org_id AND c.entity = 'note_part' AND c.entity_id = p.id
+    )
 ),
 links AS (
     SELECT org_id, entity_id AS link_id, (diff->>'note_id')::uuid AS note_id,
@@ -86,6 +130,21 @@ linked AS (
         SELECT 1 FROM activity_log d
         WHERE d.org_id = w.org_id AND d.entity = 'note_task_link' AND d.entity_id = l.link_id
           AND d.action = 'delete' AND d.ts <= w.ts
+    )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM activity_log b
+        JOIN activity_log e
+          ON e.org_id = b.org_id AND e.entity = 'workspace' AND e.action = 'empty_trash'
+         AND e.ts > b.ts AND e.ts <= w.ts
+        WHERE b.org_id = w.org_id AND b.entity = 'task' AND b.entity_id = l.task_id
+          AND b.action = 'soft_delete'
+          AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = l.task_id)
+          AND NOT EXISTS (
+              SELECT 1 FROM activity_log r
+              WHERE r.org_id = b.org_id AND r.entity = 'task' AND r.entity_id = b.entity_id
+                AND r.action = 'restore' AND r.ts > b.ts
+          )
     )
 ),
 weighed AS (

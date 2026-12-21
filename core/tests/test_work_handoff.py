@@ -26,6 +26,11 @@ column a purge emptied and gave a part with none to the task linked today:
 the purged owner (read and gate, written and by hand), nobody's handoff when
 the other link goes (unlinked and purged), and the handoff shaped by hand
 that keeps its task.
+
+Observed failing on 2026-12-21 on 2f167276, where the first part of a note
+had no creation row: the handoff typed in the task's work note, as its body
+and in a part the title's autosave had left empty, and the one given as the
+text of a new work note.
 """
 
 from __future__ import annotations
@@ -52,7 +57,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.note import Note
+from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
@@ -511,6 +516,111 @@ async def test_a_handoff_given_the_shape_by_hand_keeps_its_task(_embedder: None)
     assert read is not None and read.part_id == part_id
     await _reads_none_and_may_not_leave(o, second, worker)
     await _pass_on(o, first, worker)
+
+
+async def _saved(o: _Org, note_id: uuid.UUID, text: str, title: str | None = None) -> None:
+    """``PATCH /notes/{id}``, which the web's autosave and ``note edit --text``
+    call."""
+    async with o.session(PERSON) as s:
+        await notes_svc.update_note(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            note_id=note_id,
+            expected_version=(await notes_svc.get_note(s, org_id=o.org, note_id=note_id)).version,
+            title=title,
+            text=text,
+        )
+
+
+async def _typed_in_the_first_part(o: _Org, note_id: uuid.UUID) -> uuid.UUID:
+    async with o.session(PERSON) as s:
+        part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note_id))[0]
+        await parts_svc.update_part(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            part_id=part.id,
+            expected_version=part.version,
+            body=handoff_svc.compose(_said()),
+        )
+        return part.id
+
+
+@pytest.mark.parametrize("typed", ["as_the_body", "in_an_autosaved_part"])
+async def test_a_handoff_typed_in_the_tasks_work_note_is_the_tasks(
+    _embedder: None, typed: str
+) -> None:
+    """The note is opened from the task with a title and filled later. Its
+    first part is written by another function than the others."""
+    o = await _org()
+    task_id, _ = await _in_work(o)
+    note_id = await _shared_note(o, task_id)
+    if typed == "as_the_body":
+        await _saved(o, note_id, handoff_svc.compose(_said()))
+    else:
+        await _saved(o, note_id, "", title="renamed")
+        await _typed_in_the_first_part(o, note_id)
+    read = await _latest(o, task_id)
+    assert read is not None and read.note_id == note_id
+
+
+async def test_a_handoff_given_as_a_new_work_notes_text_is_the_tasks(_embedder: None) -> None:
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    async with o.session(AGENT, worker=worker) as s:
+        note = await notes_svc.create_note_for_task(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, text=handoff_svc.compose(_said())
+        )
+        note_id = note.id
+    read = await _latest(o, task_id)
+    assert read is not None and (read.note_id, read.worker_id) == (note_id, worker)
+    await _pass_on(o, task_id, worker)
+
+
+async def test_a_handoff_in_a_part_older_than_the_link_is_told_and_not_guessed(
+    _embedder: None,
+) -> None:
+    """A note opened on its own, saved, linked to the task and then written
+    in. The part was no task's when it was added, and the links it has now do
+    not make it one's; but whoever typed it takes it for handed over, so the
+    reader of the task and the refusal both say where it stands."""
+    o = await _org()
+    task_id, worker = await _in_work(o)
+    async with o.session(PERSON) as s:
+        note = await notes_svc.create_note(
+            s, org_id=o.org, actor_id=o.user, kind=NoteKind.text, title="mine"
+        )
+        note_id = note.id
+    await _saved(o, note_id, "")
+    await _link(o, note_id, task_id)
+    part_id = await _typed_in_the_first_part(o, note_id)
+
+    async def told() -> handoff_svc.StrayHandoff | None:
+        last = await _latest(o, task_id)
+        async with o.session(PERSON) as s:
+            return await handoff_svc.of_no_task(s, org_id=o.org, task_id=task_id, since=last)
+
+    assert await _latest(o, task_id) is None
+    assert await told() == handoff_svc.StrayHandoff(note_id=note_id, part_id=part_id)
+    with pytest.raises(ConflictError) as refused:
+        await _pass_on(o, task_id, worker)
+    assert refused.value.code is MessageCode.TASK_HANDOFF_MISSING
+    assert str(part_id) in str(refused.value) and "task_handoff_write" in str(refused.value)
+
+    # Written again under the task, there is nothing left to tell.
+    await _write(o, task_id, worker)
+    assert await told() is None
+    await _pass_on(o, task_id, worker)
+
+
+async def test_another_tasks_handoff_is_not_told_as_nobodys(_embedder: None) -> None:
+    o = await _org()
+    first, second, worker = await _two_in_work(o)
+    written = await _write(o, first, worker)
+    await _link(o, written.note_id, second)
+    async with o.session(PERSON) as s:
+        assert await handoff_svc.of_no_task(s, org_id=o.org, task_id=second, since=None) is None
 
 
 async def test_the_next_round_asks_for_another(_embedder: None) -> None:

@@ -19,13 +19,15 @@ docs/adr/0126): the revision of the work note and the memories it refers to,
 which :func:`basis` reads back. A part given the shape by hand has none.
 
 Whose handoff it is stands in that same activity row (``diff.task_id``, task
-210eddd0; :func:`_of_task`): the task :func:`write` names, or, for a part
-added with the note tools, the one task its note was linked to as
-``artifact`` when it was added. No task there means nobody's handoff, for
-good. The note cannot say it: it is linked to as many tasks as link it, and
-two tasks sharing one read back, and left with, each other's handoff. The
-links of today cannot either: when a task is purged or unlinked, the task
-left alone on the note would inherit what was never its own.
+210eddd0; :func:`_names_a_task`): the task :func:`write` names, or, for a part
+added any other way, the one task its note was linked to as ``artifact``
+when it was added. No task there means nobody's handoff, for good, and
+:func:`of_no_task` finds one standing in a task's notes so that the refusal
+and the reader of the task say so instead of passing over it. The note cannot
+say whose it is: it is linked to as many tasks as link it, and two tasks
+sharing one read back, and left with, each other's handoff. The links of today
+cannot either: when a task is purged or unlinked, the task left alone on the
+note would inherit what was never its own.
 
 Where to record it was decided by running the tests of a purge, an unlink
 and a part shaped by hand (seven cases) against each candidate, on
@@ -40,10 +42,12 @@ linked today:
   run: it holds only for a row, so it leaves the same five;
 - the activity row: none fails. It names the task without a foreign key, no
   one updates or deletes it (a trigger refuses both, the owner's included),
-  it is there for a part however added, and it outlives the task, the link
-  and the part's own trip to the bin. What it costs: an id in ``jsonb``, that
-  no constraint checks, and that may name a task that is gone, which no
-  reader can ask for.
+  every part gets one, because ``note_part_rows.insert_part`` is the only
+  insert there is and writes it (true from the third round of the task: until
+  then the first part of a note, saved with its text, got none), and it
+  outlives the task, the link and the part's own trip to the bin. What it
+  costs: an id in ``jsonb``, that no constraint checks, and that may name a
+  task that is gone, which no reader can ask for.
 
 Writing a handoff only into a note of the task's own is not enough by itself:
 any note can be linked to a second task afterwards. It is done besides
@@ -435,11 +439,13 @@ def _has_outside_heading() -> ColumnElement[bool]:
 _NAMES_TASK = ("create", "attribute")
 
 
-def _of_task(task_id: uuid.UUID) -> ColumnElement[bool]:
-    """The part was written for ``task_id``, says the activity log. A part
-    whose rows name no task is nobody's handoff, whatever its note is linked
-    to now; the module docstring says why."""
+def _names_a_task(task_id: uuid.UUID | None = None) -> ColumnElement[bool]:
+    """The activity log says which task the part was written for, and that it
+    is ``task_id`` when one is given. A part whose rows name no task is
+    nobody's handoff, whatever its note is linked to now; the module docstring
+    says why."""
     named = aliased(ActivityLog)
+    task = named.diff["task_id"].astext
     return (
         select(named.id)
         .where(
@@ -447,7 +453,7 @@ def _of_task(task_id: uuid.UUID) -> ColumnElement[bool]:
             named.entity == "note_part",
             named.entity_id == NotePart.id,
             named.action.in_(_NAMES_TASK),
-            named.diff["task_id"].astext == str(task_id),
+            task.is_not(None) if task_id is None else task == str(task_id),
         )
         .exists()
     )
@@ -482,7 +488,7 @@ async def _find(
             ),
         )
         .outerjoin(AgentWorker, AgentWorker.id == ActivityLog.worker_id)
-        .where(NotePart.note_id.in_(note_ids), _of_task(task_id), _has_outside_heading())
+        .where(NotePart.note_id.in_(note_ids), _names_a_task(task_id), _has_outside_heading())
         .order_by(NotePart.created_at.desc(), NotePart.ord.desc(), NotePart.id)
     )
     if where is not None:
@@ -501,6 +507,47 @@ async def _find(
                 this_round=bool(this_round),
                 sections=sections,
             )
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class StrayHandoff:
+    """A part in the form of a handoff that no task was recorded for."""
+
+    note_id: uuid.UUID
+    part_id: uuid.UUID
+
+
+async def of_no_task(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    since: WorkHandoff | None,
+) -> StrayHandoff | None:
+    """The last part in the task's notes that is a handoff and nobody's,
+    written or edited after ``since``, the task's own last one.
+
+    It is told and never read as the task's. The case it exists for: a note
+    opened on its own, its first part saved, linked to the task afterwards
+    and a handoff typed in it. Whoever typed it takes it for handed over, and
+    the links of now would only guess that it was. A handoff written again
+    under the task is newer, and ends the telling."""
+    note_ids = await note_links_svc.notes_for_task(
+        session, org_id=org_id, task_id=task_id, kinds=("artifact",)
+    )
+    if not note_ids:
+        return None
+    stmt = (
+        select(NotePart.note_id, NotePart.id, NotePart.body)
+        .where(NotePart.note_id.in_(note_ids), ~_names_a_task(), _has_outside_heading())
+        .order_by(NotePart.updated_at.desc(), NotePart.id)
+    )
+    if since is not None:
+        stmt = stmt.where(NotePart.updated_at > since.written_at)
+    for note_id, part_id, body in (await session.execute(stmt)).all():
+        if parse(body) is not None:
+            return StrayHandoff(note_id=note_id, part_id=part_id)
     return None
 
 
@@ -753,7 +800,10 @@ async def assert_written(
     Its own: written by ``worker_id``, read from the activity row of the
     part's creation. Editing somebody else's does not make it one's own. A
     model with no worker (none was asked of it) is matched by its credential,
-    so it is never asked for something it has no way to write."""
+    so it is never asked for something it has no way to write.
+
+    When a handoff nobody's stands in the task's notes the refusal names it:
+    whoever typed it there believes it is written."""
     caller = await caller_svc.current(session)
     if not caller.is_model:
         return
@@ -768,8 +818,19 @@ async def assert_written(
     )
     await session.flush()
     found = await _find(session, org_id=org_id, task_id=task_id, where=and_(mine, _of_this_round()))
-    if found is None:
-        raise ConflictError(MessageCode.TASK_HANDOFF_MISSING, task_id=str(task_id))
+    if found is not None:
+        return
+    last = await latest(session, org_id=org_id, task_id=task_id)
+    stray = await of_no_task(session, org_id=org_id, task_id=task_id, since=last)
+    if stray is not None:
+        raise ConflictError.worded(
+            MessageCode.TASK_HANDOFF_MISSING,
+            MessageCode.TASK_HANDOFF_MISSING_OF_NO_TASK,
+            task_id=str(task_id),
+            note_id=str(stray.note_id),
+            part_id=str(stray.part_id),
+        )
+    raise ConflictError(MessageCode.TASK_HANDOFF_MISSING, task_id=str(task_id))
 
 
 __all__ = [
@@ -782,6 +843,7 @@ __all__ = [
     "NoBasis",
     "OutsideItem",
     "Sections",
+    "StrayHandoff",
     "WorkHandoff",
     "assert_written",
     "basis",
@@ -789,6 +851,7 @@ __all__ = [
     "context_block",
     "from_model",
     "latest",
+    "of_no_task",
     "parse",
     "write",
 ]

@@ -39,10 +39,10 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
-from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.note_part import NotePart, NotePartTrash, NotePartUIState
 from mycelium_core.services import audit, note_search, text_patch
 from mycelium_core.services.note_effective import effective_note_clause
+from mycelium_core.services.note_part_rows import insert_part
 from mycelium_core.services.rbac import require_role
 
 
@@ -353,23 +353,6 @@ async def _actor_identity_id(
     ).scalar_one_or_none()
 
 
-async def _only_task_of(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
-    """The task the note is linked to as ``artifact``, when there is exactly
-    one; a task in the bin counts, being a link like any other."""
-    linked = (
-        (
-            await session.execute(
-                select(NoteTaskLink.task_id)
-                .where(NoteTaskLink.note_id == note_id, NoteTaskLink.kind == "artifact")
-                .limit(2)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return linked[0] if len(linked) == 1 else None
-
-
 async def create_part(
     session: AsyncSession,
     *,
@@ -391,12 +374,8 @@ async def create_part(
     ``body`` is capped at ``note_body_max_bytes``, like every other
     writer of a part.
 
-    The task the part is written for goes into the activity row of its
-    creation: ``for_task_id`` when the caller names it, otherwise the one
-    task the note is linked to as ``artifact`` at this moment, and none when
-    there are none or several. It is asked here because it cannot be asked
-    later: links come and go, and that row does not (``work_handoff``, which
-    reads whose handoff a part is from it)."""
+    ``for_task_id`` is the task the part is written for, when the caller
+    knows it (``note_part_rows.insert_part``)."""
     await require_role(session, org_id, actor_id, Role.member)
     await _get_note_in_org(session, org_id=org_id, note_id=note_id)
     await _assert_part_writable(session, org_id=org_id, note_id=note_id)
@@ -429,36 +408,24 @@ async def create_part(
     # resolver the note links use; None when the actor has no identity
     # in this workspace, which the column tolerates.
     identity_id = await _actor_identity_id(session, org_id=org_id, actor_id=actor_id)
-    part = NotePart(
+    part = await insert_part(
+        session,
         org_id=org_id,
+        actor_id=actor_id,
         note_id=note_id,
         ord=target_ord,
         title=title,
         body=body,
         lang=lang,
         created_by=identity_id,
+        for_task_id=for_task_id,
     )
-    session.add(part)
-    await session.flush()
     await _log_parts_revision(
         session,
         org_id=org_id,
         actor_id=actor_id,
         note_id=note_id,
         changed_fields=[f"parts[{target_ord}]._create"],
-    )
-    task_id = for_task_id or await _only_task_of(session, note_id=note_id)
-    diff = {"note_id": str(note_id), "ord": str(target_ord)}
-    if task_id is not None:
-        diff["task_id"] = str(task_id)
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="note_part",
-        entity_id=part.id,
-        action="create",
-        diff=diff,
     )
     return part
 
@@ -979,18 +946,18 @@ async def restore_part(
             .values(ord=NotePart.ord + 1)
             .execution_options(synchronize_session=False)
         )
-    part = NotePart(
-        id=entry.id,
+    part = await insert_part(
+        session,
         org_id=org_id,
+        actor_id=actor_id,
         note_id=entry.note_id,
         ord=entry.ord,
         title=entry.title,
         body=entry.body,
         lang=entry.lang,
         merged_from_note_id=entry.merged_from_note_id,
-        version=entry.part_version,
+        restored=(entry.id, entry.part_version),
     )
-    session.add(part)
     await session.execute(
         delete(NotePartTrash).where(NotePartTrash.id == part_id, NotePartTrash.org_id == org_id)
     )
@@ -1004,15 +971,6 @@ async def restore_part(
         actor_id=actor_id,
         note_id=entry.note_id,
         changed_fields=[f"parts[{entry.ord}]._restore"],
-    )
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="note_part",
-        entity_id=part_id,
-        action="restore",
-        diff={"note_id": str(entry.note_id), "ord": str(entry.ord)},
     )
     return part
 

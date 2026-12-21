@@ -6,7 +6,9 @@ Run against real rows: the statement the migration executes, on handoffs
 planted as they stood before it, with no task named anywhere.
 
 Observed failing on 2026-12-21 on b1469025, whose backfill read the links of
-today: the handoff of a task unlinked since went to the task left.
+today: the handoff of a task unlinked since went to the task left. On
+2f167276: the other task purged before the write, the first part with no row,
+and the handoff in the bin.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
+from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import trash as trash_svc
 from mycelium_core.services import work_handoff as handoff_svc
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -209,3 +213,99 @@ async def test_the_backfill_adds_its_row_once() -> None:
             )
         ).all()
     assert [tuple(r) for r in added] == [(old, 1)]
+
+
+async def _empty_the_bin(o: _Org, task_id: uuid.UUID, *, then: bool = True) -> None:
+    async with o.session(PERSON) as s:
+        task = await tasks_svc.get_task(s, org_id=o.org, task_id=task_id)
+        await tasks_svc.soft_delete_task(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=task.version
+        )
+    if then:
+        async with o.session(PERSON) as s:
+            await trash_svc.empty_trash(s, org_id=o.org, actor_id=o.user)
+
+
+async def test_a_task_purged_before_the_write_was_no_longer_linked() -> None:
+    """The purge takes the link with it and logs no removal. What it does log
+    is the task going to the bin and the bin emptied: when both came before
+    the write, the note was of the other task alone. When the bin was emptied
+    after it, the note was of both."""
+    o = await _org()
+    worker = await o.worker("w")
+    gone = await o.task()
+    alone = await _working(o, worker)
+    note_id = await _note(o, alone, gone)
+    await _empty_the_bin(o, gone)
+    part = await _planted(o, note_id, worker)
+
+    binned = await o.task()
+    left = await _working(o, worker)
+    shared = await _note(o, left, binned)
+    await _empty_the_bin(o, binned, then=False)
+    await _planted(o, shared, worker)
+    await _empty_the_bin(o, await o.task())
+
+    _backfill()
+
+    assert await _read(o, alone) == part
+    assert await _read(o, left) is None
+
+
+async def _planted_as_text(o: _Org, note_id: uuid.UUID) -> uuid.UUID:
+    """A first part as every version before this one left it: no row of its
+    own, only the note's."""
+    async with o.session(PERSON) as s:
+        note = await notes_svc.get_note(s, org_id=o.org, note_id=note_id)
+        await notes_svc.update_note(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            note_id=note_id,
+            expected_version=note.version,
+            text=handoff_svc.compose(handoff_svc.HandoffIn.model_validate(handoff_body("text"))),
+        )
+    async with o.session(PERSON) as s:
+        part_id = (await parts_svc.list_parts(s, org_id=o.org, note_id=note_id))[0].id
+    as_owner(sa.delete(ActivityLog).where(ActivityLog.entity_id == part_id))
+    return part_id
+
+
+async def test_a_first_part_with_no_row_is_dated_by_its_notes() -> None:
+    """The row of the note written in the same transaction says when the part
+    was, and so which task the note was then of."""
+    o = await _org()
+    alone, later = await o.task(), await o.task()
+    note_id = await _note(o, alone)
+    part = await _planted_as_text(o, note_id)
+    async with o.session(PERSON) as s:
+        await note_links_svc.ensure_artifact_link(
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=later
+        )
+    await _unlink(o, note_id, alone)
+    one, two = await o.task(), await o.task()
+    await _planted_as_text(o, await _note(o, one, two))
+
+    _backfill()
+
+    assert await _read(o, later) is None
+    async with o.session(PERSON) as s:
+        await note_links_svc.ensure_artifact_link(
+            s, org_id=o.org, actor_id=o.user, note_id=note_id, task_id=alone
+        )
+    assert await _read(o, alone) == part
+    assert (await _read(o, one), await _read(o, two)) == (None, None)
+
+
+async def test_a_handoff_in_the_bin_is_attributed_too() -> None:
+    """Put back after the migration, it is the handoff it was."""
+    o = await _org()
+    worker = await o.worker("w")
+    task_id = await _working(o, worker)
+    part = await _planted(o, await _note(o, task_id), worker)
+    async with o.session(PERSON) as s:
+        await parts_svc.trash_part(s, org_id=o.org, actor_id=o.user, part_id=part)
+    _backfill()
+    async with o.session(PERSON) as s:
+        await parts_svc.restore_part(s, org_id=o.org, actor_id=o.user, part_id=part)
+    assert await _read(o, task_id) == part
