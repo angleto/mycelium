@@ -372,3 +372,40 @@ test("a message's link opens the page on its session, and opening it is the pers
     for (const o of others) await o.close()
   }
 })
+
+test('the linked session changing group does not take the focus from where the person types', async ({
+  page,
+}) => {
+  // Seen on the first version of the link (a6e68cf4): the row took the focus
+  // each time it was mounted, and a change of group mounts it again, so the
+  // text being typed in another session's box went nowhere.
+  const linked = await hostSession(`e2e-linked-${Date.now()}`, true)
+  const other = await hostSession(`e2e-typing-${Date.now()}`, true)
+  try {
+    for (const h of [linked, other]) {
+      await h.turn({ prompt: 'split the parser' })
+      await h.turn({ reply: 'Done.' })
+    }
+    await login(page)
+    await page.goto(`/sessions?workspace=${linked.workspaceId}&session=${linked.id}`)
+    const row = page.getByRole('listitem', { name: new RegExp(linked.project) })
+    await expect(row).toBeFocused({ timeout: 20_000 })
+    const box = page
+      .getByRole('listitem', { name: new RegExp(other.project) })
+      .getByRole('textbox')
+    await box.click()
+    await box.pressSequentially('hello')
+
+    const working = page
+      .getByRole('region', { name: /^(Working|Al lavoro|In corso)/ })
+      .getByRole('listitem', { name: new RegExp(linked.project) })
+    await expect(working).toHaveCount(0)
+    await linked.turn({ prompt: 'a background task ended' })
+    await expect(working).toHaveCount(1, { timeout: 30_000 })
+    await page.keyboard.type(' world')
+    await expect(box).toHaveValue('hello world')
+  } finally {
+    await linked.close()
+    await other.close()
+  }
+})

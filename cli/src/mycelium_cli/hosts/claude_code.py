@@ -33,11 +33,12 @@ _IDLE_NOTIFICATION = "idle_prompt"
 _TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
 
 #: How much of the end of the transcript is read for the person's last
-#: prompt. A transcript is append-only JSON lines, and the prompt that
-#: matters is near its end unless the agent has run alone for a long time;
-#: then the server already holds the answer from an earlier report, and
-#: finding nothing changes nothing. 8 MiB is read in about 0.1 s.
-_TAIL_BYTES = 8 * 1024 * 1024
+#: prompt: the first size, and the second only when the first holds none. A
+#: transcript is append-only JSON lines and the prompt is near its end, but a
+#: turn can write more than 8 MiB after it (1 of 2,394 turns on one machine),
+#: and that turn's end would then begin no wait. Past 64 MiB it still would:
+#: the bound is the memory a hook may take.
+_TAIL_BYTES = (8 * 1024 * 1024, 64 * 1024 * 1024)
 
 #: The origin the transcript gives a prompt the person typed. Claude Code
 #: writes it in two fields, ``turnOrigin`` and ``origin.kind``; neither is
@@ -62,19 +63,32 @@ def person_prompt_at(transcript_path: str | None) -> str | None:
     ``Stop``, or a permission prompt, the turn's prompt is in the file.
 
     A transcript whose prompts carry no origin at all (a release that drops
-    the fields) is read as before origins existed: its last prompt is the
-    person's. Wrong for a background notification, as every prompt was
-    before, and never silent about a prompt of the person."""
+    the fields, or writes them in another shape) is read as before origins
+    existed: its last prompt is the person's. Wrong for a background
+    notification, as every prompt was before, and never silent about a
+    prompt of the person.
+
+    Nothing the file holds raises: the time travels with the report that the
+    session waits, and a line this cannot read must not lose the report."""
     if not transcript_path:
         return None
-    try:
-        with open(transcript_path, "rb") as f:
-            f.seek(0, 2)
-            size = f.tell()
-            f.seek(max(0, size - _TAIL_BYTES))
-            tail = f.read()
-    except OSError:
-        return None
+    found: str | None = None
+    for window in _TAIL_BYTES:
+        try:
+            with open(transcript_path, "rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                f.seek(max(0, size - window))
+                tail = f.read()
+        except OSError:
+            return None
+        found = _last_person_prompt(tail)
+        if found is not None or size <= window:
+            break
+    return found
+
+
+def _last_person_prompt(tail: bytes) -> str | None:
     unmarked: str | None = None
     marked = False
     for line in reversed(tail.splitlines()):
@@ -82,20 +96,24 @@ def person_prompt_at(transcript_path: str | None) -> str | None:
             continue
         try:
             entry = json.loads(line)
-        except ValueError:
-            continue  # the first line of the window, cut in half
+        except (ValueError, RecursionError):
+            continue  # the first line of the window, cut in half, or no entry
         if not isinstance(entry, dict) or entry.get("isSidechain") or entry.get("isMeta"):
             continue
         stamp = entry.get("timestamp")
         if not isinstance(stamp, str) or not entry.get("promptId"):
             continue
-        origin = entry.get("origin")
-        kinds = {entry.get("turnOrigin"), origin.get("kind") if isinstance(origin, dict) else None}
+        origin, message = entry.get("origin"), entry.get("message")
+        kinds = [entry.get("turnOrigin"), origin.get("kind") if isinstance(origin, dict) else None]
         if _PERSON in kinds:
             return stamp
-        if kinds - {None}:
+        if any(isinstance(k, str) for k in kinds):
             marked = True
-        elif unmarked is None and isinstance(entry.get("message", {}).get("content"), str):
+        elif (
+            unmarked is None
+            and isinstance(message, dict)
+            and isinstance(message.get("content"), str)
+        ):
             unmarked = stamp
     return None if marked else unmarked
 

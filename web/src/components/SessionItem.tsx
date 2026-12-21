@@ -24,12 +24,15 @@ export function SessionList({
   now,
   inbox,
   focusId,
+  onLinked,
 }: {
   rows: SessionRow[]
   now: number
   inbox: Inbox
   /** The session a link opened the page on: its row is brought into view. */
   focusId?: string | null
+  /** Called with that row whenever it is mounted: see ``SessionItem``. */
+  onLinked?: (row: HTMLElement) => void
 }) {
   return (
     <ul className="sessionlist">
@@ -40,6 +43,7 @@ export function SessionList({
           now={now}
           inbox={inbox}
           focused={!!focusId && r.session_id === focusId}
+          onLinked={onLinked}
         />
       ))}
     </ul>
@@ -52,6 +56,7 @@ export function SessionItem({
   inbox,
   onChanged,
   focused = false,
+  onLinked,
 }: {
   row: SessionRow
   now: number
@@ -59,19 +64,22 @@ export function SessionItem({
   /** Called after an act on the session (seen, closed, written to), so a
    * page reading something besides the sessions store reads again. */
   onChanged?: () => void
-  /** Opened from a link to this session: scrolled into view and focused
-   * once, and marked as the current one for assistive technology. */
+  /** The page was opened from a link to this session: the row is marked as
+   * the current one for assistive technology. */
   focused?: boolean
+  /** Called with the linked row when it is mounted, which happens again each
+   * time its session changes group, and when the callback changes. Whether to
+   * bring it into view is the page's to decide: it alone knows whether the
+   * link was already followed. */
+  onLinked?: (row: HTMLElement) => void
 }) {
   const { t } = useTranslation()
   const tone = sessionTone(row)
   const name = sessionName(row, t)
   const ref = useRef<HTMLLIElement>(null)
   useEffect(() => {
-    if (!focused) return
-    ref.current?.scrollIntoView({ block: 'center' })
-    ref.current?.focus({ preventScroll: true })
-  }, [focused])
+    if (focused && ref.current) onLinked?.(ref.current)
+  }, [focused, onLinked])
   return (
     <li
       ref={ref}

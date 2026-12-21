@@ -330,6 +330,8 @@ async def report(
     ``prompt`` may be a background task's notification, which reaches the
     prompt hook of Claude Code as a prompt (measured on 2.1.353, 21 December
     2026). For any other host a ``prompt`` is the person's act, as before.
+    A report that carries the time says so as well as the opening does: a
+    session open when its CLI is upgraded has no new opening to say it in.
 
     ``person_idle`` is the host saying its person has not touched the
     session since the current wait began (Claude Code's ``idle_prompt``,
@@ -364,6 +366,7 @@ async def report(
     await db.keep_leases_alive(session, await _workers_of(session, [row.id]))
     at = _now()
     if person_prompt_at is not None:
+        row.person_prompts_reported = True
         await note_person_act(
             session,
             session_id=row.id,

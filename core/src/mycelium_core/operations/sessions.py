@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
 
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -279,6 +279,18 @@ async def start_context(ctx: OpCtx, p: SessionStartContextIn) -> startup_svc.Sta
     raise UnprocessableError(MessageCode.STARTUP_SUBJECT_REQUIRED)
 
 
+def _in_utc(value: dt.datetime) -> dt.datetime:
+    try:
+        return value.astimezone(dt.UTC)
+    except OverflowError as e:
+        raise ValueError("the time has no equivalent in UTC") from e
+
+
+#: A time a host sends. One with no timezone names no instant, so it cannot be
+#: compared with the server's clock, and is refused rather than guessed.
+_Instant = Annotated[AwareDatetime, AfterValidator(_in_utc)]
+
+
 class SessionReportIn(BaseModel):
     session_id: uuid.UUID
     attention: Attention = Field(
@@ -324,7 +336,7 @@ class SessionReportIn(BaseModel):
         "it began waiting (Claude Code's idle notification). Kept until the attention changes; "
         "it is what tells the person, when they are away, that the session waits for them.",
     )
-    person_prompt_at: dt.datetime | None = Field(
+    person_prompt_at: _Instant | None = Field(
         default=None,
         description="When the person last prompted in the session, as the host's own record "
         "shows it. An act of the person: what the session asks after it is a new wait, told "

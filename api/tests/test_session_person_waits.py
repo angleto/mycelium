@@ -23,10 +23,19 @@ there and guard what must not change: a prompt of the person begins a
 wait, a host that does not report the person has each prompt count, a
 new conversation begins as your_turn, a clock ahead does not hide acts.
 The two tests after them came with the change.
+
+The tests after those came from the check of its first version (a6e68cf4), 21
+December 2026. Seen failing there: two sends at once (deadlock), a time with
+no timezone (server error), a session open across the upgrade (told at every
+background turn). The other two, another member's act and a resume, passed
+there and guard what the check found unguarded: each fails with its rule
+removed (the owner's condition in ``note_person_act``; RESUME among the
+starts that keep the attention).
 """
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import uuid
 from collections.abc import Iterator
@@ -425,3 +434,109 @@ async def test_the_message_names_the_task_the_session_holds(
     (note,) = await _alerts(p)
     assert "On task: Split the parser" in note.body
     assert "Shall I go on?" not in note.body
+
+
+async def _acted_at(p: dict[str, Any], sid: str) -> dt.datetime | None:
+    async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
+        at: dt.datetime | None = (
+            await s.execute(
+                sa.text("SELECT person_acted_at FROM agent_sessions WHERE id = :id"), {"id": sid}
+            )
+        ).scalar_one()
+    return at
+
+
+async def test_messages_sent_at_once_to_one_session_are_all_queued() -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        _, sid, _ = await _open(c, p, person_prompts_reported=True, accepts_messages=True)
+
+        async def send(text: str) -> int:
+            r = await c.post(
+                "/sessions/send", headers=_owner(p), json={"session_id": sid, "body": text}
+            )
+            return r.status_code
+
+        # Twenty pairs: on the first version, 12 of 40 sends met the deadlock.
+        for n in range(20):
+            assert await asyncio.gather(send(f"a{n}"), send(f"b{n}")) == [200, 200]
+
+
+@pytest.mark.parametrize(
+    "said", ["2026-12-21T05:00:00", "2026-12-21", "0001-01-01T00:00:00+14:00", "garbage"]
+)
+async def test_a_prompt_time_that_names_no_instant_is_refused(said: str) -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid, _ = await _open(c, p, person_prompts_reported=True)
+        r = await c.post(
+            "/sessions/report",
+            headers=hooks,
+            json={"session_id": sid, "attention": "your_turn", "person_prompt_at": said},
+        )
+    assert r.status_code == 422, r.text
+
+
+async def test_a_session_open_when_its_cli_is_upgraded_is_told_once_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        # Opened by the CLI before the upgrade, which said nothing of prompts.
+        hooks, sid, _ = await _open(c, p)
+        prompted = _ago(60)
+        await _person_turn(c, hooks, sid, prompted)
+        await _pass_at(monkeypatch, p, dt.timedelta(minutes=1))
+        assert len(await _alerts(p)) == 1
+        for _ in range(3):
+            await _agent_turn(c, hooks, sid, prompted)
+            await _pass_at(monkeypatch, p, dt.timedelta(minutes=1))
+    assert len(await _alerts(p)) == 1
+
+
+async def test_another_member_seeing_the_session_is_not_its_persons_act() -> None:
+    async with _client() as c:
+        p, other = await _signup(c), await _signup(c)
+        hooks, sid, _ = await _open(c, p, person_prompts_reported=True)
+        await _person_turn(c, hooks, sid, _ago(60))
+        before = await _acted_at(p, sid)
+        assert before is not None
+        async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="system") as s:
+            await s.execute(
+                sa.text(
+                    "INSERT INTO memberships (org_id, user_id, role) VALUES (:o, :u, 'member')"
+                ),
+                {"o": p["workspace_id"], "u": other["user_id"]},
+            )
+        r = await c.post(
+            "/sessions/seen",
+            headers={
+                **_owner(other),
+                "X-Workspace-Id": p["workspace_id"],
+                "X-Workspace-Role": "member",
+            },
+            json={"session_id": sid},
+        )
+        assert r.status_code == 200, r.text
+    assert await _acted_at(p, sid) == before
+
+
+async def test_a_resume_of_an_open_session_keeps_it_working() -> None:
+    async with _client() as c:
+        p = await _signup(c)
+        hooks, sid, ref = await _open(c, p, person_prompts_reported=True)
+        await _report(c, hooks, sid, attention="working", prompt="fix the parser")
+        r = await c.post(
+            "/sessions/open",
+            headers=hooks,
+            json={
+                "agent": "claude_code",
+                "host_ref": ref,
+                "project": "mycelium",
+                "machine": "mulo",
+                "start": "resume",
+                "person_prompts_reported": True,
+            },
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["session"]["attention"] == "working"

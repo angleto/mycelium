@@ -563,8 +563,8 @@ only after that hook has run.
    the end of a turn or at a permission prompt, the last prompt whose
    transcript origin is the person's and sends its time
    (`person_prompt_at`); it says at the opening that it does
-   (`person_prompts_reported`), and the server then takes a prompt as the
-   person's only through it. Every other host's prompts count as the
+   (`person_prompts_reported`), or by sending that time in a report, and the
+   server then takes a prompt as the person's only through it. Every other host's prompts count as the
    person's, as before. A time ahead of the server's clock counts as now.
 3. A start that continues the conversation (`resume` or `compact` of a
    session still open) keeps the attention and the time it entered it.
@@ -586,7 +586,12 @@ person may paste. Reading the origin when the prompt hook runs: the entry
 is not written yet (0 of 4 in a synchronous and an asynchronous hook).
 
 **Limits.** The origin fields of the transcript are not documented. A
-release that drops them is read as one without origins: its last prompt is
-taken for the person's, which repeats the old behaviour and never misses a
-prompt of the person. Being at the computer in another session or in the
-web app is not seen here; that is task 002af8bc.
+release that drops them, or changes their shape, is read as one without
+origins: its last prompt is taken for the person's, which repeats the old
+behaviour and never misses a prompt of the person. Granting a permission at
+the terminal is not seen as an act, so a second `blocked` inside the same
+wait is not told. The person's prompt is looked for in the last 64 MiB of
+the transcript: a turn that writes more than that after it begins no wait.
+At the upgrade the key of a message changes form, so a session already
+waiting can be told once more. Being at the computer in another session or
+in the web app is not seen here; that is task 002af8bc.

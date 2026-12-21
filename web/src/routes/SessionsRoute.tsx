@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
@@ -35,7 +35,7 @@ export function SessionsRoute() {
   const inbox = useInbox(rows.some((r) => r.can_send), s.receivedAtMs)
   const [search] = useSearchParams()
   const focusId = search.get('session')
-  useSeenFromLink(focusId, rows.some((r) => r.session_id === focusId))
+  const onLinked = useSessionFromLink(focusId, rows.some((r) => r.session_id === focusId))
 
   return (
     <section className="card sessionspage">
@@ -67,6 +67,7 @@ export function SessionsRoute() {
             now={now}
             inbox={inbox}
             focusId={focusId}
+            onLinked={onLinked}
           />
           {finished.length > 0 && (
             <Group
@@ -76,6 +77,7 @@ export function SessionsRoute() {
               now={now}
               inbox={inbox}
               focusId={focusId}
+              onLinked={onLinked}
             />
           )}
           {working.length > 0 && (
@@ -86,6 +88,7 @@ export function SessionsRoute() {
               now={now}
               inbox={inbox}
               focusId={focusId}
+              onLinked={onLinked}
             />
           )}
           {seen.length > 0 && (
@@ -96,6 +99,7 @@ export function SessionsRoute() {
               now={now}
               inbox={inbox}
               focusId={focusId}
+              onLinked={onLinked}
             />
           )}
           {quiet.length > 0 && (
@@ -109,7 +113,7 @@ export function SessionsRoute() {
                   min: Math.round((s.page?.quiet_after_seconds ?? 900) / 60),
                 })}
               </p>
-              <SessionList rows={quiet} now={now} inbox={inbox} focusId={focusId} />
+              <SessionList rows={quiet} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
             </details>
           )}
         </>
@@ -128,17 +132,45 @@ export function SessionsRoute() {
 // session they opened, so a link followed by another member marks it seen
 // for that member alone. Through the page's own authenticated call, never
 // the link's GET, so a mail scanner that follows links does nothing.
-function useSeenFromLink(sessionId: string | null, listed: boolean) {
-  const done = useRef<string | null>(null)
+//
+// Then, once, its row is brought into view and given the focus. Then and not
+// before: being seen moves the row to another group, which mounts it again
+// somewhere else. Once and not at each mount: the row moves whenever its
+// session changes group, and taking the focus each time pulled it out of the
+// box the person was typing in (task 8559f395).
+function useSessionFromLink(sessionId: string | null, listed: boolean): (row: HTMLElement) => void {
+  const asked = useRef<string | null>(null)
+  const shown = useRef<string | null>(null)
+  const [settled, setSettled] = useState<string | null>(null)
   useEffect(() => {
-    if (!sessionId || !listed || done.current === sessionId) return
-    done.current = sessionId
-    void api
-      .POST('/sessions/seen', { params: { header: workspaceHeader() }, body: { session_id: sessionId } })
-      .then(({ error }) => {
-        if (!error) void refreshSessions()
-      })
+    if (!sessionId || !listed || asked.current === sessionId) return
+    asked.current = sessionId
+    void (async () => {
+      try {
+        const { error } = await api.POST('/sessions/seen', {
+          params: { header: workspaceHeader() },
+          body: { session_id: sessionId },
+        })
+        if (!error) {
+          // Twice: the first may join a read that left before the session
+          // was seen, and would show the row where it no longer is.
+          await refreshSessions()
+          await refreshSessions()
+        }
+      } finally {
+        setSettled(sessionId)
+      }
+    })()
   }, [sessionId, listed])
+  return useCallback(
+    (row) => {
+      if (settled !== sessionId || shown.current === sessionId) return
+      shown.current = sessionId
+      row.scrollIntoView({ block: 'center' })
+      row.focus({ preventScroll: true })
+    },
+    [sessionId, settled],
+  )
 }
 
 type AlertLevel = 'all' | 'blocked' | 'none'
@@ -292,6 +324,7 @@ function Group({
   now,
   inbox,
   focusId,
+  onLinked,
 }: {
   id: string
   title: string
@@ -300,6 +333,7 @@ function Group({
   now: number
   inbox: Inbox
   focusId: string | null
+  onLinked: (row: HTMLElement) => void
 }) {
   const headingId = `sessions-${id}`
   return (
@@ -310,7 +344,7 @@ function Group({
       {rows.length === 0 ? (
         <p className="muted">{empty}</p>
       ) : (
-        <SessionList rows={rows} now={now} inbox={inbox} focusId={focusId} />
+        <SessionList rows={rows} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
       )}
     </section>
   )
