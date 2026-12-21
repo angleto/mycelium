@@ -77,9 +77,10 @@ async def _round(a: str, b: str) -> list[str]:
                     s, org_id=org, actor_id=user, note_id=source, expected_version=n or 1
                 )
             if name == "tag":
-                return await tag_assignment.attach_generic(
+                await tag_assignment.attach_generic(
                     s, org_id=org, actor_id=user, entity="note", entity_id=source, tag_id=tag
                 )
+                return None
             if name == "repeat_note":
                 return await svc.email_to_note(
                     s, org_id=org, actor_id=user, message_id=mid, tag_ids=[tag]
