@@ -19,6 +19,7 @@ import pytest
 
 from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
+from mycelium_cli.hosts import claude_code
 from mycelium_cli.hosts.claude_code import ADAPTER, person_prompt_at
 
 
@@ -196,3 +197,48 @@ def test_the_opening_sends_the_new_fields_only_when_set(monkeypatch: pytest.Monk
     )
     assert "start" not in sent[0] and "person_prompts_reported" not in sent[0]
     assert sent[1]["start"] == "resume" and sent[1]["person_prompts_reported"] is True
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {"turnOrigin": {"kind": "human"}},
+        {"turnOrigin": ["human"]},
+        {"origin": {"kind": {"name": "human"}}},
+        {"origin": {"kind": ["human"]}},
+        {"message": None},
+        {"message": "text"},
+        {"origin": "human", "message": {"role": "user", "content": None}},
+    ],
+)
+def test_an_entry_of_another_shape_is_read_past(tmp_path: Path, shape: dict[str, Any]) -> None:
+    """Seen failing on a6e68cf4 for the first six: the reader raised, and the
+    hook sent no report at all, so a session that had finished stayed shown
+    as working. The fields are undocumented, so their shape can change."""
+    path = _transcript(
+        tmp_path,
+        _prompt("2026-12-21T05:00:00.000Z", turn="human", kind="human"),
+        {**_prompt("2026-12-21T05:10:00.000Z", turn=None, kind=None), **shape},
+    )
+    assert person_prompt_at(path) == "2026-12-21T05:00:00.000Z"
+
+
+def test_a_line_nested_past_the_parser_is_read_past(tmp_path: Path) -> None:
+    path = _transcript(tmp_path, _prompt("2026-12-21T05:00:00.000Z", turn="human", kind="human"))
+    with open(path, "a", encoding="utf-8") as f:
+        f.write('{"type":"user","x":' + "[" * 200_000 + "\n")
+    assert person_prompt_at(path) == "2026-12-21T05:00:00.000Z"
+
+
+def test_a_prompt_before_a_long_turn_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn that writes more than the first window after its prompt."""
+    monkeypatch.setattr(claude_code, "_TAIL_BYTES", (1_000, 1_000_000))
+    path = _transcript(
+        tmp_path,
+        _prompt("2026-12-21T05:00:00.000Z", turn="human", kind="human"),
+        *({"type": "assistant", "message": {"content": "x" * 100}} for _ in range(50)),
+        _prompt("2026-12-21T05:20:00.000Z", turn="task_notification", kind="task-notification"),
+    )
+    assert person_prompt_at(path) == "2026-12-21T05:00:00.000Z"

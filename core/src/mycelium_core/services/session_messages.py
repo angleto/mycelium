@@ -118,12 +118,17 @@ async def _own_target(
 ) -> AgentSession:
     """An open session the caller opened, whose machine delivers messages.
 
-    FOR SHARE, held to the commit: a reconcile or the idle sweep closes a
+    FOR NO KEY UPDATE, held to the commit: a reconcile or the idle sweep closes a
     session with a plain UPDATE, which this waits out or makes wait. Read
     without it, a close could commit under an open send, the message would
     commit as queued on a closed session, and a resume would deliver it
     (measured: the guard in test_session_messages failed that way). If the
-    close commits first, the row no longer matches and the send is absent."""
+    close commits first, the row no longer matches and the send is absent.
+
+    Not FOR SHARE: a send then updates the row (``note_person_act``), and two
+    of them holding the share each waited for the other (task 8559f395: 12 of
+    40 concurrent sends lost to a deadlock). This is the lock that update
+    takes, so the second send waits here instead."""
     target = (
         await session.execute(
             select(AgentSession)
@@ -133,7 +138,7 @@ async def _own_target(
                 AgentSession.opened_by_user_id == actor_id,
                 AgentSession.closed_at.is_(None),
             )
-            .with_for_update(read=True)
+            .with_for_update(key_share=True)
         )
     ).scalar_one_or_none()
     if target is None:
