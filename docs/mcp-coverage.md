@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**366 tools across 23 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**374 tools across 24 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -170,6 +170,19 @@ over-fetch the org table and filter in its head.
 | `set_default_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `set_project_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `update_workflow` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+
+### reports (8)
+
+| Tool | Summary |
+|---|---|
+| `my_reports` | Your problem reports, latest first: each with its phase (received, |
+| `report_answer` | Write to the person who reported a task's problem. They read it, and |
+| `report_availability` | Whether a problem with Mycelium can be reported from here now. A |
+| `report_problem` | Report a problem with Mycelium to whoever runs this installation. |
+| `report_read` | One of your reports with the whole conversation. Reading it marks the |
+| `report_reply` | Write on one of your reports. It answers any open question. Pass |
+| `report_withdraw_question` | Close an open question to the reporter without waiting for the |
+| `task_report` | The problem report a task of this workspace came from: who reported |
 
 ### navigation (16)
 

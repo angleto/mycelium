@@ -119,7 +119,7 @@ class DecisionRequest(UUIDPKMixin, OrgScopedMixin, Base):
         PG_UUID(as_uuid=True), ForeignKey("identities.id", ondelete="SET NULL"), nullable=True
     )
     #: The working session that asked, stamped by the database from
-    #: ``app.current_worker`` (migration 0110): what tells apart two sessions
+    #: ``app.current_worker`` (migration 0111): what tells apart two sessions
     #: sharing one agent token. None for a request no worker wrote.
     worker_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),

@@ -10710,6 +10710,205 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/report-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Report Sources */
+        get: operations["list_report_sources_admin_report_sources_get"];
+        put?: never;
+        /**
+         * Create Report Source
+         * @description Register an installation that will report here; it pairs with a code.
+         */
+        post: operations["create_report_source_admin_report_sources_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/report-sources/pairing-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue Report Source Pairing Code
+         * @description A one-time code, shown once, for the other installation's
+         *     administrator to enter there. Pairing again replaces the key.
+         */
+        post: operations["issue_report_source_pairing_code_admin_report_sources_pairing_code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/report-sources/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Suspend Report Source */
+        post: operations["suspend_report_source_admin_report_sources_suspend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/report-sources/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Report Source */
+        post: operations["revoke_report_source_admin_report_sources_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/report-intake/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pair
+         * @description Present a one-time pairing code and the public half of the key this
+         *     installation generated.
+         */
+        post: operations["pair_report_intake_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/report-intake/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * File Report
+         * @description File a report, as ``report_wire.ReportIn``; a repeated idempotency key
+         *     returns the report it filed.
+         */
+        post: operations["file_report_report_intake_reports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/report-intake/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write Message
+         * @description Write on a report, and confirm, say it is still broken, or withdraw.
+         */
+        post: operations["write_message_report_intake_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/report-intake/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Seen
+         * @description The reporter read these messages.
+         */
+        post: operations["mark_seen_report_intake_seen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/report-intake/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Changes
+         * @description The reports that changed after a cursor, each as it is now.
+         */
+        post: operations["changes_report_intake_changes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/report-intake/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Status
+         * @description Whether a report filed now would be accepted, and what this receiver
+         *     accepts.
+         */
+        get: operations["status_report_intake_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/oauth/google/start": {
         parameters: {
             query?: never;
@@ -11726,6 +11925,8 @@ export interface components {
             /** Balance */
             balance: string;
         };
+        /** BaseModel */
+        BaseModel: Record<string, never>;
         /**
          * BlockedOn
          * @enum {string}
@@ -11955,6 +12156,15 @@ export interface components {
         CapabilityRevokeOut: {
             /** Revoked */
             revoked: boolean;
+        };
+        /** ChangesOut */
+        ChangesOut: {
+            /** Cursor */
+            cursor: number;
+            /** More */
+            more: boolean;
+            /** Reports */
+            reports: components["schemas"]["ReportSnapshot"][];
         };
         /** CheckLogOut */
         CheckLogOut: {
@@ -18980,6 +19190,20 @@ export interface components {
              */
             command: string;
         };
+        /** PairOut */
+        PairOut: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Source Name */
+            source_name: string;
+            /** Key Fingerprint */
+            key_fingerprint: string;
+            /** Accepts */
+            accepts: string[];
+        };
         /**
          * ParticipantIn
          * @description Body of POST /tasks/{id}/participants. Pass either
@@ -20357,6 +20581,25 @@ export interface components {
          * @enum {string}
          */
         ReportMode: "off" | "here";
+        /**
+         * ReportPairingCode
+         * @description Shown once, to the administrator who asked for it: only its keyed
+         *     digest is stored.
+         */
+        ReportPairingCode: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Code */
+            code: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
         /** ReportRowOut */
         ReportRowOut: {
             /** Key */
@@ -20392,6 +20635,54 @@ export interface components {
             /** User Id */
             user_id: string | null;
         };
+        /** ReportSnapshot */
+        ReportSnapshot: {
+            /**
+             * Report Id
+             * Format: uuid
+             */
+            report_id: string;
+            /** Phase */
+            phase: string;
+            /** Withdrawn At */
+            withdrawn_at: string | null;
+            /** Confirmed At */
+            confirmed_at: string | null;
+            /** Messages */
+            messages: components["schemas"]["SnapshotMessage"][];
+        };
+        /** ReportSourceView */
+        ReportSourceView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            status: components["schemas"]["SourceStatus"];
+            /** Suspended */
+            suspended: boolean;
+            /** Key Fingerprint */
+            key_fingerprint: string | null;
+            /** Client Info */
+            client_info: {
+                [key: string]: string;
+            };
+            /** Pairing Pending */
+            pairing_pending: boolean;
+            /** Pairing Expires At */
+            pairing_expires_at: string | null;
+            /** Paired At */
+            paired_at: string | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** ReportView */
         ReportView: {
             /**
@@ -20408,6 +20699,10 @@ export interface components {
             context: components["schemas"]["ReportContext"];
             /** Reporter Handle */
             reporter_handle: string;
+            /** Reporter Name */
+            reporter_name?: string | null;
+            /** Source Name */
+            source_name?: string | null;
             /** Filed By Agent */
             filed_by_agent: string | null;
             /**
@@ -21746,12 +22041,64 @@ export interface components {
             /** Device Token */
             device_token?: string | null;
         };
+        /**
+         * SnapshotMessage
+         * @description A message the receiver's operators wrote to the reporter.
+         */
+        SnapshotMessage: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Body */
+            body: string;
+            /** Asks Answer */
+            asks_answer: boolean;
+            /** Open Question */
+            open_question: boolean;
+            /** Author Handle */
+            author_handle: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** SourceAdapterOut */
         SourceAdapterOut: {
             /** Name */
             name: string;
             /** Label */
             label: string;
+        };
+        /** SourceCreateIn */
+        SourceCreateIn: {
+            /** Name */
+            name: string;
+        };
+        /** SourceRefIn */
+        SourceRefIn: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+        };
+        /**
+         * SourceStatus
+         * @enum {string}
+         */
+        SourceStatus: "pending" | "active" | "revoked";
+        /** SourceSuspendIn */
+        SourceSuspendIn: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Suspended */
+            suspended: boolean;
         };
         /**
          * StartContext
@@ -21867,6 +22214,20 @@ export interface components {
             is_hidden?: boolean;
             /** Description */
             description?: string | null;
+        };
+        /** StatusOut */
+        StatusOut: {
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /** Source Name */
+            source_name: string;
+            /** Accepting */
+            accepting: boolean;
+            /** Accepts */
+            accepts: string[];
         };
         /**
          * StorageKind
@@ -47596,6 +47957,297 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_report_sources_admin_report_sources_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSourceView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_report_source_admin_report_sources_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSourceView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    issue_report_source_pairing_code_admin_report_sources_pairing_code_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceRefIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportPairingCode"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    suspend_report_source_admin_report_sources_suspend_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceSuspendIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSourceView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_report_source_admin_report_sources_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-admin-mode"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceRefIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSourceView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pair_report_intake_pair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairOut"];
+                };
+            };
+        };
+    };
+    file_report_report_intake_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSnapshot"];
+                };
+            };
+        };
+    };
+    write_message_report_intake_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportSnapshot"];
+                };
+            };
+        };
+    };
+    mark_seen_report_intake_seen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BaseModel"];
+                };
+            };
+        };
+    };
+    changes_report_intake_changes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangesOut"];
+                };
+            };
+        };
+    };
+    status_report_intake_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusOut"];
                 };
             };
         };
