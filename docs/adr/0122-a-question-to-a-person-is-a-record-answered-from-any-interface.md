@@ -520,6 +520,11 @@ on one agent token shares. An escalation's row did not name its task.
   id of a task or a note, and the count when there are several. Past ten it
   says how many are left. Being in the question, it reaches the list, the
   notification's body and the asker's status alike.
+- The question says what the act does with a short label from the catalogue,
+  in the person's language (`act.<operation id>`), as do the messages and the
+  page. The first line of the operation's docstring was English everywhere
+  and could stop mid-sentence. A test reads the registry and fails when an
+  act a person can be asked to run has no label in some locale.
 - `worker_id` records the working session that asked, stamped by the database
   from the transaction's worker (migration 0110, as ADR-0115 does for
   revisions). The application cannot rewrite it.
@@ -537,5 +542,5 @@ not on the arguments that run.
   escalation names its task at once, because the task is read when the row
   is. The session behind an older request was never recorded.
 - The titles are those of the moment of the proposal.
-- The operation's description inside the question is still English in every
-  language, as it comes from the operation registry.
+- The full description on the request's page, and the one inside its context,
+  are still the operation's docstring, in English in every language.

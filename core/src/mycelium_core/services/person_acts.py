@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import operations as ops
 from mycelium_core.errors import ConflictError, DomainError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.base import Base
 
@@ -292,6 +292,14 @@ async def _labels(session: AsyncSession, table: str, ids: list[str]) -> dict[str
         )
     ).all()
     return {r[0]: r[1] for r in rows}
+
+
+def act_label(operation: str, lang: str) -> str:
+    """What the act does, in a few words of the person's language. Not the
+    operation's docstring, which is written for the caller, in English, and
+    whose first line may stop mid-sentence. An act with no label fails here
+    rather than read as its id."""
+    return render(MessageCode(f"act.{operation}"), lang)
 
 
 def _named(table: str, object_id: str, label: str | None) -> str:

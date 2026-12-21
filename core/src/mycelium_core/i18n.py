@@ -630,6 +630,42 @@ class MessageCode(enum.StrEnum):
     DECISION_RECOMMENDED = "decision.text.recommended"
     DECISION_REC_BUDGET = "decision.text.recommendation.budget"
     DECISION_ACT_CONTEXT = "decision.text.act.context"
+    # The label of each act a person can be asked to run: ``act.`` and the
+    # operation's id, read by ``person_acts.act_label``. One per act in every
+    # locale, checked against the registry (core/tests/test_act_labels.py).
+    ACT_TASKS_SET_BUDGET = "act.tasks.set_budget"
+    ACT_TASKS_SET_ESCALATION_THRESHOLD = "act.tasks.set_escalation_threshold"
+    ACT_TASKS_SET_ESCALATION_DEADLINES = "act.tasks.set_escalation_deadlines"
+    ACT_TASKS_DECIDE = "act.tasks.decide"
+    ACT_TASKS_REVOKE_DECISION = "act.tasks.revoke_decision"
+    ACT_TASKS_RELEASE_DEPENDENCY_HOLD = "act.tasks.release_dependency_hold"
+    ACT_GARDEN_REVIEW_APPROVE = "act.garden.review.approve"
+    ACT_GARDEN_REVIEW_REJECT = "act.garden.review.reject"
+    ACT_GARDEN_REVIEW_REMOVE = "act.garden.review.remove"
+    ACT_GARDEN_DELEGATION_REVERT = "act.garden.delegation.revert"
+    ACT_GARDEN_REFERENCES_CHOOSE = "act.garden.references.choose"
+    ACT_GARDEN_LINK_PROPOSALS_SHOWN = "act.garden.link_proposals.shown"
+    ACT_GARDEN_LINK_PROPOSALS_ACCEPT = "act.garden.link_proposals.accept"
+    ACT_GARDEN_LINK_PROPOSALS_REJECT = "act.garden.link_proposals.reject"
+    ACT_KG_REVIEW_APPROVE = "act.kg.review.approve"
+    ACT_KG_REVIEW_REJECT = "act.kg.review.reject"
+    ACT_NOTES_GDPR_ERASE = "act.notes.gdpr_erase"
+    ACT_GARDEN_PROPOSALS_DECIDE = "act.garden.proposals.decide"
+    ACT_GARDEN_PROPOSALS_REOPEN = "act.garden.proposals.reopen"
+    ACT_SESSIONS_MUTE = "act.sessions.mute"
+    ACT_SESSIONS_SET_ALERTS = "act.sessions.set_alerts"
+    ACT_ANNOTATIONS_SUGGESTION_ACCEPT = "act.annotations.suggestion.accept"
+    ACT_ANNOTATIONS_SUGGESTION_REJECT = "act.annotations.suggestion.reject"
+    ACT_TIME_ENTRY_UPDATE = "act.time.entry.update"
+    ACT_TIME_ENTRY_DELETE = "act.time.entry.delete"
+    ACT_WORKFLOWS_CREATE = "act.workflows.create"
+    ACT_WORKFLOWS_UPDATE = "act.workflows.update"
+    ACT_WORKFLOWS_DELETE = "act.workflows.delete"
+    ACT_WORKFLOWS_SET_DEFAULT = "act.workflows.set_default"
+    ACT_WORKFLOWS_SET_PROJECT = "act.workflows.set_project"
+    ACT_DECISIONS_PENDING = "act.decisions.pending"
+    ACT_DECISIONS_SHOW = "act.decisions.show"
+    ACT_DECISIONS_ANSWER = "act.decisions.answer"
     DECISION_ACT_QUESTION = "decision.text.act.question"
     DECISION_ACT_QUESTION_ON = "decision.text.act.question_on"
     DECISION_ACT_OBJECTS = "decision.text.act.objects"
@@ -2229,6 +2265,45 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "An agent proposed this act over MCP; nothing happens unless you confirm it. "
             "{description}"
         ),
+        MessageCode.ACT_TASKS_SET_BUDGET: "Set a task's budget",
+        MessageCode.ACT_TASKS_SET_ESCALATION_THRESHOLD: (
+            "Set how many send-backs bring a task back to a person"
+        ),
+        MessageCode.ACT_TASKS_SET_ESCALATION_DEADLINES: (
+            "Set when a waiting decision is reported at risk and late"
+        ),
+        MessageCode.ACT_TASKS_DECIDE: "Decide that the work will not be done",
+        MessageCode.ACT_TASKS_REVOKE_DECISION: "Withdraw a decision about tasks",
+        MessageCode.ACT_TASKS_RELEASE_DEPENDENCY_HOLD: (
+            "End the dependency, so the second task no longer waits for the first"
+        ),
+        MessageCode.ACT_GARDEN_REVIEW_APPROVE: "Approve a generated note",
+        MessageCode.ACT_GARDEN_REVIEW_REJECT: "Decline a generated note",
+        MessageCode.ACT_GARDEN_REVIEW_REMOVE: "Delete a declined note for good",
+        MessageCode.ACT_GARDEN_DELEGATION_REVERT: "Take back a decision an assistant took",
+        MessageCode.ACT_GARDEN_REFERENCES_CHOOSE: "Choose what an ambiguous code refers to",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_SHOWN: "Record that link proposals were shown to you",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_ACCEPT: "Accept a proposed link",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_REJECT: "Reject a proposed link",
+        MessageCode.ACT_KG_REVIEW_APPROVE: "Approve a proposed fact",
+        MessageCode.ACT_KG_REVIEW_REJECT: "Reject a proposed fact",
+        MessageCode.ACT_NOTES_GDPR_ERASE: "Erase a note for good, under the GDPR",
+        MessageCode.ACT_GARDEN_PROPOSALS_DECIDE: "Accept or decline a proposal",
+        MessageCode.ACT_GARDEN_PROPOSALS_REOPEN: "Reopen a decided proposal",
+        MessageCode.ACT_SESSIONS_MUTE: "Silence a session, or lift the silence",
+        MessageCode.ACT_SESSIONS_SET_ALERTS: "Choose which sessions alert you",
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_ACCEPT: "Accept a suggested change to a text",
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_REJECT: "Reject a suggested change to a text",
+        MessageCode.ACT_TIME_ENTRY_UPDATE: "Correct a time entry",
+        MessageCode.ACT_TIME_ENTRY_DELETE: "Delete a time entry",
+        MessageCode.ACT_WORKFLOWS_CREATE: "Create a workflow",
+        MessageCode.ACT_WORKFLOWS_UPDATE: "Change a workflow",
+        MessageCode.ACT_WORKFLOWS_DELETE: "Delete a workflow",
+        MessageCode.ACT_WORKFLOWS_SET_DEFAULT: "Make a workflow the default",
+        MessageCode.ACT_WORKFLOWS_SET_PROJECT: "Set or clear a project's workflow",
+        MessageCode.ACT_DECISIONS_PENDING: "Read what waits for your decision",
+        MessageCode.ACT_DECISIONS_SHOW: "Read a request that asks you",
+        MessageCode.ACT_DECISIONS_ANSWER: "Answer a request that asks you",
         MessageCode.DECISION_ACT_QUESTION: "Run this act: {summary}?",
         MessageCode.DECISION_ACT_QUESTION_ON: "Run this act on {objects}: {summary}?",
         MessageCode.DECISION_ACT_OBJECTS: "{count} objects: {objects}",
@@ -2781,6 +2856,51 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Un agente ha proposto questo atto via MCP; non succede niente se non lo "
             "confermi. {description}"
         ),
+        MessageCode.ACT_TASKS_SET_BUDGET: "Fissare il budget di un task",
+        MessageCode.ACT_TASKS_SET_ESCALATION_THRESHOLD: (
+            "Fissare dopo quanti rinvii un task torna a una persona"
+        ),
+        MessageCode.ACT_TASKS_SET_ESCALATION_DEADLINES: (
+            "Fissare quando una decisione in attesa è segnalata a rischio e in ritardo"
+        ),
+        MessageCode.ACT_TASKS_DECIDE: "Decidere che il lavoro non sarà fatto",
+        MessageCode.ACT_TASKS_REVOKE_DECISION: "Ritirare una decisione su dei task",
+        MessageCode.ACT_TASKS_RELEASE_DEPENDENCY_HOLD: (
+            "Togliere la dipendenza, così il secondo task non aspetta più il primo"
+        ),
+        MessageCode.ACT_GARDEN_REVIEW_APPROVE: "Approvare una nota generata",
+        MessageCode.ACT_GARDEN_REVIEW_REJECT: "Rifiutare una nota generata",
+        MessageCode.ACT_GARDEN_REVIEW_REMOVE: "Eliminare per sempre una nota rifiutata",
+        MessageCode.ACT_GARDEN_DELEGATION_REVERT: "Annullare una decisione presa da un assistente",
+        MessageCode.ACT_GARDEN_REFERENCES_CHOOSE: "Scegliere a cosa si riferisce un codice ambiguo",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_SHOWN: (
+            "Registrare che ti sono state mostrate delle proposte di collegamento"
+        ),
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_ACCEPT: "Accettare un collegamento proposto",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_REJECT: "Rifiutare un collegamento proposto",
+        MessageCode.ACT_KG_REVIEW_APPROVE: "Approvare un fatto proposto",
+        MessageCode.ACT_KG_REVIEW_REJECT: "Rifiutare un fatto proposto",
+        MessageCode.ACT_NOTES_GDPR_ERASE: "Cancellare per sempre una nota, secondo il GDPR",
+        MessageCode.ACT_GARDEN_PROPOSALS_DECIDE: "Accettare o rifiutare una proposta",
+        MessageCode.ACT_GARDEN_PROPOSALS_REOPEN: "Riaprire una proposta già decisa",
+        MessageCode.ACT_SESSIONS_MUTE: "Silenziare una sessione, o togliere il silenzio",
+        MessageCode.ACT_SESSIONS_SET_ALERTS: "Scegliere quali sessioni ti avvisano",
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_ACCEPT: (
+            "Accettare una modifica suggerita a un testo"
+        ),
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_REJECT: (
+            "Rifiutare una modifica suggerita a un testo"
+        ),
+        MessageCode.ACT_TIME_ENTRY_UPDATE: "Correggere una registrazione di tempo",
+        MessageCode.ACT_TIME_ENTRY_DELETE: "Eliminare una registrazione di tempo",
+        MessageCode.ACT_WORKFLOWS_CREATE: "Creare un workflow",
+        MessageCode.ACT_WORKFLOWS_UPDATE: "Modificare un workflow",
+        MessageCode.ACT_WORKFLOWS_DELETE: "Eliminare un workflow",
+        MessageCode.ACT_WORKFLOWS_SET_DEFAULT: "Rendere predefinito un workflow",
+        MessageCode.ACT_WORKFLOWS_SET_PROJECT: "Impostare o togliere il workflow di un progetto",
+        MessageCode.ACT_DECISIONS_PENDING: "Leggere cosa aspetta la tua decisione",
+        MessageCode.ACT_DECISIONS_SHOW: "Leggere una richiesta rivolta a te",
+        MessageCode.ACT_DECISIONS_ANSWER: "Rispondere a una richiesta rivolta a te",
         MessageCode.DECISION_ACT_QUESTION: "Eseguire questo atto: {summary}?",
         MessageCode.DECISION_ACT_QUESTION_ON: "Eseguire questo atto su {objects}: {summary}?",
         MessageCode.DECISION_ACT_OBJECTS: "{count} oggetti: {objects}",

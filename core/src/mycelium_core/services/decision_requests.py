@@ -689,7 +689,9 @@ async def _act_question(
     operation alone."""
     named = await person_acts.objects(session, op.id, params)
     if not named:
-        return render(MessageCode.DECISION_ACT_QUESTION, lang, summary=op.summary)
+        return render(
+            MessageCode.DECISION_ACT_QUESTION, lang, summary=person_acts.act_label(op.id, lang)
+        )
     shown = ", ".join(named[:ACT_OBJECTS_SHOWN])
     if len(named) > ACT_OBJECTS_SHOWN:
         shown = render(
@@ -700,7 +702,12 @@ async def _act_question(
         )
     if len(named) > 1:
         shown = render(MessageCode.DECISION_ACT_OBJECTS, lang, count=len(named), objects=shown)
-    return render(MessageCode.DECISION_ACT_QUESTION_ON, lang, objects=shown, summary=op.summary)
+    return render(
+        MessageCode.DECISION_ACT_QUESTION_ON,
+        lang,
+        objects=shown,
+        summary=person_acts.act_label(op.id, lang),
+    )
 
 
 #: The kind of the message that tells a person an act waits for them.
@@ -753,7 +760,7 @@ async def propose_act(
         org_id=org_id,
         person_id=actor_id,
         kind=NOTIFICATION_KIND_ACT,
-        title=render(MessageCode.CONFIRM_TITLE, lang, summary=op.summary),
+        title=render(MessageCode.CONFIRM_TITLE, lang, summary=person_acts.act_label(op.id, lang)),
         # The question names the objects. In the body and not the title,
         # which holds 300 characters: ten long titles do not fit there, and
         # the proposal was refused by the database (task 5f5e8241).

@@ -50,7 +50,6 @@ from dataclasses import dataclass
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core import operations as ops
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_session import AgentSession, Attention, BlockedOn
 from mycelium_core.models.agent_session_exchange import (
@@ -62,7 +61,7 @@ from mycelium_core.models.agent_session_exchange import (
 from mycelium_core.models.decision_request import DecisionRequest, DecisionState, OptionKind
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.task import Task
-from mycelium_core.services import decision_requests, person_notify
+from mycelium_core.services import decision_requests, person_acts, person_notify
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
 
@@ -178,7 +177,9 @@ async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID
             person_id=row.person_id,
             kind=NOTIFICATION_KIND_DEADLINE,
             title=render(
-                MessageCode.CONFIRM_AT_RISK_TITLE, lang, summary=ops.get(act["operation"]).summary
+                MessageCode.CONFIRM_AT_RISK_TITLE,
+                lang,
+                summary=person_acts.act_label(act["operation"], lang),
             ),
             body=render(
                 MessageCode.CONFIRM_AT_RISK_BODY,

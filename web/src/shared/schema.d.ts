@@ -10893,7 +10893,7 @@ export interface components {
             operation: string;
             /**
              * Summary
-             * @description What the act does, in one line.
+             * @description What the act does, in a few words of the person's language.
              */
             summary: string;
             /**

@@ -19,17 +19,15 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from mycelium_core.i18n import DEFAULT_LOCALE
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.decision_request import DecisionRequest, OptionKind
 from mycelium_core.models.dependency import TaskDependency
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.task import Task
-from mycelium_core.models.user import User
 from mycelium_core.operations import Kind, OpCtx, Operation, get, operation
 from mycelium_core.services import decision_requests as svc
-from mycelium_core.services import person_acts
+from mycelium_core.services import person_acts, person_notify
 from mycelium_core.services import waits as waits_svc
 from mycelium_core.services.waits import Wait
 
@@ -69,7 +67,7 @@ class FieldOut(BaseModel):
 
 class ActOut(BaseModel):
     operation: str
-    summary: str = Field(description="What the act does, in one line.")
+    summary: str = Field(description="What the act does, in a few words of the person's language.")
     description: str = Field(description="What the act does, whole.")
     fields: list[FieldOut] = Field(description="Its arguments, in the person's words.")
 
@@ -154,9 +152,7 @@ async def _waits(ctx: OpCtx, op: Operation, params: dict[str, Any]) -> dict[str,
     ]
     if not ids:
         return {}
-    language = (
-        await ctx.session.execute(select(User.language).where(User.id == ctx.actor_id))
-    ).scalar_one_or_none() or DEFAULT_LOCALE
+    language = await person_notify.language_of(ctx.session, ctx.actor_id)
     found = await waits_svc.read(ctx.session, org_id=ctx.org_id, where=TaskDependency.id.in_(ids))
     return {str(w.id): (waits_svc.sentence(w, language), w) for w in found}
 
@@ -167,7 +163,9 @@ async def _act(ctx: OpCtx, option: dict[str, Any]) -> ActOut:
     editable = set(option.get("editable") or ())
     return ActOut(
         operation=op.id,
-        summary=op.summary,
+        summary=person_acts.act_label(
+            op.id, await person_notify.language_of(ctx.session, ctx.actor_id)
+        ),
         description=op.doc,
         fields=[
             FieldOut(
