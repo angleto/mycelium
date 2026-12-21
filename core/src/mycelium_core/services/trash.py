@@ -27,7 +27,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit
+from mycelium_core.services import audit, comment_search
 from mycelium_core.services.memory import erase_blobs_for_sources
 from mycelium_core.services.rbac import require_role
 
@@ -118,7 +118,17 @@ async def purge_rows(
     and checked who may decide, that these rows go.
 
     Off-DB attachment bytes go first, then the search blobs by provenance,
-    then the row DELETEs whose FK CASCADEs clear the satellites."""
+    then the row DELETEs whose FK CASCADEs clear the satellites.
+
+    The notes' rows are locked first, in id order, before their blobs are
+    erased: the note before its blobs is the order of a move, which
+    re-scopes the blobs of a note it holds (the inbound router's move
+    too), and the erasure of one note deadlocked with the router when it
+    took the blobs first (``notes.gdpr_erase_note``)."""
+    if note_ids:
+        await session.execute(
+            select(Note.id).where(Note.id.in_(note_ids)).order_by(Note.id).with_for_update(of=Note)
+        )
     if task_ids or note_ids:
         # S3-backed attachments need the bucket cleanup before the row
         # CASCADE drops their metadata (otherwise we orphan objects).
@@ -149,6 +159,9 @@ async def purge_rows(
     # ``entity_revisions.hard_delete_soft_deleted``).
     sources: list[tuple[str, str]] = [("task", str(tid)) for tid in task_ids]
     sources.extend(("note", str(nid)) for nid in note_ids)
+    # The comments of the purged tasks and parts die in the same cascade
+    # (docs/adr/0120).
+    sources.extend(await comment_search.sources_of_tasks(session, list(task_ids)))
     if note_ids:
         part_ids = (
             (await session.execute(select(NotePart.id).where(NotePart.note_id.in_(note_ids))))
@@ -156,6 +169,7 @@ async def purge_rows(
             .all()
         )
         sources.extend(("note_part", str(pid)) for pid in part_ids)
+        sources.extend(await comment_search.sources_of_parts(session, list(part_ids)))
     blobs_deleted = await erase_blobs_for_sources(session, sources=sources)
 
     if task_ids:

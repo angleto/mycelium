@@ -32,6 +32,20 @@ repos:
         language: system
         types_or: [python, pyi]
         require_serial: true
+      # A citation of the shape LETTERS-NN points at a numbered item of some document. FR is this
+      # repository's own requirements and UTC is a time-zone offset; any other prefix is a
+      # reference a reader of this repository cannot follow, refused in files and in messages.
+      - id: foreign-identifiers
+        name: no citation of an identifier this repository cannot resolve
+        entry: python3 scripts/foreign_identifiers.py --allow FR --allow UTC
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: foreign-identifiers-message
+        name: no citation in the commit message that this repository cannot resolve
+        entry: python3 scripts/foreign_identifiers.py --allow FR --allow UTC --message
+        language: system
+        stages: [commit-msg]
       - id: commit-intent
         name: every commit says whether it is a feature, an improvement or a correction
         entry: python3 scripts/commit_intent.py --message

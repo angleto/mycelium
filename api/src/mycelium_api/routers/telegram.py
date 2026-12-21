@@ -34,6 +34,7 @@ from mycelium_api.schemas import (
     TelegramLinkStatusOut,
     TelegramWebhookOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
@@ -43,7 +44,7 @@ from mycelium_core.telegram_client import get_telegram_api
 
 logger = logging.getLogger("mycelium.telegram")
 
-router = APIRouter(prefix="/telegram", tags=["telegram"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/telegram", tags=["telegram"])
 
 
 @router.post("/link/request", response_model=TelegramLinkRequestOut)

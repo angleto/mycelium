@@ -663,3 +663,53 @@ async def test_a_note_with_many_parts_does_not_starve_the_page(_fake_embedder: N
         assert seen == {fat["id"], thin["id"]}, (
             f"the five-part note must not take the page with it: {hits}"
         )
+
+
+# A search pages its ranking, and a pasted note code finds the note (task
+# cf2e1540). The quick switcher shows one list in the server's order and
+# loads more instead of stopping at its first page, so page two must continue
+# page one's order. ``/notes?q=`` with a note's code listed the notes citing
+# it and never the note itself, whose own id is in none of its texts.
+
+
+async def test_the_second_page_continues_the_first(_fake_embedder: None) -> None:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _signup(c)
+        await _grant_and_rate(c, h)
+        for n in range(7):
+            await c.post("/tasks", headers=h, json={"title": f"pagina ranking voce {n}"})
+
+        def ids(hits: list[dict[str, str]]) -> list[str]:
+            return [x["task_id"] for x in hits]
+
+        q = {"q": "pagina ranking", "kinds": ["task"]}
+        whole = (await c.post("/search", headers=h, json={**q, "limit": 7})).json()
+        first = (await c.post("/search", headers=h, json={**q, "limit": 3})).json()
+        second = (await c.post("/search", headers=h, json={**q, "limit": 3, "offset": 3})).json()
+
+        assert len(whole) == 7
+        assert ids(first) + ids(second) == ids(whole)[:6]
+
+
+async def test_a_note_code_lists_the_note_itself(_fake_embedder: None) -> None:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _signup(c)
+        await _grant_and_rate(c, h)
+        nid = (
+            await c.post("/notes", headers=h, json={"kind": "text", "title": "Nota cercata"})
+        ).json()["id"]
+        code = nid[:8]
+        citing = (
+            await c.post(
+                "/notes",
+                headers=h,
+                json={"kind": "text", "title": "Cita", "text": f"vedi {code} per i dettagli"},
+            )
+        ).json()["id"]
+        await c.post("/notes", headers=h, json={"kind": "text", "title": "Estranea"})
+
+        r = await c.get("/notes", headers=h, params={"q": code})
+        assert r.status_code == 200, r.text
+        got = {n["id"] for n in r.json()["items"]}
+
+        assert got == {nid, citing}

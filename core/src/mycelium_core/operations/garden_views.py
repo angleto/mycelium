@@ -16,7 +16,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from mycelium_core.models.proposal_check import CheckVerdict, ClaimStatus
+from mycelium_core.operations import NullMeans, null
 from mycelium_core.services.garden_delegation import DecisionKind, TargetKind, Verdict
+from mycelium_core.services.reference_extract import ProjectedSyntax
 
 # --- Garden graph (note↔note weighted + PageRank centrality) -------
 # Tasks 4467acb4 (note_edge_strength v1) + 8c0a8f08 (PageRank Phase 1).
@@ -334,8 +336,8 @@ class GardenReviewActionIn(BaseModel):
     the node changed in between (TOCTOU guard, task 2e36e732)."""
 
     note_id: uuid.UUID
-    reason: str | None = None
-    expected_version: int | None = None
+    reason: str | None = Field(None, json_schema_extra=null(NullMeans.keeps))
+    expected_version: int | None = Field(None, json_schema_extra=null(NullMeans.keeps))
 
 
 class GardenReviewActionOut(BaseModel):
@@ -754,11 +756,13 @@ class GardenWrittenBacklink(BaseModel):
     to choose. ``quote_prefix`` + ``quote_exact`` + ``quote_suffix`` is the
     sentence as a reader sees it. ``also_typed`` says whether the two ends
     also hold a typed link. ``first_seen_at`` is null for references found by
-    the backfill, whose writing time is not known."""
+    the backfill, whose writing time is not known. ``syntax`` is the form
+    the reference was written in, from the extractor's own set: ``at`` for
+    ``@<code>``, the form every reference is written in since ADR-0096."""
 
     reference_id: uuid.UUID
     status: Literal["resolved", "ambiguous"]
-    syntax: Literal["mention", "chip", "bare"]
+    syntax: ProjectedSyntax
     source_kind: Literal["note_part", "task"]
     note_id: uuid.UUID | None = None
     part_id: uuid.UUID | None = None

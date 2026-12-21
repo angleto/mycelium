@@ -8,7 +8,8 @@ task has an open escalation no model moves it, takes it or is handed it by
 the queue, and only a person closes the escalation. An escalation is one
 reason: several reasons of one task may be open together, at most one per
 reason (``uq_task_escalations_open``), and resolving one leaves the others
-open, so an answer to one question never hides another.
+open, so an answer to one question never hides another. Its question, and
+the answer that closes it, are a decision request (``decision_requests``).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import enum
 import uuid
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -55,13 +56,13 @@ class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
             "reason IN ('rounds', 'budget', 'spec', 'scope')",
             name="reason_known",
         ),
-        # Resolved means resolved with what was decided. Who resolved it is
-        # named at the resolution (trigger ``task_escalations_resolved_once``)
-        # and emptied by its foreign key when that identity is deleted.
+        # Who resolved it is named at the resolution (trigger
+        # ``task_escalations_resolved_once``) and emptied by its foreign key
+        # when that identity is deleted. What was decided is the answer to
+        # its request (``decision_requests``, migration 0097).
         CheckConstraint(
-            "(resolved_at IS NULL) = (resolution IS NULL) "
-            "AND (resolved_at IS NOT NULL OR resolved_by_identity_id IS NULL)",
-            name="resolution_whole",
+            "resolved_at IS NOT NULL OR resolved_by_identity_id IS NULL",
+            name="resolver_whole",
         ),
         # One open escalation per task and reason: several reasons wait
         # together, and resolving one leaves the others open.
@@ -78,10 +79,6 @@ class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
         PG_UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False
     )
     reason: Mapped[str] = mapped_column(String(16), nullable=False)
-    # What the agent proposes the person decide. Required of an agent that
-    # raises one; NULL only for a threshold the server detected on a move
-    # that carried none (a budget reached by a person's move or an expiry).
-    proposal: Mapped[str | None] = mapped_column(Text, nullable=True)
     # What the server measured: the send-backs counted and the threshold,
     # or the spend and the budget.
     detail: Mapped[dict[str, Any]] = mapped_column(
@@ -101,4 +98,3 @@ class TaskEscalation(UUIDPKMixin, OrgScopedMixin, Base):
     resolved_by_identity_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("identities.id", ondelete="SET NULL"), nullable=True
     )
-    resolution: Mapped[str | None] = mapped_column(Text, nullable=True)

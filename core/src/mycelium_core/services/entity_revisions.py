@@ -44,6 +44,7 @@ from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
+from mycelium_core.services.economics import EconomicGrant
 
 # Coalescing window: an open web revision absorbs further keystrokes
 # only while the last edit lies within this gap. Past the gap, the
@@ -595,6 +596,27 @@ async def seal_idle(
     return int(getattr(result, "rowcount", 0) or 0)
 
 
+#: Snapshot keys that are economic data (docs/adr/0109): a task's cost is
+#: the owner's, and a snapshot is a free mapping no type can mark, so the
+#: readers withhold these keys by name. The surface sweep
+#: (``api/tests/test_economic_sweep.py``) seeds a cost and looks for it in
+#: every answer, which is what catches a key added to the snapshot and
+#: missing here.
+ECONOMIC_SNAPSHOT_KEYS: frozenset[str] = frozenset({"monetary_cost"})
+
+
+def visible_snapshot(
+    snapshot: dict[str, Any] | None, grant: EconomicGrant | None
+) -> dict[str, Any]:
+    """A revision's snapshot as the caller may read it: whole with the
+    economic grant, the economic keys withheld (``None``) without."""
+    snap = dict(snapshot or {})
+    if grant is None:
+        for k in ECONOMIC_SNAPSHOT_KEYS & snap.keys():
+            snap[k] = None
+    return snap
+
+
 async def list_revisions(
     session: AsyncSession,
     *,
@@ -992,6 +1014,12 @@ async def hard_delete_soft_deleted(
                 )
             ).all()
         ]
+    # The comments of those tasks and parts go by the same cascade, and their
+    # blobs are known only by provenance once they have (docs/adr/0120).
+    from mycelium_core.services import comment_search
+
+    comment_sources = await comment_search.sources_of_tasks(session, task_ids)
+    comment_sources += await comment_search.sources_of_parts(session, part_ids)
     task_blob_ids: list[uuid.UUID] = []
     if task_ids:
         task_blob_ids = [
@@ -1013,7 +1041,9 @@ async def hard_delete_soft_deleted(
             text("DELETE FROM notes WHERE id = ANY(:ids)"),
             {"ids": [str(n) for n in note_ids]},
         )
-    await erase_blobs_for_sources(session, sources=[("note_part", str(p)) for p in part_ids])
+    await erase_blobs_for_sources(
+        session, sources=[("note_part", str(p)) for p in part_ids] + comment_sources
+    )
     if task_blob_ids:
         await session.execute(
             text("DELETE FROM memory_blobs WHERE id = ANY(:ids)"),

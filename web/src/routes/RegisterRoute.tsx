@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, establishSession } from '../api/client'
+import { rememberDeviceToken } from '../auth/deviceTokens'
 
 // Personal-first signup (ADR-0024): no workspace name. A personal
 // workspace is auto-provisioned. When email verification is required
@@ -33,6 +34,7 @@ export function RegisterRoute() {
       return
     }
     if (data.token) {
+      rememberDeviceToken(email, data.device_token)
       await establishSession(data.token, data.refresh_token ?? undefined)
       navigate('/', { replace: true })
       return

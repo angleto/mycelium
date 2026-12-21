@@ -4,7 +4,7 @@ import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
 import { EscapeRates } from '../components/EscapeRates'
-import { EscalationThreshold } from '../components/TaskEscalation'
+import { EscalationDeadlines, EscalationThreshold } from '../components/TaskEscalation'
 import { downloadResponse, sanitizeFilename } from '../lib/downloadFile'
 
 type Workflow = components['schemas']['WorkflowOut']
@@ -29,6 +29,9 @@ type StateRow = {
   // null/absent: an existing state keeps its value, a new one asks for
   // nothing beyond the check (migration 0060).
   close_evidence?: CloseEvidence | null
+  // null/absent: an existing state keeps its value, a new one awaits a start
+  // exactly when it is the initial one (migration 0088).
+  awaits_start?: boolean | null
   is_hidden: boolean
   description?: string | null
 }
@@ -63,6 +66,18 @@ const MAX_IMPORT_BYTES = 1_000_000
 // WRITES. There is no "press Save to apply" step, which is why it asks
 // first. Export downloads the SAVED workflow, so unsaved edits in the
 // panel above are not in the file.
+// What a state's box says about whether work in it has started, as the
+// server is to read it. The initial state's box is ticked and locked
+// whatever the flag held before, because the initial state always awaits a
+// start: moving the initial mark onto a state the server sent with
+// ``awaits_start: false`` must not send that false (the server refuses an
+// initial state that does not await a start). ``null`` lets the server
+// apply its default, which for the initial state is the same tick.
+function sentAwaitsStart(s: { is_initial: boolean; awaits_start?: boolean | null }) {
+  if (s.is_initial && s.awaits_start === false) return null
+  return s.awaits_start ?? null
+}
+
 export function WorkflowsRoute() {
   const { t } = useTranslation()
   const session = useSession()
@@ -247,6 +262,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
+          awaits_start: sentAwaitsStart(s),
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -281,6 +297,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
+          awaits_start: s.awaits_start ?? null,
           // ``is_hidden`` is optional in the OpenAPI schema (default
           // false at the DB level, defaulted to ?: in TS); coerce so
           // EditRow's strict bool stays consistent.
@@ -319,6 +336,7 @@ export function WorkflowsRoute() {
           closes_work: s.closes_work ?? null,
           checks_work: s.checks_work ?? null,
           close_evidence: s.close_evidence ?? null,
+          awaits_start: sentAwaitsStart(s),
           is_hidden: s.is_hidden,
           description: s.description || null,
         })),
@@ -387,6 +405,9 @@ export function WorkflowsRoute() {
                         {s.is_terminal ? ` · ${t('workflows.terminal')}` : ''}
                         {s.closes_work ? ` · ${t('workflows.closesWork')}` : ''}
                         {s.checks_work ? ` · ${t('workflows.checksWork')}` : ''}
+                        {s.awaits_start && !s.is_initial
+                          ? ` · ${t('workflows.awaitsStart')}`
+                          : ''}
                         {s.closes_work && s.close_evidence && s.close_evidence !== 'check'
                           ? ` · ${t(evidenceKey[s.close_evidence])}`
                           : ''}
@@ -416,6 +437,12 @@ export function WorkflowsRoute() {
                   <EscalationThreshold
                     workflowId={w.id}
                     failures={w.escalate_after_failures ?? 3}
+                    onSaved={() => void load()}
+                  />
+                  <EscalationDeadlines
+                    workflowId={w.id}
+                    atRiskHours={w.escalation_at_risk_hours ?? 24}
+                    overdueHours={w.escalation_overdue_hours ?? 72}
                     onSaved={() => void load()}
                   />
                   {!w.is_default && (
@@ -531,6 +558,23 @@ export function WorkflowsRoute() {
                             }
                           />{' '}
                           {t('workflows.checksWork')}
+                        </label>
+                        <label title={t('workflows.awaitsStartHint')}>
+                          <input
+                            type="checkbox"
+                            checked={(s.awaits_start ?? false) || s.is_initial}
+                            disabled={s.is_initial}
+                            onChange={(e) =>
+                              patchE({
+                                states: editing.states.map((x, j) =>
+                                  j === i
+                                    ? { ...x, awaits_start: e.target.checked }
+                                    : x,
+                                ),
+                              })
+                            }
+                          />{' '}
+                          {t('workflows.awaitsStart')}
                         </label>
                         <label title={t('workflows.closeEvidenceHint')}>
                           {t('workflows.closeEvidence')}{' '}
@@ -877,6 +921,15 @@ export function WorkflowsRoute() {
                 onChange={(e) => setState(i, { checks_work: e.target.checked })}
               />{' '}
               {t('workflows.checksWork')}
+            </label>
+            <label title={t('workflows.awaitsStartHint')}>
+              <input
+                type="checkbox"
+                checked={(s.awaits_start ?? false) || s.is_initial}
+                disabled={s.is_initial}
+                onChange={(e) => setState(i, { awaits_start: e.target.checked })}
+              />{' '}
+              {t('workflows.awaitsStart')}
             </label>
             <label title={t('workflows.closeEvidenceHint')}>
               {t('workflows.closeEvidence')}{' '}

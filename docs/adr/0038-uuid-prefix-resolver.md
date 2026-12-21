@@ -161,9 +161,11 @@ is explicitly out of scope.
 The resolver serves two questions through one endpoint, and they do not want
 the same perimeter:
 
-- **"What entity is this id?"** — the markdown chip, the in-editor chip, the
+- **"What entity is this id?"** — the chip of an `@` reference (ADR-0096;
+  the backticked chip this ADR introduced is code since task 17013870), the
   short URLs `/n/:prefix` and `/t/:prefix`, the Cmd+K code branch, and the
-  `normalize_note_uuids` gate. An entity on the archive shelf is still that
+  `normalize_note_uuids` gate (removed 2026-12-13, task 17013870: the `@`
+  migration of ADR-0096 replaces it). An entity on the archive shelf is still that
   entity, so these pass `include_archived=True` and SHOW the state the match
   reports. Hiding it would render the chip as inert `<code>`, which is what a
   prefix with no entity behind it looks like: the reader could not tell "you

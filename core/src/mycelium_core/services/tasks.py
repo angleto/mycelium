@@ -35,14 +35,26 @@ from mycelium_core.models.verification import FailureCause, VerificationOutcome
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import annotations as _annotations
-from mycelium_core.services import audit, lifecycle, outbound_events, tag_assignment, text_patch
+from mycelium_core.services import (
+    audit,
+    economics,
+    idempotency,
+    lifecycle,
+    outbound_events,
+    tag_assignment,
+    text_patch,
+)
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import contracts as _contracts
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import escalations as _escalations
 from mycelium_core.services import identities as identities_svc
+from mycelium_core.services import readiness as _readiness
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services import verifications as _verifications
+from mycelium_core.services import work_handoff as _handoffs
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
 from mycelium_core.timewindow import end_of_day, resolve_tz
 
@@ -258,11 +270,70 @@ async def create_task(
     # edits. Default ``"api"`` for callers that don't know.
     channel: str = "api",
     edit_session_id: str | None = None,
+    # The server's own copy of an economic value (a recurring task's
+    # template): a ``system_grant`` naming it. A caller's write asks the
+    # caller's grant instead (docs/adr/0109).
+    economic_grant: EconomicGrant | None = None,
+    # A caller that retries a create whose answer it lost passes the same
+    # key and gets the first task back (services/idempotency, task 35f3f3a9).
+    idempotency_key: str | None = None,
 ) -> Task:
+    # First, before anything is read: a cost or a budget is the owner's to
+    # write, and a refusal must not depend on what the task points at.
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        written=[
+            n
+            for n, v in (("monetary_cost", monetary_cost), ("budget_id", budget_id))
+            if v is not None
+        ],
+        grant=economic_grant,
+    )
     _validate_event_pairing(start_at, duration_minutes)
     if description is not None:
         text_patch.assert_body_within_cap(description, max_bytes=get_settings().note_body_max_bytes)
     await require_role(session, org_id, actor_id, Role.member)
+    # The request is what the task will be, not who files it or through
+    # which surface: ``channel`` and the creator's identity and token stay
+    # out, so a retry through another surface replays instead of clashing.
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="tasks.create",
+        idempotency_key=idempotency_key,
+        request={
+            "title": title,
+            "description": description,
+            "importance": importance,
+            "urgency": urgency,
+            "start_date": start_date,
+            "due_date": due_date,
+            "billable": billable,
+            "parent_task_id": parent_task_id,
+            "assignee_id": assignee_id,
+            "assignee_handle": assignee_handle,
+            "executor_kind": executor_kind,
+            "owner_id": owner_id,
+            "estimate_effort_h": estimate_effort_h,
+            "required_capabilities": sorted(required_capabilities or ()),
+            "monetary_cost": monetary_cost,
+            "location": location,
+            "necessity": necessity,
+            "index_scope": index_scope,
+            "budget_id": budget_id,
+            "tag_ids": sorted(str(t) for t in tag_ids),
+            "assignee_ids": sorted(str(a) for a in assignee_ids),
+            "start_at": start_at,
+            "duration_minutes": duration_minutes,
+            "recurrence": recurrence,
+        },
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await get_task(session, org_id=org_id, task_id=claimed.created_id)
     if parent_task_id is not None:
         await get_task(session, org_id=org_id, task_id=parent_task_id)
     # Structural tags are resolved by the choke-point (docs/adr/0003,
@@ -473,6 +544,7 @@ async def create_task(
     # Workspace webhooks (ADR-0090): after the tags, so the event names the
     # project. Never fails the write.
     await outbound_events.task_created(session, org_id=org_id, task_id=task.id)
+    await idempotency.record_created(session, claimed, task.id)
     return task
 
 
@@ -898,7 +970,18 @@ async def update_task(
     channel: str = "api",
     edit_session_id: str | None = None,
     restored_from: uuid.UUID | None = None,
+    economic_grant: EconomicGrant | None = None,
 ) -> int:
+    # First, before the task is read: a key present in ``values`` is a
+    # write whatever its value (docs/adr/0109), an absent one is not.
+    await economics.grant_to_write(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="task",
+        written=values.keys(),
+        grant=economic_grant,
+    )
     # ``assignee_handle`` is a convenience input that we resolve to
     # ``assignee_id`` below; it is not a column itself but we tolerate
     # it here so callers don't have to do the lookup themselves.
@@ -989,6 +1072,12 @@ async def update_task(
     # task-search resync would otherwise pick up; mark the task dirty
     # so the pre-commit flush re-indexes the blob.
     _task_search.mark_task_dirty(session, task_id)
+    if "index_scope" in values:
+        # The task's comments are indexed only while the task is, and the
+        # scope lives here, where no comment listener sees it (docs/adr/0120).
+        from mycelium_core.services import comment_search as _comment_search
+
+        await _comment_search.mark_comments_of_task_dirty(session, task_id=task_id)
     await audit.log(
         session,
         org_id=org_id,
@@ -1270,7 +1359,17 @@ async def restore_revision(
     ``restorable_payload``; a non-empty ``fields`` narrows the
     subset and rejects non-restorable names (DomainError) so a
     caller can't sneak owner/state through.
+
+    The task's cost and budget are the owner's to write (docs/adr/0109): a
+    non-owner naming them is refused before anything is read; restoring
+    everything restores, for a non-owner, everything else, and leaves the
+    economic fields as they are, which it could not read anyway.
     """
+    if fields is not None:
+        await economics.grant_to_write(
+            session, org_id=org_id, actor_id=actor_id, entity="task", written=fields
+        )
+    grant = await economics.grant_if_reader(session, org_id=org_id, actor_id=actor_id)
     revision = await _revisions.get_revision(
         session,
         revision_id=revision_id,
@@ -1278,6 +1377,8 @@ async def restore_revision(
         entity_id=task_id,
     )
     payload = _revisions.restorable_payload(revision, fields=fields)
+    if grant is None:
+        payload = {k: v for k, v in payload.items() if k not in economics.ECONOMIC_INPUTS["task"]}
     values = _coerce_task_restore_values(payload)
     if not values:
         raise DomainError(MessageCode.DOMAIN_ERROR)
@@ -1291,6 +1392,7 @@ async def restore_revision(
         channel="restore",
         edit_session_id=None,
         restored_from=revision_id,
+        economic_grant=grant,
     )
 
 
@@ -1366,7 +1468,7 @@ async def set_verifier(
     The verifier is not the assignee: the assignee does the work, and
     reading it as the checker would stop every task a person was assigned
     during the work (migration 0060). With nobody named, any worker that is
-    not an author of the round checks it (``task_leases.round_author``).
+    not an author of the round checks it (``authorship.round_author``).
 
     A person named here asked to check the work themselves, and a model does
     not close the task while they are (``task_leases.assert_may_close``).
@@ -1505,10 +1607,21 @@ async def set_state(
     acceptance commands and, sending it back, the cause, which an agent
     must give. ``report`` on any other move is refused. ``cost`` is what
     the caller's own possession, which the move ends, cost it.
+
+    A model entering a checking station has written a handoff in this round
+    (``work_handoff.assert_written``, docs/adr/0125).
     """
     await require_role(session, org_id, actor_id, Role.member)
     from mycelium_core.services import task_leases as _leases
 
+    # The call's worker, whichever door named it: the argument, the REST
+    # header, a hosted execution's. Everything below that asks who is moving
+    # (the close check, the release, the handoff and the record of the move)
+    # reads this one value, so the move cannot be recorded under no worker
+    # while its revision names one.
+    worker_id = await workers_svc.call_worker(
+        session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+    )
     if not _lease_checked:
         await _leases.assert_may_move(
             session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
@@ -1558,6 +1671,10 @@ async def set_state(
     caller = await caller_svc.current(session)
     # A task waiting for a person's decision is not moved by a model.
     await _escalations.assert_not_waiting(session, task_id=task_id)
+    # Nor is one a dependency holds back started by a model (docs/adr/0113).
+    await _readiness.assert_may_start(
+        session, task_id=task_id, from_state_id=old_state_id, into_state_id=state_id
+    )
     outcome = (
         _verifications.outcome_of(closes_work=closes_work, close_evidence=evidence)
         if ends_check
@@ -1570,6 +1687,8 @@ async def set_state(
         if outcome is not None
         else None
     )
+    # The attempt the move ends, read before the database moves it on.
+    attempt_round = task.check_round
     # Whose work it was, read before the move leaves the station.
     authors = (
         await _verifications.round_authors(session, task_id=task_id) if outcome is not None else []
@@ -1600,6 +1719,28 @@ async def set_state(
                 **exc.params,
                 **await wf.move_params(session, workflow.id, old_state_id, state_id),
             ) from exc
+    # What the check is judged against: the task's contract and the
+    # attempt's commitment (``contracts.check_close``), once the caller is
+    # one that may close at all: a refusal of who closes comes before one of
+    # what the report says.
+    judged = (
+        await _contracts.check_close(
+            session,
+            task=task,
+            report=checked,
+            outcome=outcome,
+            caller=caller,
+            worker_id=worker_id,
+            send_backs=await _escalations.failures_since_last(session, task_id=task_id),
+        )
+        if outcome is not None and checked is not None
+        else None
+    )
+    # A model passes work on for checking with its handoff written
+    # (docs/adr/0125). Asked last: a refusal of who moves, or of where to,
+    # comes before one of what it wrote.
+    if into_station and old_state_id != state_id:
+        await _handoffs.assert_written(session, org_id=org_id, task_id=task_id, worker_id=worker_id)
     # End the possession before the move is written, so the move can record
     # whether it was the holder passing the work on. Before the completion
     # fan-out below too, so a handoff notification never describes a task
@@ -1652,7 +1793,6 @@ async def set_state(
             org_id=org_id,
             actor_id=actor_id,
             task_id=task_id,
-            worker_id=worker_id,
             handed_over=handed_over,
         )
     new_version = await optimistic_update(
@@ -1674,7 +1814,6 @@ async def set_state(
             into_state_id=state_id,
             caller=caller,
             checker_identity_id=checker_identity_id,
-            worker_id=worker_id,
             authors=authors,
             # The checker's own possession only: one somebody else held and
             # this move took away is not what the check cost.
@@ -1687,10 +1826,32 @@ async def set_state(
                 if check is not None and check.get("decision_id")
                 else None
             ),
+            commitment_id=(
+                judged.commitment.id
+                if judged is not None and judged.commitment is not None
+                else None
+            ),
+            contract_revision=(
+                judged.revision.revision
+                if judged is not None and judged.revision is not None
+                else None
+            ),
         )
         if outcome is not None and checked is not None
         else None
     )
+    if verification is not None and outcome is not None and judged is not None:
+        await _contracts.end_check(
+            session,
+            commitment=judged.commitment,
+            outcome=outcome,
+            verification_id=verification.id,
+        )
+    elif old_state_id != state_id and (closes_work or now_terminal):
+        # A move that ends the work with no check ends the attempt too.
+        await _contracts.end_by_move(
+            session, task_id=task_id, check_round=attempt_round, closes_work=closes_work
+        )
     escalation = (
         await _escalations.after_check(
             session,
@@ -1698,8 +1859,7 @@ async def set_state(
             actor_id=actor_id,
             task_id=task_id,
             verification=verification,
-            proposal=checked.proposal if checked is not None else None,
-            worker_id=worker_id,
+            request=checked.request if checked is not None else None,
         )
         if verification is not None
         else None
@@ -1723,7 +1883,6 @@ async def set_state(
                 org_id=org_id,
                 actor_id=actor_id,
                 task_id=task_id,
-                worker_id=worker_id,
                 ends_work=now_terminal or closes_work,
             )
             or escalation
@@ -1838,6 +1997,7 @@ async def realign_state(
     task = await get_task(session, org_id=org_id, task_id=task_id, include_deleted=True)
     # Read now: the writes below expire the ORM copy.
     version, state_id, round_before = task.version, task.state_id, task.work_round
+    attempt_round = task.check_round
     workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
     if await wf.state_in_workflow(session, workflow.id, state_id):
         return False
@@ -1870,10 +2030,8 @@ async def realign_state(
     )
     # A change of state like any other, whoever caused it: recorded with its
     # mover by the database, for the authors of the round
-    # (``task_leases.round_author``).
-    await _leases.arm_move(
-        session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=None
-    )
+    # (``authorship.round_author``).
+    await _leases.arm_move(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
     new_version = await optimistic_update(
         session,
         Task,
@@ -1898,19 +2056,23 @@ async def realign_state(
             checker_identity_id=await workers_svc.caller_identity(
                 session, org_id=org_id, actor_id=actor_id, token_id=caller.token_id
             ),
-            worker_id=None,
             authors=authors,
             lease=None,
             report=_verifications.CheckReport(cause=FailureCause.realigned),
         )
+    if leaves_station or (target.is_terminal and not target.closes_work):
+        # A change of workflow ends the attempt; nobody's check did.
+        await _contracts.end_by_move(
+            session, task_id=task_id, check_round=attempt_round, closes_work=False
+        )
+    if leaves_station:
         await _escalations.after_check(
             session,
             org_id=org_id,
             actor_id=actor_id,
             task_id=task_id,
             verification=sent_back,
-            proposal=None,
-            worker_id=None,
+            request=None,
             workflow_id=old.workflow_id,
         )
     # A reopen is recorded whoever caused it: the work a check closed came
@@ -2227,13 +2389,29 @@ async def add_comment(
     task_id: uuid.UUID,
     body: str,
     author_identity_id: uuid.UUID | None = None,
+    idempotency_key: str | None = None,
 ) -> Annotation:
     """A task comment is an annotation on the task description
     (``doc_kind='task_description'``, no anchor); a task's chronological
     general comments are its work diary. Delegates to the annotation
     service so tasks and notes share one model. ``author_identity_id``
-    lets the MCP layer record an ai_assistant author."""
-    return await _annotations.create_comment(
+    lets the MCP layer record an ai_assistant author.
+
+    ``idempotency_key``: a retry with the same key and body returns the
+    first comment instead of writing the entry twice (task 35f3f3a9)."""
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="tasks.comment",
+        idempotency_key=idempotency_key,
+        request={"task_id": str(task_id), "body": body},
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await _annotations.get_annotation(
+            session, org_id=org_id, annotation_id=claimed.created_id
+        )
+    comment = await _annotations.create_comment(
         session,
         org_id=org_id,
         actor_id=actor_id,
@@ -2242,6 +2420,8 @@ async def add_comment(
         body=body,
         author_identity_id=author_identity_id,
     )
+    await idempotency.record_created(session, claimed, comment.id)
+    return comment
 
 
 async def list_comments(

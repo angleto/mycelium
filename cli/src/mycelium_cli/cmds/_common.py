@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import mimetypes
+import os
+import time
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -12,10 +15,11 @@ from typing import Any
 import httpx
 import typer
 
-from mycelium_cli import terminal
+from mycelium_cli import device_tokens, terminal
 from mycelium_cli.config import Profile, load_config
 from mycelium_cli.credentials import Credential, assert_secure, credentials_path, load_credential
 from mycelium_cli.http import (
+    Client,
     CLIError,
     MfaRequired,
     anon_client,
@@ -23,6 +27,18 @@ from mycelium_cli.http import (
     jwt_client,
     raise_for_response,
 )
+
+#: The shell variable holding this shell's worker (``mycelium worker open``).
+WORKER_ENV_VAR = "MYCELIUM_WORKER"
+
+#: The step key given to this invocation (``mycelium --step-key``), for its
+#: write; set by the root command before any subcommand runs.
+_step_key: str | None = None
+
+
+def set_step_key(key: str | None) -> None:
+    global _step_key
+    _step_key = key or None
 
 
 def active_profile() -> tuple[str, Profile, Credential]:
@@ -41,10 +57,19 @@ def active_profile() -> tuple[str, Profile, Credential]:
 
 @contextmanager
 def client(
-    *, role: str | None = None, admin_mode: bool = False, timeout: float | None = None
-) -> Iterator[httpx.Client]:
+    *,
+    role: str | None = None,
+    admin_mode: bool = False,
+    timeout: float | None = None,
+    as_worker: bool = True,
+) -> Iterator[Client]:
     """``timeout`` shortens the default for a caller that must not wait: an
-    agent host's hook runs while the person works."""
+    agent host's hook runs while the person works.
+
+    Writes name this shell's worker (``$MYCELIUM_WORKER``) unless the shell
+    acts as the person, whose writes are their own, or ``as_worker`` is off:
+    the ``worker`` commands, whose subject is a worker rather than the
+    session acting. A command given ``--worker`` sets ``c.worker`` to it."""
     name, prof, cred = active_profile()
     person = _unlocked_credential(name)
     if person is not None:
@@ -52,6 +77,9 @@ def client(
     else:
         base_url = prof.base_url
     with authed_client(base_url, cred, role=role, admin_mode=admin_mode, timeout=timeout) as c:
+        if person is None and as_worker:
+            c.worker = (os.environ.get(WORKER_ENV_VAR) or "").strip() or None
+        c.step_key = _step_key
         yield c
 
 
@@ -83,19 +111,31 @@ def login_session(
     and, for a terminal's, ``ends_at``), asking for the TOTP code only if the
     server demands it. Prompts go to stderr so ``--json`` output stays
     parseable."""
-    creds = {"email": email, "password": password, "terminal": terminal}
+    creds: dict[str, Any] = {"email": email, "password": password, "terminal": terminal}
+    known = device_tokens.get(base_url, email)
+    if known is not None:
+        creds["device_token"] = known
     with anon_client(base_url) as c:
         try:
             resp = c.post("/auth/login", json=creds)
             raise_for_response(resp)
-            return dict(resp.json())
+            return _remember_device(base_url, email, dict(resp.json()))
         except MfaRequired:
             pass
         # MFA flow: combined endpoint, no separate "challenge".
         code = typer.prompt("TOTP code", hide_input=False, err=True).strip()
         resp = c.post("/auth/login-mfa", json={**creds, "totp_code": code})
         raise_for_response(resp)
-        return dict(resp.json())
+        return _remember_device(base_url, email, dict(resp.json()))
+
+
+def _remember_device(base_url: str, email: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Keep the device token a login handed out (docs/adr/0128), so this
+    machine's next login to the address is counted apart from its failures."""
+    token = body.get("device_token")
+    if isinstance(token, str) and token:
+        device_tokens.put(base_url, email, token)
+    return body
 
 
 def login_jwt(base_url: str, *, email: str, password: str) -> str:
@@ -186,6 +226,84 @@ def upload_attachments(
 def get_json(resp: httpx.Response) -> Any:
     raise_for_response(resp)
     return resp.json()
+
+
+#: How many times a create is sent before the CLI gives up, and the pause
+#: before each resend. Three sends at the client's 30 s timeout bound a
+#: create at about a minute and a half, which is long enough to ride out a
+#: restarting pod and short enough that a person is still watching.
+CREATE_ATTEMPTS = 3
+CREATE_BACKOFF_S = (1.0, 2.0)
+
+#: Answers after which the create may or may not have landed, so resending it
+#: under the same key is the only way to find out: a gateway that lost the
+#: upstream. A 409 is resent only when it is the in-flight sibling's
+#: (``idempotency.in_progress``); the same key with another body is a 422.
+_GATEWAY_STATUSES = frozenset({502, 503, 504})
+
+#: The header the server claims a create under (services/idempotency).
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+
+
+#: Help of every create command's ``--idempotency-key``.
+IDEMPOTENCY_HELP = (
+    "Key the server claims this create under: re-running the command with the same "
+    "key returns the first result instead of a duplicate. Default: a fresh key per "
+    "run, reused on the CLI's own resends."
+)
+
+
+def post_create(
+    c: httpx.Client, path: str, *, json: dict[str, Any], idempotency_key: str | None = None
+) -> Any:
+    """POST a create under an idempotency key, resending it when the outcome
+    is unknown.
+
+    A create that timed out may have landed. Without a key the only safe
+    answer is "go and look"; with one, the same request is sent again and
+    the server answers with the object the first send made, if it made one.
+    The key is generated once per run, so the resends of one run are one
+    create; ``idempotency_key`` lets a caller that re-runs the command (a
+    script, an agent) make the runs one create too."""
+    key = idempotency_key or (c.step_key if isinstance(c, Client) else None) or uuid.uuid4().hex
+    headers = {IDEMPOTENCY_HEADER: key}
+    # The last thing that left the outcome unknown: a send that never got an
+    # answer, or an answer that does not say whether the create landed.
+    lost: httpx.TransportError | None = None
+    unsettled: httpx.Response | None = None
+    for attempt in range(CREATE_ATTEMPTS):
+        if attempt:
+            time.sleep(CREATE_BACKOFF_S[attempt - 1])
+        try:
+            resp = c.post(path, json=json, headers=headers)
+        except httpx.TransportError as exc:
+            lost, unsettled = exc, None
+            continue
+        if resp.status_code in _GATEWAY_STATUSES or _is_in_progress(resp):
+            lost, unsettled = None, resp
+            continue
+        return get_json(resp)
+    hint = f"re-run with --idempotency-key {key} to get the first result, not a second one"
+    if unsettled is not None:
+        try:
+            raise_for_response(unsettled)
+        except CLIError as exc:
+            raise CLIError(str(exc), hint=hint) from exc
+    raise CLIError(f"the create's outcome is unknown: {lost}", hint=hint) from lost
+
+
+def _is_in_progress(resp: httpx.Response) -> bool:
+    if resp.status_code != 409:
+        return False
+    try:
+        body = resp.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    detail = body.get("detail")
+    code = detail.get("code") if isinstance(detail, dict) else body.get("code")
+    return code == "idempotency.in_progress"
 
 
 #: The largest page a paged list serves (``limit`` le=200 on ``/notes``).

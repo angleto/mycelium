@@ -27,12 +27,13 @@ from mycelium_api.schemas import (
     IssuerApiKeyCreateOut,
     IssuerApiKeyOut,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.issuer_api_key import IssuerApiKey
 from mycelium_core.services import issuer_api_keys as svc
 
-router = APIRouter(tags=["issuer-api-keys"])
+router = APIRouter(route_class=StepKeyRoute, tags=["issuer-api-keys"])
 
 
 def _out(k: IssuerApiKey) -> IssuerApiKeyOut:

@@ -27,7 +27,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _embedder,
     _org,
 )
-from tests_helpers import refusal_params
+from tests_helpers import contract_passed, handoff_if_owed, refusal_params
 
 from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.models.task import Task
@@ -48,7 +48,7 @@ async def test_moving_the_round_by_sql_does_not_take_an_author_away(
     """ADR-0102 ("The author predicate reads nothing else, and is monotone in
     those rows, so no write takes an author away"; "The tenth verification's
     erasures are refused with permission denied from a model's settings and
-    from a person's") and ``task_leases.round_author`` ("no write the
+    from a person's") and ``authorship.round_author`` ("no write the
     application can make takes an author away").
 
     The predicate reads ``task_moves`` for ``Task.work_round``, and the
@@ -111,6 +111,7 @@ async def test_a_decision_written_under_an_uncommitted_reopen_does_not_close_the
                 task_id=task_id,
                 expected_version=version,
                 state_id=o.states["working"],
+                report=await contract_passed(s, task_id, o.states["working"], None),
             )
             reopened.set()
             await go_on.wait()
@@ -159,6 +160,14 @@ async def test_editing_the_workflow_does_not_take_spend_away_from_a_task(
     await o.take(AGENT, task_id, w)
     version = await o.version(task_id)
     async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        await handoff_if_owed(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            task_id=task_id,
+            into_state_id=o.states["checking"],
+            worker_id=w,
+        )
         await tasks_svc.set_state(
             s,
             org_id=o.org,
@@ -168,6 +177,7 @@ async def test_editing_the_workflow_does_not_take_spend_away_from_a_task(
             state_id=o.states["checking"],
             worker_id=w,
             cost=PossessionCost(tokens=5000),
+            report=await contract_passed(s, task_id, o.states["checking"], None),
         )
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         before = await escalations_svc.spent(s, task_id=task_id)

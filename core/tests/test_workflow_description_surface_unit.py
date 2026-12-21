@@ -115,6 +115,7 @@ def test_the_serialisers_expose_every_field_a_caller_reasons_from() -> None:
         "closes_work",
         "checks_work",
         "close_evidence",
+        "awaits_start",
         "is_hidden",
         "description",
     }

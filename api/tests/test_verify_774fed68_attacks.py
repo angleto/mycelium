@@ -23,7 +23,6 @@ from test_transition_refusal_payload import (  # type: ignore[import-not-found]
 )
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _Bridge,
-    _call,
     _cli_token,
     _owner,
     _task,
@@ -99,8 +98,11 @@ async def test_a_rest_decide_and_close_refused_to_every_agent_credential() -> No
         assert await _state_of(c, owner, tid) == states["verify"]["id"]
 
 
-async def test_a_mcp_decide_and_close_refused_to_an_agent() -> None:
-    from mycelium_mcp import tools_tasks
+async def test_a_mcp_decide_and_close_is_proposed_never_done() -> None:
+    """Over MCP the act is proposed for the person to confirm, like the
+    decision alone (docs/adr/0066): nothing is decided and nothing moves.
+    When this test was written, on 2.6.4, the tool refused an agent."""
+    from mycelium_mcp import tools_person_acts
 
     async with admin_session() as s:
         su = await signup(
@@ -125,15 +127,14 @@ async def test_a_mcp_decide_and_close_refused_to_an_agent() -> None:
             raw = (await tokens_svc.mint(s, org_id=su.org_id, actor_id=su.user_id, name="a")).raw
 
         async with as_agent(raw):
-            code = await _call(
-                tools_tasks.TOOLS["task_decide_and_close"],
+            out = await tools_person_acts.TOOLS["task_decide_and_close"](
                 token="",
                 org_id="",
                 kind="wontfix",
                 closes=[close],
                 reason="an agent's own decision",
             )
-        assert code == "task.decision_person_only", code
+        assert out["status"] == "pending", out
         assert await _count_decisions(c, owner, tid) == 0
         assert await _state_of(c, owner, tid) == states["verify"]["id"]
 
@@ -408,8 +409,11 @@ async def test_d_target_state_of_another_workspace_is_not_named() -> None:
 
 
 async def test_d_mcp_and_rest_carry_the_same_refusal_params_for_a_close() -> None:
-    """Parity: the same refused close (duplicate of itself) over REST and
-    over the MCP set_task_state of a person (stdio)."""
+    """Parity: the same refused move (into duplicated, of itself) names its
+    move alike over REST, asked by a person, and over the MCP
+    set_task_state. Since 2.6.5 a stdio session takes an agent's token only,
+    and an agent moves a task it holds: the caller here is a worker that did
+    not author the round and holds the task."""
     from mycelium_mcp import server
 
     async with admin_session() as s:
@@ -435,15 +439,32 @@ async def test_d_mcp_and_rest_carry_the_same_refusal_params_for_a_close() -> Non
 
     from mycelium_core.errors import DomainError, jsonable_params
 
+    async with tenant_session(org, str(su.user_id)) as s:
+        raw = (await tokens_svc.mint(s, org_id=su.org_id, actor_id=su.user_id, name="a")).raw
     try:
-        got = await server.set_task_state(
-            token=su.token,
-            org_id=org,
-            task_id=tid,
-            expected_version=version,
-            state_id=states["duplicated"]["id"],
-            duplicate_of=tid,
-        )
+        async with as_agent(raw):
+            worker = (
+                await server.worker_open(
+                    token="",
+                    org_id="",
+                    label="checker",
+                    model="claude-opus-5-5",
+                    provider="anthropic",
+                )
+            )["worker_id"]
+            held = await server.task_lease_acquire(
+                token="", org_id="", task_id=tid, worker_id=worker
+            )
+            assert "error" not in held, held
+            got = await server.set_task_state(
+                worker_id=worker,
+                token="",
+                org_id="",
+                task_id=tid,
+                expected_version=version,
+                state_id=states["duplicated"]["id"],
+                duplicate_of=tid,
+            )
         err = got["error"]
     except DomainError as exc:
         err = {"code": exc.code.value, "params": jsonable_params(exc.params)}
@@ -476,10 +497,10 @@ async def test_g_mcp_short_id_in_closes_is_a_clean_refusal_that_moves_nothing() 
         await _into_verify(c, owner, states, tid)
         version = (await c.get(f"/tasks/{tid}", headers=owner)).json()["version"]
 
-        from mycelium_mcp import tools_tasks
+        from mycelium_mcp import tools_person_acts
 
         try:
-            out: Any = await tools_tasks.TOOLS["task_decide_and_close"](
+            out: Any = await tools_person_acts.TOOLS["task_decide_and_close"](
                 token=su.token,
                 org_id=org,
                 kind="wontfix",

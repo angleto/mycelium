@@ -38,7 +38,7 @@ from mycelium_core.models.billing import (
 )
 from mycelium_core.models.membership import Role
 from mycelium_core.services import audit
-from mycelium_core.services.economics import require_owner
+from mycelium_core.services.economics import EconomicGrant, require_owner, system_grant
 from mycelium_core.services.rbac import require_role
 
 # A resolved rate is either the org's own override (RateCard) or the
@@ -126,22 +126,26 @@ async def get_billing_config(session: AsyncSession, org_id: uuid.UUID) -> Billin
 
 async def balance(session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID) -> Decimal:
     """The credit balance, for the owner (``services.economics``)."""
-    await require_owner(session, org_id=org_id, actor_id=actor_id)
-    return await _balance(session, org_id=org_id)
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    return await _balance(session, grant=grant, org_id=org_id)
 
 
-async def _balance(session: AsyncSession, *, org_id: uuid.UUID) -> Decimal:
-    """The balance with no check of who reads it, for the metering path."""
+async def _balance(session: AsyncSession, *, grant: EconomicGrant, org_id: uuid.UUID) -> Decimal:
+    """The balance, for whoever holds the grant: the owner, or the metering
+    path's own check (``system_grant``)."""
+    grant.covers(org_id)
     return (await get_wallet(session, org_id)).balance
 
 
 async def system_spend_since(
-    session: AsyncSession, *, org_id: uuid.UUID, since: datetime.datetime
+    session: AsyncSession, *, grant: EconomicGrant, org_id: uuid.UUID, since: datetime.datetime
 ) -> Decimal:
     """Total credits the AUTONOMOUS metabolism (actor_kind='system') spent
     in this org since ``since`` (WS-F5). RLS-scoped; the autonomous-budget
     cap sums this so it can pause the system jobs without touching user
-    spend."""
+    spend. A spend, so it takes the grant: before it did, a member read it
+    through the garden's health sensors (task 2d7930d4)."""
+    grant.covers(org_id)
     total = (
         await session.execute(
             select(func.coalesce(func.sum(UsageRecord.credits), 0)).where(
@@ -203,13 +207,13 @@ async def grant_credits(
 async def ensure_credits(session: AsyncSession, *, org_id: uuid.UUID, needed: Decimal) -> None:
     """Cheap pre-check (the authoritative guard is the atomic debit in
     :func:`meter`)."""
-    bal = await _balance(session, org_id=org_id)
+    grant = system_grant(org_id, purpose="metering pre-check")
+    bal = await _balance(session, grant=grant, org_id=org_id)
     if bal < needed:
-        raise DomainError(
-            MessageCode.INSUFFICIENT_CREDITS,
-            needed=str(needed),
-            balance=str(bal),
-        )
+        # No figure in the refusal: whoever triggered the call may be any
+        # member, and the balance and the price are the owner's
+        # (docs/adr/0109). The owner reads both from /billing.
+        raise DomainError(MessageCode.INSUFFICIENT_CREDITS)
 
 
 async def _active_rate_card(session: AsyncSession, model_id: str | None) -> RateLike | None:
@@ -367,11 +371,7 @@ async def meter(
         await session.execute(select(Wallet).where(Wallet.org_id == org_id).with_for_update())
     ).scalar_one()
     if locked.balance < credits:
-        raise DomainError(
-            MessageCode.INSUFFICIENT_CREDITS,
-            needed=str(credits),
-            balance=str(locked.balance),
-        )
+        raise DomainError(MessageCode.INSUFFICIENT_CREDITS)
     new_balance = locked.balance - credits
     # Attribute the spend to the actor kind (WS-F5): 'system' for the
     # autonomous metabolism, 'human_*' for user actions. Travels on the

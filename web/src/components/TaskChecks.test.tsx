@@ -1,7 +1,7 @@
 // The record of a task's checks (docs/adr/0103) and the escape rates it
 // measures. Pinned: each check shows its outcome, its cause when the work
 // was sent back, the checker's model, the authors' models, the commands with
-// their exit codes, the cost, and a reopen when the closed work came back;
+// their exit codes and what each examined, the cost, and a reopen when the closed work came back;
 // a task never checked shows nothing; the rates show the share in percent
 // and say when a model was not declared.
 
@@ -47,7 +47,7 @@ const closed = {
   provider: 'anthropic',
   author_models: [],
   author_worker_ids: ['w-0', 'w-2'],
-  commands: [{ command: 'pytest -q', exit_code: 0 }],
+  commands: [{ command: 'pytest -q', exit_code: 0, checked_count: 412 }],
   cause: null,
   reopened_at: '2026-12-08T09:00:00Z',
 }
@@ -133,8 +133,12 @@ describe('TaskChecks', () => {
     expect(first).toContain('exit 1')
     expect(first).toContain('1200 tokens')
     expect(first).not.toContain('reopened')
+    // A command that counted nothing shows no count: null, or a check
+    // recorded before checked_count existed.
+    expect(first).not.toContain('examined')
     expect(second).toContain('Closed as done')
     expect(second).toContain('2 workers, no model declared')
+    expect(second).toContain('412 examined')
     expect(rows[1].querySelector('[data-testid="check-reopened"]')).not.toBeNull()
   })
 

@@ -1,7 +1,7 @@
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 
-type Decision = components['schemas']['DecisionOut']
+type Decision = components['schemas']['mycelium_core__operations__person_decisions__DecisionOut']
 
 // A person's decision that tasks are not to be done (docs/adr/0102): one
 // act for every task given, recorded as the person's, which an agent

@@ -15,7 +15,7 @@ import { TaskPickList } from './TaskPickList'
 type State = components['schemas']['StateOut']
 type Task = components['schemas']['TaskOut']
 type Tag = components['schemas']['TagOut']
-type Decision = components['schemas']['DecisionOut']
+type Decision = components['schemas']['DecisionsOut']['decisions'][number]
 
 // The one control that moves a task (task 774fed68): on the task's page, on
 // a row of the list and on a card of the board. It offers the state the task

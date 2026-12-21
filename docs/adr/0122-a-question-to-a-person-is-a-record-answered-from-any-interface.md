@@ -1,0 +1,506 @@
+# ADR-0122: A question to a person is a record, answered from any interface, the session first
+
+Status: Accepted (2026-12-15, by Angelo in session; proposed the same day;
+task 4fd0eee5, project mycelium, branch decision-requests-adr; design note
+7c5de1c9). Amended 2026-12-15 (below): the person answers only through a
+channel the model cannot reach, one gesture per interface; decisions 2, 6
+and 7 are replaced and 5 is amended. Amended again 2026-12-15 (task
+564847f4, below): questions and confirmations are one record, an option may
+be an act, and decision 9 is replaced. Amends
+[ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
+and the resolution of an escalation stop being free text) and
+[ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
+from the sessions page is not how a person answers a question). Relates to:
+[ADR-0066](0066-a-person-decides-an-agent-carries-it-out.md) (a confirmation
+of a reserved act, which the second amendment makes a request),
+[ADR-0112](0112-a-terminal-unlocked-by-a-person-stays-the-persons.md) (the
+machine is the boundary).
+
+This record decides how an agent asks a person something and how the answer
+gets back: one record per question, readable by a person, answered once from
+whichever interface the person is using, and returned to the agent as the
+person's answer. The record does not depend on the model or the harness.
+
+## Context
+
+Four mechanisms existed for "an agent waits for a person":
+
+- the escalation (ADR-0104);
+- the confirmation of a reserved act (ADR-0066);
+- a message from the sessions page (ADR-0079);
+- a question asked in the chat of a session.
+
+None of them covered every interface, and each failed in a measured way:
+
+- **The sessions page.** On 2026-12-14 the person confirmed a push from the
+  sessions page on a phone. The session received the confirmation framed as
+  a message from another session, so the agent correctly gave it no
+  authority, and the person had to repeat it in the terminal.
+- **The chat.** A question answered in the chat leaves no record. Whatever
+  Mycelium learns of the answer, a model writes.
+- **The escalation's binding.** `resolve` finds the escalation by task and
+  reason, not by an id or by the text that was shown. A question raised
+  again with the same reason takes the answer given to the earlier one.
+- **The escalation's text.** Proposal and resolution are free text, so the
+  person answers "1", and the notification cuts the proposal at
+  `_PROPOSAL_IN_MESSAGE` characters.
+- **The notification's link.** It opens the task page at its top, while the
+  escalation card is at the bottom, after the connection panels. The person
+  has to look for what the notification is about.
+- **Readability.** Nothing enforces that the question is readable by a
+  person.
+
+The person stated three requirements (2026-12-15):
+
+1. Read the question, discuss it and approve it from the session they are
+   working in, without going to the web, and use the web only when they
+   choose to.
+2. The mechanism must keep working with another harness or model, for
+   example OpenAI's Codex CLI.
+3. Every interface must work: web, phone, terminal, sessions on the web.
+
+## Decision
+
+### 1. A decision request is a record
+
+Every question an agent puts to a person is a `decision_requests` row. It
+holds:
+
+- the person;
+- the subject: a task's escalation, or a session;
+- the context, in prose;
+- the question;
+- the options, each with a key the server assigns, a label and its
+  consequence;
+- the recommended option and why;
+- whether an answer outside the options is admitted;
+- the digest of the text as shown;
+- the state: open, answered, withdrawn;
+- the answer, with who gave it, through which channel, and when.
+
+A database constraint admits one answer.
+
+The server refuses a request:
+
+- without context;
+- with an option that has no consequence;
+- with labels that are bare numbers or that repeat.
+
+A schema cannot make prose clear. It does make sure that nothing a person
+needs in order to decide is missing.
+
+An answer names the request by id and the digest it was shown. A digest that
+does not match is refused, and the current text is returned. The agent
+receives the label of the chosen option, never an index.
+
+### 2. The session is the first interface, through one Mycelium tool
+
+*Replaced by the amendment of 2026-12-15 below: an answer that reaches
+the server through the session is not the person's act.*
+
+**The tool.** An agent asks through the MCP tool `ask_person`, which creates
+the record.
+
+**How the answer stays out of the model.** In the session the question
+reaches the person as an MCP elicitation: a form the client shows on behalf
+of the server. The form's answer goes from the client to the server without
+passing through the model, and the model sees only the tool's result.
+
+**Stateless, as the server stays.** The server keeps its stateless
+transport, authenticated on every request. It uses the stateless form of
+elicitation in protocol revision 2026-07-28:
+
+1. The first call returns `input_required` with the form and an opaque state
+   naming the record.
+2. The client shows the form.
+3. The client calls the tool again, carrying the answer.
+
+No server-initiated request and no transport session are involved.
+
+**Discussing and approving.** The person discusses the question in the chat,
+as with any other turn. Only the act of answering goes through the form.
+When the person changes their mind in the discussion, the agent asks again
+with a new request. Revising a request rewrites its text and its digest, and
+an answer to the old text is refused.
+
+**Measured on Claude Code 2.1.347, with a stateless HTTP probe server:**
+
+- the form appears as "MCP server requests your input", with the options and
+  their consequences;
+- the server receives `accept` with the chosen label, and the model receives
+  the tool result;
+- Esc sends `cancel`;
+- in auto mode the form is still shown to the person.
+
+The same form is documented for remote connectors and for cloud sessions on
+the web, where it appears as a card.
+
+### 3. Every other interface answers the same record
+
+- **Web.** `/decisions/<id>` shows the context, the question, and a button
+  per option, with a free field when one is admitted. An open decision
+  appears in Today, and at the top of its task's page, not after the panels.
+- **Notification.** It carries the full text, without a cut, and a link to
+  `/decisions/<id>`, which opens the decision itself.
+- **Telegram buttons.** A notification on Telegram carries one button per
+  option only through a callback that the server handles with no model in
+  the path. A turn of the Telegram assistant is mediated by a model, so it
+  cannot carry a person's answer.
+- **Terminal.** A terminal the person has unlocked answers with
+  `mycelium decision answer <id> <label>`.
+
+### 4. The first answer recorded wins
+
+The record takes the first answer. A later answer is refused, and the refusal
+names the answer that won and its channel.
+
+When the person answers on the web while the form is open in the session,
+the session gets the recorded answer as soon as the form is submitted or
+dismissed. A form answer that arrives after that is discarded, and the tool
+result says so.
+
+Measured: the web answer won, the form answer was discarded, and the model
+received the web answer.
+
+### 5. A question can wait
+
+*Amended on 2026-12-15 below: there is no form to dismiss; the request
+waits from its creation.*
+
+When the person dismisses the form, or the client cannot show one, the
+request stays open. The tool returns "waiting as decision `<id>`, answer
+from any interface", and the agent ends its turn.
+
+When the person answers, the session receives a content-free doorbell in its
+inbox and reads the record. Its authority comes from the record, not from
+the doorbell. Measured: a session woken by a peer-framed message read a
+record resolved by a person, and acted on it.
+
+A deadline never decides (ADR-0104, amendment of 2026-12-13).
+
+### 6. A client without stateless elicitation is a declared gap
+
+*Replaced by the amendment of 2026-12-15 below: an answer that reaches
+the server through the session is not the person's act.*
+
+**Codex CLI.** At commit c618b10 of its source, Codex implements the
+stateless elicitation behind the feature `mcp_2026_07_28`, which is under
+development and disabled by default. With it disabled, the tool falls back
+to decision 5: the full text in the result, the answer from any other
+interface, the doorbell.
+
+**Answers typed in the chat.** An agent never records an answer typed in the
+chat as the person's decision, on any client. Mycelium could not tell it
+from the model's own words.
+
+**Recording the gap.** This is recorded as a gap per client, and the
+acceptance suite runs on every client listed as supported.
+
+### 7. An answer given in the session is the person's act
+
+*Replaced by the amendment of 2026-12-15 below: an answer that reaches
+the server through the session is not the person's act.*
+
+**Why.** The client captures the answer and the model cannot write it, so an
+answer from the session's form resolves an escalation like an answer on the
+web. The person chose this on 2026-12-15, on the condition that it holds
+whatever the harness or model, which the protocol-level form satisfies.
+
+**Limits.**
+
+- The client can be configured to answer on the person's behalf, for
+  example with an `Elicitation` hook in Claude Code. That is the person's own
+  configuration on their own machine, so it falls within the ADR-0112
+  boundary.
+- Codex's automatic modes accept only an empty form. A request always has a
+  required choice with no default, so an automatic accept fails validation
+  and never stands for an answer.
+
+### 8. Escalations carry a decision request
+
+An escalation keeps its typed reason: rounds, budget, spec or scope. Its
+proposal and its resolution become a decision request. The answer binds by
+the request's id, which removes the binding by task and reason and the
+cut of the proposal.
+
+### 9. A confirmation of a reserved act stays separate
+
+In a confirmation the answer is the act: the server executes it as the
+person's act, after checking the digest of its arguments and the state of
+what it touches (ADR-0066). A confirmation may use the same form to reach the
+person in the session, but its execution stays with the server.
+
+## Consequences
+
+**What gets built:**
+
+- a migration: `decision_requests`, the escalation's link to its request, and
+  the backfill of open escalations;
+- the service, the REST surface and the MCP tool;
+- `/decisions/<id>` on the web, and the decision first on the task page;
+- the notification's full text and link;
+- the model-free Telegram callback;
+- the CLI command;
+- the amendments to ADR-0104 and ADR-0079.
+
+**Tests and errors:**
+
+- an end-to-end test on a real Claude Code session drives the form, the web
+  race, Esc and the doorbell;
+- the same suite runs on Codex with the feature enabled;
+- a refusal carries a stable code: digest mismatch, already answered, label
+  unknown, unreadable request.
+
+## Alternatives rejected
+
+| alternative | why it was rejected |
+|---|---|
+| Harness hooks: a native dialog kept open by a `PermissionRequest` hook, with `PostToolUse` recording the answer | Measured to work, but only in Claude Code, which fails requirement 2. |
+| A tmux popup driven by a hook | Same objection, and it needs tmux. |
+| The answer typed in the chat | A model writes it, so it is indistinguishable from the model's own words. |
+| A stateful MCP transport, to send the form as a server request during the call | It reopens the session that the stateless transport removed. The stateless form does the same job (measured). |
+| Free text reduced to an option by a model | An error in the reduction decides in the person's place. |
+| A client's channel feature | Its events are not the person's words, and it exists in one client. |
+| One record for questions and confirmations | Rejected at first because a confirmation is an act the server executes; adopted by the second amendment, which found that a question's answer is often an act too. |
+
+## Limits
+
+- **The form stays open after an answer from elsewhere.** After a web
+  answer, the session's form stays on screen until it is touched. Claude
+  Code 2.1.347 and Codex do not close a form when the server cancels it
+  (measured on Claude Code, and read in Codex's source). Meanwhile the
+  session's turn stays blocked, and nothing is lost.
+- **Not yet measured:**
+  - the form in a claude.ai chat on the web;
+  - Codex with the feature enabled, run live rather than read;
+  - macOS.
+- **What the digest proves.** It proves which text the person was shown, not
+  that the text is true.
+
+## Amendment (2026-12-15, task 4fd0eee5): the person answers through a channel the model cannot reach, one gesture per interface
+
+Decided by Angelo in session the same day, after an adversarial review
+against the reference projects and an inventory of agent harnesses. The
+design note 7c5de1c9 (rev. 5 and later) holds the evidence.
+
+### Why decisions 2, 6 and 7 were wrong
+
+**The session's answer is not the person's.** Decision 7 held that a model
+cannot write an answer given in the session's form. That is true of the
+model's tool call, not of its shell:
+
+- the form's answer reaches the server as `input_responses` on a call
+  authenticated by an agent token, the only kind the MCP transports accept
+  (`mcp/src/mycelium_mcp/main.py`, `authenticate`);
+- the token the CLI stores is an agent token too
+  (`cli/src/mycelium_cli/terminal.py`), and the model's shell uses it;
+- a model can therefore repeat the `ask_person` call with an answer of its
+  own, and the server cannot tell it from the client's.
+
+The amendment of 2026-12-08 to
+[ADR-0066](0066-a-person-decides-an-agent-carries-it-out.md) already stated
+that no MCP caller is known to be the person; decision 7 contradicted it.
+
+**It was not harness-independent.** Read from each harness's source on
+2026-12-15:
+
+- form elicitation exists in about half of the harnesses surveyed, and is
+  missing in several that drive any model;
+- the stateless form of revision 2026-07-28 is on by default in fewer still;
+- one web client gives the person about 90 seconds to answer a form.
+
+A design that needs the form fails the requirement that it work whatever the
+model and the harness.
+
+### What replaces them
+
+**1. Authority comes only from a channel the model cannot reach.** An answer
+is the person's act only when it arrives on one of these channels:
+
+- **Mycelium on the web and the phone**, under a person's session:
+  - every page shows the open decisions in its bar, with one button per
+    option;
+  - `/decisions/<id>` shows the full text;
+  - a push notification carries one action button per option.
+- **Telegram**:
+  - one button per option, through a callback that the server handles with
+    no model in the path;
+  - the sender must be the Telegram account linked to the person;
+  - the callback data carries the request's digest, so a button for a
+    revised request is refused.
+- **An unlocked terminal**
+  ([ADR-0112](0112-a-terminal-unlocked-by-a-person-stays-the-persons.md)):
+  - `mycelium decision watch`, in a shell that is not the harness's child
+    (for example the pane beside the session), shows each open decision and
+    answers with one key;
+  - `mycelium decision answer <id> <label>` answers in a single command.
+
+Each channel answers with one gesture.
+
+**2. The session is where the person reads and discusses.** The agent asks
+through `ask_person`, which:
+
+- creates the record;
+- returns at once with the full text and the link to `/decisions/<id>`;
+- leaves the request waiting from its creation.
+
+The agent shows the question and the link, discusses it in the chat, and
+receives the answer when it is recorded. If its tool call is still open, the
+call returns the answer; otherwise the doorbell of decision 5 wakes the
+session.
+
+No form is involved, so the server stays stateless and nothing depends on
+what the harness supports.
+
+**3. Nothing typed in the session counts as an answer.** Not text in the
+chat, and not a code. Two codes were weighed and rejected:
+
+- **A time-based one-time code typed with the option.** It proves the person
+  only where the model cannot see it, which is the form, so it fails in
+  every harness without one. Typed in the chat, the model forwards it and
+  can pair it with another option inside the code's validity.
+- **A code bound to each option,** sent on Telegram or shown in Mycelium.
+  It is secure, but dominated: reading it requires being on a channel of the
+  person, where one click on the option is already the answer with the same
+  proof, and copying, switching back and pasting add steps without adding
+  security.
+
+**4. Readability.** A request without a recommendation is refused, alongside
+the refusals of decision 1.
+
+**5. Every host has its own doorbell, declared.**
+
+- The doorbell of decision 5 goes through the host's own adapter: the inbox
+  relay of [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md)
+  for Claude Code.
+- A host without one is recorded as a gap, and its session learns the answer
+  on its next call to Mycelium.
+- The answer never travels in the doorbell.
+
+**6. Executors write the same record.**
+
+- An interrupt in an executor of
+  [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md) is a decision
+  request, and the run resumes on its answer.
+- ADR-0121 calls that interrupt "a confirmation with a deadline". Read
+  together with this record, the deadline may end the run's wait, but it
+  never decides in the person's place.
+
+### What the person gives up
+
+An approval typed inside the session's own input box cannot be proved to be
+the person's on any harness, because the model controls that channel. The
+nearest equivalent is the unlocked pane beside the session: one key, no web,
+no phone.
+
+
+## Amendment (2026-12-15, task 564847f4): one record for questions and confirmations; an option may be an act
+
+Decided by Angelo in session the same day, on design note 9283e3a4 (rev. 3).
+It replaces decision 9 and the rejected alternative "one record for
+questions and confirmations", and amends decisions 1 and 8.
+
+### Why decision 9 was wrong
+
+Decision 9 kept a confirmation (ADR-0066) apart because its answer is an act
+the server executes. Writing the requests of the escalations the server
+raises on its own showed that a question's answer is often an act too:
+
+- When the budget is spent, the useful answers are "set a new budget" and
+  "do not do it". "Carry on" without a new budget was measured to bring the
+  task straight back: the next take calls `after_spend` again
+  (`services/task_leases.py`, the three call sites) and raises the same
+  escalation.
+- Both useful answers are acts reserved to a person (`tasks.set_budget`,
+  `tasks.decide`). With two records, the person would answer the question
+  and then confirm a second record, and the act would need a second
+  executor next to the confirmations' own.
+
+One record with options that may be acts removes both the second gesture
+and the second executor.
+
+### What replaces it
+
+**Options have a kind.** An option is either:
+
+- an `answer`, which is recorded and returned to the agent; or
+- an `act`, which names an operation reserved to a person, its arguments,
+  and the arguments the person may change.
+
+Picking an act option runs the operation as the person's act, through the
+one executor (`services/person_acts.run`). The executor checks the
+following before running:
+
+- the digest of the arguments shown;
+- that only the arguments the option lets the person change were changed;
+- that the objects the act touches are in the state they were in when the
+  request was written.
+
+An editable argument may never name one of those objects.
+
+**A confirmation is a request about an act.** A model's call to an operation
+reserved to a person (ADR-0066) writes a request with:
+
+- subject `act`;
+- the context and question taken from the operation's description, with its
+  arguments named in words;
+- two options: Confirm (the act) and Decline (an answer).
+
+It expires 30 minutes after it is written, as before. The table
+`person_confirmations` is migrated into `decision_requests` and dropped
+(migration 0097); its endpoints become `decisions.pending`,
+`decisions.show` and `decisions.answer`. The page is `/decisions/<id>`.
+
+**The server writes the request of an escalation it raises.** The text
+comes from the catalogue, in the owner's language:
+
+- Budget spent. The options are a new budget (an act of `tasks.set_budget`
+  whose limits the person may change; recommended), not doing the task (an
+  act of `tasks.decide`), and an answer in the person's own words.
+- Send-backs past the workflow's threshold, raised by a person's move or a
+  realignment. The options are another round (an answer; recommended), not
+  doing the task, and the person's own words.
+
+An agent that escalates, or whose send-back escalates, writes the request in
+place of the old free-text proposal. That proposal and the resolution are
+gone (amending decision 8).
+
+**The answer closes the escalation, and only the answer does.**
+
+- `tasks.resolve_escalation` and its binding by task and reason are removed.
+  An answer to the first question of a reason could land on the second
+  question of the same reason; now an answer names the request's id and the
+  digest of the text it was given.
+- A trigger closes the escalation when its request is answered.
+- A deferred constraint refuses an escalation without a request.
+- The resolution trigger refuses to close an escalation whose request is
+  still open.
+- A person's move into a state that ends the work answers every open request
+  of the task as `move`, naming the state. The request whose act is making
+  that move is excepted.
+
+**The record.** These columns are added to those of decision 1:
+
+- `subject`: escalation, session or act;
+- `answer_params`: the arguments the person changed;
+- `answered_via`: option, other or move;
+- `result`: what an act returned;
+- `revised_at`, `withdrawn_at`, `expires_at`.
+
+The following are refused by the database, not only by the service:
+
+- an answer from anyone but the person;
+- an answer to an expired request;
+- a change to the text once answered.
+
+The agent that wrote a request may revise it while it is open (`decisions.revise`),
+and the digest changes with it.
+
+### Limits
+
+- The channel is recorded as `person_session` for every answer: the web and
+  an unlocked terminal are not told apart yet. Telegram, push and the
+  terminal's own channel come with tasks fd36c6d5, 53f5955a and 62cd3c0e.
+- The backfill gives the escalations raised before migration 0097 the frozen
+  English text of their proposal, with two options (accept, reject). A
+  confirmation pending at the migration keeps its act and its expiry.

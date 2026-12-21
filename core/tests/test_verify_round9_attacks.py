@@ -15,6 +15,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -196,7 +197,11 @@ async def test_a_person_who_reopens_a_task_is_not_overruled_by_their_old_decisio
     """ADR-0102, Limits: "A person who changes their mind reopens the task an
     agent closed under it." After that reopen, the same decision must not let
     a model close the reworked task as wontfix again: otherwise reopening is
-    no withdrawal at all, and the decision outlives the person's later act."""
+    no withdrawal at all, and the decision outlives the person's later act.
+
+    theory/Close.sym, ``REOPEN_RETIRES_THE_DECISIONS``: observed failing on 2026-12-08 with
+    check_for_close not comparing the rounds.
+    """
     o = await _org_with_reopen_of_wontfix()
     task_id = await o.task()
     checker = await _in_station(o, task_id)
@@ -229,7 +234,7 @@ async def test_the_view_lists_every_task_waiting_for_the_person(_embedder: None)
                 actor_id=o.user,
                 task_id=t,
                 reason=EscalationReason.scope,
-                proposal="split it",
+                request=asking("split it"),
             )
     from mycelium_core.operations.escalation import WaitingIn
 
@@ -331,8 +336,11 @@ async def test_a_loop_through_projects_of_different_thresholds_reaches_the_perso
     bot, _ = await _assistant_session(o, "bot")
     task_id = await o.task()
 
+    # The bot writes as a worker it opened (docs/adr/0115).
+    bot_worker = await o.worker("rehome", bot)
+
     async def rehome(to: uuid.UUID) -> None:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, bot_worker) as s:  # type: ignore[attr-defined]
             await tasks_svc.attach_tag(s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=to)
 
     async def state_name() -> str:
@@ -418,9 +426,7 @@ async def test_the_sweep_raising_a_reason_another_writer_holds_does_not_fail(
 
     async def person() -> None:
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-            await escalations_svc.after_spend(
-                s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=None
-            )
+            await escalations_svc.after_spend(s, org_id=o.org, actor_id=o.user, task_id=task_id)
             raised.set()
             await go.wait()
 

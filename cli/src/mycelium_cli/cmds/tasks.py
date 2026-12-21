@@ -5,21 +5,25 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import enum
+import json
 from pathlib import Path
 from typing import Any
 
 import typer
+from rich.markup import escape
 
 from mycelium_cli.cmds import worker as worker_cmd
 from mycelium_cli.cmds._common import (
+    IDEMPOTENCY_HELP,
     client,
     get_json,
+    post_create,
     resolve_id,
     short_id,
     upload_attachments,
 )
 from mycelium_cli.completion import complete_task_id
-from mycelium_cli.http import CLIError
+from mycelium_cli.http import CLIError, error_code
 from mycelium_cli.ui import (
     body_or_none,
     edit_in_editor,
@@ -74,7 +78,7 @@ def _resolve_tag(c: Any, name_or_id: str) -> str:
 # structural (ADR-0050: exactly one of each) and have their own
 # single-valued flags, so a repeated ``-t`` can no longer name a second
 # client and be silently accepted.
-_FREEFORM_KINDS = ("generic", "memory_channel")
+_FREEFORM_KINDS = ("generic",)
 _STRUCTURAL_HINT = "A task's client and project are structural: pass them as --client / --project."
 
 
@@ -171,16 +175,56 @@ def show(
     with client() as c:
         full = _resolve_task(c, task_id)
         task = get_json(c.get(f"/tasks/{full}"))
-        comments = get_json(c.get(f"/tasks/{full}/comments"))
-        reminders = get_json(c.get(f"/tasks/{full}/reminders"))
+        # Comments, reminders and ended waits are each their own read with its
+        # own scope (comments:read, notifications:read, dependencies:read), and
+        # a credential may hold tasks:read without them: the self-service and
+        # the extension scope sets hold none of the three. A read refused for
+        # a missing scope is left out and said; any other failure still fails.
+        left_out: list[dict[str, str]] = []
+        comments = _optional_read(c.get(f"/tasks/{full}/comments"), "comments", left_out)
+        reminders = _optional_read(c.get(f"/tasks/{full}/reminders"), "reminders", left_out)
+        ended = _optional_read(
+            c.get("/dependencies/ended", params={"task_id": full, "limit": 5}),
+            "ended_waits",
+            left_out,
+        )
     if json_mode():
-        emit_json({"task": task, "comments": comments, "reminders": reminders})
+        emit_json(
+            {
+                "task": task,
+                "comments": comments,
+                "reminders": reminders,
+                "ended_waits": ended["items"] if ended is not None else None,
+                # Each part that is null above because it was refused, with
+                # the server's code; null with no entry here does not occur.
+                "left_out": left_out,
+            }
+        )
         return
     out().print(f"[bold]{task['title']}[/bold]  [dim]({task['state']})[/dim]")
     out().print(
         f"id: {task['id']}  pri: {task['priority']}  ver: {task['version']}"
         f"  assignee: {task.get('assignee_handle') or '-'}"
     )
+    for hold in task.get("held_back_by") or []:
+        out().print(
+            f"[bold]Cannot start: it waits for[/bold] {escape(hold['title'])} ({hold['state']}) "
+            f"[bold]{_WAITS_FOR[hold['type']]}[/bold]"
+        )
+        out().print(f"  {escape(_why(hold))}")
+        out().print(
+            f"  stop waiting: mycelium task unwait {short_id(task['id'])} "
+            f"{short_id(hold['task_id'])}"
+        )
+    for gone in ended["items"] if ended is not None else []:
+        out().print(
+            f"[bold]Ended:[/bold] {escape(gone['successor_title'])} waited for "
+            f"{escape(gone['predecessor_title'])} {_WAITS_FOR[gone['type']]}"
+        )
+        out().print(f"  {escape(_why(gone))}")
+        out().print(f"  {escape(_ended(gone))}; put back: mycelium task rewait {gone['id']}")
+    if ended is not None and ended["next_cursor"]:
+        out().print("  [dim]and more ended before: GET /dependencies/ended[/dim]")
     if task.get("verifier_id"):
         # Who checks the work in the checking station; a person here asked
         # to, and an agent does not close the task while they are.
@@ -204,6 +248,26 @@ def show(
         out().print("\n[bold]comments[/bold]")
         for cm in comments:
             out().print(f"  [{short_id(cm.get('id'))}] {cm.get('body')}")
+    for part in left_out:
+        out().print(
+            f"[dim]{_LEFT_OUT[part['part']]} not shown: this credential may not read them "
+            f"({part['code']}).[/dim]"
+        )
+
+
+_SCOPE_DENIED = "agent.scope_denied"
+_LEFT_OUT = {"comments": "Comments", "reminders": "Reminders", "ended_waits": "Ended waits"}
+
+
+def _optional_read(resp: Any, part: str, left_out: list[dict[str, str]]) -> Any:
+    """The body of a read `task show` can do without, or None when the
+    server refused it for a scope the credential lacks, recorded in
+    ``left_out``. Only that refusal: a 403 for a role or a person-only act,
+    or any other failure, raises as every read does."""
+    if resp.status_code == 403 and error_code(resp) == _SCOPE_DENIED:
+        left_out.append({"part": part, "code": _SCOPE_DENIED})
+        return None
+    return get_json(resp)
 
 
 class _IndexScope(enum.StrEnum):
@@ -267,6 +331,7 @@ def add(
         help="org|none. 'none' creates the task already out of the search index, "
         "instead of indexing it and unindexing it a moment later.",
     ),
+    idempotency_key: str | None = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ) -> None:
     """Create a task. With no -d/--description, opens $EDITOR for the body."""
     if description == "-":
@@ -306,7 +371,7 @@ def add(
             # afterwards, and a --client contradicting --project is
             # refused before any row exists (ADR-0050).
             payload["tag_ids"] = ids
-        created = get_json(c.post("/tasks", json=payload))
+        created = post_create(c, "/tasks", json=payload, idempotency_key=idempotency_key)
     if json_mode():
         emit_json(created)
         return
@@ -390,7 +455,8 @@ _SHA_OPTION = typer.Option(None, "--sha", help="The commit checked.")
 _RAN_OPTION = typer.Option(
     None,
     "--ran",
-    help="An acceptance command run, as EXIT:COMMAND (0:make test). Repeat it, in order.",
+    help="An acceptance command run, as EXIT:COMMAND (0:make test), or EXIT/COUNT:COMMAND "
+    "with how many elements it examined (0/412:pytest core/tests). Repeat it, in order.",
 )
 _CAUSE_OPTION = typer.Option(
     None,
@@ -398,30 +464,159 @@ _CAUSE_OPTION = typer.Option(
     help="Why the check failed, sending the work back: spec, implementation, gate or tool. "
     "Required of an agent sending work back from the checking station.",
 )
+_ASSERT_OPTION = typer.Option(
+    None,
+    "--assert",
+    help="The check of an assertion of the task's contract (mycelium task contract): "
+    "N:pass, N:fail or N:inconclusive for a judgment, N:EXIT:COMMAND or "
+    "N:EXIT/COUNT:COMMAND for a command assertion. Repeat it, one per assertion.",
+)
+_ATTACK_OPTION = typer.Option(
+    None,
+    "--attack",
+    help="An attack on the delivery, as KIND:EXPECTED:EXIT:COMMAND, KIND one of mutant, "
+    "perturbation or absence (perturbation:1:1:pytest -k broken). A mutant's clean run, "
+    "base tests, changed paths and criteria go in --report-file.",
+)
+_REPORT_FILE_OPTION = typer.Option(
+    None,
+    "--report-file",
+    help="A JSON object with more of the report (base_tests, changed_paths, criteria, "
+    "attacks with their clean run): its keys are added to what the other options give.",
+)
 _TOKENS_OPTION = typer.Option(None, "--tokens", min=0, help="Tokens this possession cost.")
 _CREDITS_OPTION = typer.Option(None, "--credits", min=0.0, help="Credits it cost.")
+# The question a task returned to a person carries (docs/adr/0122): written
+# by the agent that returns it, answered by the person.
+_CONTEXT_OPTION = typer.Option(None, "--context", help="What the person needs to know.")
+_QUESTION_OPTION = typer.Option(None, "--question", help="The question they decide.")
+_ASK_OPTION = typer.Option(
+    None,
+    "--option",
+    help="An option, as 'label::consequence'; repeat it, one per option. The label says "
+    "what the option is, never a number or a letter.",
+)
+_RECOMMEND_OPTION = typer.Option(None, "--recommend", help="The label you recommend.")
+_WHY_OPTION = typer.Option(None, "--why", help="Why you recommend it.")
+_NO_OTHER_OPTION = typer.Option(
+    False, "--no-other", help="The person may only pick an option, not answer in words."
+)
+
+
+def _request(
+    context: str | None,
+    question: str | None,
+    options: list[str] | None,
+    recommend: str | None,
+    why: str | None,
+    no_other: bool,
+) -> dict[str, Any] | None:
+    """The question for the person from the options, or None when none was
+    given. Whether it is readable is the server's to check."""
+    given = (context, question, options, recommend, why)
+    if all(v is None for v in given):
+        return None
+    if any(v is None for v in given):
+        raise CLIError(
+            "A question for the person takes --context, --question, at least one --option, "
+            "--recommend and --why."
+        )
+    parsed: list[dict[str, str]] = []
+    for raw in options or []:
+        label, sep, consequence = raw.partition("::")
+        if not sep:
+            raise CLIError(f"--option takes 'label::consequence'; got {raw!r}.")
+        parsed.append({"label": label.strip(), "consequence": consequence.strip()})
+    return {
+        "context": context,
+        "question": question,
+        "options": parsed,
+        "recommended": recommend,
+        "recommendation": why,
+        "admits_other": not no_other,
+    }
+
+
+def _ran(item: str, option: str) -> dict[str, Any]:
+    """EXIT:COMMAND or EXIT/COUNT:COMMAND, the count being how many elements
+    the command examined."""
+    head, sep, command = item.partition(":")
+    code, slash, count = head.partition("/")
+    try:
+        exit_code: int | None = int(code)
+        checked_count: int | None = int(count) if slash else None
+    except ValueError:
+        exit_code = None
+        checked_count = None
+    if not sep or exit_code is None or (slash and checked_count is None) or not command.strip():
+        raise CLIError(
+            f"{option} takes EXIT:COMMAND or EXIT/COUNT:COMMAND, as 0:make test or "
+            f"0/412:pytest; got {item!r}."
+        )
+    entry: dict[str, Any] = {"command": command.strip(), "exit_code": exit_code}
+    if checked_count is not None:
+        entry["checked_count"] = checked_count
+    return entry
+
+
+_OUTCOMES = ("pass", "fail", "inconclusive")
+
+
+def _assertion(item: str) -> dict[str, Any]:
+    number, sep, rest = item.partition(":")
+    if not sep or not number.strip().isdigit():
+        raise CLIError(f"--assert takes N:OUTCOME or N:EXIT:COMMAND; got {item!r}.")
+    if rest.strip() in _OUTCOMES:
+        return {"number": int(number), "outcome": rest.strip()}
+    return {"number": int(number), **_ran(rest, "--assert")}
+
+
+def _attack(item: str) -> dict[str, Any]:
+    parts = item.split(":", 3)
+    try:
+        kind, expected, code, command = parts
+        return {
+            "kind": kind.strip(),
+            "expected_exit": int(expected),
+            "exit_code": int(code),
+            "command": command.strip(),
+        }
+    except ValueError:
+        raise CLIError(
+            f"--attack takes KIND:EXPECTED:EXIT:COMMAND, as perturbation:1:1:pytest; got {item!r}."
+        ) from None
 
 
 def _check_report(
-    sha: str | None, ran: list[str] | None, cause: str | None, proposal: str | None = None
+    sha: str | None,
+    ran: list[str] | None,
+    cause: str | None,
+    request: dict[str, Any] | None = None,
+    asserted: list[str] | None = None,
+    attacks: list[str] | None = None,
+    report_file: Path | None = None,
 ) -> dict[str, Any] | None:
     """The report of a check from the options, or None when none was given.
-    The shape is the server's to check; only EXIT:COMMAND is parsed here."""
-    commands: list[dict[str, Any]] = []
-    for item in ran or []:
-        code, sep, command = item.partition(":")
+    The shape is the server's to check; the options are only split here."""
+    report: dict[str, Any] = {}
+    if report_file is not None:
         try:
-            exit_code = int(code)
-        except ValueError:
-            exit_code = None
-        if not sep or exit_code is None or not command.strip():
-            raise CLIError(f"--ran takes EXIT:COMMAND, as 0:make test; got {item!r}.")
-        commands.append({"command": command.strip(), "exit_code": exit_code})
-    report: dict[str, Any] = {
-        k: v for k, v in (("sha", sha), ("cause", cause), ("proposal", proposal)) if v is not None
-    }
+            extra = json.loads(report_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise CLIError(f"--report-file: {exc}") from None
+        if not isinstance(extra, dict):
+            raise CLIError("--report-file holds a JSON object.")
+        report.update(extra)
+    report.update(
+        {k: v for k, v in (("sha", sha), ("cause", cause), ("request", request)) if v is not None}
+    )
+    commands = [_ran(item, "--ran") for item in ran or []]
     if commands:
         report["commands"] = commands
+    if asserted:
+        report["assertions"] = [_assertion(item) for item in asserted]
+    if attacks:
+        report["attacks"] = [*report.get("attacks", []), *(_attack(a) for a in attacks)]
     return report or None
 
 
@@ -438,6 +633,9 @@ def done(
     worker: str | None = _WORKER_OPTION,
     sha: str | None = _SHA_OPTION,
     ran: list[str] | None = _RAN_OPTION,
+    asserted: list[str] | None = _ASSERT_OPTION,
+    attack: list[str] | None = _ATTACK_OPTION,
+    report_file: Path | None = _REPORT_FILE_OPTION,
     tokens: int | None = _TOKENS_OPTION,
     credits: float | None = _CREDITS_OPTION,
 ) -> None:
@@ -446,12 +644,15 @@ def done(
     The CLI moves as an agent, so it closes only from a checking station,
     work it did not author in this round, on a task with no person as
     verifier; its own work goes to 'verify'. The close is recorded as a
-    check, with ``--sha`` and each ``--ran``."""
+    check, with ``--sha``, each ``--ran``, the check of every assertion of
+    the contract (``--assert``) and each ``--attack``."""
     _transition(
         task_id,
         target_name="done",
         worker=worker,
-        report=_check_report(sha, ran, None),
+        report=_check_report(
+            sha, ran, None, asserted=asserted, attacks=attack, report_file=report_file
+        ),
         cost=_cost(tokens, credits),
     )
 
@@ -487,11 +688,20 @@ def to(
     sha: str | None = _SHA_OPTION,
     ran: list[str] | None = _RAN_OPTION,
     cause: str | None = _CAUSE_OPTION,
-    proposal: str | None = typer.Option(
-        None,
-        "--proposal",
-        help="What you propose a person decide, when this send-back returns the task to a "
-        "person: the one that reaches the workflow's threshold, or one with cause spec.",
+    context: str | None = _CONTEXT_OPTION,
+    question: str | None = _QUESTION_OPTION,
+    option: list[str] | None = _ASK_OPTION,
+    recommend: str | None = _RECOMMEND_OPTION,
+    why: str | None = _WHY_OPTION,
+    no_other: bool = _NO_OTHER_OPTION,
+    asserted: list[str] | None = _ASSERT_OPTION,
+    attack: list[str] | None = _ATTACK_OPTION,
+    report_file: Path | None = _REPORT_FILE_OPTION,
+    base_sha: str | None = typer.Option(
+        None, "--base-sha", help="Taking the work: the commit it starts from, frozen with it."
+    ),
+    repository: str | None = typer.Option(
+        None, "--repository", help="Taking the work: the repository it is done in."
     ),
     tokens: int | None = _TOKENS_OPTION,
     credits: float | None = _CREDITS_OPTION,
@@ -504,7 +714,10 @@ def to(
 
     Leaving the checking station ends a check, which is recorded: ``--sha``
     the commit checked, ``--ran`` each acceptance command with its exit
-    code, and, sending the work back, ``--cause``. ``--tokens`` and
+    code, and, sending the work back, ``--cause``. A send-back that returns
+    the task to a person (the one that reaches the workflow's threshold, or
+    one with cause spec) carries the question they decide: ``--context``,
+    ``--question``, each ``--option``, ``--recommend`` and ``--why``. ``--tokens`` and
     ``--credits`` are what holding the task cost."""
     _transition(
         task_id,
@@ -512,8 +725,19 @@ def to(
         worker=worker,
         duplicate_of=duplicate_of,
         decision=decision,
-        report=_check_report(sha, ran, cause, proposal),
+        report=_check_report(
+            sha,
+            ran,
+            cause,
+            _request(context, question, option, recommend, why, no_other),
+            asserted=asserted,
+            attacks=attack,
+            report_file=report_file,
+        ),
         cost=_cost(tokens, credits),
+        base={
+            k: v for k, v in (("base_sha", base_sha), ("repository", repository)) if v is not None
+        },
     )
 
 
@@ -550,7 +774,8 @@ def verifier(
 @app.command()
 def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
     """The checks of a task, oldest first: who checked it and with which
-    model, the outcome, the commit, the commands with their exit codes, why
+    model, the outcome, the commit, the commands with their exit codes and
+    how many elements each examined, why
     a failed one failed, and whether the work it closed was reopened."""
     with client() as c:
         full = _resolve_task(c, task_id)
@@ -572,7 +797,329 @@ def checks(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) 
             line += f"  reopened {r['reopened_at'][:16]}"
         out().print(line)
         for cmd in r.get("commands") or []:
-            out().print(f"    [{cmd['exit_code']}] {cmd['command']}")
+            count = cmd.get("checked_count")
+            seen = "" if count is None else f", {count} checked"
+            out().print(f"    [{cmd['exit_code']}{seen}] {cmd['command']}")
+
+
+@app.command()
+def contract(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    history: bool = typer.Option(
+        False, "--history", help="Every revision and every attempt's commitment, oldest first."
+    ),
+) -> None:
+    """The task's contract: its numbered assertions, each a command that
+    passes by exiting 0 or a judgment, the current attempt's commitment (the
+    contract frozen when the work was taken, with its base commit) and how
+    complete it is."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        if history:
+            got = get_json(c.get("/tasks/contract-history", params={"task_id": full}))
+        else:
+            got = get_json(c.get("/tasks/contract", params={"task_id": full}))
+    if json_mode():
+        emit_json(got)
+        return
+    revisions = got["revisions"] if history else [got["contract"]] if got["contract"] else []
+    if not revisions:
+        info("no contract: " + ("its description" if got.get("implicit") else "none written"))
+    for rev in revisions:
+        out().print(
+            f"revision {rev['revision']}  by {rev['author_class']}  {rev['created_at'][:16]}"
+        )
+        for a in rev["assertions"]:
+            tail = f"  [{a['command']}]" if a.get("command") else ""
+            out().print(f"  {a['number']}. ({a['kind']}) {a['statement']}{tail}")
+    for cm in got["commitments"] if history else [got["commitment"]] if got["commitment"] else []:
+        base = f"  base {cm['base_sha'][:12]}" if cm.get("base_sha") else ""
+        out().print(f"attempt {cm['check_round']}: {cm['state']}{base}")
+    if not history:
+        done_ = got["completeness"]
+        out().print(f"completeness {done_['score']}/{done_['of']}")
+
+
+_CONTRACT_COMMAND_OPTION = typer.Option(
+    None,
+    "--command",
+    help="A command assertion, as N:STATEMENT::COMMAND (1:the suite passes::make test). Repeat it.",
+)
+_CONTRACT_JUDGMENT_OPTION = typer.Option(
+    None, "--judgment", help="A judgment, as N:STATEMENT. Repeat it."
+)
+_CONTRACT_SECTION_OPTION = typer.Option(
+    None,
+    "--section",
+    help="A section, as NAME=TEXT, NAME one of goal, scope, io, data, edge_cases, constraints, "
+    "non_changes. Repeat it.",
+)
+
+
+@app.command("contract-set")
+def contract_set(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    command: list[str] | None = _CONTRACT_COMMAND_OPTION,
+    judgment: list[str] | None = _CONTRACT_JUDGMENT_OPTION,
+    section: list[str] | None = _CONTRACT_SECTION_OPTION,
+    reason: str | None = typer.Option(None, "--reason", help="Why it changes."),
+) -> None:
+    """Write a revision of the task's contract. Once the work is taken it is
+    frozen: an agent that authored the round does not revise it."""
+    assertions: list[dict[str, Any]] = []
+    for item in command or []:
+        head, sep, cmd = item.partition("::")
+        number, sep2, statement = head.partition(":")
+        if not sep or not sep2 or not number.strip().isdigit():
+            raise CLIError(f"--command takes N:STATEMENT::COMMAND; got {item!r}.")
+        assertions.append(
+            {
+                "number": int(number),
+                "kind": "command",
+                "statement": statement.strip(),
+                "command": cmd.strip(),
+            }
+        )
+    for item in judgment or []:
+        number, sep, statement = item.partition(":")
+        if not sep or not number.strip().isdigit():
+            raise CLIError(f"--judgment takes N:STATEMENT; got {item!r}.")
+        assertions.append(
+            {"number": int(number), "kind": "judgment", "statement": statement.strip()}
+        )
+    sections: dict[str, str] = {}
+    for item in section or []:
+        name, sep, text = item.partition("=")
+        if not sep:
+            raise CLIError(f"--section takes NAME=TEXT; got {item!r}.")
+        sections[name.strip()] = text.strip()
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        body: dict[str, Any] = {"task_id": full, "assertions": assertions, "sections": sections}
+        if reason is not None:
+            body["reason"] = reason
+        got = get_json(c.post("/tasks/contract", json=body))
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"task {short_id(full)} contract revision {got['contract']['revision']}")
+
+
+def _print_handoff(got: dict[str, Any]) -> None:
+    by = got.get("worker_label") or (got["worker_id"] or "a person")
+    out().print(
+        f"handoff of {got['written_at'][:16]}  by {by}"
+        + ("" if got["this_round"] else "  (an earlier round)"),
+        markup=False,
+    )
+    for title, key in (
+        ("OUTSIDE THE HUB", "outside_text"),
+        ("DONE", "done"),
+        ("REMAINING", "remaining"),
+        ("DECIDED", "decided"),
+        ("DOUBTS", "doubts"),
+    ):
+        out().print(f"\n{title}", markup=False)
+        if key == "outside_text" and got.get("reread_first"):
+            out().print(got["reread_first"], markup=False)
+        out().print(got[key] or "nothing", markup=False)
+
+
+@app.command()
+def handoff(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
+    """The last handoff written on the task: what lives outside Mycelium
+    first, with the command that reads each state again, then what was done,
+    what remains, what was decided and the doubts."""
+    with client() as c:
+        full = _resolve_task(c, task_id)
+        got = get_json(c.get("/tasks/handoff", params={"task_id": full}))["handoff"]
+    if json_mode():
+        emit_json(got)
+        return
+    if got is None:
+        info("no handoff written on this task.")
+        return
+    _print_handoff(got)
+
+
+_TAKE_BASE_OPTION = typer.Option(
+    None, "--base-sha", help="The commit the work starts from, frozen with the take."
+)
+_TAKE_REPOSITORY_OPTION = typer.Option(
+    None, "--repository", help="The repository the work is done in."
+)
+_TAKE_CONTEXT_OPTION = typer.Option(
+    True, "--context/--no-context", help="Print what the worker needs to work the task."
+)
+
+
+def _taking_worker(worker: str | None) -> str:
+    raw_worker = worker_cmd.current_worker(worker)
+    if raw_worker is None:
+        raise CLIError(
+            "the CLI takes a task as a worker, and this shell has none.",
+            hint='Run: eval "$(mycelium worker open)"   (or pass --worker)',
+        )
+    return worker_cmd.parse_worker(raw_worker)
+
+
+def _print_taken(lease: dict[str, Any], context: dict[str, Any] | None) -> None:
+    success(f"task {short_id(lease['task_id'])} taken until {lease['expires_at'][:16]}")
+    if context is not None:
+        out().print(f"\n{context['text']}", markup=False, highlight=False)
+
+
+@app.command()
+def take(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    worker: str | None = _WORKER_OPTION,
+    base_sha: str | None = _TAKE_BASE_OPTION,
+    repository: str | None = _TAKE_REPOSITORY_OPTION,
+    context: bool = _TAKE_CONTEXT_OPTION,
+) -> None:
+    """Take a task for this shell's worker, and print its context: why it
+    was last sent back, what it asks for, its contract and plan, the last
+    handoff, where the work is and the step to do first."""
+    worker_id = _taking_worker(worker)
+    with client() as c:
+        c.worker = worker_id
+        full = _resolve_task(c, task_id)
+        with worker_cmd.explain_worker_errors(worker_id):
+            got = get_json(
+                c.post(
+                    f"/tasks/{full}/leases",
+                    json={
+                        "worker_id": worker_id,
+                        "include_context": context,
+                        **({"base_sha": base_sha} if base_sha is not None else {}),
+                        **({"repository": repository} if repository is not None else {}),
+                    },
+                )
+            )
+    if json_mode():
+        emit_json(got)
+        return
+    _print_taken(got, got.get("context"))
+
+
+@app.command()
+def pull(
+    state: str = typer.Argument(..., help="The state to take from, by name (todo, verify)."),
+    into: str | None = typer.Option(
+        None, "--into", help="Move the task into this state as it is taken."
+    ),
+    worker: str | None = _WORKER_OPTION,
+    base_sha: str | None = _TAKE_BASE_OPTION,
+    repository: str | None = _TAKE_REPOSITORY_OPTION,
+    context: bool = _TAKE_CONTEXT_OPTION,
+) -> None:
+    """Take the next free task of a state of the default workflow, and print
+    its context as ``take`` does."""
+    worker_id = _taking_worker(worker)
+    with client() as c:
+        c.worker = worker_id
+        default = next((w for w in get_json(c.get("/workflows")) if w.get("is_default")), None)
+        if default is None:
+            raise CLIError("this workspace has no default workflow.")
+        states = {
+            str(s["name"]): str(s["id"])
+            for s in get_json(c.get(f"/workflows/{default['id']}/states"))
+        }
+        for name in (state, into):
+            if name is not None and name not in states:
+                raise CLIError(f"no state '{name}'. Available: {', '.join(states)}")
+        with worker_cmd.explain_worker_errors(worker_id):
+            got = get_json(
+                c.post(
+                    "/tasks/leases/pull",
+                    json={
+                        "worker_id": worker_id,
+                        "state_id": states[state],
+                        "include_context": context,
+                        **({"transition_to": states[into]} if into is not None else {}),
+                        **({"base_sha": base_sha} if base_sha is not None else {}),
+                        **({"repository": repository} if repository is not None else {}),
+                    },
+                )
+            )
+    if json_mode():
+        emit_json(got)
+        return
+    _print_taken(got["lease"], got.get("context"))
+
+
+_HANDOFF_DONE_OPTION = typer.Option(None, "--done", help="One thing done. Repeat it.")
+_HANDOFF_OUTSIDE_OPTION = typer.Option(
+    None,
+    "--outside",
+    help="What lives outside Mycelium, as WHAT::STATE::COMMAND, the command the one that reads "
+    "its state again (CI run 812::running::gh run view 812). Repeat it.",
+)
+_HANDOFF_FILE_OPTION = typer.Option(
+    None,
+    "--file",
+    help="The whole handoff as JSON (done, remaining, decided, doubts, outside), where each "
+    "thing done carries its sha, command, exit_code and assertion.",
+    exists=True,
+    dir_okay=False,
+)
+
+
+@app.command("handoff-write")
+def handoff_write(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
+    done_: list[str] | None = _HANDOFF_DONE_OPTION,
+    remaining: str = typer.Option("", "--remaining", help="What remains, the next step first."),
+    decided: str = typer.Option("", "--decided", help="What was decided, and why."),
+    doubts: str = typer.Option("", "--doubts", help="What you are not sure of."),
+    outside: list[str] | None = _HANDOFF_OUTSIDE_OPTION,
+    file: Path | None = _HANDOFF_FILE_OPTION,
+    worker: str | None = _WORKER_OPTION,
+) -> None:
+    """Write this worker's handoff on the task, into its work note. The CLI
+    moves and releases as an agent, so it needs one in the round before
+    'verify' and before giving the task back."""
+    raw_worker = worker_cmd.current_worker(worker)
+    if raw_worker is None:
+        raise CLIError(
+            "the CLI writes a handoff as a worker, and this shell has none.",
+            hint='Run: eval "$(mycelium worker open)"   (or pass --worker)',
+        )
+    body: dict[str, Any]
+    if file is not None:
+        if done_ or outside or remaining or decided or doubts:
+            raise CLIError("pass the handoff with --file or with the options, not both.")
+        try:
+            body = json.loads(file.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise CLIError(f"{file} is not JSON: {exc}") from exc
+        if not isinstance(body, dict):
+            raise CLIError(f"{file} does not hold a JSON object.")
+    else:
+        if not done_:
+            raise CLIError("say what was done with --done; nothing done is said as one entry.")
+        entries: list[dict[str, str]] = []
+        for item in outside or []:
+            parts = item.split("::", 2)
+            if len(parts) != 3:
+                raise CLIError(f"--outside takes WHAT::STATE::COMMAND; got {item!r}.")
+            what, state, command = (x.strip() for x in parts)
+            entries.append({"what": what, "state": state, "command": command})
+        body = {
+            "done": [{"what": x} for x in done_],
+            "remaining": remaining,
+            "decided": decided,
+            "doubts": doubts,
+            "outside": entries,
+        }
+    with client() as c:
+        c.worker = worker_cmd.parse_worker(raw_worker)
+        full = _resolve_task(c, task_id)
+        got = get_json(c.post("/tasks/handoff", json={**body, "task_id": full}))
+    if json_mode():
+        emit_json(got)
+        return
+    success(f"handoff written on task {short_id(full)}")
 
 
 @app.command()
@@ -683,6 +1230,7 @@ def comment_add(
     body: str | None = typer.Option(
         None, "--body", "-m", help="Comment body. Use '-' for stdin; omit to open $EDITOR."
     ),
+    idempotency_key: str | None = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ) -> None:
     """Post a comment on a task."""
     if body == "-":
@@ -696,7 +1244,9 @@ def comment_add(
         raise CLIError("empty comment body, aborting.")
     with client() as c:
         full = _resolve_task(c, task_id)
-        cm = get_json(c.post(f"/tasks/{full}/comments", json={"body": body}))
+        cm = post_create(
+            c, f"/tasks/{full}/comments", json={"body": body}, idempotency_key=idempotency_key
+        )
     if json_mode():
         emit_json(cm)
         return
@@ -916,7 +1466,7 @@ def graph(
 ) -> None:
     """Show task dependencies as an ASCII tree.
 
-    With an argument: predecessors above the task, successors below.
+    With an argument: what the task waits for above it, what waits for it below.
     Without: the full graph as an adjacency listing (cheap rendering;
     use the SPA for a real diagram).
     """
@@ -944,25 +1494,28 @@ def _render_task_graph(task: dict[str, Any], deps: list[dict[str, Any]], focus_i
     state = task.get("state", "?")
 
     out().print("")
+
+    def line(d: dict[str, Any], end: str) -> str:
+        lag = d.get("lag_working_minutes") or 0
+        return (
+            f"{short_id(d[f'{end}_id'])}  {escape(_truncate(d[f'{end}_title'], 60))} "
+            f"[dim]({d[f'{end}_state']})[/dim] {_WAITS_FOR[d['type']]}{f' +{lag}m' if lag else ''}"
+            f"  [dim]{escape(_why(d))}[/dim]"
+        )
+
     if predecessors:
-        out().print("[bold]Depends on[/bold]")
+        out().print("[bold]Waits for[/bold]")
         for d in predecessors:
-            kind = d.get("type", "?")
-            lag = d.get("lag_working_minutes") or 0
-            tag = f" [{kind}{f' +{lag}m' if lag else ''}]"
-            out().print(f"  ├── {short_id(d.get('predecessor_id'))}{tag}")
+            out().print(f"  ├── {line(d, 'predecessor')}")
         out().print("  │")
     out().print(f"  [bold]● {short_id(focus_id)}[/bold]  {title}  [dim]({state})[/dim]")
     if successors:
         out().print("  │")
-        out().print("[bold]Blocks[/bold]")
+        out().print("[bold]Waited for by[/bold]")
         for d in successors:
-            kind = d.get("type", "?")
-            lag = d.get("lag_working_minutes") or 0
-            tag = f" [{kind}{f' +{lag}m' if lag else ''}]"
-            out().print(f"  └── {short_id(d.get('successor_id'))}{tag}")
+            out().print(f"  └── {line(d, 'successor')}")
     if not predecessors and not successors:
-        info("[dim]no dependencies.[/dim]")
+        info("[dim]waits for nothing, and nothing waits for it.[/dim]")
 
 
 def _render_full_graph(graph_data: dict[str, Any]) -> None:
@@ -988,7 +1541,7 @@ def _render_full_graph(graph_data: dict[str, Any]) -> None:
         rendered.add(node_id)
         node = nodes.get(node_id) or {}
         connector = "└── " if is_last else "├── "
-        flag = " [red](blocked)[/red]" if node.get("blocked") else ""
+        flag = " [red](waits)[/red]" if node.get("blocked") else ""
         out().print(
             f"{prefix}{connector}{short_id(node_id)}  "
             f"{_truncate(node.get('title', ''), 60)}  [dim]({node.get('state', '?')})[/dim]{flag}"
@@ -1017,6 +1570,11 @@ def _render_full_graph(graph_data: dict[str, Any]) -> None:
 
 # --- internals -------------------------------------------------------
 
+# How long a hold taken only to move the task lasts if it is not given back:
+# the server's shortest lease (``task_lease_min_ttl_seconds``), which it
+# raises a smaller figure to. The move follows the take at once.
+_MOVE_HOLD_SECONDS = 60
+
 
 def _transition(
     task_id: str,
@@ -1027,6 +1585,7 @@ def _transition(
     decision: str | None = None,
     report: dict[str, Any] | None = None,
     cost: dict[str, Any] | None = None,
+    base: dict[str, str] | None = None,
 ) -> None:
     """Move a task as this shell's worker, taking it first if needed.
 
@@ -1036,7 +1595,10 @@ def _transition(
     gives the hold back (moving a task ends its lease). A hold this call
     took for a move the server then refused is given back too: the
     person asked for a move, not for the task to sit taken until its
-    lease runs out."""
+    lease runs out. The server takes it back only with this worker's
+    handoff written, which a move refused for want of one does not have, so
+    a hold taken for the move alone is asked for the shortest time there is
+    and ends by itself when it cannot be given back."""
     raw_worker = worker_cmd.current_worker(worker)
     if raw_worker is None:
         raise CLIError(
@@ -1045,6 +1607,7 @@ def _transition(
         )
     worker_id = worker_cmd.parse_worker(raw_worker)
     with client() as c:
+        c.worker = worker_id
         full = _resolve_task(c, task_id)
         task = get_json(c.get(f"/tasks/{full}"))
         states = get_json(c.get(f"/tasks/{full}/states"))
@@ -1078,7 +1641,20 @@ def _transition(
         # task writes the lease, not the task row, so the version read
         # above is still the one to send.
         with worker_cmd.explain_worker_errors(worker_id):
-            get_json(c.post(f"/tasks/{full}/leases", json={"worker_id": worker_id}))
+            get_json(
+                c.post(
+                    f"/tasks/{full}/leases",
+                    json={
+                        "worker_id": worker_id,
+                        # Nobody reads an answer to a hold taken to move the
+                        # task, and composing the context would mark what the
+                        # finished predecessors say as read.
+                        "include_context": False,
+                        **({} if held_before else {"ttl_seconds": _MOVE_HOLD_SECONDS}),
+                        **(base or {}),
+                    },
+                )
+            )
         try:
             get_json(
                 c.post(
@@ -1116,6 +1692,148 @@ def _versioned_action(task_id: str, action: str) -> None:
     success(f"task {short_id(full)} {action}d")
 
 
+#: How a wait reads, the same words the web uses. FF and SF hold no start.
+_WAITS_FOR = {
+    "FS": "to finish",
+    "SS": "to start",
+    "FF": "to finish, for the planned dates only",
+    "SF": "to start, for the planned dates only",
+}
+
+
+def _why(wait: dict[str, Any]) -> str:
+    """Why a wait is there, who set it and who put it back, or that nobody
+    recorded the reason."""
+    reason = wait.get("reason") or "not recorded"
+    who = wait.get("set_by")
+    by = ""
+    if who:
+        by = f" by an agent ({who})" if wait.get("set_by_agent") else f" by {who}"
+    back = wait.get("put_back")
+    again = ""
+    if back:
+        who = back.get("by") or "unknown"
+        by_whom = f"an agent ({who})" if back.get("by_agent") else who
+        again = f"; put back by {by_whom} on {str(back['at'])[:10]}"
+    return f"why: {reason}  (set{by} on {str(wait.get('set_at') or '?')[:10]}{again})"
+
+
+def _ended(gone: dict[str, Any]) -> str:
+    """Who ended a wait and when."""
+    who = gone.get("ended_by")
+    by = ""
+    if who:
+        by = f" by an agent ({who})" if gone.get("ended_by_agent") else f" by {who}"
+    return f"ended{by} on {str(gone['ended_at'])[:10]}"
+
+
+def _find_wait(c: Any, task_id: str, other_id: str) -> dict[str, Any]:
+    """The wait of ``task_id`` for ``other_id``."""
+    rows = get_json(c.get("/dependencies", params={"task_id": task_id}))
+    found = [
+        w
+        for w in rows
+        if str(w["successor_id"]) == task_id and str(w["predecessor_id"]) == other_id
+    ]
+    if not found:
+        raise CLIError(f"task {short_id(task_id)} does not wait for {short_id(other_id)}.")
+    # Two of different types hold it in two ways: the one that holds now first.
+    found.sort(key=lambda w: not w["holding"])
+    return dict(found[0])
+
+
+@app.command("wait")
+def wait(
+    task_id: str = typer.Argument(
+        ..., autocompletion=complete_task_id, help="The task that has to wait."
+    ),
+    other: str = typer.Argument(
+        ..., autocompletion=complete_task_id, help="The task it waits for."
+    ),
+    why: str = typer.Option(
+        ..., "--why", help="Why it has to wait: whoever meets the wait decides from it."
+    ),
+    until: str = typer.Option("finish", "--until", help="finish | start: what it waits for."),
+) -> None:
+    """Make a task wait for another one."""
+    kinds = {"finish": "FS", "start": "SS"}
+    if until not in kinds:
+        raise CLIError(f"unknown --until '{until}'. Valid: {', '.join(kinds)}.")
+    with client() as c:
+        made = get_json(
+            c.post(
+                "/dependencies",
+                json={
+                    "predecessor_id": _resolve_task(c, other),
+                    "successor_id": _resolve_task(c, task_id),
+                    "type": kinds[until],
+                    "reason": why,
+                },
+            )
+        )
+    if json_mode():
+        emit_json(made)
+        return
+    success(
+        escape(f"'{made['successor_title']}' waits for '{made['predecessor_title']}' ")
+        + f"{_WAITS_FOR[made['type']]}"
+    )
+
+
+@app.command("unwait")
+def unwait(
+    task_id: str = typer.Argument(..., autocompletion=complete_task_id, help="The waiting task."),
+    other: str = typer.Argument(
+        ..., autocompletion=complete_task_id, help="The task it waits for."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask for confirmation."),
+) -> None:
+    """Stop a task waiting for another one. Says both tasks and what happens
+    before it does it; ``rewait`` puts the wait back."""
+    with client() as c:
+        found = _find_wait(c, _resolve_task(c, task_id), _resolve_task(c, other))
+        title = found["successor_title"]
+        if not found["holding"]:
+            then = f"Nothing changes now: this is not keeping '{title}' from starting."
+        elif found["other_holds"]:
+            then = f"'{title}' will still wait for {found['other_holds']} more."
+        else:
+            then = f"'{title}' will be able to start immediately."
+        if not yes:
+            typer.echo(
+                f"'{title}' waits for '{found['predecessor_title']}' {_WAITS_FOR[found['type']]}\n"
+                f"{_why(found)}\n{then}",
+                err=True,
+            )
+            typer.confirm("Stop waiting?", abort=True, err=True)
+        resp = c.delete(f"/dependencies/{found['id']}")
+        if resp.status_code not in (200, 204):
+            get_json(resp)
+    if json_mode():
+        emit_json({"dependency_id": found["id"], "removed": True})
+        return
+    success(
+        escape(f"'{title}' no longer waits for '{found['predecessor_title']}'. ")
+        + f"Undo: mycelium task rewait {found['id']}"
+    )
+
+
+@app.command("rewait")
+def rewait(
+    dependency_id: str = typer.Argument(..., help="The id ``unwait`` printed."),
+) -> None:
+    """Put back a wait that was removed, as it was, its reason included."""
+    with client() as c:
+        back = get_json(c.post("/dependencies/restore", json={"dependency_id": dependency_id}))
+    if json_mode():
+        emit_json(back)
+        return
+    success(
+        escape(f"'{back['successor_title']}' waits again for '{back['predecessor_title']}' ")
+        + f"{_WAITS_FOR[back['type']]}"
+    )
+
+
 def _render_tasks(rows: list[dict[str, Any]]) -> None:
     if json_mode():
         emit_json(rows)
@@ -1130,7 +1848,7 @@ def _render_tasks(rows: list[dict[str, Any]]) -> None:
             (
                 short_id(t.get("id")),
                 _truncate(t.get("title", ""), 60),
-                t.get("state"),
+                f"{t.get('state')} (waits)" if t.get("held_back_by") else t.get("state"),
                 t.get("due_date") or "",
                 t.get("priority"),
                 ",".join(tg.get("name", "") for tg in t.get("tags") or []),
@@ -1179,7 +1897,7 @@ def _truncate(s: str, n: int) -> str:
 @app.command()
 def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
     """Whether the task waits for a person's decision, and why: its
-    escalations with the proposal and the resolution, the send-backs counted
+    escalations with the question each asks and its answer, the send-backs counted
     against the workflow's threshold, and the budget against what it spent."""
     with client() as c:
         full = _resolve_task(c, task_id)
@@ -1198,10 +1916,15 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
         if budget.get(key) is not None:
             out().print(f"  {key}: {spent.get(key)} of {budget[key]}")
     for e in st["escalations"]:
-        state = f"resolved: {e['resolution']}" if e.get("resolved_at") else "open"
+        q = e["question"]
+        state = f"answered: {q['answer']}" if q.get("answer") else q["status"]
         out().print(f"{e['raised_at'][:16]}  {e['reason']:<7} {state}")
-        if e.get("proposal"):
-            out().print(f"    proposal: {e['proposal']}")
+        out().print(f"    {q['question']}")
+        for o in q["options"]:
+            mark = " (recommended)" if o["label"] == q["recommended"] else ""
+            out().print(f"    - {o['label']}{mark}: {o['consequence']}")
+        if q["status"] == "open":
+            out().print(f"    {q['url']}")
 
 
 @app.command()
@@ -1235,6 +1958,141 @@ def waiting(
     info(f"{len(got['tasks'])} of {got['total']} waiting.")
     if got.get("next_cursor"):
         info(f"more: mycelium task waiting --cursor {got['next_cursor']}")
+
+
+def _all_pages(c: Any, path: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every row of a keyset-paged read, following next_cursor to the end:
+    a reading is a window (since, until), and the window bounds it."""
+    rows: list[dict[str, Any]] = []
+    cursor: str | None = None
+    seen: set[str] = set()
+    while True:
+        got = get_json(c.get(path, params={**params, **({"cursor": cursor} if cursor else {})}))
+        rows.extend(got["items"])
+        cursor = got.get("next_cursor")
+        if not cursor:
+            return rows
+        # A cursor given twice is a server that pages in a circle: stop, do
+        # not loop and do not return a list with rows counted twice.
+        if cursor in seen:
+            raise CLIError(f"{path} gave the same page cursor twice; the reading is incomplete.")
+        seen.add(cursor)
+
+
+def _window(since: str | None, until: str | None) -> dict[str, str]:
+    return {k: v for k, v in (("since", since), ("until", until)) if v is not None}
+
+
+_SINCE_OPT = typer.Option(None, "--since", help="From this instant on (ISO-8601 with offset).")
+_UNTIL_OPT = typer.Option(None, "--until", help="Before this instant (ISO-8601 with offset).")
+
+
+class _MoveKind(enum.StrEnum):
+    move = "move"
+    take = "take"
+    handoff = "handoff"
+
+
+@app.command()
+def moves(
+    task_id: str | None = typer.Argument(None, autocompletion=complete_task_id),
+    since: str | None = _SINCE_OPT,
+    until: str | None = _UNTIL_OPT,
+    from_state: str | None = typer.Option(None, "--from-state", help="Only moves out of it (id)."),
+    into_state: str | None = typer.Option(None, "--into-state", help="Only moves into it (id)."),
+    kind: _MoveKind | None = typer.Option(None, "--kind", help="move, take or handoff."),
+) -> None:
+    """Who moved which task from where to where, and when, oldest first:
+    every change of state, possession taken and handoff into a checking
+    station. With no task, the whole workspace in the window."""
+    params: dict[str, Any] = _window(since, until)
+    if from_state is not None:
+        params["from_state_id"] = from_state
+    if into_state is not None:
+        params["into_state_id"] = into_state
+    if kind is not None:
+        params["kind"] = kind.value
+    with client() as c:
+        if task_id is not None:
+            params["task_id"] = _resolve_task(c, task_id)
+        rows = _all_pages(c, "/tasks/moves", params)
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no moves in this window.")
+        return
+    for r in rows:
+        who = r["mover_class"] + (f" {short_id(r['worker_id'])}" if r.get("worker_id") else "")
+        out().print(
+            f"{r['moved_at'][:16]}  {short_id(r['task_id'])}  {r['kind']:<7} "
+            f"{r.get('from_state') or '-'} → {r.get('into_state') or '-'}  {who}"
+        )
+
+
+@app.command("check-log")
+def check_log(since: str | None = _SINCE_OPT, until: str | None = _UNTIL_OPT) -> None:
+    """The checks of the whole workspace recorded in the window, oldest first:
+    the same rows `task checks` gives for one task."""
+    with client() as c:
+        rows = _all_pages(c, "/tasks/check-log", _window(since, until))
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no checks in this window.")
+        return
+    for r in rows:
+        who = r.get("model") or r["checker_class"]
+        out().print(
+            f"{r['recorded_at'][:16]}  {short_id(r['task_id'])}  round {r['work_round']}  "
+            f"{r['outcome']:<10}  {who}"
+        )
+
+
+@app.command()
+def leases(
+    task_id: str | None = typer.Argument(None, autocompletion=complete_task_id),
+    history: bool = typer.Option(False, "--history", help="Released possessions too."),
+    since: str | None = typer.Option(
+        None, "--since", help="Possessions taken from this instant on (ISO-8601 with offset)."
+    ),
+) -> None:
+    """Who holds which task and until when; with --history, who held it.
+    With no task, the whole workspace, newest first."""
+    params: dict[str, Any] = {"include_released": str(history).lower()}
+    if since is not None:
+        params["since"] = since
+    rows: list[dict[str, Any]] = []
+    with client() as c:
+        if task_id is not None:
+            full = _resolve_task(c, task_id)
+            rows = get_json(c.get(f"/tasks/{full}/leases", params=params))
+        else:
+            params["limit"] = 500
+            while True:
+                page = get_json(c.get("/tasks/leases", params=params))
+                rows.extend(page)
+                if len(page) < params["limit"]:
+                    break
+                params["after_acquired_at"] = page[-1]["acquired_at"]
+                params["after_id"] = page[-1]["id"]
+    if json_mode():
+        emit_json(rows)
+        return
+    if not rows:
+        info("no possessions.")
+        return
+    for x in rows:
+        until = x.get("released_at") or x["expires_at"]
+        mark = "released" if x.get("released_at") else "until"
+        # A lease lives as long as its worker (migration 0098): a worker alive
+        # and no longer writing on the task is said, not hidden.
+        idle = f"  idle since {x['idle_since'][:16]}" if x.get("idle_since") else ""
+        out().print(
+            f"{x['acquired_at'][:16]}  {short_id(x['task_id'])}  "
+            f"{x['holder_label']}  {mark} {until[:16]}{idle}"
+        )
 
 
 @app.command()
@@ -1326,44 +2184,35 @@ def revoke_decision(decision_id: str = typer.Argument(..., help="The decision's 
 def escalate(
     task_id: str = typer.Argument(..., autocompletion=complete_task_id),
     reason: str = typer.Argument(..., help="scope (cut, split or drop it) or spec."),
-    proposal: str = typer.Option(..., "--proposal", help="What you propose the person decide."),
+    context: str | None = _CONTEXT_OPTION,
+    question: str | None = _QUESTION_OPTION,
+    option: list[str] | None = _ASK_OPTION,
+    recommend: str | None = _RECOMMEND_OPTION,
+    why: str | None = _WHY_OPTION,
+    no_other: bool = _NO_OTHER_OPTION,
     worker: str | None = _WORKER_OPTION,
 ) -> None:
-    """Send a task back to a person as a decision, with a proposal, instead
-    of cutting, splitting or dropping it yourself, or when its acceptance is
-    ambiguous. Your hold on it ends; no agent takes it until a person
-    resolves it."""
+    """Send a task back to a person as a decision, with the question they
+    decide, instead of cutting, splitting or dropping it yourself, or when
+    its acceptance is ambiguous. Your hold on it ends; no agent takes it
+    until the person answers."""
     raw_worker = worker_cmd.current_worker(worker)
     worker_id = worker_cmd.parse_worker(raw_worker) if raw_worker is not None else None
+    request = _request(context, question, option, recommend, why, no_other)
+    if request is None:
+        raise CLIError(
+            "Escalating takes the question for the person: --context, --question, at least "
+            "one --option, --recommend and --why."
+        )
     with client() as c:
+        if worker_id is not None:
+            c.worker = worker_id
         full = _resolve_task(c, task_id)
-        body: dict[str, Any] = {"task_id": full, "reason": reason, "proposal": proposal}
+        body: dict[str, Any] = {"task_id": full, "reason": reason, "request": request}
         if worker_id is not None:
             body["worker_id"] = worker_id
         get_json(c.post("/tasks/escalate", json=body))
     success(f"{short_id(full)} waits for a person's decision.")
-
-
-@app.command()
-def resolve(
-    task_id: str = typer.Argument(..., autocompletion=complete_task_id),
-    resolution: str = typer.Argument(..., help="What you decided."),
-    reason: str | None = typer.Option(
-        None,
-        "--reason",
-        help="The reason decided (rounds, budget, spec, scope); needed when several are open.",
-    ),
-) -> None:
-    """Decide on one reason a task waits for a person; the others stay open.
-    A person's act: from an unlocked terminal (mycelium auth unlock), not
-    with an agent token."""
-    with client() as c:
-        full = _resolve_task(c, task_id)
-        body: dict[str, Any] = {"task_id": full, "resolution": resolution}
-        if reason is not None:
-            body["reason"] = reason
-        get_json(c.post("/tasks/escalation/resolve", json=body))
-    success(f"{short_id(full)} resolved.")
 
 
 @app.command()

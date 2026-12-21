@@ -15,13 +15,20 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
-from mycelium_core.operations import Kind, OpCtx, operation, paging
+from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation, paging
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import note_history as history_svc
 from mycelium_core.services import proposals as proposals_svc
 from mycelium_core.services.proposals import Listing, ProposalKind, Verdict
 
 GARDEN = "garden"
+
+#: Where each kind of proposal lives, for the state a confirmation compares.
+_PROPOSAL_TABLES = {
+    ProposalKind.synthesis.value: "notes",
+    ProposalKind.link.value: "link_proposal",
+    ProposalKind.fact.value: "kg_edge",
+}
 
 
 class ProposalNoteRef(BaseModel):
@@ -75,8 +82,8 @@ class ProposalDecideIn(BaseModel):
     kind: ProposalKind
     id: uuid.UUID
     verdict: Verdict
-    expected_version: int | None = None
-    link_kind: str | None = Field(None, max_length=20)
+    expected_version: int | None = Field(None, json_schema_extra=null(NullMeans.keeps))
+    link_kind: str | None = Field(None, max_length=20, json_schema_extra=null(NullMeans.keeps))
 
 
 class ProposalRefIn(BaseModel):
@@ -100,7 +107,7 @@ def _after(op_id: str, cursor: str | None) -> tuple[datetime.datetime, uuid.UUID
         raise paging.invalid(op_id, "cursor: not one this list issued") from exc
 
 
-def _out(p: Any) -> ProposalOut:
+def proposal_out(p: Any) -> ProposalOut:
     return ProposalOut(
         kind=p.kind,
         id=p.id,
@@ -145,7 +152,7 @@ async def proposals_list(ctx: OpCtx, p: ProposalListIn) -> ProposalPage:
         after=_after("garden.proposals.list", p.cursor),
     )
     return ProposalPage(
-        items=[_out(x) for x in items],
+        items=[proposal_out(x) for x in items],
         next_cursor=paging.encode_cursor([nxt[0], nxt[1]]) if nxt else None,
     )
 
@@ -157,6 +164,7 @@ async def proposals_list(ctx: OpCtx, p: ProposalListIn) -> ProposalPage:
     access=HUMAN_ONLY,
     params=ProposalDecideIn,
     result=ProposalActionOut,
+    targets=(Target(_PROPOSAL_TABLES, "id", by="kind"),),
 )
 async def proposals_decide(ctx: OpCtx, p: ProposalDecideIn) -> ProposalActionOut:
     """Accept or decline one proposal, of any kind. A person's act: an
@@ -182,6 +190,7 @@ async def proposals_decide(ctx: OpCtx, p: ProposalDecideIn) -> ProposalActionOut
     access=HUMAN_ONLY,
     params=ProposalRefIn,
     result=ProposalActionOut,
+    targets=(Target(_PROPOSAL_TABLES, "id", by="kind"),),
 )
 async def proposals_reopen(ctx: OpCtx, p: ProposalRefIn) -> ProposalActionOut:
     """Take a decision back: the proposal is pending again, as before (an

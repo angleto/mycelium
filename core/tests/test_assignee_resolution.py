@@ -16,6 +16,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select
+from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import NotFoundError
@@ -162,6 +163,7 @@ async def test_mcp_set_task_assignee_accepts_user_id() -> None:
     async with admin_session() as s:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="MCP-AR")
     token, org, user = r.token, str(r.org_id), r.user_id
+    await stdio_agent(token, org)
     created = await create_task(token=token, org_id=org, title="assign-by-uid")
     # The user id used to surface identity.not_found; now it resolves.
     res = await set_task_assignee(
@@ -180,6 +182,7 @@ async def test_mcp_get_task_readback_and_list_fields() -> None:
     async with admin_session() as s:
         r = await signup(s, email=_email(), password="pw-strong-123", org_name="MCP-RB")
     token, org, user = r.token, str(r.org_id), r.user_id
+    await stdio_agent(token, org)
     created = await create_task(token=token, org_id=org, title="rb", assignee_ids=[str(user)])
     full = await get_task(token=token, org_id=org, task_id=created["id"])
     assert full["owner_handle"]

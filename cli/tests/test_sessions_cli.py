@@ -25,6 +25,7 @@ from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.cmds import worker as worker_cmd
+from mycelium_cli.hosts import claude_code as claude_host
 from mycelium_cli.main import app
 
 runner = CliRunner()
@@ -46,7 +47,7 @@ def _registry(*rows: dict[str, Any]) -> str:
 
 
 def test_the_registry_is_read_with_its_waiting_reason() -> None:
-    rows = agent_host._parse_registry(
+    rows = claude_host.parse_registry(
         _registry(
             {
                 "pid": 10,
@@ -80,7 +81,7 @@ def test_a_registry_shape_this_cli_does_not_know_is_an_error_naming_the_command(
     raw: str,
 ) -> None:
     with pytest.raises(agent_host.HostRegistryError) as exc:
-        agent_host._parse_registry(raw)
+        claude_host.parse_registry(raw)
     assert "claude agents --json" in str(exc.value)
 
 
@@ -189,7 +190,52 @@ def test_each_event_sends_what_it_means(
     assert sent == [expected]
 
 
-@pytest.mark.parametrize("kind", ["idle_prompt", "auth_success", "quota_auto_resume_fired"])
+@pytest.mark.parametrize(
+    ("sent_before", "expected"),
+    [("your_turn:", ("your_turn", None)), ("blocked:permission", ("blocked", "permission"))],
+)
+def test_the_idle_notice_repeats_the_wait_and_says_the_person_is_away(
+    monkeypatch: pytest.MonkeyPatch, sent_before: str, expected: tuple[str, str | None]
+) -> None:
+    """Claude Code's idle_prompt is not a new attention: it says the person
+    has not typed since the wait this machine already reported."""
+    agent_host.save_state(agent_host.HookState("s-idle", "sid", sent_before))
+    sent: list[tuple[str, str | None, dict[str, Any]]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "report", lambda _r, _c, a, b, **k: sent.append((a, b, k)))
+
+    _run_hook(
+        {
+            "hook_event_name": "Notification",
+            "session_id": "s-idle",
+            "notification_type": "idle_prompt",
+        },
+        monkeypatch,
+    )
+
+    assert sent == [(*expected, {"agent": "claude_code", "person_idle": True})]
+
+
+@pytest.mark.parametrize("sent_before", [None, "working:"])
+def test_the_idle_notice_invents_no_wait(
+    monkeypatch: pytest.MonkeyPatch, sent_before: str | None
+) -> None:
+    if sent_before is not None:
+        agent_host.save_state(agent_host.HookState("s-none", "sid", sent_before))
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "report", _boom)
+    code, _ = _run_hook(
+        {
+            "hook_event_name": "Notification",
+            "session_id": "s-none",
+            "notification_type": "idle_prompt",
+        },
+        monkeypatch,
+    )
+    assert code == 0
+
+
+@pytest.mark.parametrize("kind", ["auth_success", "quota_auto_resume_fired"])
 def test_a_notification_that_is_not_a_prompt_says_nothing(
     monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -225,8 +271,9 @@ def test_session_start_hands_the_agent_its_key_and_the_shell_its_variable(
     monkeypatch.setattr(
         sync,
         "open_session",
-        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value"),
+        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value", None),
     )
+    monkeypatch.setattr(sync, "start_context", lambda sid: f"composed for {sid}")
     monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
 
     code, out = _run_hook(
@@ -238,7 +285,40 @@ def test_session_start_hands_the_agent_its_key_and_the_shell_its_variable(
     assert ctx["hookEventName"] == "SessionStart"
     assert "join_key='k3y-value'" in ctx["additionalContext"]
     assert "humus" in ctx["additionalContext"]
+    assert ctx["additionalContext"].endswith("\n\ncomposed for sid")
     assert env_file.read_text(encoding="utf-8") == "export MYCELIUM_SESSION_KEY=k3y-value\n"
+
+
+def test_a_start_context_that_cannot_be_read_leaves_the_key_and_says_how_to_ask(
+    monkeypatch: pytest.MonkeyPatch, _state: Path
+) -> None:
+    """The session is open: its key reaches the agent, and the absence of the
+    context is said, so it is not read as a project with nothing to do.
+
+    Observed failing on 2026-12-19 with the exception let through
+    ``_composed``: the hook printed nothing and the key was lost."""
+
+    def down(_sid: str) -> str:
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(
+        sync,
+        "open_session",
+        lambda ref, cwd, **_k: ({"id": "sid", "project": "humus"}, "k3y-value", None),
+    )
+    monkeypatch.setattr(sync, "start_context", down)
+    monkeypatch.setattr(session_hook, "_detached", lambda _mode: None)
+
+    code, out = _run_hook(
+        {"hook_event_name": "SessionStart", "session_id": "s-5", "cwd": "/w/humus"}, monkeypatch
+    )
+
+    assert code == 0
+    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "join_key='k3y-value'" in context
+    assert "could not be read" in context and "whoami(project=" in context
+    assert "ReadTimeout" in (_state / "hooks.log").read_text(encoding="utf-8")
 
 
 def test_without_a_login_the_hook_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,7 +343,7 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
     added = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
     again = session_cmd.merge_hooks(settings, "/usr/local/bin/mycelium-hook")
 
-    assert set(added) == {e for e, _, _ in session_cmd._EVENTS}
+    assert set(added) == set(session_cmd.hooks_block("mycelium-hook"))
     assert again == []
     assert settings["model"] == "x"
     assert settings["hooks"]["SessionStart"][0]["hooks"] == [theirs]
@@ -273,11 +353,12 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
 
 
 def test_every_event_a_handler_reads_is_installed() -> None:
-    from mycelium_cli import reset_shadow, session_hook
+    from mycelium_cli import agent_host, reset_shadow
 
     installed = set(session_cmd.hooks_block("mycelium-hook"))
+    read = agent_host.get_host("claude_code").hook_events
 
-    assert session_hook.READS <= installed, session_hook.READS - installed
+    assert read <= installed, read - installed
     assert reset_shadow.EVENTS <= installed, reset_shadow.EVENTS - installed
 
 
@@ -313,7 +394,7 @@ def test_a_row_says_what_the_person_would_do_about_it() -> None:
     heard = (now - dt.timedelta(minutes=25)).isoformat()
 
     def row(**kw: Any) -> dict[str, Any]:
-        return {"attention_since": since, "heard_at": heard, "group": "needs_you", **kw}
+        return {"attention_since": since, "heard_at": heard, "group": "asks_you", **kw}
 
     words = session_cmd.state_words
     assert words(row(attention="blocked", blocked_on="permission"), now) == (
@@ -328,6 +409,26 @@ def test_a_row_says_what_the_person_would_do_about_it() -> None:
     assert words(
         {"attention": None, "attention_since": None, "heard_at": heard, "group": "working"}, now
     ) == ("not reporting · seen 25 min ago")
+
+
+def test_a_successor_no_prompt_reached_says_it_waits_for_one() -> None:
+    """As the web page does (docs/adr/0119 section 6): the launcher could not
+    type the prompt that starts a reset's successor, so it waits for the
+    person; it did not finish anything. Observed failing before the CLI read
+    ``successor_waiting`` ("finished, your turn · 12 min")."""
+    now = dt.datetime(2026, 11, 26, 18, 0, tzinfo=dt.UTC)
+    since = (now - dt.timedelta(minutes=12)).isoformat()
+    row = {
+        "attention": "your_turn",
+        "attention_since": since,
+        "heard_at": since,
+        "group": "asks_you",
+        "successor_waiting": True,
+    }
+    assert session_cmd.state_words(row, now) == "successor waiting for a prompt · 12 min"
+    assert session_cmd.state_words({**row, "successor_waiting": False}, now) == (
+        "finished, your turn · 12 min"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +451,7 @@ def test_a_stale_session_key_does_not_cost_the_shell_its_worker(
         return httpx.Response(200, json={"id": "77777777-7777-7777-7777-777777777777"})
 
     @contextlib.contextmanager
-    def stub() -> Any:
+    def stub(**_k: Any) -> Any:  # ``client(as_worker=False)``: opening names no worker
         with httpx.Client(transport=httpx.MockTransport(handler), base_url="http://t") as c:
             yield c
 

@@ -99,9 +99,9 @@ Every change of state is recorded by the database (`task_moves`,
 migration 0060; trigger `trg_tasks_record_move`, migration 0063), so a path
 written later records its moves too: the round it was made in, whether the
 state it left was a station then, the caller's class (from the session
-settings every app session arms), and the worker and the principal, which
-only the service knows and passes for that task and that write
-(`task_leases.arm_move`). The principal (`task_leases.mover_principal`) is
+settings every app session arms), the worker of the call (`app.current_worker`,
+migration 0084, docs/adr/0115), and the principal, which only the service
+knows and passes for that task and that write (`task_leases.arm_move`). The principal (`task_leases.mover_principal`) is
 the assistant's identity for an assistant's token, the person's for any
 other token and for a Telegram turn, and for a dispatched run the one fixed
 when it started (`agent_runs.principal_identity_id`, `agent_runtime.
@@ -138,7 +138,7 @@ correction made every worker of the workspace its author instead, and the
 sixth verification found the consequences, a checker that never saw the
 task told it had authored it, the task handed to no checker by the queue,
 nothing telling the person, and every worker recorded as an author of the
-check. Such a round (`task_leases.round_needs_person`) is refused to every
+check. Such a round (`authorship.round_needs_person`) is refused to every
 model at the close with its own answer, `task.close_needs_person`; the
 queue skips it; the check's record lists no author and says the authors are
 not known (`task_verifications.authors_known`); in any state but one that
@@ -146,7 +146,7 @@ closes the work it is on the list of what waits for the person (ADR-0104,
 `tasks.waiting_for_person`), and no model deletes, archives, closes or
 reopens it. A model may still check the work and send it back.
 
-`task_leases.round_author` is that predicate, one SQL clause. The close and
+`authorship.round_author` is that predicate, one SQL clause. The close and
 the station queue of `pull` both use it, so a worker is not offered work it
 could not close.
 
@@ -182,9 +182,10 @@ refused, `task.decision_person_only`), the CLI (`mycelium task decide
 wontfix <id...> -m <reason>`) and the web (on the task's page, and on a
 selection of tasks). A person who decides and closes the tasks themselves
 does both as one act, `tasks.decide_and_close` (REST `POST
-/tasks/decisions/close`, the MCP tool `task_decide_and_close`, the CLI
-`mycelium task decide ... --close-into <state>`, the web's "decide and
-close"): the decision and each task's move citing it are written in one
+/tasks/decisions/close`, the CLI `mycelium task decide ... --close-into
+<state>`, the web's "decide and close"; the MCP tool
+`task_decide_and_close` proposes it for the person to confirm,
+docs/adr/0066): the decision and each task's move citing it are written in one
 transaction, and a refused move rolls back the decision with it. Made as
 two requests, a refused close left a decision the person had not meant to
 stand alone, which an agent could later close the task on. The service refuses any caller but one the server
@@ -355,13 +356,14 @@ a model's settings and from a person's.
   nothing by itself.
 - The server tells a person from a model by how the call arrives, and
   `human_api` with no subject is a person: the web, and a token or CLI
-  login the person uses themselves. A model driving the person's own
-  credentials is in that class too: an MCP server over stdio started with
-  the person's token, a CLI login left unlocked where a model runs
-  commands. Through those doors a model is taken for the person, and can
-  decide, revoke and close as the person (task 6568cd4d). The rule binds
-  the models the server can tell apart; it does not make a person's
-  credentials safe to hand to one.
+  login the person uses themselves. An MCP server over stdio started with
+  the person's token was in that class until migration 0074, and is now a
+  model (`human_stdio`, ADR-0066 amendment of 2026-12-08, task 6568cd4d).
+  A CLI login left unlocked where a model runs commands still is: through
+  that door a model is taken for the person, and can decide, revoke and
+  close as the person (ADR-0112, proposed). The rule binds the models the
+  server can tell apart; it does not make a person's credentials safe to
+  hand to one.
 - A comment or a note is not a person's decision, whatever it says. A
   person who wrote "drop @abcd1234" in a comment has to record the
   decision as well.

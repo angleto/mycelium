@@ -12,11 +12,12 @@ check in this file.**
 1. ``uq_task_leases_live``, a partial unique index on ``task_id WHERE
    released_at IS NULL``: at most one live lease per task, decided by the
    datastore.
-2. ``SELECT ... FOR UPDATE OF tasks SKIP LOCKED`` on the task row, taken
-   by BOTH entry points (:func:`acquire` by id and :func:`pull` from a
-   queue) before either touches the lease table. That is what makes the
-   two paths serialise against each other on one lock rather than
-   against the index from two directions.
+2. ``SELECT ... FOR UPDATE OF tasks`` on the task row, taken by BOTH
+   entry points before either touches the lease table: :func:`acquire` by
+   id waits for it (:func:`_lock_task`), :func:`pull` from a queue takes
+   it with ``SKIP LOCKED`` and passes over a task it cannot lock at once.
+   The ``FOR UPDATE`` is what makes the two paths serialise against each
+   other on one lock rather than against the index from two directions.
 
 The second is load-bearing and was not obvious. Without it, ``pull``
 picking a task whose expired-but-unreleased lease row still occupies the
@@ -48,7 +49,6 @@ from typing import Any
 from sqlalchemy import (
     ColumnElement,
     Select,
-    SQLColumnExpression,
     and_,
     exists,
     func,
@@ -59,7 +59,6 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
@@ -74,15 +73,17 @@ from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, readiness
+from mycelium_core.services import audit, authorship, readiness
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import person_decisions as decisions_svc
+from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.rbac import require_role
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
-# and it is stated because SCL-07 asks a bound to say what happens when
-# it is reached: on exhaustion the queue reports empty, which is the
+# and it is stated because a bound that does not say what happens when
+# it is reached is not a behaviour: on exhaustion the queue reports empty, which is the
 # truthful answer -- every candidate it could see was taken by somebody
 # while it looked. The row lock makes losing rare; the bound exists for
 # the case where it is not.
@@ -160,7 +161,7 @@ class Holder:
         it, that the work needs a worker (``task.lease.needs_worker``),
         rather than that it holds nothing or that the person holds it
         (fifth verification of task b871a510). The principal, not the token,
-        as ``round_author`` reads it: the token that took it may have been
+        as ``authorship.round_author`` reads it: the token that took it may have been
         rotated since."""
         return (
             self.caller.is_model
@@ -194,6 +195,13 @@ async def resolve_holder(
     another caller opened, is refused rather than ignored. A caller that believes it holds a
     session and does not is about to take a lease under an identity it
     cannot renew.
+
+    The worker of the call (``agent_workers.declare``: the MCP argument, the
+    REST header) is the holder when the verb names none, and a verb that
+    names a different one is refused: possession and the record of the
+    writes are one session's. A verb's own ``worker_id`` on a call that
+    declared none is declared here, so the writes it makes are stamped with
+    it as well (docs/adr/0115).
     """
     caller = await caller_svc.current(session)
     # The token an agent presented, over MCP or over REST. Reading the kind
@@ -205,25 +213,13 @@ async def resolve_holder(
         session, org_id=org_id, actor_id=actor_id, token_id=token_id
     )
 
-    if worker_id is not None:
-        # Checked here, once, rather than in each caller. A closed worker
-        # has already given its work back; taking new work under it would
-        # put a lease on a session that has announced it is gone.
-        worker = await workers_svc.get_worker(session, org_id=org_id, worker_id=worker_id)
-        # Another caller's worker is refused as not found, the same answer
-        # as an id that does not exist: acting under it would record this
-        # caller as that session (``workers_svc.belongs_to``).
-        if worker.closed_at is not None or not workers_svc.belongs_to(
-            worker,
-            actor_id=actor_id,
-            assistant_identity_id=await workers_svc.assistant_identity(
-                session, org_id=org_id, token_id=token_id
-            ),
-            token_id=token_id,
-            is_model=caller.is_model,
-        ):
-            raise NotFoundError(MessageCode.WORKER_NOT_FOUND)
-        await workers_svc.touch(session, worker_id=worker_id)
+    # Checked once, in ``agent_workers.admit``, for every door that accepts a
+    # worker. A closed worker has already given its work back; taking new
+    # work under it would put a lease on a session that has announced it is
+    # gone.
+    worker_id = await workers_svc.call_worker(
+        session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
+    )
 
     return Holder(
         worker_id=worker_id,
@@ -264,11 +260,11 @@ async def _ends_work(session: AsyncSession, state_id: uuid.UUID) -> bool:
     return row is not None and bool(row[0] or row[1])
 
 
-def _deadline(now: dt.datetime, ttl_seconds: int | None) -> dt.datetime:
+def _ttl(ttl_seconds: int | None) -> int:
+    """The TTL a caller asked for, or the default, clamped to its bounds."""
     s = get_settings()
     ttl = ttl_seconds if ttl_seconds is not None else s.task_lease_ttl_seconds
-    ttl = max(s.task_lease_min_ttl_seconds, min(int(ttl), s.task_lease_max_ttl_seconds))
-    return now + dt.timedelta(seconds=ttl)
+    return max(s.task_lease_min_ttl_seconds, min(int(ttl), s.task_lease_max_ttl_seconds))
 
 
 async def held_by(session: AsyncSession, lease: TaskLease) -> str:
@@ -284,20 +280,16 @@ async def held_by(session: AsyncSession, lease: TaskLease) -> str:
     the user's handle for a lease nobody took under a worker. Never
     nothing: "held by another worker" with no name is the message this
     exists to replace.
+
+    The name is the database's (``task_lease_holder_name``, migration
+    0098), which the refusal of a write by a worker that lost the task gives
+    too, from inside a trigger: one definition for both.
     """
-    if lease.holder_worker_id is not None:
-        label = (
-            await session.execute(
-                select(AgentWorker.label).where(AgentWorker.id == lease.holder_worker_id)
-            )
-        ).scalar_one_or_none()
-        return label or str(lease.holder_worker_id)
-    if lease.holder_user_id is None:
-        return _HOLDER_GONE
-    handle = (
-        await session.execute(select(User.handle).where(User.id == lease.holder_user_id))
+    await session.flush()
+    name = (
+        await session.execute(select(func.task_lease_holder_name(lease.id)))
     ).scalar_one_or_none()
-    return handle or str(lease.holder_user_id)
+    return name or str(lease.id)
 
 
 async def live_lease(session: AsyncSession, *, task_id: uuid.UUID) -> TaskLease | None:
@@ -425,11 +417,22 @@ class _Admission:
     f17b0650: renewing and taking again what one holds extended the lease
     without asking, for a model with no worker and on a waiting task)."""
 
-    __slots__ = ("expires_at", "task_id")
+    __slots__ = ("budget_spent_before", "expires_at", "task_id", "ttl_seconds")
 
-    def __init__(self, *, task_id: uuid.UUID, expires_at: dt.datetime) -> None:
+    def __init__(
+        self,
+        *,
+        task_id: uuid.UUID,
+        expires_at: dt.datetime,
+        ttl_seconds: int,
+        budget_spent_before: int | None,
+    ) -> None:
         self.task_id = task_id
         self.expires_at = expires_at
+        # Kept on the row, so the worker's activity can push the deadline
+        # again within the same grant (migration 0098).
+        self.ttl_seconds = ttl_seconds
+        self.budget_spent_before = budget_spent_before
 
 
 async def _extend(
@@ -455,6 +458,8 @@ async def _extend(
             .values(
                 expires_at=admission.expires_at,
                 renewed_at=now,
+                ttl_seconds=admission.ttl_seconds,
+                budget_spent_before=admission.budget_spent_before,
                 version=TaskLease.version + 1,
             )
             .returning(TaskLease.id)
@@ -506,9 +511,26 @@ async def _insert_lease(
     state_id: uuid.UUID,
     holder: Holder,
     admission: _Admission,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> TaskLease:
+    """Insert a possession the admission granted. A take outside a checking
+    station is the take of the work: a model takes only a task with a
+    contract (``contracts.assert_ready``), and the take detaches the
+    attempt's commitment, freezing the contract and the base the work starts
+    from (``contracts.detach``). A take inside a station is a check, and
+    freezes nothing."""
     if admission.task_id != task_id:
         raise ValueError("an admission is for the task it was asked on")
+    checking = bool(
+        (
+            await session.execute(
+                select(WorkflowState.checks_work).where(WorkflowState.id == state_id)
+            )
+        ).scalar_one_or_none()
+    )
+    if not checking and holder.caller.is_model:
+        await contracts_svc.assert_ready(session, task_id=task_id)
     lease = TaskLease(
         org_id=org_id,
         task_id=task_id,
@@ -523,11 +545,26 @@ async def _insert_lease(
         # computed from the same transaction's time, so it is the TTL
         # granted counted from the start recorded.
         expires_at=admission.expires_at,
+        ttl_seconds=admission.ttl_seconds,
+        budget_spent_before=admission.budget_spent_before,
         # Monotone per task and never reset (``_next_fence``).
         fence=await _next_fence(session, task_id),
     )
     session.add(lease)
     await session.flush()
+    if not lease.in_station:
+        task = await session.get(Task, task_id)
+        if task is not None:
+            await contracts_svc.detach(
+                session,
+                task=task,
+                caller=holder.caller,
+                worker_id=holder.worker_id,
+                identity_id=holder.identity_id,
+                base_sha=base_sha,
+                repository=repository,
+                lease_id=lease.id,
+            )
     return lease
 
 
@@ -555,7 +592,7 @@ async def _admit(
     - A model takes under a worker. A lease with no worker is held by the
       credential, and the work done under it belongs to no session; the
       round's authors then had to be every session of that principal
-      (``round_author``). A person's own session still takes without one.
+      (``authorship.round_author``). A person's own session still takes without one.
     - At a take, what the task has spent is counted, and a spent budget
       escalates. A task waiting for a person is neither taken nor extended
       by a model (theory/Escalate.sym, MRENEW).
@@ -570,11 +607,16 @@ async def _admit(
         raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
     if extending is None:
         await escalations_svc.after_spend(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=holder.worker_id
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
     await escalations_svc.assert_not_waiting(session, task_id=task_id)
-    expires_at = _deadline(now, ttl_seconds)
+    ttl = _ttl(ttl_seconds)
+    expires_at = now + dt.timedelta(seconds=ttl)
+    spent_before: int | None = None
     if holder.caller.is_model:
+        spent_before = await escalations_svc.spent_by_others(
+            session, task_id=task_id, lease_id=extending.id if extending is not None else None
+        )
         if extending is None:
             left = await escalations_svc.seconds_left(session, task_id=task_id)
             if left is not None:
@@ -587,7 +629,12 @@ async def _admit(
                 await escalations_svc.refuse_renewal(
                     session, org_id=org_id, actor_id=actor_id, lease=extending, detail=over
                 )
-    return _Admission(task_id=task_id, expires_at=expires_at)
+    return _Admission(
+        task_id=task_id,
+        expires_at=expires_at,
+        ttl_seconds=ttl,
+        budget_spent_before=spent_before,
+    )
 
 
 async def _take(
@@ -600,6 +647,8 @@ async def _take(
     holder: Holder,
     now: dt.datetime,
     ttl_seconds: int | None,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> TaskLease:
     """Take possession, as :func:`_admit` allows (``pull``)."""
     admission = await _admit(
@@ -618,6 +667,8 @@ async def _take(
         state_id=state_id,
         holder=holder,
         admission=admission,
+        base_sha=base_sha,
+        repository=repository,
     )
 
 
@@ -643,8 +694,14 @@ async def acquire(
     worker_id: uuid.UUID | None = None,
     ttl_seconds: int | None = None,
     preempt: bool = False,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> TaskLease:
     """Take possession of one named task.
+
+    ``base_sha`` and ``repository`` name the commit and the repository the
+    work starts from, frozen by the take that detaches the attempt
+    (``contracts.detach``).
 
     Idempotent for the same worker: re-acquiring a lease you already hold
     extends it rather than failing, because a session that lost its reply
@@ -743,6 +800,8 @@ async def acquire(
         state_id=task.state_id,
         holder=holder,
         admission=admission,
+        base_sha=base_sha,
+        repository=repository,
     )
     await audit.log(
         session,
@@ -774,7 +833,7 @@ def _unheld(now: dt.datetime) -> Any:
 
 def _not_my_round(holder: Holder) -> Any:
     """Tasks whose work of this round this worker did not author
-    (:func:`round_author`), so the queue of a checking station does not hand
+    (``authorship.round_author``), so the queue of a checking station does not hand
     a worker a task the close would then refuse it.
 
     A caller with no worker is excluded from nothing, which is correct
@@ -786,7 +845,30 @@ def _not_my_round(holder: Holder) -> Any:
         return true()
     # Nor a round no model may close: it waits for the person instead
     # (``escalations.waiting_for_a_person``).
-    return and_(~round_author(holder.worker_id), ~round_needs_person())
+    return and_(~authorship.round_author(holder.worker_id), ~authorship.round_needs_person())
+
+
+#: The order the queue hands tasks out in, which is ``list_tasks``'s default.
+QUEUE_ORDER = (Task.priority.asc(), Task.created_at.desc(), Task.id.asc())
+
+
+def takeable(now: dt.datetime, *, starting: bool, needs_ready: bool) -> ColumnElement[bool]:
+    """Whether the queue would hand this task out now, as a clause on
+    ``Task``: live, held by nobody, waiting for no person's decision and,
+    when taking it ``starting`` the work, held back by no dependency.
+    ``needs_ready``: a model starts only a task that says what done means
+    (``contracts.ready``, theory/Pull.sym). Read by :func:`pull` and by what
+    a session is told at its start (``startup_context``), so the two cannot
+    disagree about what is next."""
+    return and_(
+        Task.deleted_at.is_(None),
+        Task.is_archived.is_(False),
+        _unheld(now),
+        # Nobody is handed a task waiting for a person's decision.
+        ~escalations_svc.waiting(),
+        ~readiness.held_back(Task.id) if starting else true(),
+        contracts_svc.ready() if needs_ready else true(),
+    )
 
 
 async def pull(
@@ -801,6 +883,8 @@ async def pull(
     tag_id: uuid.UUID | None = None,
     assignee_id: uuid.UUID | None = None,
     exclude_own_handoffs: bool = True,
+    base_sha: str | None = None,
+    repository: str | None = None,
 ) -> tuple[Task, TaskLease]:
     """Take the next unheld task in a station, in one round trip.
 
@@ -837,16 +921,19 @@ async def pull(
     legitimate reason to turn it off, and that is a decision for the
     caller rather than a state of the world.
 
-    Pulling from the workflow's INITIAL state is starting work, so a task
-    a dependency still holds back is skipped there (``readiness``). From
-    any other station the task has already been started, and what holds a
-    start back no longer applies to it.
+    Pulling from a state that AWAITS A START (``awaits_start``, the initial
+    state among them) is starting work, so a task a dependency still holds
+    back is skipped there (``readiness``). From any other station the task
+    has already been started, and what holds a start back no longer applies
+    to it. Keyed on the initial state before migration 0088, a runner
+    pulling from a ``ready`` state after ``todo`` took a task whose
+    predecessor was unfinished.
     """
     await require_role(session, org_id, actor_id, Role.member)
     holder = await resolve_holder(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
     flags = (
         await session.execute(
-            select(WorkflowState.is_initial, WorkflowState.checks_work).where(
+            select(WorkflowState.awaits_start, WorkflowState.checks_work).where(
                 WorkflowState.id == state_id
             )
         )
@@ -863,13 +950,13 @@ async def pull(
             .where(
                 Task.id.not_in(refused) if refused else true(),
                 Task.state_id == state_id,
-                Task.deleted_at.is_(None),
-                Task.is_archived.is_(False),
-                _unheld(now),
-                # Nobody is handed a task waiting for a person's decision.
-                ~escalations_svc.waiting(),
+                takeable(
+                    now,
+                    starting=starting,
+                    needs_ready=not at_station and holder.caller.is_model,
+                ),
             )
-            .order_by(Task.priority.asc(), Task.created_at.desc(), Task.id.asc())
+            .order_by(*QUEUE_ORDER)
             .limit(1)
             .with_for_update(of=Task, skip_locked=True)
         )
@@ -883,8 +970,6 @@ async def pull(
             stmt = stmt.where(Task.assignee_id == assignee_id)
         if exclude_own_handoffs and at_station:
             stmt = stmt.where(_not_my_round(holder))
-        if starting:
-            stmt = stmt.where(~readiness.held_back(Task.id))
 
         candidate_id = (await session.execute(stmt)).scalar_one_or_none()
         if candidate_id is None:
@@ -945,6 +1030,8 @@ async def pull(
                         holder=holder,
                         now=now,
                         ttl_seconds=ttl_seconds,
+                        base_sha=base_sha,
+                        repository=repository,
                     )
         except ConflictError:
             refused.append(task.id)
@@ -977,6 +1064,8 @@ async def pull(
                 holder=holder,
                 now=now,
                 ttl_seconds=ttl_seconds,
+                base_sha=base_sha,
+                repository=repository,
             )
         await audit.log(
             session,
@@ -1021,7 +1110,7 @@ async def renew(
     if lease is None or not holder.holds(lease):
         raise ConflictError(MessageCode.LEASE_NOT_HELD)
     if fence is not None and int(fence) != int(lease.fence):
-        raise ConflictError(MessageCode.LEASE_FENCE_STALE)
+        raise ConflictError(MessageCode.LEASE_FENCE_STALE, holder=await held_by(session, lease))
     # Admitted as taking again what one holds is (``acquire``): a model
     # under its worker, not on a task waiting for a person, not past the
     # budget.
@@ -1052,6 +1141,7 @@ async def release(
     reason: LeaseRelease,
     worker_id: uuid.UUID | None = None,
     require_holder: bool = True,
+    handoff_owed: bool = True,
 ) -> TaskLease | None:
     """Hand a task back. Returns None when nothing was held.
 
@@ -1060,6 +1150,15 @@ async def release(
     and must not refuse the release afterwards: refusing there would
     leave a task in a new state with a lease naming the old one, which is
     worse than either outcome it was trying to protect.
+
+    A model giving back what it holds has written its handoff in this round
+    (``work_handoff.assert_written``, docs/adr/0125). The internal path is not
+    asked: the move has its own rule (``tasks.set_state``), and a possession
+    somebody else ends, by preemption or by its deadline, is not the holder
+    leaving. ``handoff_owed=False`` is an escalation's
+    (``escalations.escalate``): what it carries is the request it writes for
+    the person, and returning a task to a person is never refused for a
+    missing text.
     """
     lease = await live_lease(session, task_id=task_id)
     if lease is None:
@@ -1070,6 +1169,10 @@ async def release(
         )
         if not holder.holds(lease) and not holder.took_without_a_worker(lease):
             raise ForbiddenError(MessageCode.LEASE_NOT_HELD)
+        if handoff_owed:
+            await handoff_svc.assert_written(
+                session, org_id=org_id, task_id=task_id, worker_id=holder.worker_id
+            )
     await session.flush()
     if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason):
         # Ended between the read and the write -- by the sweep, after its
@@ -1093,7 +1196,7 @@ async def release(
         # The possession ended here counts against the task's budget. The
         # transition hook's release is counted by the move that made it.
         await escalations_svc.after_spend(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id
         )
     return lease
 
@@ -1299,202 +1402,47 @@ async def arm_move(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     task_id: uuid.UUID,
-    worker_id: uuid.UUID | None,
     handed_over: bool = False,
 ) -> None:
-    """Say who is about to move ``task_id``: the worker and the principal
-    the database records the move under (``TaskMove``, which
-    :func:`round_author` reads), and whether the move is that worker
-    handing the task into a checking station. Call it right before the
-    write of ``tasks.state_id``.
+    """Say who is about to move ``task_id``: the principal the database
+    records the move under (``TaskMove``, which ``authorship.round_author`` reads),
+    and whether the move is the call's worker handing the task into a
+    checking station. Call it right before the write of ``tasks.state_id``.
+
+    The worker is not an argument. The database records the move under the
+    worker of the call, ``app.current_worker`` (migration 0084), the setting
+    ``agent_workers.declare`` sets once per transaction and every revision of
+    the same call is stamped from (``agent_workers.call_worker`` answers it).
+    It took one here, filled by hand on each path, and a change of project
+    (``tasks.realign_state``) armed none while the revisions of the same
+    PATCH named the extension's worker (second verification of task
+    06283377): no caller can now name a worker other than the call's.
 
     The record itself is written by the database (trigger
     ``trg_tasks_record_move``, migration 0063), on every change of state:
     the moves a caller chose (``tasks.set_state``), the ones a change of
     workflow caused (``tasks.realign_state``), and any path written later.
     The round, the station flag of the state the move left and the caller's
-    class it reads from the row and the session; the worker and the
-    principal only the service knows, and passes them in settings scoped to
-    the transaction and to this task, which the trigger spends. A write that
-    did not arm them is recorded with no worker and with a principal nobody
-    named, which leaves the round to a person."""
+    class it reads from the row and the session, and the worker from the
+    call's; the principal only the service knows, and passes it in settings
+    scoped to the transaction and to this task, which the trigger spends. A
+    write that did not arm them is recorded with no worker and with a
+    principal nobody named, which leaves the round to a person."""
     caller = await caller_svc.current(session)
     principal, _ = await mover_principal(session, org_id=org_id, actor_id=actor_id, caller=caller)
     await session.execute(
         text(
             "SELECT set_config('app.move_task', :t, true),"
-            "       set_config('app.move_worker', :w, true),"
             "       set_config('app.move_principal', :p, true),"
             "       set_config('app.move_handed_over', :h, true)"
         ),
         {
             "t": str(task_id),
-            "w": str(worker_id) if worker_id is not None else "",
             "p": str(principal) if principal is not None else "",
-            "h": "true" if handed_over and worker_id is not None else "",
+            # The trigger records a handoff only under a worker.
+            "h": "true" if handed_over else "",
         },
     )
-
-
-def round_author(worker_id: uuid.UUID | SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
-    """Whether ``worker_id`` is an author of the work of the task's current
-    round, as a clause correlated on ``Task``. The one statement of who may
-    not check the work, read by the close (:func:`assert_may_close`), by
-    the queue (:func:`pull`) and by the record of a verification, which
-    passes a column to list the authors (``verifications.round_authors``),
-    so the three cannot disagree about it.
-
-    Every fact it reads is a row of ``task_moves``, which the application
-    may insert and read but never update or delete (migration 0060): a
-    possession taken (``kind`` ``take``, written by the insert of the
-    lease), a change of state (``move``) and a handoff (``handoff``), for
-    the task's round, ``Task.work_round``, and the handoff for its state,
-    ``Task.state_id``. The clause is monotone in those rows, and the round
-    moves by one only with a reopen, for every session (trigger
-    ``tasks_round_only_on_reopen``, migration 0063), so no write the
-    application can make takes an author away: a lease deleted or rewritten
-    leaves its take, nothing clears a handoff, and the round does not move
-    past its authors (tenth verification of task b871a510: one UPDATE of the
-    handoff column and two DELETEs erased an author; eleventh: one UPDATE of
-    the round). A change of state is a move like any other, recorded by the
-    database whoever makes it; it can leave a handoff into another station
-    behind, which is the station's rule, not an erasure: the worker's
-    possession outside a station is a take of the round all the same.
-
-    An author is a worker that held the task in a state that is not a
-    checking station during the current round (``Task.work_round``, which a
-    reopen moves on), or that handed it, in this round, into the station it
-    is in now. Holding it in a station is checking,
-    not authoring: a checker that sent the work back is not its author, and
-    may check the rework. Holding it anywhere else is: a worker that took a
-    task from the queue, did it and saw a person move it into the station
-    is its author all the same, which is the hole the handoff requirement
-    was closing before this replaced it.
-
-    A model no longer takes a task without a worker (``_admit``), but leases
-    taken that way are on record, and one makes an author of every worker
-    of its PRINCIPAL: the identity the lease was taken as
-    (``holder_identity_id``), which is the assistant's for an assistant's
-    token and the person's for any other token, against the identity the
-    closing worker was opened as (``opened_by_identity_id``). Not the token:
-    a token is rotated, revoked and reissued (an assistant's secret, a
-    person's CLI login after a logout), and each time the new credential was
-    a stranger to the round and closed its own work (found by the first,
-    second and third verifications of task b871a510). The principal is
-    coarser than the session, so every session of that assistant or person
-    is an author of that round: the work cannot be told apart by session
-    once it was done with none. A person's own lease, taken with no token,
-    is a person's work and makes no worker an author.
-
-    A model's move of the task out of a state that was not a checking
-    station is work too (``TaskMove``, :func:`arm_move`): a dispatched run
-    and a Telegram turn move a task they do not hold, and the leases alone
-    made nobody the author of that work (fifth verification of task
-    b871a510). A move under a worker makes that worker an author; a move
-    with no worker makes an author of every worker of its principal, as a
-    lease with no worker does. A person's move is the person's work, and
-    makes no worker an author.
-
-    A move by a model whose principal nobody named makes no worker an
-    author: its work cannot be told apart from anybody's, and naming every
-    worker of the workspace told a checker that never saw the task that it
-    had authored it, and recorded it so (sixth verification). Such a round
-    is :func:`round_needs_person` instead: no model closes it.
-
-    What it cannot see: work done without taking the task and without
-    moving it. The same model behind a second worker is not seen either
-    (docs/adr/0102)."""
-    # Whether the task was held in a station is what was true when it was
-    # taken (``TaskLease.in_station``, copied to the take's
-    # ``from_station``), not what the state is now: a person flagging a
-    # working state as a station later must not turn the work done in it
-    # into checking.
-    closer = aliased(AgentWorker, name="closer")
-    # Correlated on everything but the alias: given a column (the list of
-    # authors), the worker it names is the outer query's row.
-    closer_identity = (
-        select(closer.opened_by_identity_id)
-        .where(closer.id == worker_id)
-        .correlate_except(closer)
-        .scalar_subquery()
-    )
-    # A take names a principal only for a lease taken with a token (the
-    # trigger that writes it): a person's own lease is the person's work.
-    held_in_this_round = exists().where(
-        and_(
-            TaskMove.task_id == Task.id,
-            TaskMove.kind == "take",
-            TaskMove.work_round == Task.work_round,
-            TaskMove.from_station.is_(False),
-            or_(
-                TaskMove.worker_id == worker_id,
-                and_(
-                    TaskMove.worker_id.is_(None),
-                    TaskMove.principal_identity_id == closer_identity,
-                ),
-            ),
-        )
-    )
-    moved_in_this_round = exists().where(
-        and_(
-            TaskMove.task_id == Task.id,
-            TaskMove.kind == "move",
-            TaskMove.work_round == Task.work_round,
-            TaskMove.from_station.is_(False),
-            TaskMove.mover_class.in_(_MODEL_CLASSES),
-            or_(
-                TaskMove.worker_id == worker_id,
-                and_(
-                    TaskMove.worker_id.is_(None),
-                    TaskMove.principal_identity_id == closer_identity,
-                ),
-            ),
-        )
-    )
-    # Every handoff into the station the task is in, in this round, not
-    # only the last move: a predicate that read "the last move" would let
-    # an appended row take an author away.
-    handed_over_in_this_round = handed_over_into_station().where(TaskMove.worker_id == worker_id)
-    return or_(
-        handed_over_in_this_round.exists(),
-        held_in_this_round,
-        moved_in_this_round,
-    )
-
-
-def handed_over_into_station() -> Select[tuple[uuid.UUID | None]]:
-    """The workers that handed the task, in its current round, into the
-    checking station it is in now, as a query correlated on ``Task``
-    (``TaskMove.kind`` ``handoff``). Read by :func:`round_author` and by the
-    close, which names one in its record."""
-    return select(TaskMove.worker_id).where(
-        TaskMove.task_id == Task.id,
-        TaskMove.kind == "handoff",
-        TaskMove.work_round == Task.work_round,
-        TaskMove.into_state_id == Task.state_id,
-    )
-
-
-# The classes whose moves are work a worker may author (``caller.is_model``).
-_MODEL_CLASSES = (caller_svc.CallerClass.agent.value, caller_svc.CallerClass.mediated.value)
-
-
-def round_needs_person() -> ColumnElement[bool]:
-    """Whether only a person may close the task's current round, as a clause
-    correlated on ``Task``: a model whose principal nobody could name moved
-    it out of a state that was not a checking station in this round, with no
-    worker. Its work is nobody's the server can tell apart, so no model can
-    be shown not to be its author. Read by the close
-    (:func:`assert_may_close`, ``task.close_needs_person``), by the queue
-    (:func:`pull`), by the escalation that tells the person
-    (``escalations.waiting_for_a_person``), by the trigger that keeps a
-    model from deleting or archiving such a task (migration 0062) and by
-    the record of a check
-    (``verifications.round_authors``)."""
-    # One definition, in the database: the trigger on ``tasks`` reads the
-    # same function (migration 0062), so the queue, the close and the
-    # refusal to hide such a round cannot disagree about which round it is.
-    return func.task_round_needs_person(Task.id, Task.work_round).is_(True)
 
 
 def _refuse_evidence(reason: str) -> DomainError:
@@ -1632,7 +1580,7 @@ async def assert_may_close(
       there asked to check the work themselves, and the model leaves the
       close to them. This is the one place that condition is read.
     - the worker is not an author of the work of this round
-      (:func:`round_author`). This replaced "another worker handed it over":
+      (``authorship.round_author``). This replaced "another worker handed it over":
       a task a person moved into the station had no such worker, and no
       agent could close it however it was checked.
     - what the state asks beyond the check (``close_evidence``): the task
@@ -1674,13 +1622,13 @@ async def assert_may_close(
             select(
                 WorkflowState.checks_work,
                 Identity.kind,
-                handed_over_into_station()
+                authorship.handed_over_into_station()
                 .order_by(TaskMove.moved_at.desc(), TaskMove.id)
                 .limit(1)
                 .scalar_subquery(),
                 Task.work_round,
-                round_author(worker_id),
-                round_needs_person(),
+                authorship.round_author(worker_id),
+                authorship.round_needs_person(),
             )
             .select_from(Task)
             .join(WorkflowState, WorkflowState.id == Task.state_id)
@@ -1794,6 +1742,19 @@ async def release_on_transition(
     return reason, lease
 
 
+def idle_since(lease: TaskLease) -> dt.datetime | None:
+    """``TaskLease.idle_since`` with the configured threshold, for the
+    projections every surface lists a lease through.
+
+    Read on this process's clock, not the database's: the projections are
+    synchronous, and a sign measured in an hour does not move with the skew
+    between the two. The deadlines that decide anything are read on the
+    database's clock (``_now``).
+    """
+    after = dt.timedelta(seconds=get_settings().task_lease_idle_seconds)
+    return lease.idle_since(dt.datetime.now(dt.UTC), after)
+
+
 async def labels_for(session: AsyncSession, leases: Sequence[TaskLease]) -> dict[uuid.UUID, str]:
     """Holder names for a page of leases, in two queries whatever the page.
 
@@ -1881,10 +1842,13 @@ async def list_leases(
     task_id: uuid.UUID | None = None,
     worker_id: uuid.UUID | None = None,
     include_released: bool = False,
+    since: dt.datetime | None = None,
     after: tuple[dt.datetime, uuid.UUID] | None = None,
     limit: int = 50,
 ) -> Sequence[TaskLease]:
-    """Who holds what, and since when.
+    """Who holds what, and since when. ``since`` keeps the possessions taken
+    from that instant on, so a reading of the history covers a window
+    rather than the whole retention.
 
     Not optional furniture: a possession nobody can see is an invisible
     lock, which is worse than no lock, because the agent that cannot
@@ -1906,6 +1870,8 @@ async def list_leases(
         stmt = stmt.where(TaskLease.holder_worker_id == worker_id)
     if not include_released:
         stmt = stmt.where(TaskLease.released_at.is_(None))
+    if since is not None:
+        stmt = stmt.where(TaskLease.acquired_at >= since)
     if after is not None:
         at, last_id = after
         stmt = stmt.where(
@@ -1985,6 +1951,7 @@ async def sweep_expired(
             org_id=r.org_id,
             actor_id=None,
             task_id=r.task_id,
-            worker_id=r.holder_worker_id,
+            # The sweep holds no worker: the escalation names the holder.
+            on_behalf_of=r.holder_worker_id,
         )
     return [r.task_id for r in rows if r.id in released]

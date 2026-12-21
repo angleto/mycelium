@@ -316,6 +316,173 @@ EVENTS: frozenset[str] = frozenset(
 )
 
 
+def _base(ref: str, cwd: str) -> dict[str, Any]:
+    """What every record carries. ``arm`` is the restart experiment's
+    (docs/adr/0119), from the hooks' state file: ``A``, ``B``, or None for a
+    session outside it, so the summary can split by arm."""
+    state = agent_host.load_state(ref)
+    return {
+        "ts": _now(),
+        "session": ref,
+        "project": agent_host.project_name(cwd),
+        "arm": state.arm if state else None,
+    }
+
+
+def _recording(payload: dict[str, Any]) -> bool:
+    """The three switches, cheapest first. A ``ValueError`` from an
+    unrecognised session switch reaches the hook's own guard, which logs it."""
+    if session_switch() is False:
+        return False
+    if not allow_path().exists():
+        return False
+    current = settings()
+    if not current.enabled:
+        return False
+    return is_allowed(str(payload.get("cwd") or ""), list(current.roots))
+
+
+def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
+    """Record what the server decided at the end of a turn (docs/adr/0119):
+    ``boundary`` when it asked for the handoff, ``reset`` when it answered
+    reset. Nothing is recorded for a turn that was no boundary: the prompt
+    records already say what the session did next."""
+    if action not in ("write_handoff", "reset"):
+        return
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    event = "boundary" if action == "write_handoff" else "reset"
+    record = {**_base(ref, str(payload.get("cwd") or "")), "event": event}
+    if event == "reset":
+        # The Mycelium session the reset ends: the id its successor names
+        # (``note_successor``), which is how the summary tells a reset that
+        # led to a successor from one that did not.
+        state = agent_host.load_state(ref)
+        record["ended_session"] = state.session_id if state else None
+    _append(record)
+
+
+def note_clear(
+    payload: dict[str, Any],
+    *,
+    ended_session: str,
+    typed: bool,
+    reason: str | None,
+    timing: dict[str, Any],
+) -> None:
+    """Record whether the launcher typed ``/clear`` for a reset the server
+    decided (docs/adr/0119 section 5), why not, and how long after the
+    ``Stop`` hook's exit, with what the host's registry said meanwhile.
+    Written by the launcher, under the ended conversation's host id. A reset
+    whose clear was not typed is missed: not retried."""
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    record: dict[str, Any] = {
+        **_base(ref, str(payload.get("cwd") or "")),
+        "event": "clear",
+        "ended_session": ended_session,
+        "typed": typed,
+        **timing,
+    }
+    if reason:
+        record["reason"] = reason
+    _append(record)
+
+
+def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None:
+    """Record, at the start of the conversation the launcher's ``/clear``
+    started after a reset, which session it succeeds and whether the server
+    accepted the succession (docs/adr/0119 section 7). A reset with no such
+    record never led to a working successor: the clear was missed, no new
+    conversation reported, or the server refused the succession."""
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    _append(
+        {
+            **_base(ref, str(payload.get("cwd") or "")),
+            "event": "successor",
+            "succeeds": succeeds,
+            "opened": opened,
+        }
+    )
+
+
+def note_successor_prompt(
+    payload: dict[str, Any],
+    *,
+    typed: bool,
+    reason: str | None,
+    timing: dict[str, Any] | None = None,
+) -> None:
+    """Record whether the launcher typed the prompt that starts a
+    successor's first turn (docs/adr/0119 section 6), why not, and how long
+    after its ``SessionStart`` hook's exit. Written by the launcher, under
+    the successor's host session id."""
+    if not _recording(payload):
+        return
+    ref = str(payload.get("session_id") or "")
+    if not ref:
+        return
+    record: dict[str, Any] = {
+        **_base(ref, str(payload.get("cwd") or "")),
+        "event": "successor_prompt",
+        "typed": typed,
+        **(timing or {}),
+    }
+    if reason:
+        record["reason"] = reason
+    _append(record)
+
+
+def resets(lines: list[str]) -> dict[str, int]:
+    """The resets the server decided, and what became of them: ``decided``
+    reset records; ``missed``, those whose ``/clear`` the launcher did not
+    type; ``succeeded``, those whose ended session a successor record names
+    as accepted; ``orphaned``, the rest of the decided ones; and
+    ``unprompted``, accepted successors whose launcher could not type the
+    prompt that starts their first turn, so they wait for the person."""
+    decided: set[str] = set()
+    missed: set[str] = set()
+    succeeded: set[str] = set()
+    unprompted: set[str] = set()
+    unnamed = 0
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if r.get("event") == "reset":
+            if r.get("ended_session"):
+                decided.add(str(r["ended_session"]))
+            else:
+                unnamed += 1
+        elif r.get("event") == "clear" and r.get("typed") is False and r.get("ended_session"):
+            missed.add(str(r["ended_session"]))
+        elif r.get("event") == "successor" and r.get("opened") is True and r.get("succeeds"):
+            succeeded.add(str(r["succeeds"]))
+        elif r.get("event") == "successor_prompt" and r.get("typed") is False:
+            unprompted.add(str(r.get("session")))
+    took = len(decided & succeeded)
+    return {
+        "decided": len(decided) + unnamed,
+        "missed": len(decided & missed),
+        "succeeded": took,
+        "orphaned": len(decided) - took + unnamed,
+        "unprompted": len(unprompted),
+    }
+
+
 def observe(event: str, payload: dict[str, Any]) -> None:
     """Record what this hook event means for the shadow, if anything.
 
@@ -326,20 +493,13 @@ def observe(event: str, payload: dict[str, Any]) -> None:
     # and its test says so, instead of running here and never being installed.
     if event not in EVENTS:
         return
-    if session_switch() is False:
-        return
-    if not allow_path().exists():
-        return
-    current = settings()
-    if not current.enabled:
+    if not _recording(payload):
         return
     cwd = str(payload.get("cwd") or "")
-    if not is_allowed(cwd, list(current.roots)):
-        return
     ref = str(payload.get("session_id") or "")
     if not ref:
         return
-    base = {"ts": _now(), "session": ref, "project": agent_host.project_name(cwd)}
+    base = _base(ref, cwd)
 
     if event == "UserPromptSubmit":
         progress = _load(ref)
@@ -426,6 +586,10 @@ def _done_after(events: list[dict[str, Any]]) -> str:
             return f"compact_{e.get('trigger') or 'unknown'}"
         if kind == "session_start" and e.get("source") == "clear":
             return "restart_clean"
+        if kind == "reset":
+            # The server decided a reset: what ends the session next is the
+            # rule's doing, not the person's (docs/adr/0119).
+            return "reset"
         if kind == "session_end":
             return "restart_clean" if e.get("reason") == "clear" else "ended"
         if kind == "delegated":
@@ -457,12 +621,16 @@ def summary(lines: list[str]) -> dict[str, Any]:
         if isinstance(r, dict) and r.get("session"):
             by_session.setdefault(str(r["session"]), []).append(r)
     pairs: Counter[tuple[str, str, str]] = Counter()
+    #: The same pairs per arm of the restart experiment (docs/adr/0119); a
+    #: session's arm is the one its records carry, "none" outside it.
+    by_arm: dict[str, Counter[tuple[str, str, str]]] = {}
     pending = 0
     prompts = 0
     unobserved = 0
     injected = 0
     origin_unknown = 0
     for records in by_session.values():
+        arm = next((str(r["arm"]) for r in records if r.get("arm") in ("A", "B")), "none")
         origin = {
             str(r.get("prompt_id")): str(r.get("source"))
             for r in records
@@ -489,7 +657,9 @@ def summary(lines: list[str]) -> dict[str, Any]:
             if last and not any(e.get("event") == "session_end" for e in tail):
                 pending += 1
                 continue
-            pairs[(str(rec.get("basis")), str(rec.get("recommended")), _done_after(tail))] += 1
+            key = (str(rec.get("basis")), str(rec.get("recommended")), _done_after(tail))
+            pairs[key] += 1
+            by_arm.setdefault(arm, Counter())[key] += 1
     return {
         "prompts": prompts,
         "pending": pending,
@@ -497,10 +667,9 @@ def summary(lines: list[str]) -> dict[str, Any]:
         "injected": injected,
         "origin_unknown": origin_unknown,
         "sessions": len(by_session),
-        "pairs": [
-            {"basis": b, "recommended": r, "done": d, "count": c}
-            for (b, r, d), c in sorted(pairs.items())
-        ],
+        "pairs": _rows(pairs),
+        "arms": {arm: _rows(c) for arm, c in sorted(by_arm.items())},
+        "resets": resets(lines),
         "quality": {
             model: {
                 "null": q.null,
@@ -511,6 +680,13 @@ def summary(lines: list[str]) -> dict[str, Any]:
             for model, q in PARAMETERS.quality.items()
         },
     }
+
+
+def _rows(pairs: Counter[tuple[str, str, str]]) -> list[dict[str, Any]]:
+    return [
+        {"basis": b, "recommended": r, "done": d, "count": c}
+        for (b, r, d), c in sorted(pairs.items())
+    ]
 
 
 def read_log() -> list[str]:

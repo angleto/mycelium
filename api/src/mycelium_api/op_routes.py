@@ -49,7 +49,15 @@ def _field_param(name: str, fi: Any, marker: Any) -> inspect.Parameter:
     )
 
 
-def bind_route(router: APIRouter, method: str, path: str, op_id: str, *, name: str) -> None:
+def bind_route(
+    router: APIRouter,
+    method: str,
+    path: str,
+    op_id: str,
+    *,
+    name: str,
+    response_model_exclude_none: bool = False,
+) -> None:
     """Expose ``op_id`` at ``method path`` on ``router``.
 
     A GET takes every argument from the path or the query string. Any other
@@ -101,7 +109,14 @@ def bind_route(router: APIRouter, method: str, path: str, op_id: str, *, name: s
     endpoint.__doc__ = op.doc
     endpoint.__signature__ = inspect.Signature(params)  # type: ignore[attr-defined]
     setattr(endpoint, OPERATION_ATTR, op_id)
-    router.add_api_route(path, endpoint, methods=[method], response_model=op.result, name=name)
+    router.add_api_route(
+        path,
+        endpoint,
+        methods=[method],
+        response_model=op.result,
+        response_model_exclude_none=response_model_exclude_none,
+        name=name,
+    )
 
 
 __all__ = ["OPERATION_ATTR", "bind_route", "op_ctx"]

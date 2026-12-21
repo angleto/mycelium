@@ -10,8 +10,11 @@ import { TagChip } from '../components/TagChip'
 import { PriorityChip } from '../components/PriorityChip'
 import { IdentityBadge } from '../components/IdentityBadge'
 import { TaskKanban } from '../components/TaskKanban'
+import { SearchSnippet } from '../components/SearchSnippet'
+import { commentSnippetsByTask } from '../lib/searchSnippet'
 import { LeaseBadge } from '../components/LeaseBadge'
-import { SessionsSummary } from '../components/SessionsAttention'
+import { WaitBadge } from '../components/Waits'
+import { SessionsSummary } from '../components/SessionsSummary'
 import { RecentTasks } from '../components/RecentTasks'
 import { PinnedTasks } from '../components/PinnedTasks'
 import { TaskQuickActions } from '../components/TaskQuickActions'
@@ -26,6 +29,7 @@ import {
 } from '../lib/taskMoves'
 import { TaskStateControl } from '../components/TaskStateControl'
 import { TagPickerGrid } from '../components/TagPickerGrid'
+import { leadByCode } from '../lib/codeFirst'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
 import { useLinkedClientProject } from '../lib/linkedClientProject'
@@ -318,16 +322,24 @@ export function TasksRoute() {
   // /search?kinds=task, which uses the FTS + pgvector RRF pipeline so a
   // matched task whose title doesn't contain the query word (matched
   // via description, checklist text or semantic similarity) shows up.
-  // The result is an id-set ANDed into the client-side predicate, so
+  // The result decides the free text, ANDed with the structured atoms, so
   // ``state:in_progress checklist-only-word`` filters correctly: the
   // server returns tasks matching the word, the client narrows to
-  // state=in_progress without a roundtrip.
+  // state=in_progress without a roundtrip. The client's own substring
+  // match on the free text is kept alongside the server's hits rather
+  // than ANDed with them: ANDed, a task the server found by a comment or
+  // by meaning never showed, because its title does not hold the word
+  // (task 5b1d64f0); kept, a tag name, which the server does not index,
+  // still matches as it always did.
   //
   // ``serverIds === null`` means "no free-text in the query" -> no
   // intersection applied (back-compat: structured-only filters work
   // exactly as before). An empty Set means "free-text present, no
-  // server hits" -> the list is empty until the user refines.
+  // server hits" -> only the client's own substring matches remain.
   const [serverIds, setServerIds] = useState<Set<string> | null>(null)
+  // The comment that found each task, for the rows a comment won: shown
+  // under the task, in the list and on the board (docs/adr/0120).
+  const [commentSnippets, setCommentSnippets] = useState<Map<string, string>>(new Map())
   const [searching, setSearching] = useState(false)
   useEffect(() => {
     const freeText = getFreeTextTokens(q.trim()).join(' ').trim()
@@ -337,6 +349,7 @@ export function TasksRoute() {
       // for now; disable explicitly so the build is green there.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setServerIds(null)
+      setCommentSnippets(new Map())
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setSearching(false)
       return
@@ -358,8 +371,12 @@ export function TasksRoute() {
                 .map((h) => h.task_id as string),
             ),
           )
+          setCommentSnippets(commentSnippetsByTask(hits))
         } catch {
-          if (!ac.signal.aborted) setServerIds(new Set())
+          if (!ac.signal.aborted) {
+            setServerIds(new Set())
+            setCommentSnippets(new Map())
+          }
         } finally {
           if (!ac.signal.aborted) setSearching(false)
         }
@@ -993,13 +1010,14 @@ export function TasksRoute() {
           now: new Date(),
         }
         const pred = parseFilter(ql, filterCtx)
-        // Intersect with the server-side free-text hits. ``serverIds``
-        // is null when the query carries no free-text component (only
-        // structured atoms), in which case the predicate alone decides
-        // -- same behaviour as before this hook landed.
-        return tasks.filter(
-          (t) => pred(t) && (serverIds === null || serverIds.has(t.id)),
-        )
+        // ``serverIds`` is null when the query carries no free-text
+        // component (only structured atoms): the predicate alone decides.
+        // Otherwise a task the server found passes on the structured atoms
+        // alone (see the hook above for why the client match is kept
+        // beside it).
+        if (serverIds === null) return tasks.filter(pred)
+        const structured = parseFilter(ql, filterCtx, { freeText: 'ignore' })
+        return tasks.filter((t) => pred(t) || (structured(t) && serverIds.has(t.id)))
       })()
     : tasks
   // Focus (sidebar): client (all its projects) or one project. Only
@@ -1037,10 +1055,13 @@ export function TasksRoute() {
   const terminalStateIds = new Set(
     wfStates.filter((s) => s.is_terminal).map((s) => s.id),
   )
-  const listShown =
+  // A pasted code leads with the task it names (lib/codeFirst).
+  const listShown = leadByCode(
     view === 'list' && hideTerminal
       ? shown.filter((tk) => !terminalStateIds.has(tk.state_id))
-      : shown
+      : shown,
+    q,
+  )
   const kanbanStates = showHidden
     ? wfStates
     : wfStates.filter((s) => !hiddenStateIds.has(s.id))
@@ -1519,6 +1540,7 @@ export function TasksRoute() {
           graph={graph}
           moves={moves}
           possessions={possessions}
+          snippets={commentSnippets}
         />
       ) : listShown.length === 0 ? (
         <p className="hint">{t('tasks.none')}</p>
@@ -1527,7 +1549,10 @@ export function TasksRoute() {
           {listShown.map((tk) => {
             const score = tk.importance * tk.urgency
             return (
-              <li key={tk.id} className="taskrow">
+              <li
+                key={tk.id}
+                className={'taskrow' + (commentSnippets.has(tk.id) ? ' taskrow--snippet' : '')}
+              >
                 {/* The label is the hit area: on a touch screen it is a
                     36px square around a box that stays the size of the
                     other checkboxes, so the row does not move. */}
@@ -1630,6 +1655,7 @@ export function TasksRoute() {
                       read FOR -- a chip between the title and its tags
                       took a fifth of the line and truncated the one
                       thing nobody can infer. */}
+                  <WaitBadge holds={tk.held_back_by} />
                   <LeaseBadge possession={possessions.get(tk.id)} />
                   <PriorityChip priority={tk.priority} score={score} />
                   {graph.stateById.has(tk.state_id) ? (
@@ -1646,6 +1672,12 @@ export function TasksRoute() {
                     <TaskQuickActions id={tk.id} tags={tk.tags} />
                   </span>
                 </span>
+                {commentSnippets.has(tk.id) && (
+                  <SearchSnippet
+                    className="taskrow__snippet"
+                    snippet={commentSnippets.get(tk.id)!}
+                  />
+                )}
               </li>
             )
           })}

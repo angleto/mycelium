@@ -12,6 +12,14 @@ from its assignee (migration 0060, docs/adr/0102).
 
 The work digest is what happened on a client's or project's tasks in a
 window (``services/work_digest``), the material of a progress report.
+
+The contract is what "done" means for a task, as numbered assertions, and
+the commitment each attempt at it makes (``services/contracts``, migration
+0104, docs/adr/0124): read, revised, and read back revision by revision.
+
+The handoff is what whoever leaves a task says to whoever takes it next
+(``services/work_handoff``, docs/adr/0125): written into the task's work
+note, and the last one read back.
 """
 
 from __future__ import annotations
@@ -22,10 +30,14 @@ from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.contract import AssertionKind, ContractSection
 from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
+from mycelium_core.services import work_handoff as handoff_svc
 
 TASKS = "tasks"
 
@@ -251,3 +263,312 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         readable=readable,
     )
     return WorkDigestOut.model_validate(d, from_attributes=True)
+
+
+class ContractTaskIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose contract is read.")
+
+
+class ContractAssertionOut(BaseModel):
+    number: int
+    kind: AssertionKind = Field(
+        description="command: passes when its command exits 0, read by the server. judgment: "
+        "the checker decides pass, fail or inconclusive."
+    )
+    statement: str
+    command: str | None = None
+
+
+class ContractRevisionOut(BaseModel):
+    revision: int
+    assertions: list[ContractAssertionOut]
+    sections: dict[ContractSection, str]
+    author_class: str = Field(
+        description="person, model, or system: the contract of a prose task, read from its "
+        "description when the work was taken."
+    )
+    author_identity_id: uuid.UUID | None
+    worker_id: uuid.UUID | None
+    reason: str | None
+    work_round: int
+    check_round: int
+    created_at: dt.datetime
+
+
+class CommitmentOut(BaseModel):
+    check_round: int = Field(description="The attempt: the task's check_round.")
+    work_round: int
+    state: str = Field(
+        description="conditional, detached (taken: the contract is frozen), pending (a person "
+        "is asked), satisfied, violated, expired or terminated. The last four have no exit."
+    )
+    contract_revision: int | None = Field(description="The revision frozen at the detach.")
+    base_sha: str | None
+    repository: str | None
+    detached_at: dt.datetime | None
+    detached_by_worker_id: uuid.UUID | None
+    ended_at: dt.datetime | None
+    verification_id: uuid.UUID | None = Field(description="The check that ended it.")
+
+
+class CompletenessOut(BaseModel):
+    score: int
+    of: int
+    missing: list[str] = Field(
+        description="The sections it does not say (goal, scope, io, data, edge_cases, "
+        "constraints, non_changes) and acceptance, when no assertion was written. Informs; "
+        "refuses nothing."
+    )
+
+
+class ContractOut(BaseModel):
+    task_id: uuid.UUID
+    contract: ContractRevisionOut | None = Field(
+        description="The revision in force; null when none was written."
+    )
+    implicit: bool = Field(
+        description="No revision was written and the task is a person's prose: its contract is "
+        "one judgment, the acceptance its description states, written when it is taken."
+    )
+    ready: bool = Field(description="Whether an agent may take it: it has a contract.")
+    commitment: CommitmentOut | None = Field(description="The current attempt's commitment.")
+    completeness: CompletenessOut
+
+
+def _revision_out(r: object) -> ContractRevisionOut:
+    return ContractRevisionOut.model_validate(r, from_attributes=True)
+
+
+def _commitment_out(c: object) -> CommitmentOut:
+    return CommitmentOut.model_validate(c, from_attributes=True)
+
+
+async def _contract_out(ctx: OpCtx, task_id: uuid.UUID) -> ContractOut:
+    view = await contracts_svc.read(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=task_id
+    )
+    return ContractOut(
+        task_id=task_id,
+        contract=_revision_out(view.revision) if view.revision is not None else None,
+        implicit=view.implicit,
+        ready=view.revision is not None or view.implicit,
+        commitment=_commitment_out(view.commitment) if view.commitment is not None else None,
+        completeness=CompletenessOut(
+            score=view.completeness.score,
+            of=view.completeness.of,
+            missing=view.completeness.missing,
+        ),
+    )
+
+
+@operation(
+    "tasks.contract_get",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=ContractTaskIn,
+    result=ContractOut,
+)
+async def contract_get(ctx: OpCtx, p: ContractTaskIn) -> ContractOut:
+    """The task's contract: its numbered assertions, each a command that
+    passes by exiting 0 or a judgment; the current attempt's commitment (the
+    contract frozen when the work was taken, with its base commit); and how
+    complete it is. A checker reports the check of every assertion, by
+    number, in the report of the move that ends its check."""
+    return await _contract_out(ctx, p.task_id)
+
+
+class ContractSetIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose contract is revised.")
+    assertions: list[contracts_svc.ContractAssertion] = Field(
+        min_length=1,
+        max_length=100,
+        description="Numbered assertions: kind command binds the command it passes by "
+        "(exit 0), kind judgment the checker decides.",
+    )
+    sections: dict[ContractSection, str] = Field(
+        default_factory=dict,
+        description="Optional: goal, scope, io, data, edge_cases, constraints, non_changes.",
+    )
+    reason: str | None = Field(
+        default=None, max_length=4000, description="Why it changes, kept with the revision."
+    )
+
+
+@operation(
+    "tasks.contract_set",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=ContractSetIn,
+    result=ContractOut,
+)
+async def contract_set(ctx: OpCtx, p: ContractSetIn) -> ContractOut:
+    """Write a revision of the task's contract: numbered assertions, each a
+    command (passes by exiting 0) or a judgment, and optionally the
+    sections (goal, scope, io, data, edge_cases, constraints, non_changes).
+    Every revision is kept, with who wrote it. Once the work is taken the
+    contract is frozen: a person revises it, and an agent only under a
+    worker that is no author of the round and does not hold it in a
+    checking station (task.contract_frozen); a worker that revises it then
+    does not close that attempt."""
+    await contracts_svc.revise(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        contract=contracts_svc.ContractIn(assertions=p.assertions, sections=p.sections),
+        reason=p.reason,
+    )
+    return await _contract_out(ctx, p.task_id)
+
+
+class ContractHistoryOut(BaseModel):
+    task_id: uuid.UUID
+    revisions: list[ContractRevisionOut]
+    commitments: list[CommitmentOut]
+
+
+@operation(
+    "tasks.contract_history",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=ContractTaskIn,
+    result=ContractHistoryOut,
+)
+async def contract_history(ctx: OpCtx, p: ContractTaskIn) -> ContractHistoryOut:
+    """Every revision of the task's contract, with who wrote it and when,
+    and the commitment of every attempt at it, oldest first."""
+    revisions, commitments = await contracts_svc.history(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
+    )
+    return ContractHistoryOut(
+        task_id=p.task_id,
+        revisions=[_revision_out(r) for r in revisions],
+        commitments=[_commitment_out(c) for c in commitments],
+    )
+
+
+class WorkHandoffTaskIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose last handoff is read.")
+
+
+class _HandoffTask(BaseModel):
+    task_id: uuid.UUID = Field(description="The task the handoff is about.")
+
+
+class WorkHandoffWriteIn(handoff_svc.HandoffIn, _HandoffTask):
+    """The task first: a field declared here would come after the form's
+    optional ones, and a tool's signature takes the fields in their order."""
+
+
+class WorkHandoffOut(BaseModel):
+    # First on purpose, as in the task's context: the one section that goes
+    # stale by itself.
+    outside: list[handoff_svc.OutsideItem] = Field(
+        description="What lives outside Mycelium, each with its state when written and the "
+        "command that reads it again."
+    )
+    outside_text: str = Field(
+        description="The same section as written, with any entry that is not in that form."
+    )
+    reread_first: str | None = Field(
+        description="What to do with those states before acting; null when there is nothing "
+        "outside."
+    )
+    done: str
+    remaining: str
+    decided: str
+    doubts: str
+    task_id: uuid.UUID
+    note_id: uuid.UUID = Field(description="The work note it is in.")
+    part_id: uuid.UUID = Field(description="The part of the note it is.")
+    written_at: dt.datetime
+    updated_at: dt.datetime
+    worker_id: uuid.UUID | None = Field(
+        description="The worker that wrote it, as the server recorded it; null for a person."
+    )
+    worker_label: str | None
+    this_round: bool = Field(
+        description="Written since the work last left a checking station or was reopened."
+    )
+
+
+class LastWorkHandoffOut(BaseModel):
+    handoff: WorkHandoffOut | None = Field(
+        description="The last handoff on the task, of whichever round; null when nobody wrote one."
+    )
+
+
+def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
+    text = h.sections.text
+    outside = text[handoff_svc.HandoffSection.outside]
+    return WorkHandoffOut(
+        outside=list(h.sections.outside),
+        outside_text=outside,
+        reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if outside else None,
+        done=text[handoff_svc.HandoffSection.done],
+        remaining=text[handoff_svc.HandoffSection.remaining],
+        decided=text[handoff_svc.HandoffSection.decided],
+        doubts=text[handoff_svc.HandoffSection.doubts],
+        task_id=h.task_id,
+        note_id=h.note_id,
+        part_id=h.part_id,
+        written_at=h.written_at,
+        updated_at=h.updated_at,
+        worker_id=h.worker_id,
+        worker_label=h.worker_label,
+        this_round=h.this_round,
+    )
+
+
+@operation(
+    "tasks.handoff_get",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=WorkHandoffTaskIn,
+    result=LastWorkHandoffOut,
+)
+async def handoff_get(ctx: OpCtx, p: WorkHandoffTaskIn) -> LastWorkHandoffOut:
+    """The last handoff written on a task: read it when you take the task.
+    What lives outside Mycelium comes first (processes, CI, deploys, pushes,
+    clusters), each with its state when written and the command that reads it
+    again: run those before acting, after checking that they only read. Then
+    what was done, what remains, what was decided and the doubts. It is there
+    whether its author released the task, moved it on or lost it by expiry,
+    in which case it may be partial. Not the messages between dependent
+    tasks, which are task_handoffs_list."""
+    await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    found = await handoff_svc.latest(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    return LastWorkHandoffOut(handoff=_handoff_out(found) if found is not None else None)
+
+
+@operation(
+    "tasks.handoff_write",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access="tasks:write",
+    params=WorkHandoffWriteIn,
+    result=WorkHandoffOut,
+)
+async def handoff_write(ctx: OpCtx, p: WorkHandoffWriteIn) -> WorkHandoffOut:
+    """Write your handoff on a task, as a part of its work note: what was
+    done with its proof (sha, command and exit code, contract assertion),
+    what remains, what was decided, the doubts, and what lives outside
+    Mycelium with the command that reads its state again. A model must have
+    written one in this round, under its own worker, before it moves the task
+    into a checking station, releases it or closes the worker that holds it
+    (task.handoff_missing). Write a partial one whenever you want, in the
+    same form: if your session dies or its lease expires, the last one you
+    wrote is all the next worker has. Each call adds one; the last is read."""
+    await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    written = await handoff_svc.write(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        task_id=p.task_id,
+        handoff=p,
+    )
+    return _handoff_out(written)

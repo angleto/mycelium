@@ -77,9 +77,13 @@ Alternatives rejected:
   `@` (`name@cafe1234.com` is an address), and the code must not run on into a
   longer hex, word or dashed token.
 
-The backticked chip and the bare code are still projected (ADR-0073) until
-task 17013870 rewrites the stored bodies to `@`; nothing new should write
-them, and the typeaheads no longer do.
+The backticked chip and the bare code were projected (ADR-0073) until task
+17013870 rewrote the stored bodies to `@` (production, 2026-12-14: 2,822
+bodies, none naming less). Since then they are not references anywhere: the
+projection, the editor and the reading view treat them as code and text,
+migration 0094 removed the rows recorded under the old rule and narrowed the
+CHECK to `at` and `mention`, and only the migration's own reader
+(`extract_legacy_references`) still recognises them, for its undo.
 
 ### D3. One grammar, three readers, one corpus
 
@@ -132,7 +136,7 @@ hold the older ones.
 ## What this does not cover
 
 - The migration of stored bodies (task 17013870): a dry run reviewed by a
-  person, then a versioned, reversible rewrite.
+  person, then a versioned, reversible rewrite. Done on 2026-12-14; see D2.
 - The chip's hover bar (preview, pin, copy) and keyboard access (task
   dd291bc6).
 - In-place editing of tables and blocks in the visual view (task 93e55255).

@@ -1,0 +1,102 @@
+# 0125 Whoever leaves a task writes its handoff
+
+What a worker says to the next one when it leaves a task, where it is
+written, who attributes it, and which exits a model is refused without it.
+
+- Status: proposed 2026-12-18
+- Amends: [0063](0063-possession-is-not-state.md) (a model gives a task back
+  only with a handoff), [0102](0102-a-model-closes-work-it-did-not-author.md)
+  (entering a checking station takes one),
+  [0119](0119-a-rule-restarts-a-session-at-a-successful-boundary.md) (the
+  handoff of a restart has this form)
+
+## Context
+
+Whoever takes a task reconstructs what happened to it. Commits, checks,
+moves and comments are in the hub; what a session knows and the hub does not
+(what it meant to do next, what was decided in a conversation, its doubts,
+the state of the environment) went into a file on one machine or was lost.
+
+Read by hand, such a file of 155 lines was about one third residue with no
+place in the hub, and that residue was mostly known state of the environment
+with the command that reads it again (a cluster stopped, a worker scaled to
+zero), not effects in flight. So the handoff needs a section for it, and the
+command matters more than the state: the state is stale by the time it is
+read.
+
+## Decision
+
+1. **A part of the work note, not a record.** The handoff is a part of the
+   task's work note whose body has five headings: done (each thing with its
+   proof by reference: commit, command and exit code, number of the
+   contract's assertion), remaining, decided, doubts, and outside the hub
+   (each effect or resource with its state when written and the command that
+   reads it again). The shape is what makes it a handoff, in any language of
+   the catalogue and any order; writes to the hub do not belong in it.
+   `services/work_handoff` is the one place that writes, recognises and reads
+   it.
+2. **Attributed by the database.** Who wrote it and when is the activity row
+   of the part's creation, which carries the worker of the call
+   ([0115](0115-every-write-by-a-model-names-its-worker.md)). No column and no
+   migration: every fact the rule reads was already recorded.
+3. **A model does not leave without one.** Moving a task into a checking
+   station, releasing it, and closing the worker that holds it are refused
+   (`task.handoff_missing`) to a model that has written no handoff of its own
+   in this round. The round is `tasks.check_round`: it ends when the work
+   leaves a checking station or is reopened. A person is not asked, nor is
+   the server: a preemption, an expired lease, a session a person closes and
+   a hosted execution that ends are not the worker leaving. Nor is an
+   escalation refused: it carries the request the person decides
+   ([0122](0122-a-question-to-a-person-is-a-record-answered-from-any-interface.md)),
+   and nothing may stand between an agent and returning a task to a person.
+4. **Closing the worker counts.** It gives back everything the worker holds,
+   so leaving it out would have made it the way around the rule.
+5. **A partial handoff is the same thing written earlier.** It can be written
+   at any moment, and each call adds one. The last is what the next worker
+   reads, whichever round it is of, whether the lease it was written under
+   was released or expired.
+6. **Outside the hub is read first.** The operation that reads a handoff and
+   the block a task's context carries (`work_handoff.context_block`) put that
+   section first, with the instruction to read each state again after
+   checking that the command only reads.
+7. **Surfaces.** `tasks.handoff_get` and `tasks.handoff_write` on the
+   operation registry (REST `/tasks/handoff`, MCP `task_handoff_get` and
+   `task_handoff_write`, CLI `mycelium task handoff` and `mycelium task
+   handoff-write`). The hosted models write it too (`write_handoff` in a
+   dispatched run, `write_task_handoff` in the assistant), since they are
+   asked for it. The agent instructions and the restart of 0119 name it.
+
+## Consequences
+
+- The CLI calls as an agent, so `mycelium task verify` needs
+  `mycelium task handoff-write` first. A move takes the task for itself when
+  the worker did not hold it, and a refused move could no longer give that
+  hold back, so it is asked for the shortest lease there is.
+- A task with several notes linked as its work note made opening the work
+  note fail; it now opens the oldest.
+- A worker that writes a handoff and goes on working can leave with the one
+  it wrote. The rule asks for one per worker and round, and what the checker
+  finds missing from it is a finding.
+
+## What it does not cover
+
+- A session that dies, or that is taken off the task by expiry, writes
+  nothing: what is left is its last partial handoff, if it wrote one.
+- A crash during an effect outside the hub. A record written before each such
+  effect is designed only if the measured frequency of crashes asks for it.
+- The truth of what is written.
+
+## Alternatives rejected
+
+- **A table of handoffs, or columns on the part.** A second place for a text
+  that has one, and a second attribution beside the one the database already
+  writes on every row.
+- **Asking at every renewal.** A lease lives with its worker's activity, so a
+  renewal is not a moment of the work.
+- **One per possession.** A task changes state by ending its possession, so
+  one worker doing one piece of work would be asked for it more than once.
+- **A server record that each step has begun.** Writes to the hub are atomic
+  with the key of their step; it would only serve effects outside the hub,
+  which this section names and whose crash is the limit above.
+- **Exempting a possession in which nothing was written.** It is the one the
+  next worker can tell least about, and "nothing done" is one line.

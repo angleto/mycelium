@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import uuid
 
+from tests_helpers import stdio_agent
+
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
@@ -24,6 +26,7 @@ async def test_mcp_billing() -> None:
             org_name="MCP5B",
         )
     token, org = r.token, str(r.org_id)
+    await stdio_agent(token, org)
 
     await grant_credits(token=token, org_id=org, amount=50.0, reason="seed")
     assert (await billing_balance(token=token, org_id=org))["balance"] == "50.0000"
