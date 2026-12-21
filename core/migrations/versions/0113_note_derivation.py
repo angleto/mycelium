@@ -39,9 +39,18 @@ declares them in its log as a warning; the query that finds them is in the
 ADR, and an erasure of such a note reaches the note and what was written from
 it, not the source that is already gone.
 
-``note_part.merged_from_note_id`` and ``note_part_trash.merged_from_note_id``
-get a partial index: the erasure looks parts up by the note they were merged
-out of.
+``generation_source`` also gets a row for every part that came out of another
+note: from ``merged_from_note_id`` of the live and the binned parts, which
+names the last merge, and from the revisions of a note that photographed a
+part which now sits in another, which tell the earlier ones. Both tables hold
+the whole lineage of a text and not its last step, so the backfill ends by
+adding to every row what its source itself came from.
+
+``entity_revision_no_update_sealed`` lets a sealed revision lose the pointer to
+the revision it restored, once that one is gone. The foreign key sets it to
+null and the trigger refused it, so deleting a revision that somebody had
+restored failed: an erasure that takes the revisions of a host, and the
+retention that thins them.
 
 ``ingest_items.last_outcome`` gains ``erased``: the erasure leaves the row of
 the reference the note came from as a tombstone with no content, so a
@@ -324,18 +333,6 @@ def upgrade() -> None:
         "WHEN (NEW.origin_model_id IS NOT NULL) "
         "EXECUTE FUNCTION notes_generated_have_a_source()"
     )
-    op.create_index(
-        "ix_note_part_merged_from_note_id",
-        "note_part",
-        ["merged_from_note_id"],
-        postgresql_where=sa.text("merged_from_note_id IS NOT NULL"),
-    )
-    op.create_index(
-        "ix_note_part_trash_merged_from_note_id",
-        "note_part_trash",
-        ["merged_from_note_id"],
-        postgresql_where=sa.text("merged_from_note_id IS NOT NULL"),
-    )
     op.execute(
         "ALTER TABLE ingest_items DROP CONSTRAINT ck_ingest_items_ck_ingest_items_last_outcome"
     )
@@ -359,6 +356,14 @@ def upgrade() -> None:
     )
     op.execute(_JOB_STATUS.format(extra=", 'erased'"))
     op.execute(_GENERATION_SOURCE)
+    # Before the trigger below, which admits a live part only: a merged part
+    # may be in the bin.
+    op.execute(_BACKFILL_MERGED_PARTS)
+    op.execute(_LINEAGE)
+    op.execute(_BACKFILL_WHOLE_PARTS)
+    op.execute(_BACKFILL_WHOLE_NOTES)
+    op.execute("DROP TABLE lineage_0113")
+    op.execute(_SEALED.format(pointer=_POINTER_OF_A_GONE_REVISION))
     for col in (
         "derived_note_id",
         "telegram_job_id",
@@ -440,6 +445,92 @@ CREATE TABLE {_G} (
         (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id, part_id,
          source_note_id, source_email_message_id)
 )
+"""
+
+_SEALED = """
+CREATE OR REPLACE FUNCTION entity_revision_no_update_sealed() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.sealed_at IS NOT NULL THEN
+    IF ROW(NEW.entity_kind, NEW.entity_id, NEW.snapshot, NEW.changed_fields, NEW.channel,
+           NEW.actor_id, NEW.actor_kind, NEW.actor_subject_id, NEW.edit_session_id,
+           NEW.version_from, NEW.version_to, NEW.edit_count, NEW.started_at,
+           NEW.last_edit_at, NEW.sealed_at, NEW.org_id)
+       IS DISTINCT FROM
+       ROW(OLD.entity_kind, OLD.entity_id, OLD.snapshot, OLD.changed_fields, OLD.channel,
+           OLD.actor_id, OLD.actor_kind, OLD.actor_subject_id, OLD.edit_session_id,
+           OLD.version_from, OLD.version_to, OLD.edit_count, OLD.started_at,
+           OLD.last_edit_at, OLD.sealed_at, OLD.org_id)
+       OR (NEW.restored_from IS DISTINCT FROM OLD.restored_from{pointer})
+    THEN
+      RAISE EXCEPTION 'entity_revision % is sealed and cannot be updated', OLD.id
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$
+"""
+_POINTER_OF_A_GONE_REVISION = """
+           AND NOT (NEW.restored_from IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM entity_revision r WHERE r.id = OLD.restored_from))"""
+
+_BACKFILL_MERGED_PARTS = f"""
+INSERT INTO {_G} (org_id, part_id, source_note_id)
+WITH part AS (
+    SELECT id, org_id, note_id, merged_from_note_id FROM note_part
+    UNION ALL
+    SELECT id, org_id, note_id, merged_from_note_id FROM note_part_trash
+), photographed AS (
+    SELECT DISTINCT r.org_id, r.entity_id AS note_id, p ->> 'id' AS part_id
+    FROM entity_revision r
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(r.snapshot -> 'parts') = 'array'
+             THEN r.snapshot -> 'parts' ELSE '[]'::jsonb END) p
+    WHERE r.entity_kind = 'note'
+)
+SELECT part.org_id, part.id, part.merged_from_note_id
+FROM part JOIN notes n ON n.id = part.merged_from_note_id AND n.org_id = part.org_id
+WHERE part.merged_from_note_id <> part.note_id
+UNION
+SELECT part.org_id, part.id, ph.note_id
+FROM part
+JOIN photographed ph ON ph.part_id = part.id::text AND ph.org_id = part.org_id
+JOIN notes n ON n.id = ph.note_id AND n.org_id = part.org_id
+WHERE ph.note_id <> part.note_id
+ON CONFLICT DO NOTHING
+"""
+
+# (note, a note its text came from), followed to the origin.
+_LINEAGE = f"""
+CREATE TEMPORARY TABLE lineage_0113 ON COMMIT DROP AS
+WITH RECURSIVE step AS (
+    SELECT derived_note_id AS note_id, source_note_id FROM {_T}
+    UNION
+    SELECT p.note_id, g.source_note_id
+    FROM {_G} g JOIN note_part p ON p.id = g.part_id
+), whole AS (
+    SELECT note_id, source_note_id FROM step
+    UNION
+    SELECT w.note_id, s.source_note_id
+    FROM whole w JOIN step s ON s.note_id = w.source_note_id
+)
+SELECT note_id, source_note_id FROM whole WHERE note_id <> source_note_id
+"""
+
+_BACKFILL_WHOLE_PARTS = f"""
+INSERT INTO {_G} (org_id, part_id, source_note_id)
+SELECT DISTINCT g.org_id, g.part_id, l.source_note_id
+FROM {_G} g JOIN lineage_0113 l ON l.note_id = g.source_note_id
+WHERE g.part_id IS NOT NULL
+ON CONFLICT DO NOTHING
+"""
+
+_BACKFILL_WHOLE_NOTES = f"""
+INSERT INTO {_T} (org_id, source_note_id, derived_note_id)
+SELECT DISTINCT d.org_id, l.source_note_id, d.derived_note_id
+FROM {_T} d JOIN lineage_0113 l ON l.note_id = d.derived_note_id
+ON CONFLICT DO NOTHING
 """
 
 # Read as the caller, like ``note_derivation_same_workspace``: under row-level
@@ -885,6 +976,7 @@ $$
 
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
+    op.execute(_SEALED.format(pointer=""))
     op.drop_index("ix_notifications_subject_task_id", table_name="notifications")
     op.drop_column("notifications", "subject_task_id")
     op.execute("DROP TRIGGER trg_memberships_outputs_follow ON memberships")
@@ -937,7 +1029,5 @@ def downgrade() -> None:
         "ALTER TABLE ingest_items DROP CONSTRAINT ck_ingest_items_ck_ingest_items_last_outcome"
     )
     op.execute(_LAST_OUTCOME.format(extra=""))
-    op.drop_index("ix_note_part_trash_merged_from_note_id", table_name="note_part_trash")
-    op.drop_index("ix_note_part_merged_from_note_id", table_name="note_part")
     op.drop_table(_T)
     op.execute("DROP FUNCTION note_derivation_same_workspace()")

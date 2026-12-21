@@ -3,7 +3,8 @@
 Status: Proposed (2026-12-07, corrected three times on 2026-12-08: after
 the independent verifications of the first and the second delivery, and
 after the review of the third, which left the assistant's tasks and comments
-out; task ef7d062d, project mycelium, branch 2.6; migration 0113).
+out; corrected again on 2026-12-21, when a verification found that the origin
+of a text was held where a later ordinary act overwrote or deleted it; task ef7d062d, project mycelium, branch 2.6; migration 0113).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -76,6 +77,17 @@ under a new provider id, and the tombstone, having emptied the `Message-ID`,
 could not recognise it; and that a downgrade and upgrade of migration 0113
 loses the tombstone markers.
 
+The verification of 21 December 2026 (revision f2f4dcb5) measured four
+ordinary acts that hid an origin from the erasure: a part merged into a note
+and then, with it, into another named only the second note; a merged part
+thrown away and brought back by a revision of its host named none; a
+distillation purged from the bin took with it the only record that what was
+distilled or merged from it came from the first note; and the replies under a
+comment a model wrote went by a foreign key, their text staying in the search
+index. Correcting the second showed a fifth: a revision somebody had restored
+could not be deleted, because the seal of the restoring one refused to lose
+its pointer, so the erasure failed whole.
+
 ## Decision
 
 **1. The erasure is a person's act, made where a person acts.**
@@ -101,11 +113,21 @@ and source, the output a note (written from an email message), a Telegram
 assistant job (its reply), an email responder job (its draft), a task or a
 task comment the assistant wrote, or the part of a task's work note that
 holds a handoff a model wrote (`part_id`), the source a note or an email
-message; a note written from a note is refused there, so that pair lives in
+message. `part_id` also records where a merge took a part from: the merge
+names the note the part leaves, for every part it moves; a note written from a note is refused there, so that pair lives in
 one table. `part_id` has no foreign key: a part moves between `note_part` and
 the part bin under one id, and a cascade would lose the record on the way. The application inserts and reads both tables
 and neither updates nor deletes a row; the rows go with either side through
-their foreign keys. A row across workspaces is refused by a trigger.
+their foreign keys.
+
+What is recorded is the whole lineage and not its last step: the sources, and
+every note and message those came from when the text was written
+(`note_derivation._lineage`). A step between is a row that goes when its note
+is deleted for good, and the note at its two ends would no longer be tied. A
+text that reached a source after something was written from it is not in the
+lineage of what was written. The writer holds the whole lineage, the origin
+first, because the erasure locks the origin first
+(`note_derivation.hold_lineage`). A row across workspaces is refused by a trigger.
 
 **3. A generator cannot forget it.** A note carrying `origin_model_id` with no
 `note_derivation` or `generation_source` row is refused when its transaction
@@ -122,9 +144,10 @@ erases the note and what its content went into, followed until nothing new is
 found:
 
 - every note recorded as derived from a note of the closure, at any depth;
-- every part merged out of a note of the closure into another note (the
-  *host*), live or in the part bin, and every revision of the host that
-  photographed one of those parts;
+- every part whose text came out of a note of the closure into another note
+  (the *host*), through any number of merges, live or in the part bin, and
+  every revision that photographed one of those parts, also of a host that
+  has passed the part on or deleted it for good;
 - every handoff a model wrote from a note of the closure, a host or one of
   those messages: the part, live or in the part bin, in a work note that
   becomes a host and stays with its other parts. The record names the part
@@ -152,7 +175,8 @@ found:
 - the search blobs of the annotations on every erased part, which quote the
   passage they are about (docs/adr/0120, indexed since 2.6.14);
 - every task comment whose record names one of them, deleted with its
-  revisions; and every task whose record names one of them, which becomes a
+  revisions and with every reply under it, a person's included: a reply
+  answers words that are gone, and the response names it; and every task whose record names one of them, which becomes a
   tombstone (point 10): the row stays, with its state, its workflow, its
   dependencies, its handoffs, its time entries and every other row that
   refers to it, but its title is empty, its description is gone, its
@@ -238,7 +262,9 @@ delete.
 
 **7. Only the erasure follows the derivation.** Emptying the bin, removing a
 declined proposal and purging a project delete the rows they name; the
-derivation row goes with the source and the derived note stays. A person who
+derivation row goes with the source and the derived note stays, still tied
+to what the source itself came from: erasing the first note of a chain
+reaches the last one after the notes between were purged. A person who
 distils a note and then throws the note away keeps the distillation
 (ADR-0039, ADR-0041). The retention timer now also spares a note that is the
 source of a recorded derivation, as it spared a `hypha_of` parent. A note
@@ -431,6 +457,14 @@ point; the turns were not, and are now.
 - **Erasing only blobs left with no other source** (ADR-0005). A consolidated
   concept or an agent's memory citing two notes holds the erased text whatever
   else it cites.
+- **Keeping the origin on the part** (`merged_from_note_id`, before the
+  verification of 21 December). One column names one note, the last; and the
+  part is deleted and written again by the bin and by a restored revision,
+  each of which would have to carry it.
+- **Refusing to purge a note that something was written from.** The bin could
+  not be emptied after a distillation, which point 7 keeps possible.
+- **Keeping a person's reply to a deleted comment.** It would have to hang on
+  an emptied comment, and it quotes or answers what was erased.
 - **Deleting only the host's derivatives generated after the merge.** No merge
   time is recorded per part; the revision log has it only by inference.
 - **Holding the sources before the read** (the first delivery). The lock
@@ -541,4 +575,7 @@ What this does not reach, measured or by construction:
 - the note's own `audio_ref` object, which the erasure returns for the caller
   to delete; a note a model generated has none;
 - a generated note whose source was deleted before migration 0113: what its
-  source was is recorded nowhere (see Consequences).
+  source was is recorded nowhere (see Consequences);
+- a part merged twice before migration 0113, when no revision of the first
+  note photographed it: the part named only the second note, and the
+  migration rebuilds the first from the revisions alone.

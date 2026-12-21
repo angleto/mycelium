@@ -63,34 +63,120 @@ from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.services import notes as notes_svc
 
 
+async def _carried(
+    session: AsyncSession, note_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, set[uuid.UUID]]:
+    """For each of these notes, the notes its text came from: those a model
+    wrote it from, and those its live parts came from. Every writer records
+    the whole lineage and not its last step, so one level is all of it."""
+    ids = list(set(note_ids))
+    found: dict[uuid.UUID, set[uuid.UUID]] = {n: set() for n in ids}
+    if not ids:
+        return found
+    derived = (
+        await session.execute(
+            select(NoteDerivation.derived_note_id, NoteDerivation.source_note_id).where(
+                NoteDerivation.derived_note_id.in_(ids)
+            )
+        )
+    ).tuples()
+    in_parts = (
+        await session.execute(
+            select(NotePart.note_id, GenerationSource.source_note_id)
+            .join(GenerationSource, GenerationSource.part_id == NotePart.id)
+            .where(NotePart.note_id.in_(ids), GenerationSource.source_note_id.is_not(None))
+        )
+    ).tuples()
+    for note_id, source_id in [*derived, *in_parts]:
+        if source_id is not None and source_id != note_id:
+            found[note_id].add(source_id)
+    return found
+
+
+async def _carried_messages(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """The email messages the text of these notes came from."""
+    ids = list(set(note_ids))
+    if not ids:
+        return set()
+    parts = select(NotePart.id).where(NotePart.note_id.in_(ids))
+    recorded = (
+        await session.execute(
+            select(GenerationSource.source_email_message_id).where(
+                GenerationSource.source_email_message_id.is_not(None),
+                or_(
+                    GenerationSource.derived_note_id.in_(ids),
+                    GenerationSource.part_id.in_(parts),
+                ),
+            )
+        )
+    ).scalars()
+    made_from = (
+        await session.execute(select(EmailMessage.id).where(EmailMessage.linked_note_id.in_(ids)))
+    ).scalars()
+    return {m for m in [*recorded, *made_from] if m is not None}
+
+
+async def hold_lineage(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> None:
+    """Hold these notes and every note their text came from, until the commit.
+    Refused as absent when one of ``note_ids`` is gone; a note further up that
+    was deleted for good is passed over.
+
+    The order is from the origin down, because an erasure locks the note it
+    erases and then what was written from it: a writer that held the last note
+    and then waited for the first would wait for an erasure that waits for
+    it. A note has every origin of its origins, so the number of its origins
+    orders them."""
+    named = set(note_ids)
+    if not named:
+        return
+    carried = await _carried(session, named)
+    above = {n for sources in carried.values() for n in sources} - named
+    carried |= await _carried(session, above)
+    held: set[uuid.UUID] = set()
+    # One statement for each number of origins: the order in which one
+    # statement locks its rows is the order of the ids.
+    for size in sorted({len(sources) for sources in carried.values()}):
+        level = [n for n, sources in carried.items() if len(sources) == size]
+        held.update(
+            (
+                await session.execute(
+                    select(Note.id)
+                    .where(Note.id.in_(level))
+                    .order_by(Note.id)
+                    .with_for_update(key_share=True)
+                )
+            ).scalars()
+        )
+    if not named <= held:
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+
+
 async def hold_sources(session: AsyncSession, *, read: Mapping[uuid.UUID, str]) -> None:
-    """Lock the notes a generation read, until its commit, and check that
-    each still reads as ``read[note_id]``, the text the generation read of
-    it. Called before the generation's first write.
+    """Lock the notes a generation read, and what they came from, until its
+    commit, and check that each still reads as ``read[note_id]``, the text the
+    generation read of it. Called before the generation's first write.
 
     A source gone is refused as a note that does not exist; a source whose
     text changed since it was read is refused as a stale read: either way
     the generation writes nothing from what it read."""
-    ids = sorted(set(read), key=str)
-    if not ids:
-        return
-    held = set(
-        (
-            await session.execute(
-                select(Note.id)
-                .where(Note.id.in_(ids))
-                .order_by(Note.id)
-                .with_for_update(key_share=True)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if held != set(ids):
-        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
-    for note_id in ids:
+    await hold_lineage(session, read)
+    for note_id in sorted(read, key=str):
         if await notes_svc.get_body(session, note_id=note_id) != read[note_id]:
             raise ConflictError(MessageCode.CONFLICT_STALE_VERSION)
+
+
+async def _lineage(
+    session: AsyncSession, note_ids: Iterable[uuid.UUID]
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """These notes with every note, and the email messages, they came from.
+
+    Recorded whole, not one step at a time: a step is a row that goes when its
+    note is deleted for good, and what was written from a note thrown away in
+    between would no longer be found from the first one."""
+    ids = set(note_ids)
+    carried = await _carried(session, ids)
+    everything = ids.union(*carried.values()) if carried else ids
+    return everything, await _carried_messages(session, ids)
 
 
 async def record(
@@ -100,16 +186,84 @@ async def record(
     derived_note_id: uuid.UUID,
     source_note_ids: Iterable[uuid.UUID],
 ) -> None:
-    """Record that a model wrote ``derived_note_id`` from these notes. A pair
-    already recorded stays as it is: a model that rewrites a note it wrote
-    from the same source records nothing new."""
+    """Record that a model wrote ``derived_note_id`` from these notes, and so
+    from what they came from. A pair already recorded stays as it is: a model
+    that rewrites a note it wrote from the same source records nothing new."""
+    notes, messages = await _lineage(session, set(source_note_ids) - {derived_note_id})
     rows = [
         {"org_id": org_id, "source_note_id": source_id, "derived_note_id": derived_note_id}
-        for source_id in sorted(set(source_note_ids) - {derived_note_id}, key=str)
+        for source_id in sorted(notes - {derived_note_id}, key=str)
     ]
     if rows:
         await session.execute(insert(NoteDerivation).values(rows).on_conflict_do_nothing())
+    await _record_sources(
+        session, org_id=org_id, output={"derived_note_id": derived_note_id}, messages=messages
+    )
     await session.flush()
+
+
+async def record_moved_parts(
+    session: AsyncSession, *, org_id: uuid.UUID, from_note_id: uuid.UUID
+) -> None:
+    """Before the parts of a note move into another: each came from that note,
+    and from what that note came from. Kept by the part's id, beside what is
+    already recorded of it, so a second move, the part bin and a revision that
+    brings the part back lose none of it. ``merged_from_note_id``, which a
+    reader is shown, names the last move only."""
+    await hold_lineage(session, [from_note_id])
+    # What a model wrote the note from holds for all its parts; what one part
+    # came from is that part's, and is recorded of it already.
+    sources = (
+        await session.execute(
+            select(NoteDerivation.source_note_id).where(
+                NoteDerivation.derived_note_id == from_note_id
+            )
+        )
+    ).scalars()
+    notes = {from_note_id, *sources}
+    messages = {
+        m
+        for m in (
+            await session.execute(
+                select(GenerationSource.source_email_message_id).where(
+                    GenerationSource.derived_note_id == from_note_id
+                )
+            )
+        ).scalars()
+        if m is not None
+    } | set(
+        (
+            await session.execute(
+                select(EmailMessage.id).where(EmailMessage.linked_note_id == from_note_id)
+            )
+        ).scalars()
+    )
+    parts = (
+        await session.execute(select(NotePart.id).where(NotePart.note_id == from_note_id))
+    ).scalars()
+    for part_id in list(parts):
+        await _record_sources(
+            session, org_id=org_id, output={"part_id": part_id}, notes=notes, messages=messages
+        )
+
+
+async def _record_sources(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    output: Mapping[str, uuid.UUID],
+    notes: Iterable[uuid.UUID] = (),
+    messages: Iterable[uuid.UUID] = (),
+) -> None:
+    rows = [
+        {**output, "org_id": org_id, "source_note_id": n, "source_email_message_id": None}
+        for n in sorted(notes, key=str)
+    ] + [
+        {**output, "org_id": org_id, "source_note_id": None, "source_email_message_id": m}
+        for m in sorted(messages, key=str)
+    ]
+    if rows:
+        await session.execute(insert(GenerationSource).values(rows).on_conflict_do_nothing())
 
 
 @dataclass
@@ -290,29 +444,33 @@ async def record_reads(
     ]
     if len(outputs) != 1:
         raise ValueError("record_reads names exactly one output")
-    note_sources = sorted(set(reads.notes) - {derived_note_id}, key=str)
     if derived_note_id is not None:
         await record(
-            session, org_id=org_id, derived_note_id=derived_note_id, source_note_ids=note_sources
+            session, org_id=org_id, derived_note_id=derived_note_id, source_note_ids=reads.notes
         )
-        note_sources = []
-    output = {
-        "derived_note_id": derived_note_id,
+        await _record_sources(
+            session,
+            org_id=org_id,
+            output={"derived_note_id": derived_note_id},
+            messages=reads.email_messages,
+        )
+        await session.flush()
+        return
+    named = {
         "telegram_job_id": telegram_job_id,
         "email_job_id": email_job_id,
         "task_id": task_id,
         "comment_id": comment_id,
         "part_id": part_id,
     }
-    rows = [
-        {**output, "org_id": org_id, "source_note_id": n, "source_email_message_id": None}
-        for n in note_sources
-    ] + [
-        {**output, "org_id": org_id, "source_note_id": None, "source_email_message_id": m}
-        for m in sorted(reads.email_messages, key=str)
-    ]
-    if rows:
-        await session.execute(insert(GenerationSource).values(rows).on_conflict_do_nothing())
+    notes, messages = await _lineage(session, reads.notes)
+    await _record_sources(
+        session,
+        org_id=org_id,
+        output={k: v for k, v in named.items() if v is not None},
+        notes=notes,
+        messages=messages | reads.email_messages,
+    )
     await session.flush()
 
 
@@ -404,14 +562,14 @@ async def outputs_from(
     )
 
 
-async def parts_written_from(
+async def parts_from(
     session: AsyncSession,
     *,
     note_ids: Iterable[uuid.UUID],
     message_ids: Iterable[uuid.UUID],
 ) -> set[uuid.UUID]:
-    """The parts a model wrote, into a note that is not its own, from any of
-    these notes or email messages."""
+    """The parts whose text came from any of these notes or email messages and
+    that sit in another note: merged out of one, or written there by a model."""
     notes = list(set(note_ids))
     messages = list(set(message_ids))
     written = (

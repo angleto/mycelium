@@ -40,7 +40,7 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash, NotePartUIState
-from mycelium_core.services import audit, note_search, text_patch
+from mycelium_core.services import audit, note_derivation, note_search, text_patch
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.rbac import require_role
 
@@ -1310,6 +1310,9 @@ async def merge_notes(
     source_parts = await list_parts(session, org_id=org_id, note_id=source_note_id)
     target_parts = await list_parts(session, org_id=org_id, note_id=target_note_id)
     next_ord = (target_parts[-1].ord + 1) if target_parts else 0
+    # Before the move: an erasure of the source, or of what it came from,
+    # follows the parts by this (docs/adr/0106).
+    await note_derivation.record_moved_parts(session, org_id=org_id, from_note_id=source_note_id)
     # Move each source part to the target: keep the body / lang, reset
     # ``ord`` to land at the tail, stamp ``merged_from_note_id``.
     for offset, sp in enumerate(source_parts):

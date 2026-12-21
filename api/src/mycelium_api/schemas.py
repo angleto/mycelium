@@ -3030,7 +3030,8 @@ class NoteEraseOut(BaseModel):
     #: Tasks a model created or rewrote from what went: kept, for what depends
     #: on them, with no title, no description and no revisions.
     task_ids: list[uuid.UUID]
-    #: Task comments a model wrote from what went, deleted.
+    #: Task comments a model wrote from what went, and the replies to them,
+    #: whoever wrote those, deleted.
     comment_ids: list[uuid.UUID]
     activity_rows_redacted: int
 

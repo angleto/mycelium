@@ -12,8 +12,9 @@ is found.
   recorded by the generator in the transaction that created it, and refused
   at commit when it is missing).
 - The parts merged out of a note of the closure into another note
-  (``merged_from_note_id``, kept by the merge and by the part bin). The note
-  that holds them (the *host*) stays, without them.
+  (``generation_source.part_id``, recorded by the merge). The note that holds
+  them, or whose revisions photographed them (the *host*), stays, without
+  them.
 - The part a model wrote from a note of the closure into a note that is not
   its own: a handoff in a task's work note (``generation_source.part_id``).
   The work note is a host like the one above.
@@ -205,7 +206,8 @@ class NoteErasure:
     # Tasks a model created or rewrote from what went: tombstones with no
     # title, no description and no revisions.
     task_ids: tuple[uuid.UUID, ...]
-    # Task comments a model wrote from what went, deleted.
+    # Task comments a model wrote from what went, and the replies to them,
+    # whoever wrote those, deleted.
     comment_ids: tuple[uuid.UUID, ...]
     # Rows of the activity log whose ``diff`` became the marker.
     activity_rows_redacted: int
@@ -223,10 +225,12 @@ class NoteErasure:
 class _Closure:
     notes: frozenset[uuid.UUID]
     hosts: frozenset[uuid.UUID]
-    # Parts merged out of a note of the closure, or that a model wrote from
-    # one, live and in the part bin.
+    # Parts whose text came from a note of the closure, merged out of it or
+    # written from it by a model, live and in the part bin.
     foreign_parts: frozenset[uuid.UUID]
     foreign_trashed_parts: frozenset[uuid.UUID]
+    # Those, and the parts that are now only in a host's revisions.
+    came: frozenset[uuid.UUID]
 
 
 async def _lock(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> list[Note]:
@@ -244,35 +248,12 @@ async def _lock(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> list[No
     )
 
 
-async def _merged_out_of(
-    session: AsyncSession, note_ids: Iterable[uuid.UUID]
-) -> tuple[set[uuid.UUID], set[uuid.UUID], set[uuid.UUID]]:
-    """(live part ids, binned part ids, the notes holding them) for the parts
-    merged out of these notes."""
-    ids = list(set(note_ids))
-    live = (
-        await session.execute(
-            select(NotePart.id, NotePart.note_id).where(NotePart.merged_from_note_id.in_(ids))
-        )
-    ).all()
-    binned = (
-        await session.execute(
-            select(NotePartTrash.id, NotePartTrash.note_id).where(
-                NotePartTrash.merged_from_note_id.in_(ids)
-            )
-        )
-    ).all()
-    return (
-        {r[0] for r in live},
-        {r[0] for r in binned},
-        {r[1] for r in live} | {r[1] for r in binned},
-    )
-
-
 async def _holders(
     session: AsyncSession, part_ids: Iterable[uuid.UUID]
 ) -> tuple[set[uuid.UUID], set[uuid.UUID], set[uuid.UUID]]:
-    """(live part ids, binned part ids, the notes holding them) among these."""
+    """(live part ids, binned part ids, the notes holding them) among these. A
+    note whose revisions photographed one holds it too, when the part has
+    moved on to another note or was deleted for good."""
     ids = list(set(part_ids))
     if not ids:
         return set(), set(), set()
@@ -284,16 +265,35 @@ async def _holders(
             select(NotePartTrash.id, NotePartTrash.note_id).where(NotePartTrash.id.in_(ids))
         )
     ).all()
+    photographed = (
+        await session.execute(
+            text(
+                """
+                SELECT DISTINCT r.entity_id
+                  FROM entity_revision r
+                  JOIN notes n ON n.id = r.entity_id
+                 WHERE r.entity_kind = 'note'
+                   AND jsonb_typeof(r.snapshot -> 'parts') = 'array'
+                   AND EXISTS (
+                     SELECT 1 FROM jsonb_array_elements(r.snapshot -> 'parts') p
+                      WHERE p ->> 'id' = ANY(CAST(:parts AS text[])))
+                """
+            ),
+            {"parts": [str(p) for p in ids]},
+        )
+    ).scalars()
     return (
         {r[0] for r in live},
         {r[0] for r in binned},
-        {r[1] for r in live} | {r[1] for r in binned},
+        {r[1] for r in live} | {r[1] for r in binned} | set(photographed),
     )
 
 
 async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
     notes: set[uuid.UUID] = {source_id}
     hosts: set[uuid.UUID] = set()
+    # Every part whose text came from the closure, held somewhere or not.
+    came: set[uuid.UUID] = set()
     parts: set[uuid.UUID] = set()
     binned: set[uuid.UUID] = set()
     frontier: set[uuid.UUID] = {source_id}
@@ -312,17 +312,17 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
             .scalars()
             .all()
         )
-        merged = await _merged_out_of(session, frontier)
-        written = await _holders(
-            session,
-            await note_derivation.parts_written_from(
+        found_parts = (
+            await note_derivation.parts_from(
                 session, note_ids=frontier | fresh, message_ids=made_from
-            ),
+            )
+            - came
         )
-        for live_parts, binned_parts, _ in (merged, written):
-            parts |= live_parts
-            binned |= binned_parts
-        new_hosts = (merged[2] | written[2]) - notes - hosts
+        came |= found_parts
+        live_parts, binned_parts, holders = await _holders(session, found_parts)
+        parts |= live_parts
+        binned |= binned_parts
+        new_hosts = holders - notes - hosts
         await _lock(session, new_hosts)
         hosts |= new_hosts
         found = await note_derivation.derived_from(session, source_note_ids=frontier | new_hosts)
@@ -338,6 +338,7 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
         hosts=frozenset(hosts),
         foreign_parts=frozenset(parts),
         foreign_trashed_parts=frozenset(binned),
+        came=frozenset(came),
     )
 
 
@@ -560,7 +561,8 @@ async def gdpr_erase_note(
         session, note_ids=[*erased_ids, *host_ids], message_ids=message_ids
     )
     task_ids = sorted(outputs.tasks, key=str)
-    comment_ids = sorted(outputs.comments, key=str)
+    # With their replies, which the foreign key takes with them.
+    comment_ids = sorted(await comment_search.with_replies(session, outputs.comments), key=str)
     # Declared to the database before anything is deleted or emptied: the
     # redaction of the log at the end takes these ids, and only these, once
     # the notes, parts and comments are gone and the tasks are tombstones.
@@ -633,8 +635,8 @@ async def gdpr_erase_note(
     )
     for nid in [*erased_ids, *host_ids]:
         await kg_svc.erase_by_source(session, org_id=org_id, actor_id=actor_id, source_note_id=nid)
-    if foreign_parts:
-        foreign = sorted(foreign_parts, key=str)
+    if closure.came:
+        foreign = sorted(closure.came - own_parts, key=str)
         await session.execute(
             text(
                 """

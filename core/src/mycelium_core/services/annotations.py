@@ -1471,7 +1471,9 @@ async def purge(
     doc_kind = ann.doc_kind
     # A Core DELETE fires no mapper event: the index is told here, and erases
     # the blobs by provenance at commit (docs/adr/0120).
-    comment_search.mark_comment_deleted(session, annotation_id)
+    # With its replies, which the foreign key takes with it.
+    for gone in await comment_search.with_replies(session, [annotation_id]):
+        comment_search.mark_comment_deleted(session, gone)
     await session.execute(delete(Annotation).where(Annotation.id == annotation_id))
     await session.flush()
     await audit.log(

@@ -55,7 +55,7 @@ import datetime as dt
 import hashlib
 import logging
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -230,6 +230,29 @@ async def sources_of_tasks(
         await session.execute(select(Annotation.id).where(Annotation.task_id.in_(list(task_ids))))
     ).scalars()
     return [(SOURCE_KIND, str(cid)) for cid in ids]
+
+
+async def with_replies(session: AsyncSession, comment_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """These comments and every reply under them, held until the commit. A
+    comment deleted for good takes its replies through a foreign key, which no
+    listener of the index sees: whoever deletes one names them all. Held
+    level by level, so a reply written meanwhile waits and then finds its
+    parent gone."""
+    found: set[uuid.UUID] = set()
+    level = set(comment_ids)
+    while level:
+        await session.execute(
+            select(Annotation.id)
+            .where(Annotation.id.in_(level))
+            .order_by(Annotation.id)
+            .with_for_update()
+        )
+        found |= level
+        replies = (
+            await session.execute(select(Annotation.id).where(Annotation.parent_id.in_(level)))
+        ).scalars()
+        level = set(replies) - found
+    return found
 
 
 async def sources_of_parts(
