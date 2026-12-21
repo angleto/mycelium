@@ -594,24 +594,33 @@ relay carries it out without reading anything.
 - **Never on a session that waits for its person's decision, and never on
   one the person is using.** A session with an open decision request is
   waiting for the person, and a wake would answer in their place. A session
-  the person is using is theirs: "using" is read from the same evidence the
-  amendment of 2026-12-13 to ADR-0104 reads "away" from (the host's idle
-  signal, `person_idle_at`, or a session waiting with no signal). A host
-  that reports no attention cannot show that the person is away, so its
-  sessions are not woken.
+  the person is using is theirs, and it counts as in use until its host says
+  otherwise: only an idle signal received for the current wait
+  (`agent_sessions.person_idle_at`) permits a wake. This is narrower than
+  "away" in ADR-0104 (amendment of 2026-12-13), which also counts a session
+  that has waited five minutes with no signal: there a wrong guess costs a
+  notification, here it types into a prompt the person may be writing. A
+  host that reports its turns but sends no idle signal is therefore never
+  woken.
 - **One kind, one implementation.** The three tasks share it and land in
   this order: the decision doorbell (4fd0eee5), the wake between agents
   (a34c214c), the send-back to the author (4d096747).
-- **Waking a root session is our choice.** In the systems we read, only a
-  subagent is woken, by the agent that spawned it; no root session is, and
-  the option to wake on a peer's message is off by default. Here the
-  sessions are peers coordinated through the hub and none is the parent of
-  another, so a rule that woke only subagents would wake none of them.
+- **Waking a root session is our choice.** The systems we read wake an
+  agent inside a runtime of their own, along the line between an agent and
+  the ones it spawned: one wakes only its subagents, with waking on a peer's
+  message off by default, and another wakes the parent when a child ends.
+  None gives a precedent for a server waking independent sessions on
+  separate hosts. Here the sessions are peers coordinated through the hub
+  and none is the parent of another, so a rule that followed that line would
+  wake none of them.
 
 **Consequences.**
 
 - A migration widens the check constraint to `kind IN ('text', 'close',
   'wake')` with `body = ''` for `wake`; the relay handles the third kind.
+- A `wake` has no author. `author_user_id` is NOT NULL today; the migration
+  makes it nullable and a check holds it null exactly when the kind is
+  `wake`, so the row never names a person for something the server wrote.
 - How often wakes may chain is limited where the triggers live (task
   a34c214c): a wake that would bring no new fact is not sent, and a spend
   cap per window has a switch. The cap is a count of wakes until the cost
@@ -628,5 +637,7 @@ relay carries it out without reading anything.
   Rejected for now as more machinery than the measured need: no wake has
   been sent yet, so its cost is unknown.
 
-**Limits.** Today only the Claude Code hooks report the person's idleness;
-until another host does, only Claude Code sessions can be woken.
+**Limits.** Only the Claude Code adapter declares the `wake` capability
+today (`cli/src/mycelium_cli/hosts/claude_code.py`), so only its sessions can
+be woken. The Gemini CLI adapter maps an idle notification too, but declares
+no `wake`; whether that host sends the notification was not measured.

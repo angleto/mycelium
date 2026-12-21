@@ -25,8 +25,8 @@ hosts can be trusted with work, says how the engine inside an executor is
 chosen and where its code lives, and retires the in-process runtime once an
 executor has replaced it. Its amendment of 2026-12-17 replaces dispatch
 approval with assignment to an agent identity, retires the runtime at once,
-restricts P5 to calls on the workspace's keys, and says which engines the
-trial compares.
+says how P5 forwards a call and that a subscription session never passes
+through it, and says which engines the trial compares.
 
 ## Context
 
@@ -155,7 +155,9 @@ running today.
   under a delegation class that allows it and is charged to the delegation's
   budget. The hub passes prompt caching to the provider. An executor with keys
   of its own may call its provider directly and settles its declared spend
-  through P2. This is the only model gateway the hub runs.
+  through P2. This is the only model gateway the hub runs. (Amended
+  2026-12-17: it forwards bytes when the formats match, and a coding agent on
+  a person's subscription never passes through it.)
 - **P6. An approved dispatch is the permission to take the task** for the
   executor identity it names, read by `pull` in the same query that skips
   locked rows, and it replaces the loop's in-process execution: the loop stops
@@ -319,14 +321,14 @@ loses its last caller. Until then D1 stands.
 - The amendments are recorded as dated notes inside the amended records and
   in the index, the form this folder uses.
 
-## Amendment (2026-12-17, task da64d473): assignment instead of approval, the runtime retires now, P5 only on the workspace's keys, the trial's candidates
+## Amendment (2026-12-17, task da64d473): assignment instead of approval, the runtime retires now, how P5 forwards, the trial's candidates
 
 Approved by Angelo on 2026-12-17 with the package of a study of
 orchestration across hosts and models (Mycelium note d7ebaab2, §3 and §6,
 answer "1"); written on 2026-12-21.
 
 **Context.** Three things measured after this record was accepted change
-four of its decisions.
+or complete four of its decisions.
 
 - The dispatch approval P6 was built on has never been used: of 367
   dispatch requests none was approved (Context above). A task already says
@@ -338,9 +340,11 @@ four of its decisions.
   which is the runtime's. Keeping it meanwhile keeps a model loop holding
   the database credential, 817 lines (`services/agent_runtime.py` on 2.6
   at c17eadaa), and the local model it was configured with.
-- P5 was written for any caller. Measured in the study: routing a coding
-  agent that runs on a person's subscription through the hub's gateway
-  would turn usage the subscription already includes (about 1 700 USD a
+- P5 already serves only the workspace's keys, but does not say what happens
+  to a coding agent that brings no key because it runs on a person's
+  subscription, nor how a call is passed on. Measured in the study: routing
+  a coding agent that runs on a person's subscription through the hub's
+  gateway would turn usage the subscription already includes (about 1 700 USD a
   week of list price, on the person's own sessions) into metered spend on
   the workspace's keys. The translation library read in the study also
   drops request parameters and streaming events it does not model, so a
@@ -365,7 +369,8 @@ four of its decisions.
    ([ADR-0126](0126-a-task-hands-its-context-to-whoever-takes-it.md)), so
    nothing depends on the runtime for that, and the runtime's own
    consumption at its start goes with it.
-4. **P5 serves only calls made on the workspace's keys** (task 06811aa5). A
+4. **P5 forwards, and a subscription never passes through it** (task
+   06811aa5). It still serves only calls made on the workspace's keys. A
    coding agent on a person's subscription calls its provider directly and
    declares its spend through P2. When the caller and the provider speak
    the same wire format, the hub forwards the bytes, so prompt caching and
