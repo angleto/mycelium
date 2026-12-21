@@ -1001,8 +1001,9 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     - unknown tool name -> ``{"error": "unknown tool: ...; call search_tools first"}``
     - an argument the tool does not take, here or inside ``arguments`` ->
       ``{"error": {"code": "invalid_arguments", "tool", "unknown", "accepted",
-      "detail", "example"}}``: it is refused, never ignored, and ``example``
-      is your call in the right shape. Keys are case-sensitive.
+      "detail", "example"}}``: it is refused, never ignored. ``example``
+      is your call in the right shape, present only when nothing you wrote
+      had to be left out of it. Keys are case-sensitive.
     - a missing argument -> the same code, pointing back at ``describe_tools``
       for the schema
     - a domain/validation failure -> ``{"error": {"code", "detail", "params"}}``
