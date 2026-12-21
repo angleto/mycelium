@@ -17,8 +17,8 @@ evidence by itself (a background task's notification reaches the host's
 prompt hook as a prompt). False for every existing session and for every
 host that does not say it, whose prompts keep counting as the person's.
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0114
+Revises: 0113
 Create Date: 2026-12-21
 """
 
@@ -29,8 +29,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0114"
+down_revision: str | None = "0113"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

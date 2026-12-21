@@ -30,6 +30,7 @@ from mycelium_core.models.dependency import TaskDependency
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.notification import (
+    TITLE_MAX_CHARS,
     Notification,
     NotificationChannelKind,
     NotificationPref,
@@ -305,12 +306,19 @@ async def enqueue(
     persisted so ``dispatch_pending`` can HOLD the row until then instead
     of sending it the instant it is enqueued.
 
+    A title longer than the column is cut here, for every caller. A title
+    puts names and other titles together, each within its own bound, so no
+    caller can promise the sum: a signed report whose names were as long as
+    the wire admits was answered 500 at every retry (task 856a8766).
+
     Dedupe is status-aware: a repeated enqueue with the same key returns
     the existing row, EXCEPT that a ``failed`` row still under the attempt
     cap is revived to ``pending`` so a transient send failure is retried
     on the next dispatch. A ``sent`` row is terminal and never re-sent.
     The lookup is org-scoped to match the ``(org_id, dedupe_key)`` unique
     constraint (defence-in-depth on top of RLS)."""
+    if len(title) > TITLE_MAX_CHARS:
+        title = title[: TITLE_MAX_CHARS - 1] + "…"
     if dedupe_key is not None:
         existing = (
             await session.execute(
