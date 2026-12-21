@@ -641,6 +641,7 @@ class MessageCode(enum.StrEnum):
     SESSION_WAITING_YOUR_TURN = "notify.session.your_turn"
     SESSION_WAITING_PERMISSION = "notify.session.permission"
     SESSION_WAITING_QUESTION = "notify.session.question"
+    SESSION_WAITING_TASK = "notify.session.task"
     # Oggi (attention.today, task dae41bb8): group titles and row words,
     # rendered in the person's language by the operation itself.
     TODAY_GROUP_ASKS_YOU = "today.group.asks_you"
@@ -2239,16 +2240,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Nothing runs, and the proposal cannot be confirmed afterwards."
         ),
         MessageCode.DECISION_REC_ACT: "The agent that proposed it recommends it.",
-        MessageCode.SESSION_WAITING_TITLE: "A session is waiting for you: {title}",
-        MessageCode.SESSION_WAITING_YOUR_TURN: (
-            "It finished and waits for your next instruction. {url}"
-        ),
+        MessageCode.SESSION_WAITING_TITLE: "{name} is waiting for you",
+        MessageCode.SESSION_WAITING_YOUR_TURN: "It finished and waits for your next instruction.",
         MessageCode.SESSION_WAITING_PERMISSION: (
-            "It asks for a permission and cannot go on without you. {url}"
+            "It asks for a permission and cannot go on without you."
         ),
         MessageCode.SESSION_WAITING_QUESTION: (
-            "It asks you a question and cannot go on without you. {url}"
+            "It asks you a question and cannot go on without you."
         ),
+        MessageCode.SESSION_WAITING_TASK: "On task: {title}",
         MessageCode.TODAY_GROUP_ASKS_YOU: "Asks you something",
         MessageCode.TODAY_GROUP_ADDRESSED_TO_YOU: "Addressed to you",
         MessageCode.TODAY_GROUP_FINISHED_UNSEEN: "Finished, not seen",
@@ -2788,16 +2788,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Non viene eseguito niente, e la proposta non si può più confermare."
         ),
         MessageCode.DECISION_REC_ACT: "Lo raccomanda l'agente che l'ha proposto.",
-        MessageCode.SESSION_WAITING_TITLE: "Una sessione ti aspetta: {title}",
-        MessageCode.SESSION_WAITING_YOUR_TURN: (
-            "Ha finito e aspetta la tua prossima istruzione. {url}"
-        ),
+        MessageCode.SESSION_WAITING_TITLE: "{name} ti aspetta",
+        MessageCode.SESSION_WAITING_YOUR_TURN: "Ha finito e aspetta la tua prossima istruzione.",
         MessageCode.SESSION_WAITING_PERMISSION: (
-            "Chiede un permesso e non può andare avanti senza di te. {url}"
+            "Chiede un permesso e non può andare avanti senza di te."
         ),
         MessageCode.SESSION_WAITING_QUESTION: (
-            "Ti fa una domanda e non può andare avanti senza di te. {url}"
+            "Ti fa una domanda e non può andare avanti senza di te."
         ),
+        MessageCode.SESSION_WAITING_TASK: "Sul task: {title}",
         MessageCode.TASK_PARENT_CYCLE: (
             "Un task non può essere sottotask di sé stesso né di uno dei suoi sottotask."
         ),

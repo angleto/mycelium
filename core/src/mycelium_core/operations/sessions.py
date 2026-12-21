@@ -27,6 +27,7 @@ from mycelium_core.models.agent_session import (
     ResetArm,
     SessionAgent,
     SessionCloseReason,
+    SessionStart,
 )
 from mycelium_core.models.agent_session_exchange import (
     MAX_PROMPT_CHARS,
@@ -143,6 +144,18 @@ class SessionOpenIn(BaseModel):
         description="With succeeds: the turn (Claude Code's prompt_id) at whose end the reset "
         "was decided, as the launcher's order named it.",
     )
+    start: SessionStart | None = Field(
+        default=None,
+        description="Why the host started now: startup, resume, clear or compact. A resume or a "
+        "compaction of a session still open keeps its attention and the time it entered it; any "
+        "other start, or none said, begins as your_turn.",
+    )
+    person_prompts_reported: bool = Field(
+        default=False,
+        description="The host's reports carry person_prompt_at, when the person last prompted. "
+        "Its prompts then count as the person's only through it, since a background task's "
+        "notification reaches a host's prompt hook as a prompt. Said on every opening.",
+    )
 
 
 class SessionResumeOut(BaseModel):
@@ -195,6 +208,8 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
         accepts_messages=p.accepts_messages,
         succeeds=p.succeeds,
         succeeds_prompt=p.succeeds_prompt,
+        start=p.start,
+        person_prompts_reported=p.person_prompts_reported,
     )
     return SessionOpenedOut(
         session=_out(row),
@@ -309,6 +324,12 @@ class SessionReportIn(BaseModel):
         "it began waiting (Claude Code's idle notification). Kept until the attention changes; "
         "it is what tells the person, when they are away, that the session waits for them.",
     )
+    person_prompt_at: dt.datetime | None = Field(
+        default=None,
+        description="When the person last prompted in the session, as the host's own record "
+        "shows it. An act of the person: what the session asks after it is a new wait, told "
+        "once. A time ahead of the server's clock counts as now.",
+    )
 
 
 @operation(
@@ -338,6 +359,7 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
         reply=p.reply,
         turn=p.turn,
         person_idle=p.person_idle,
+        person_prompt_at=p.person_prompt_at,
     )
     return _out(row)
 

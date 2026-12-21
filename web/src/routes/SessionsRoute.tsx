@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { copyToClipboard } from '../lib/clipboard'
@@ -32,6 +33,9 @@ export function SessionsRoute() {
   const seen = byGroup('seen')
   const quiet = byGroup('quiet')
   const inbox = useInbox(rows.some((r) => r.can_send), s.receivedAtMs)
+  const [search] = useSearchParams()
+  const focusId = search.get('session')
+  useSeenFromLink(focusId, rows.some((r) => r.session_id === focusId))
 
   return (
     <section className="card sessionspage">
@@ -62,6 +66,7 @@ export function SessionsRoute() {
             rows={asksYou}
             now={now}
             inbox={inbox}
+            focusId={focusId}
           />
           {finished.length > 0 && (
             <Group
@@ -70,6 +75,7 @@ export function SessionsRoute() {
               rows={finished}
               now={now}
               inbox={inbox}
+              focusId={focusId}
             />
           )}
           {working.length > 0 && (
@@ -79,6 +85,7 @@ export function SessionsRoute() {
               rows={working}
               now={now}
               inbox={inbox}
+              focusId={focusId}
             />
           )}
           {seen.length > 0 && (
@@ -88,17 +95,21 @@ export function SessionsRoute() {
               rows={seen}
               now={now}
               inbox={inbox}
+              focusId={focusId}
             />
           )}
           {quiet.length > 0 && (
-            <details className="sessionspage__quiet">
+            <details
+              className="sessionspage__quiet"
+              open={quiet.some((r) => r.session_id === focusId) || undefined}
+            >
               <summary>{t('sessions.group.quiet', { count: quiet.length })}</summary>
               <p className="hint">
                 {t('sessions.group.quietHint', {
                   min: Math.round((s.page?.quiet_after_seconds ?? 900) / 60),
                 })}
               </p>
-              <SessionList rows={quiet} now={now} inbox={inbox} />
+              <SessionList rows={quiet} now={now} inbox={inbox} focusId={focusId} />
             </details>
           )}
         </>
@@ -109,6 +120,25 @@ export function SessionsRoute() {
       <ResetProjects />
     </section>
   )
+}
+
+// A session opened from a message's link (`?session=<id>`) is marked seen,
+// once per visit: the person has opened what the message was about, and
+// that is their act on it. The server records it as theirs only for a
+// session they opened, so a link followed by another member marks it seen
+// for that member alone. Through the page's own authenticated call, never
+// the link's GET, so a mail scanner that follows links does nothing.
+function useSeenFromLink(sessionId: string | null, listed: boolean) {
+  const done = useRef<string | null>(null)
+  useEffect(() => {
+    if (!sessionId || !listed || done.current === sessionId) return
+    done.current = sessionId
+    void api
+      .POST('/sessions/seen', { params: { header: workspaceHeader() }, body: { session_id: sessionId } })
+      .then(({ error }) => {
+        if (!error) void refreshSessions()
+      })
+  }, [sessionId, listed])
 }
 
 type AlertLevel = 'all' | 'blocked' | 'none'
@@ -261,6 +291,7 @@ function Group({
   rows,
   now,
   inbox,
+  focusId,
 }: {
   id: string
   title: string
@@ -268,6 +299,7 @@ function Group({
   rows: SessionRow[]
   now: number
   inbox: Inbox
+  focusId: string | null
 }) {
   const headingId = `sessions-${id}`
   return (
@@ -278,7 +310,7 @@ function Group({
       {rows.length === 0 ? (
         <p className="muted">{empty}</p>
       ) : (
-        <SessionList rows={rows} now={now} inbox={inbox} />
+        <SessionList rows={rows} now={now} inbox={inbox} focusId={focusId} />
       )}
     </section>
   )

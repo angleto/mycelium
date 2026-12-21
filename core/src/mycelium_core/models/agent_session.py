@@ -124,6 +124,20 @@ def missing_capabilities_for(
     return [cap for cap in HostCapability if cap not in supported]
 
 
+class SessionStart(enum.StrEnum):
+    """Why the host started the session now, as its start hook says.
+
+    ``startup``: a new conversation. ``resume``: the person reopened an
+    earlier one. ``clear``: the person cleared the conversation and began
+    another under the same terminal. ``compact``: the host compacted the
+    conversation and goes on with it, often in the middle of a run."""
+
+    STARTUP = "startup"
+    RESUME = "resume"
+    CLEAR = "clear"
+    COMPACT = "compact"
+
+
 class Attention(enum.StrEnum):
     """What the session last said about whether it needs its person.
 
@@ -230,6 +244,21 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     #: wait the row shows: a change of attention clears it.
     person_idle_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    #: When the person last acted on the session: their prompt, a message
+    #: from the page, the session marked seen (migration 0110). A wait of
+    #: the person runs from here to their next act, whatever the agent does
+    #: in between, and is told once. NULL: no act recorded since the
+    #: opening, which stands for one.
+    person_acted_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    #: The host said at the opening that it reports the person's prompts
+    #: (``person_prompt_at``), so a prompt it sends is not evidence of the
+    #: person by itself: a background task's notification reaches its prompt
+    #: hook as one. False: every prompt counts as the person's.
+    person_prompts_reported: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
     )
 
     # SHA-256 of the join key. The key itself is returned once, by the

@@ -53,6 +53,7 @@ from mycelium_core.models.agent_session import (
     ResetArm,
     SessionAgent,
     SessionCloseReason,
+    SessionStart,
     hash_join_key,
     missing_capabilities_for,
 )
@@ -187,6 +188,8 @@ async def open_session(
     accepts_messages: bool = False,
     new_arm: ResetArm | None = None,
     succeeds_session_id: uuid.UUID | None = None,
+    start: SessionStart | None = None,
+    person_prompts_reported: bool = False,
 ) -> tuple[AgentSession, str]:
     """Open the session the host calls ``host_ref``, or find the one this
     credential already opened under it, and return it with its join key.
@@ -210,7 +213,18 @@ async def open_session(
     ``new_arm`` and ``succeeds_session_id`` are written only when the row is
     created (docs/adr/0119): the arm of the restart experiment is assigned
     once, and a reopening keeps it. ``session_resets.open_session`` decides
-    both; nothing else passes them."""
+    both; nothing else passes them.
+
+    ``start`` is why the host started: a compaction or a resume of a
+    session still open here continues the conversation the row shows, so
+    its attention and the time it entered it are kept. Reset to
+    ``your_turn``, a compaction in the middle of a run showed the session
+    waiting and began a new wait (session d0da24c2, 20 December 2026).
+    Any other start, or a row the server closed, begins as ``your_turn``.
+
+    ``person_prompts_reported`` is what the host says now, on every
+    opening, like ``accepts_messages``: that its reports carry when the
+    person last prompted (:func:`report`)."""
     await require_role(session, org_id, actor_id, Role.member)
     token_id, identity_id = await _caller_binding(session, org_id=org_id, actor_id=actor_id)
     ref = _clip(host_ref, 128)
@@ -229,6 +243,11 @@ async def open_session(
         )
     ).scalar_one_or_none()
     reopened = row is not None and row.closed_at is not None
+    continues = (
+        row is not None
+        and row.closed_at is None
+        and start in (SessionStart.RESUME, SessionStart.COMPACT)
+    )
     if row is None:
         row = AgentSession(
             org_id=org_id,
@@ -250,13 +269,16 @@ async def open_session(
     row.machine = _clip(machine, 128) or row.machine
     row.title = _clip(title, 200) or row.title
     row.model = _clip(model, 128) or row.model
-    row.attention = Attention.YOUR_TURN.value
-    row.blocked_on = None
-    row.attention_since = at
+    if not continues:
+        row.attention = Attention.YOUR_TURN.value
+        row.blocked_on = None
+        row.attention_since = at
+        row.person_idle_at = None
     row.last_seen_at = at
     row.closed_at = None
     row.closed_reason = None
     row.accepts_messages = accepts_messages
+    row.person_prompts_reported = person_prompts_reported
     presented = (join_key or "").strip()
     if (
         presented
@@ -295,8 +317,19 @@ async def report(
     reply: str | None = None,
     turn: str | None = None,
     person_idle: bool = False,
+    person_prompt_at: dt.datetime | None = None,
 ) -> AgentSession:
     """Record what the session says about itself now.
+
+    ``person_prompt_at`` is the host saying when the person last prompted
+    in the session, as its own record shows it: an act of the person
+    (:func:`note_person_act`), at that time or now, whichever is earlier, so
+    a machine whose clock runs ahead cannot place an act in the future. A
+    host that said at the opening that it reports this
+    (``person_prompts_reported``) is believed only through it: its
+    ``prompt`` may be a background task's notification, which reaches the
+    prompt hook of Claude Code as a prompt (measured on 2.1.353, 21 December
+    2026). For any other host a ``prompt`` is the person's act, as before.
 
     ``person_idle`` is the host saying its person has not touched the
     session since the current wait began (Claude Code's ``idle_prompt``,
@@ -330,6 +363,15 @@ async def report(
     # lives only on its own calls (``db._stamp_seen``).
     await db.keep_leases_alive(session, await _workers_of(session, [row.id]))
     at = _now()
+    if person_prompt_at is not None:
+        await note_person_act(
+            session,
+            session_id=row.id,
+            person_id=row.opened_by_user_id,
+            at=min(person_prompt_at, at),
+        )
+    elif prompt is not None and not row.person_prompts_reported:
+        await note_person_act(session, session_id=row.id, person_id=row.opened_by_user_id, at=at)
     key = _clip(turn, MAX_TURN_KEY_CHARS)
     if attention is Attention.YOUR_TURN and prompt is None:
         current = await _stored_turn(session, row.id)
@@ -373,6 +415,26 @@ async def report(
     row.version += 1
     await session.flush()
     return row
+
+
+async def note_person_act(
+    session: AsyncSession,
+    *,
+    session_id: uuid.UUID,
+    person_id: uuid.UUID,
+    at: dt.datetime,
+) -> None:
+    """Record that the session's person acted on it at ``at``: it ends the
+    wait the session was in, and what the session asks next is a new one
+    (``decision_deadlines.tell_waiting_sessions``). The latest act wins, so
+    a report that arrives late cannot move it back. Another person's act
+    is not this one's: a member who marks someone else's session seen has
+    not answered it."""
+    await session.execute(
+        update(AgentSession)
+        .where(AgentSession.id == session_id, AgentSession.opened_by_user_id == person_id)
+        .values(person_acted_at=func.greatest(func.coalesce(AgentSession.person_acted_at, at), at))
+    )
 
 
 async def _abandon_queued(
@@ -798,7 +860,9 @@ async def mark_seen(
     """The caller has read the session's last turn. A finished session
     leaves the group that waits for this person, and for nobody else, until
     its next turn ends; it stays open, and a blocked one stays where it is,
-    because it cannot go on whatever the person has read.
+    because it cannot go on whatever the person has read. For the session's
+    own person it is an act (:func:`note_person_act`): the page marks a
+    session seen when the person opens it from a message's link.
 
     A person's act: an agent that could mark sessions seen could empty the
     group that tells the person who needs them."""
@@ -825,6 +889,7 @@ async def mark_seen(
             set_={"seen_at": at},
         )
     )
+    await note_person_act(session, session_id=session_id, person_id=actor_id, at=at)
     return at
 
 
@@ -1289,6 +1354,16 @@ async def held_tasks(
             )
         )
     return held
+
+
+async def held_by_session(
+    session: AsyncSession, session_id: uuid.UUID, at: dt.datetime
+) -> list[HeldTask]:
+    """What the workers that joined the session hold: what the session is
+    working on, as a person would name it. Each worker's holds oldest
+    first, as :func:`held_tasks` gives them."""
+    held = await held_tasks(session, await _workers_of(session, [session_id]), at)
+    return [t for ts in held.values() for t in ts]
 
 
 @dataclass(frozen=True, slots=True)

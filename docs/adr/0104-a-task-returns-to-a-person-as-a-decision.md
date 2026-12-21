@@ -538,3 +538,55 @@ and its second amendment replace the free text of an escalation:
   `decision` commands of task 62cd3c0e. `tasks escalate` and `tasks to`
   take the request's parts (`--context`, `--question`, `--option`,
   `--recommend`, `--why`).
+
+## Amendment (2026-12-21, task 8559f395): a session tells its person once per wait of the person
+
+**Context.** Point 5 of the amendment of 2026-12-13 counted a wait from
+`attention_since`, which moves at the end of every turn of the agent. A
+background task's completion, a subagent's hand-back and a compaction each
+end one, so a session the person had not touched began wait after wait:
+session 1f240187 sent 13 messages on 14 December 2026, 2 of them after a
+prompt of the person. The message named the session by the host's UUID
+(1,244 of 1,256 sessions had no other name), and its link opened the whole
+sessions list. Measured on Claude Code 2.1.353: a background task's
+notification fires the prompt hook as a prompt of the person does, with no
+field telling the two apart, and the transcript holds the prompt's origin
+only after that hook has run.
+
+**Decision.**
+1. A wait of the person runs from one of their acts on the session to the
+   next (`agent_sessions.person_acted_at`, migration 0110): their prompt, a
+   message from the page, the session marked seen, opening it from a
+   message's link. It is told once; a `blocked` inside it is told once
+   more. The opening stands for the first act.
+2. The host says when the person prompted. The Claude Code hook reads, at
+   the end of a turn or at a permission prompt, the last prompt whose
+   transcript origin is the person's and sends its time
+   (`person_prompt_at`); it says at the opening that it does
+   (`person_prompts_reported`), and the server then takes a prompt as the
+   person's only through it. Every other host's prompts count as the
+   person's, as before. A time ahead of the server's clock counts as now.
+3. A start that continues the conversation (`resume` or `compact` of a
+   session still open) keeps the attention and the time it entered it.
+4. The message names the session by the host's name for it when there is
+   one, then project and machine, says what it asks (the task its workers
+   hold, or the question of the agent's last answer, at most 200
+   characters) and links to `/sessions?workspace=…&session=<id>`. The page
+   brings that row into view and marks it seen through its own
+   authenticated call, never through the link's GET.
+
+**Consequences.** Replaying the rule on one machine's transcripts from 7 to
+20 December 2026, interactive sessions only: 788 messages where the old key
+sent 2,161. A person who reads a message and does nothing else has acted
+only if they open it from the link or mark it seen.
+
+**Alternatives rejected.** Telling a background notification by the text
+of its prompt (`<task-notification>`): a wording the host may change, and a
+person may paste. Reading the origin when the prompt hook runs: the entry
+is not written yet (0 of 4 in a synchronous and an asynchronous hook).
+
+**Limits.** The origin fields of the transcript are not documented. A
+release that drops them is read as one without origins: its last prompt is
+taken for the person's, which repeats the old behaviour and never misses a
+prompt of the person. Being at the computer in another session or in the
+web app is not seen here; that is task 002af8bc.
