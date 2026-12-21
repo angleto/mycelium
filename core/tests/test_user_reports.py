@@ -675,8 +675,12 @@ async def test_a_task_put_in_the_bin_reads_as_wont_do() -> None:
 
 async def test_the_daily_limit_is_charged_in_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
     w = await _world()
-    monkeypatch.setattr(get_settings(), "user_report_bytes_per_day", 60)
-    await w.file(body="a" * 40)
+    first = await w.file(body="a" * 40)
+    async with w.operator() as s:
+        one = (
+            await s.execute(select(UserReport.stored_bytes).where(UserReport.id == first.id))
+        ).scalar_one()
+    monkeypatch.setattr(get_settings(), "user_report_bytes_per_day", 2 * one - 10)
     with pytest.raises(QuotaExceededError) as exc:
         await w.file(body="b" * 40)
     assert exc.value.code == MessageCode.REPORT_BYTES_EXCEEDED

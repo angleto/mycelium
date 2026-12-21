@@ -11,7 +11,9 @@ import time
 import uuid
 from typing import Any
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import text
 from test_report_intake import _paired, _world_and_installation  # type: ignore[import-not-found]
 from test_verification_record import _embedder  # type: ignore[import-not-found]
@@ -25,6 +27,7 @@ from mycelium_core.errors import (
     QuotaExceededError,
     UnprocessableError,
 )
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.task import Task
 from mycelium_core.models.user_report import ReporterAction
 from mycelium_core.services import report_intake as svc
@@ -35,6 +38,13 @@ from mycelium_core.services.reference_extract import extract_references
 
 __all__ = ["_embedder"]
 pytestmark = pytest.mark.usefixtures("_embedder")
+
+
+#: What one report of ten characters filed by the test installation is charged:
+#: the row, the text, the declared name and handle, the key and the context.
+_FILED = reports_svc.stored_size(
+    "0123456789", "Ada Lovelace", "ada", uuid.uuid4().hex, {"route": "/tasks", "build": "2.6.20"}
+)
 
 
 async def test_started_timer_reaches_the_feed() -> None:
@@ -53,7 +63,7 @@ async def test_started_timer_reaches_the_feed() -> None:
 
 async def test_concurrent_filing_holds_the_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     _w, inst = await _world_and_installation()
-    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 30)
+    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 3 * _FILED + 9)
     res = await asyncio.gather(*[inst.file("0123456789") for _ in range(8)], return_exceptions=True)
     ok = [r for r in res if not isinstance(r, BaseException)]
     assert len(ok) == 3
@@ -219,7 +229,7 @@ async def test_a_declared_name_with_blank_lines_stays_in_its_code_span() -> None
     assert "\n## Operators" not in description
 
 
-@pytest.mark.parametrize("act", ["suspend", "revoke"])
+@pytest.mark.parametrize("act", ["suspend", "revoke", "pair again"])
 async def test_a_source_stopped_while_its_body_travels_is_refused(act: str) -> None:
     """Observed failing: the state is read with the header and not again."""
     _w, inst = await _world_and_installation()
@@ -237,6 +247,15 @@ async def test_a_source_stopped_while_its_body_travels_is_refused(act: str) -> N
                 await svc.set_suspended(s, source_id=inst.source_id, suspended=True)
             else:
                 await svc.revoke(s, source_id=inst.source_id)
+        if act == "pair again":
+            async with admin_session() as s:
+                code = await svc.issue_pairing_code(s, source_id=inst.source_id)
+            new = Ed25519PrivateKey.generate().public_key()
+            await svc.pair(
+                json.dumps(
+                    {"pairing_code": code.code, "public_key": wire.encode_public_key(new)}
+                ).encode()
+            )
         return body
 
     with pytest.raises((AuthError, ForbiddenError)):
@@ -271,3 +290,96 @@ async def test_what_a_source_stores_is_what_it_is_charged(
     with pytest.raises(QuotaExceededError):
         for _ in range(5):
             await inst.file("z", context={"route": "é" * 500, "user_agent": "é" * 500})
+
+
+async def test_a_message_sent_again_is_one_message() -> None:
+    """Observed failing at d9004f16: two tokens, one message, stored twice.
+    The retry is answered after the withdrawal it repeats, too."""
+    w, inst = await _world_and_installation()
+    rid = (await inst.file()).report_id
+    first = await inst.write(rid, "again", key="k1")
+    assert await inst.write(rid, "again", key="k1") == first
+    both = await asyncio.gather(*[inst.write(rid, "at once", key="k2") for _ in range(4)])
+    assert len(both) == 4
+    with pytest.raises(UnprocessableError) as other:
+        await inst.write(rid, "something else", key="k1")
+    assert other.value.code == MessageCode.IDEMPOTENCY_BODY_MISMATCH
+    with pytest.raises(UnprocessableError):
+        await inst.write(rid, "again", action="confirm", key="k1")
+    gone = await inst.write(rid, action="withdraw", key="k3")
+    assert (await inst.write(rid, "again", key="k1")).withdrawn_at == gone.withdrawn_at
+    async with w.operator() as s:
+        bodies = (
+            (
+                await s.execute(
+                    text("select body from user_report_messages where report_id = :r"), {"r": rid}
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert sorted(bodies) == ["", "again", "at once"]
+
+
+async def test_an_action_with_no_text_is_charged_its_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Observed failing: sixty confirmations stored for zero bytes."""
+    _w, inst = await _world_and_installation()
+    rid = (await inst.file("x")).report_id
+    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 5 * reports_svc.ROW_BYTES)
+    with pytest.raises(QuotaExceededError):
+        for _ in range(5):
+            await inst.write(rid, action="confirm")
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"exp": float("inf")},
+        {"nbf": [1]},
+        {"nbf": float("inf")},
+        {"iat": float("nan")},
+        {"jti": "a\0bcdefgh"},
+        {"jti": "\ud800abcdefgh"},
+        {"bsh": "\ud800"},
+        {"bsh": 7},
+    ],
+    ids=str,
+)
+async def test_a_signed_token_that_cannot_be_read_is_refused(claims: dict[str, Any]) -> None:
+    """Observed failing for most: signed by a paired source, each reached the
+    caller as a 500, which an outbox retries for ever."""
+    inst = await _paired()
+    now = int(time.time())
+    good = {
+        "iss": str(inst.source_id),
+        "aud": wire.AUDIENCE,
+        "iat": now,
+        "exp": now + 30,
+        "jti": "abcdefgh12345678",
+        "htm": "POST",
+        "htu": wire.Endpoint.changes.path,
+        "bsh": wire.body_hash(b"{}"),
+    }
+    token = jwt.encode({**good, **claims}, inst.key, algorithm="EdDSA")
+    with pytest.raises(AuthError):
+        await inst.call(wire.Endpoint.changes, {}, token=token)
+
+
+async def test_a_declared_reporter_is_announced_with_who_declares_them() -> None:
+    """Observed failing: "New problem report from @ada", as for a person here."""
+    w, inst = await _world_and_installation()
+    rid = (await inst.file("broken")).report_id
+    await inst.write(rid, "still there")
+    async with w.operator() as s:
+        titles = (
+            (
+                await s.execute(
+                    text("select title from notifications where dedupe_key like :k"),
+                    {"k": f"user_report:{rid}%"},
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert len(titles) == 2
+    assert all("ada (as Elsewhere says)" in t and "@ada" not in t for t in titles), titles

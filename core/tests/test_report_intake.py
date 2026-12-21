@@ -112,11 +112,16 @@ class Installation:
         return out
 
     async def write(
-        self, report_id: uuid.UUID, body: str = "", action: str | None = None
+        self,
+        report_id: uuid.UUID,
+        body: str = "",
+        action: str | None = None,
+        key: str | None = None,
     ) -> wire.ReportSnapshot:
         out = await self.call(
             wire.Endpoint.messages,
             {
+                "idempotency_key": key or str(uuid.uuid4()),
                 "report_id": str(report_id),
                 "body": body,
                 "action": action,
@@ -554,9 +559,13 @@ async def test_a_source_reads_and_writes_only_the_reports_it_filed() -> None:
 async def test_the_daily_limit_of_a_source_is_charged_in_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _w, inst = await _world_and_installation()
-    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 60)
-    await inst.file("a" * 40)
+    w, inst = await _world_and_installation()
+    snap = await inst.file("a" * 40)
+    async with w.operator() as s:
+        one = (
+            await s.execute(select(UserReport.stored_bytes).where(UserReport.id == snap.report_id))
+        ).scalar_one()
+    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 2 * one - 10)
     with pytest.raises(QuotaExceededError) as exc:
         await inst.file("b" * 40)
     assert exc.value.code == MessageCode.REPORT_BYTES_EXCEEDED

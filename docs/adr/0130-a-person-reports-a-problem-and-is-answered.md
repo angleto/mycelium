@@ -133,10 +133,19 @@ made on both sides.
     at most 120 s, single use by `jti`, bound to the method, the path and the
     SHA-256 of the body; a file is bound by the hash and size the signed part
     declares). The receiver checks the signature before it reads the body,
-    and a source it suspended is refused after the signature check.
+    and a source it suspended is refused after the signature check. What the
+    header was accepted on, the source's state, its key and the token's end,
+    is read again under the source's row once the body is in, in the
+    transaction that spends the token: the caller decides how long a body
+    takes, and a suspension must hold against one already on its way. One
+    clock, the database's, says what has expired.
 17. **The wire contract is one module in core** used by both sides: the schema
     is closed at every level, the reporter is declared (name, handle) and
-    shown as declared, and the receiver's text from a source is rendered
+    shown as declared, in the task and in a notification alike, with the
+    installation that declares them. A report and a message each carry a key
+    of the sender's: sent again they are one, and the answer is the report as
+    it is now. What cannot be read is refused as such, never a fault, which a
+    sender would retry for ever. The receiver's text from a source is rendered
     inert. A report arriving through a source becomes a report like any other,
     with the source instead of a reporter user.
 18. **On the reporting installation the report is the same row**, handled
@@ -162,7 +171,8 @@ made on both sides.
     allowlist and the content sniff of `attachments`; a screenshot is decoded
     and re-encoded before it is stored.
 21. **Limits are stated in the resource they protect:** bytes per reporter
-    and per source per day, the body size before it is read, and the signed
+    and per source per day, counting everything the writer put in the row and
+    the row itself, so that an action with no text is not free; the body size before it is read, and the signed
     calls per origin per hour. The filings and messages of one reporter, or
     of one source, wait for each other, so the limit holds for requests sent
     at once, and a key sent twice is one report; the same key with another
@@ -179,8 +189,12 @@ made on both sides.
 - On the receiving installation, three platform-level tables without a
   tenant: `report_sources` (the paired installations and their keys),
   `report_source_tokens` (the `jti` already spent, until they expire) and
-  `report_feed` (each source's changed reports, by sequence). They hold no
-  report content. What keeps one source to its own reports is a clause of the
+  `report_feed` (each source's changed reports, by sequence: a message, an
+  answer, a move of the task, its start, the bin). Editing the workflow so
+  that a state means another phase is not among them: the source learns the
+  new phase with the report's next change. Whoever writes on a report takes
+  its task's row before the feed's lock, the order a move of the task takes
+  them in. These tables hold no report content. What keeps one source to its own reports is a clause of the
   `user_reports` and `user_report_messages` policies, read from
   `app.current_report_source`, which is set only after a signature verifies.
 - On the reporting installation, `report_link` holds the address, the key and

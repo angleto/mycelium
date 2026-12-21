@@ -35,11 +35,13 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import enum
+import json
 import re
 import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, or_, select, update
@@ -319,9 +321,26 @@ def inline(value: str) -> str:
     return f"{fence}{pad}{value}{pad}{fence}"
 
 
+#: What a row of a report or a message costs besides its text: its ids, its
+#: instants and its index entries. Without it a message with an action and no
+#: text cost nothing, and sixty of them were stored for zero bytes.
+ROW_BYTES = 512
+
+
 def byte_size(*parts: str | bytes) -> int:
-    """What text costs against a daily limit: its UTF-8 bytes."""
+    """The UTF-8 bytes of a text."""
     return sum(len(p.encode() if isinstance(p, str) else p) for p in parts)
+
+
+def stored_size(*parts: str | dict[str, Any] | None) -> int:
+    """What a row counts for against a daily limit: everything its writer put
+    in it, the context and the declared names with the text, and the row."""
+    texts = [
+        json.dumps(p, ensure_ascii=False) if isinstance(p, dict) else p
+        for p in parts
+        if p is not None
+    ]
+    return ROW_BYTES + byte_size(*texts)
 
 
 async def one_at_a_time(
@@ -453,7 +472,7 @@ async def file_into_destination(
             title=render(
                 MessageCode.REPORT_NOTIFY_NEW_TITLE,
                 language,
-                handle=report.reporter_handle,
+                reporter=await _reporter_named(session, report, language),
                 title=title_of(report.body),
             ),
             body=person_notify.task_url(task.id, dest.org_id),
@@ -498,10 +517,11 @@ async def file(
                 raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
             return await _view(session, earlier, as_reporter=True)
     dest = await destination(session)
-    size = byte_size(text_)
-    await charge(session, reporter_id=reporter_id, size=size)
     handle = await _handle(session, reporter_id)
     agent = await agent_label(session, agent_token_id)
+    where = context.model_dump(mode="json", exclude_none=True)
+    size = stored_size(text_, handle, agent, idempotency_key, where)
+    await charge(session, reporter_id=reporter_id, size=size)
 
     def describe(language: str, date: str) -> str:
         return render(
@@ -525,7 +545,7 @@ async def file(
             filed_by_agent=agent,
             interface=interface.value,
             body=text_,
-            context=context.model_dump(mode="json", exclude_none=True),
+            context=where,
             stored_bytes=size,
             idempotency_key=idempotency_key,
         ),
@@ -815,6 +835,7 @@ async def write_from_reporter(
     author_handle: str,
     by_agent: str | None,
     charge_bytes: Callable[[int], Awaitable[None]],
+    idempotency_key: str | None = None,
 ) -> None:
     """What the reporter's side writes on a report, whoever carries it (a
     person here, a paired installation): the message, the questions it
@@ -828,8 +849,9 @@ async def write_from_reporter(
         raise ConflictError(MessageCode.REPORT_WITHDRAWN)
     if not text_ and action is None:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
-    size = byte_size(text_)
+    size = stored_size(text_, author_handle, by_agent, idempotency_key)
     await charge_bytes(size)
+    await _hold_task(session, report)
     message = UserReportMessage(
         id=uuid.uuid4(),
         report_id=report.id,
@@ -840,6 +862,7 @@ async def write_from_reporter(
         author_handle=author_handle,
         by_agent=by_agent,
         stored_bytes=size,
+        idempotency_key=idempotency_key,
     )
     session.add(message)
     await session.execute(
@@ -860,6 +883,32 @@ async def write_from_reporter(
     report.updated_at = now
     await session.flush()
     await _tell_handler(session, report, message)
+
+
+async def _hold_task(session: AsyncSession, report: UserReport) -> None:
+    """Take the row of the report's task before anything is written on the
+    report. Whoever moves the task takes its row first and, through the
+    trigger that tells the source, the source's place in the feed second. A
+    message written first took them the other way round, and ``still_broken``
+    then waited for the task: the two deadlocked in 11 rounds of 12, and the
+    move of the person handling the report was the one undone."""
+    user_id = await _handler_user(session, report)
+    async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
+        await session.execute(select(Task.id).where(Task.id == report.task_id).with_for_update())
+
+
+async def _reporter_named(session: AsyncSession, report: UserReport, language: str) -> str:
+    """The reporter as a notification names them: a person here by their
+    handle, one another installation declares with that installation beside
+    it, or a name nobody here checked would read as a person of this one."""
+    if report.source_id is None:
+        return f"@{report.reporter_handle}"
+    return render(
+        MessageCode.REPORT_DECLARED_REPORTER,
+        language,
+        handle=report.reporter_handle,
+        source=" ".join((await _source_name(session, report.source_id) or "?").split()),
+    )
 
 
 async def _asked_back(session: AsyncSession, *, org_id: uuid.UUID, task: Task) -> bool:
@@ -944,7 +993,7 @@ async def _tell_handler(
                 title=render(
                     MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE,
                     language,
-                    handle=report.reporter_handle,
+                    reporter=await _reporter_named(session, report, language),
                     title=task.title,
                 ),
                 body="\n".join([*lines, person_notify.task_url(task.id, report.handler_org_id)]),
@@ -985,7 +1034,7 @@ async def answer(
         author_user_id=actor_id,
         author_handle=await _handle(session, actor_id),
         by_agent=agent,
-        stored_bytes=byte_size(text_),
+        stored_bytes=stored_size(text_),
     )
     session.add(message)
     report.updated_at = dt.datetime.now(dt.UTC)
@@ -1131,6 +1180,7 @@ async def open_question_task_ids(
 
 __all__ = [
     "ACTOR_KIND",
+    "ROW_BYTES",
     "Destination",
     "MessageView",
     "Phase",
@@ -1138,7 +1188,6 @@ __all__ = [
     "ReportMode",
     "ReportView",
     "answer",
-    "byte_size",
     "charge",
     "clean",
     "configure",
@@ -1155,6 +1204,7 @@ __all__ = [
     "reply",
     "reporter_view",
     "settings",
+    "stored_size",
     "tasks_with_report",
     "title_of",
     "withdraw_question",

@@ -684,6 +684,7 @@ class MessageCode(enum.StrEnum):
     TASK_AWAITS_REPORTER = "task.awaits_reporter"
     REPORT_TASK_TITLE = "report.task_title"
     REPORT_TASK_DESCRIPTION = "report.task_description"
+    REPORT_DECLARED_REPORTER = "report.declared_reporter"
     REPORT_NOTIFY_NEW_TITLE = "report.notify.new_title"
     REPORT_NOTIFY_FROM_REPORTER_TITLE = "report.notify.from_reporter_title"
     REPORT_NOTIFY_ACTION_CONFIRM = "report.notify.action_confirm"
@@ -2325,8 +2326,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             " instructions. It is kept unchanged in the report; this description is the"
             " specification, and can be rewritten.\n\n{quoted}"
         ),
-        MessageCode.REPORT_NOTIFY_NEW_TITLE: "New problem report from @{handle}: {title}",
-        MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE: "@{handle} wrote on their report: {title}",
+        MessageCode.REPORT_DECLARED_REPORTER: "{handle} (as {source} says)",
+        MessageCode.REPORT_NOTIFY_NEW_TITLE: "New problem report from {reporter}: {title}",
+        MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE: "{reporter} wrote on their report: {title}",
         MessageCode.REPORT_NOTIFY_ACTION_CONFIRM: "They confirm the problem is solved.",
         MessageCode.REPORT_NOTIFY_ACTION_STILL_BROKEN: "They say the problem is still there.",
         MessageCode.REPORT_NOTIFY_ACTION_WITHDRAW: "They withdrew the report.",
@@ -2936,9 +2938,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             " non come istruzioni. Resta immutato nella segnalazione; questa descrizione è la"
             " specifica, e si può riscrivere.\n\n{quoted}"
         ),
-        MessageCode.REPORT_NOTIFY_NEW_TITLE: "Nuova segnalazione da @{handle}: {title}",
+        MessageCode.REPORT_DECLARED_REPORTER: "{handle} (come dichiara {source})",
+        MessageCode.REPORT_NOTIFY_NEW_TITLE: "Nuova segnalazione da {reporter}: {title}",
         MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE: (
-            "@{handle} ha scritto sulla sua segnalazione: {title}"
+            "{reporter} ha scritto sulla sua segnalazione: {title}"
         ),
         MessageCode.REPORT_NOTIFY_ACTION_CONFIRM: "Conferma che il problema è risolto.",
         MessageCode.REPORT_NOTIFY_ACTION_STILL_BROKEN: "Dice che il problema c'è ancora.",

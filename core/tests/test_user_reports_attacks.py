@@ -199,13 +199,14 @@ async def test_filing_together_does_not_pass_the_daily_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = await _world()
-    monkeypatch.setattr(get_settings(), "user_report_bytes_per_day", 100)
+    limit = 2 * svc.ROW_BYTES
+    monkeypatch.setattr(get_settings(), "user_report_bytes_per_day", limit)
     res = await asyncio.gather(*(w.file(body="a" * 60) for _ in range(6)), return_exceptions=True)
     print([type(r).__name__ for r in res])
     async with w.operator() as s:  # type: ignore[attr-defined]
         total = (await s.execute(select(func.sum(UserReport.stored_bytes)))).scalar_one()
     print("stored", total)
-    assert total <= 100
+    assert 0 < total <= limit
     assert all(isinstance(r, svc.ReportView | QuotaExceededError) for r in res)
 
 
