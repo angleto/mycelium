@@ -180,13 +180,16 @@ org-scoped entity. Memory is partitioned by `org_id`.
   importance, concept_id?)` (access_score = frequency + recency with
   decay; tiering driven by score+importance, ADR-0016; cold stays
   always queryable)
-  - `PARTITION BY org_id`; mandatory RLS; mandatory
-    (org_id, project_id) predicate in every query. `project_id` NULL is
-    the personal perimeter, not "unscoped": it is where a projectless
-    note indexes, and it is queried explicitly (ADR-0050)
-  - `memory_blob_tags` is deliberately NOT cardinality-constrained:
-    consolidation unions the member blobs' tags as provenance, and the
-    authoritative perimeter is the scalar `project_id` above (ADR-0050)
+  - `PARTITION BY org_id`; mandatory RLS on `org_id`: the
+    workspace is the reading boundary (ADR-0101). `project_id` is a
+    filter: a search that names no project reads the whole workspace, and
+    one that names a project also finds the blobs whose reach is the
+    workspace (ADR-0123). NULL means written in no project, where a
+    projectless note indexes, and can be asked for explicitly (ADR-0050)
+  - `memory_blob_tags` holds at most one project tag per blob, and it
+    agrees with `project_id` (enforced by the database, migration 0081);
+    the other tags are not limited, since consolidation unions those of
+    the blobs it merges as provenance (ADR-0050)
   - per-partition indexes: HNSW on `embedding`, GIN on `fts`, GIN/GiST
     trigram on `trgm`
 - `blob_sources(blob_id, source_kind, source_id, created_at)`

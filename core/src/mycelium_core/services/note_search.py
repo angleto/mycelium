@@ -48,8 +48,7 @@ worker re-embeds NULL-vector blobs later, off the write path).
 Project scoping: a part blob inherits the note's project (via
 ``notes.project_tag_for_note``), matching the existing note-blob scoping
 (voice transcripts already landed project-scoped on the "note" channel).
-This preserves per-project search isolation -- it is NOT widened to the
-org-wide surface the task index uses.
+The project is a filter: a search that names none finds the note too.
 
 Index scope: a note at ``index_scope='none'`` is not indexed at all. The
 scope is read per part in the resync, before the content_hash

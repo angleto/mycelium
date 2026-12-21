@@ -2847,7 +2847,7 @@ export const it: Catalog = {
     howConsolidate:
       'Il consolidamento (fatto dalla AI) fonde piu frammenti correlati dello stesso workspace/progetto in un concetto "consolidated"; gli originali mantengono la provenienza.',
     howIsolation:
-      'Isolamento duro: una ricerca vede solo questo workspace (e progetto, se impostato), mai un altro tenant.',
+      'Una ricerca vede solo questo workspace, mai un altro. Con un progetto impostato trova i frammenti di quel progetto e quelli scritti per essere richiamati da tutto il workspace.',
     tierLegend:
       'Ogni risultato mostra il tier (hot/warm/cold = indizio di recency, non ritenzione) e rrf (punteggio di pertinenza, piu alto = meglio).',
     humus: {

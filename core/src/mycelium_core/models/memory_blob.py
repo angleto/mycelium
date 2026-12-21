@@ -1,8 +1,9 @@
 """Hierarchical memory (docs/adr/0005, 0007, 0016, FR-8).
 
-``memory_blobs`` is PARTITION BY HASH (org_id) with mandatory RLS; the
-(org_id, project_id) predicate is the hard isolation boundary, never
-relevance. The cold tier (embedding) stays always queryable; the tier
+``memory_blobs`` is PARTITION BY HASH (org_id) with mandatory RLS: the
+workspace is the reading boundary, enforced by the database and never by
+relevance (ADR-0101). ``project_id`` is a filter a search may name
+(ADR-0123). The cold tier (embedding) stays always queryable; the tier
 is a latency hint driven by an access score, never retention. FTS is a
 generated column queried via raw SQL in retrieval (not mapped here).
 Provenance is N:1 via ``blob_sources`` for GDPR erasure.

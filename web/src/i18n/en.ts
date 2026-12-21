@@ -2852,7 +2852,7 @@ export const en = {
     howConsolidate:
       'Consolidation (done by the AI) merges several related snippets of the same workspace/project into one "consolidated" concept; the originals keep their provenance.',
     howIsolation:
-      'Hard-isolated: a search only ever sees this workspace (and project, if set), never another tenant.',
+      'A search only ever sees this workspace, never another one. With a project set, it finds that project’s snippets and those written to be recalled from the whole workspace.',
     tierLegend:
       'Each result shows its tier (hot/warm/cold = recency hint, not retention) and rrf (relevance score, higher = better).',
     humus: {

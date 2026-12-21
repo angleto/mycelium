@@ -1,13 +1,14 @@
 """Hierarchical memory service (docs/adr/0005, 0007, 0016, FR-8).
 
-Hard isolation: every query carries the mandatory (org_id, project_id)
-predicate on top of RLS + partitioning, never relevance. Retrieval is
+The workspace is the reading boundary: every query carries ``org_id`` on
+top of RLS + partitioning, never relevance (ADR-0101). A project is a
+filter a search may name, not a boundary (``_project_pred``, ADR-0123). Retrieval is
 deterministic hybrid RRF (semantic cosine + lexical tsvector),
 oversampled per branch, fused with k=60 and a stable tiebreak. Writing
 an embedding is a metered cost operation (ADR-0019). The cold tier is
 always queryable; the tier is a latency hint, never retention. GDPR
-erasure cascades by provenance. Consolidation never crosses
-org/project (ADR-0007).
+erasure cascades by provenance. Consolidation never merges
+across workspaces or projects (ADR-0007).
 """
 
 from __future__ import annotations

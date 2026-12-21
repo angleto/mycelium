@@ -4000,7 +4000,7 @@ class SearchHit(BaseModel):
     scores exactly ``0.2/(60+rank)`` whatever its cosine was. Empty on
     the entity-code path, where nothing was ranked.
 
-    ``scope`` says which boundary the row was retrieved under, ``org`` or ``project``, and
+    ``scope`` says which filter the row was retrieved under, ``org`` or ``project``, and
     ``model_id`` is the backing blob's embedding model, where ``none`` means the row is
     keyword-only and carries no dense vector. Both had been on the MCP surface for some time
     and on this one not at all, although the two run the same function: a REST caller could

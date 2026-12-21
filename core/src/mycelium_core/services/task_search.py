@@ -45,8 +45,8 @@ write, the worker skips the stale row.
 Project scoping
 ---------------
 Task blobs are stored with ``project_id=NULL`` and live in the org-wide
-search surface. ``memory.retrieve`` keeps its per-project predicate for
-note blobs; the unified ``/search`` endpoint runs a separate retrieve
+search surface. ``memory.retrieve`` narrows note blobs to the project a
+caller names; the unified ``/search`` endpoint runs a separate retrieve
 with ``project_id=None`` for ``kind=task`` so task hits are not filtered
 out by an active project context. Project filtering on task search is
 exposed via the project tag id (faceted, not by column).
@@ -945,7 +945,7 @@ async def search_unified_with_meta(
     stopping at its first page).
 
     Project scoping is split per kind and each hit carries a ``scope``
-    ('org' | 'project') saying which boundary it was retrieved under, so a
+    ('org' | 'project') saying which filter it was retrieved under, so a
     caller passing ``project_id`` is never misled about what was scoped.
     ``note`` / ``blob`` hits run against the caller's project when
     ``project_id`` is set (scope 'project'), across every perimeter when it

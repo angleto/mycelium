@@ -972,7 +972,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             " {project_tags}. Pass one project, as project_id or as its tag, not two."
         ),
         MessageCode.MEMORY_CROSS_SUBJECT: (
-            "Consolidation cannot cross org/project (hard isolation)"
+            "Memories of different workspaces or projects cannot be consolidated together"
         ),
         MessageCode.MEMORY_REACH_REQUIRED: (
             "A memory on the {channel} channel states its reach: 'project' for a fact about"
