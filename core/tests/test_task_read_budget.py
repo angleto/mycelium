@@ -38,6 +38,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import pytest
@@ -54,7 +55,7 @@ from mycelium_core.services.text_patch import body_sha256
 from mycelium_mcp import read_budget
 from mycelium_mcp.gateway import execute_tool
 from mycelium_mcp.read_budget import Long, TextKind
-from mycelium_mcp.server import _PRINCIPAL
+from mycelium_mcp.server import _PRINCIPAL, mcp
 
 BUDGET = read_budget.READ_BUDGET_BYTES
 
@@ -278,6 +279,10 @@ def test_read_text_asks_the_scope_of_the_text_its_cursor_names() -> None:
 # --------------------------------------------------------------------------
 
 
+#: The worker the agent of the test at hand writes as.
+_WORKER: ContextVar[str | None] = ContextVar("read_budget_worker", default=None)
+
+
 @asynccontextmanager
 async def _agent() -> AsyncIterator[tuple[str, str]]:
     """A workspace and an agent credential in it: ``worker_open`` needs a
@@ -294,14 +299,27 @@ async def _agent() -> AsyncIterator[tuple[str, str]]:
     async with tenant_session(str(r.org_id), str(r.user_id)) as s:
         minted = await at_svc.mint(s, org_id=r.org_id, actor_id=r.user_id, name="agent")
     reset = _PRINCIPAL.set((r.user_id, r.org_id, minted.token.id))
+    worker = None
     try:
+        worker = _WORKER.set((await _call("worker_open", label="lettura"))["worker_id"])
         yield r.token, str(r.org_id)
     finally:
+        if worker is not None:
+            _WORKER.reset(worker)
         _PRINCIPAL.reset(reset)
 
 
+def _as_worker(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The arguments with the agent's worker, for the tools that take one: an
+    agent writes on a task as a working session of its own."""
+    worker = _WORKER.get()
+    if worker is None or "worker_id" not in mcp.declares(name):
+        return arguments
+    return {"worker_id": worker, **arguments}
+
+
 async def _call(name: str, **arguments: Any) -> Any:
-    out = await execute_tool(name=name, arguments=arguments)
+    out = await execute_tool(name=name, arguments=_as_worker(name, arguments))
     assert not (isinstance(out, dict) and "error" in out), out
     return out
 
@@ -319,6 +337,16 @@ async def _read_on(first: str, cursor: str | None) -> str:
 
 async def _task(description: str, title: str = "lungo") -> dict[str, Any]:
     return await _call("create_task", title=title, description=description)
+
+
+async def _contract(task_id: str) -> None:
+    """What a model needs before it takes a task a model wrote."""
+    await _call(
+        "task_contract_set",
+        task_id=task_id,
+        assertions=[{"number": 1, "kind": "judgment", "statement": "Fatto."}],
+        sections={},
+    )
 
 
 def _window_days() -> dict[str, str]:
@@ -353,6 +381,7 @@ async def test_task_pull_delivers_the_brief_in_windows() -> None:
     body = _lines(124_000)
     async with _agent():
         task = await _task(body)
+        await _contract(task["id"])
         worker = await _call("worker_open", label="pull")
         got = await _call("task_pull", state_id=task["state_id"], worker_id=worker["worker_id"])
         assert _size(got) <= BUDGET + _ENVELOPE, _size(got)
@@ -520,3 +549,27 @@ async def test_read_text_holds_a_caller_budget_to_the_ceiling() -> None:
 #
 # Not covered by a test: notes.get_turn refusing a turn of a note that is
 # not effective (the gate is list_turns', copied, and no mutant was run).
+
+
+async def test_a_revision_reads_on_from_its_snapshot() -> None:
+    """The description a task had before an edit, read whole through the
+    cursor beside it in the snapshot."""
+    before = _lines(60_000)
+    async with _agent():
+        task = await _task(before)
+        await _call(
+            "update_task",
+            task_id=task["id"],
+            expected_version=task["version"],
+            description="breve",
+        )
+        rows = await _call("list_task_revisions", task_id=task["id"])
+        (old,) = [r for r in rows if "description_cursor" in r["snapshot"]]
+        one = await _call("get_task_revision", task_id=task["id"], revision_id=old["id"])
+        snap = one["snapshot"]
+        assert _size(one) <= BUDGET + _ENVELOPE
+        assert await _read_on(snap["description"], snap["description_cursor"]) == before
+        kind, ref, *rest = decode_cursor(snap["description_cursor"])
+        elsewhere = encode_cursor([kind, ref.replace("/description", "/nothing"), *rest])
+        lost = await execute_tool(name="read_text", arguments={"cursor": elsewhere})
+        assert lost["error"]["code"] == "revision.not_found", lost

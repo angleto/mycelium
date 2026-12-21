@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal
+from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,51 +55,90 @@ async def get_org_llm_provider(session: AsyncSession, org_id: uuid.UUID) -> OrgL
     ).scalar_one_or_none()
 
 
+@dataclass(frozen=True, slots=True)
+class EffectiveModel:
+    """Which model a workspace's calls actually reach, and who pays for
+    them: the one decision both the resolver and the configuration read
+    (``services.workspace_configuration``) take, so what an agent is told
+    is what a call does. ``configured`` is what the workspace chose;
+    ``provider`` is what runs, ``local`` when the choice cannot run (off, or
+    no key anywhere)."""
+
+    configured: str
+    provider: str
+    model: str | None
+    basis: CostBasis
+
+
+_PLATFORM_KEY = {
+    LLMProviderKind.openai: "openai_api_key",
+    LLMProviderKind.scaleway: "scaleway_api_key",
+    LLMProviderKind.anthropic: "anthropic_api_key",
+}
+_DEFAULT_MODEL = {
+    LLMProviderKind.openai: _DEFAULT_OPENAI_MODEL,
+    LLMProviderKind.scaleway: _DEFAULT_SCALEWAY_MODEL,
+    LLMProviderKind.anthropic: _DEFAULT_ANTHROPIC_MODEL,
+}
+
+
+def effective_llm(cfg: OrgLLMProvider | None, *, own_key: bool) -> EffectiveModel:
+    """The model the workspace's calls reach. ``own_key``: the workspace
+    stored a key of its own (BYOK)."""
+    configured = cfg.provider if cfg is not None else LLMProviderKind.local.value
+    local = EffectiveModel(configured, LLMProviderKind.local.value, None, CostBasis.local)
+    if cfg is None or not cfg.is_active or cfg.provider == LLMProviderKind.local:
+        return local
+    try:
+        kind = LLMProviderKind(cfg.provider)
+    except ValueError:  # an unknown provider string slipped past the CHECK
+        return local
+    if not own_key and not getattr(get_settings(), _PLATFORM_KEY[kind]):
+        return local
+    return EffectiveModel(
+        configured,
+        kind.value,
+        cfg.model or _DEFAULT_MODEL[kind],
+        CostBasis.byok if own_key else CostBasis.our_key,
+    )
+
+
 async def resolve_provider(
     session: AsyncSession, org_id: uuid.UUID
 ) -> tuple[LLMProvider, CostBasis]:
-    """Resolve the org's provider and the basis to meter it on."""
+    """Resolve the org's provider and the basis to meter it on
+    (``effective_llm`` decides; this builds the client)."""
     cfg = await get_org_llm_provider(session, org_id)
-    if cfg is None or not cfg.is_active or cfg.provider == LLMProviderKind.local:
+    own_key = (
+        decrypt_secret(cfg.api_key_ciphertext)
+        if cfg is not None and cfg.api_key_ciphertext
+        else None
+    )
+    choice = effective_llm(cfg, own_key=bool(own_key))
+    if choice.basis == CostBasis.local or cfg is None:
         return get_llm(), CostBasis.local
-
     settings = get_settings()
-    own_key = decrypt_secret(cfg.api_key_ciphertext) if cfg.api_key_ciphertext else None
-
-    if cfg.provider == LLMProviderKind.openai:
-        key = own_key or settings.openai_api_key
-        if not key:
-            return get_llm(), CostBasis.local
-        provider: LLMProvider = OpenAILLM(
-            api_key=key,
-            model=cfg.model or _DEFAULT_OPENAI_MODEL,
-            base_url=cfg.base_url or settings.openai_base_url,
-        )
-    elif cfg.provider == LLMProviderKind.scaleway:
-        # Scaleway Generative APIs are OpenAI-compatible: reuse OpenAILLM
-        # with a Scaleway base_url (per-row override or the global default).
-        key = own_key or settings.scaleway_api_key
-        if not key:
-            return get_llm(), CostBasis.local
-        provider = OpenAILLM(
-            api_key=key,
-            model=cfg.model or _DEFAULT_SCALEWAY_MODEL,
-            base_url=cfg.base_url or settings.scaleway_base_url,
-        )
-    elif cfg.provider == LLMProviderKind.anthropic:
-        key = own_key or settings.anthropic_api_key
-        if not key:
-            return get_llm(), CostBasis.local
+    kind = LLMProviderKind(choice.provider)
+    key = own_key or getattr(settings, _PLATFORM_KEY[kind])
+    model = cast(str, choice.model)
+    provider: LLMProvider
+    if kind == LLMProviderKind.anthropic:
         provider = AnthropicLLM(
             api_key=key,
-            model=cfg.model or _DEFAULT_ANTHROPIC_MODEL,
+            model=model,
             base_url=settings.anthropic_base_url,
             version=settings.anthropic_version,
         )
-    else:  # unknown provider string slipped past the CHECK -> degrade.
-        return get_llm(), CostBasis.local
-
-    return provider, (CostBasis.byok if own_key else CostBasis.our_key)
+    else:
+        # Scaleway Generative APIs are OpenAI-compatible: OpenAILLM with a
+        # Scaleway base_url (per-row override or the global default).
+        default_url = (
+            settings.scaleway_base_url
+            if kind == LLMProviderKind.scaleway
+            else settings.openai_base_url
+        )
+        provider = OpenAILLM(api_key=key, model=model, base_url=cfg.base_url or default_url)
+    return provider, choice.basis
 
 
 class MeteredLLM:

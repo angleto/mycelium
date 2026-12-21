@@ -1,0 +1,318 @@
+"""Claude Code host adapter (docs/adr/0078)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from collections.abc import Callable
+from typing import Any
+
+from mycelium_cli.agent_host import (
+    LIVE_STATUSES,
+    REGISTRY_TIMEOUT_S,
+    HookEvent,
+    HookEventKind,
+    HookState,
+    HostCapabilities,
+    HostId,
+    HostRegistryError,
+    LiveSession,
+    StartOutput,
+)
+
+_REGISTRY_COMMAND = ("claude", "agents", "--json")
+
+_BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
+    "permission_prompt": ("blocked", "permission"),
+    "elicitation_dialog": ("blocked", "question"),
+    "elicitation_url_dialog": ("blocked", "question"),
+}
+
+_IDLE_NOTIFICATION = "idle_prompt"
+_TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
+
+#: The events and how each hook runs: ``(event, is_async, timeout in seconds,
+#: mode flag)``. SessionStart is synchronous because it hands the agent its
+#: join key in the session's context, which an async hook cannot; SessionEnd
+#: because the process is exiting and an async child can be killed with it.
+#: Every other event is async: it must never make the person wait.
+CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
+    ("SessionStart", False, 10, None),
+    ("UserPromptSubmit", True, 15, None),
+    ("PostToolUse", True, 15, None),
+    # A tool call that failed fires this instead of PostToolUse: the session
+    # is still working, and the reset shadow marks the next prompt as one
+    # that follows a failure.
+    ("PostToolUseFailure", True, 15, None),
+    ("Notification", True, 15, None),
+    ("Stop", True, 30, None),
+    # The boundary rule (docs/adr/0119): synchronous, because only a
+    # synchronous Stop hook can keep the turn going to ask for the handoff.
+    # Outside arm B of the restart experiment it reads one state file and
+    # answers nothing; in arm B it reads the turn's end of the transcript
+    # and asks the server once, within the hook timeout of the CLI (4 s).
+    ("Stop", False, 15, "--boundary"),
+    ("StopFailure", True, 15, None),
+    ("SessionEnd", False, 5, None),
+    # Only the reset shadow reads it (docs/adr/0081): the payload's
+    # ``trigger`` is the one place a manual compaction is told from an
+    # automatic one.
+    ("PreCompact", True, 5, None),
+)
+
+
+def parse_registry(raw: str) -> list[LiveSession]:
+    """Parse ``claude agents --json`` output, rejecting unknown shapes loudly."""
+    cmd = " ".join(_REGISTRY_COMMAND)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HostRegistryError("the session registry did not answer JSON", cmd) from exc
+    if not isinstance(data, list):
+        raise HostRegistryError("the session registry did not answer a list", cmd)
+    out: list[LiveSession] = []
+    for row in data:
+        if not isinstance(row, dict) or "cwd" not in row or "kind" not in row:
+            raise HostRegistryError("a registry row has no cwd or kind", cmd)
+        status = row.get("status")
+        if status is not None and status not in LIVE_STATUSES:
+            # A new status is a new meaning; showing it as one of ours would
+            # be a guess about whether the person is needed.
+            raise HostRegistryError(f"unknown session status {status!r}", cmd)
+        ref = row.get("sessionId")
+        if not ref:
+            continue  # a dispatched session that has not started yet
+        pid = row.get("pid")
+        out.append(
+            LiveSession(
+                host_ref=str(ref),
+                pid=int(pid) if isinstance(pid, int) else None,
+                cwd=str(row["cwd"]),
+                kind=str(row["kind"]),
+                status=status,
+                waiting_for=(str(row["waitingFor"]) if row.get("waitingFor") else None),
+                name=(str(row["name"]) if row.get("name") else None),
+                agent=HostId.CLAUDE_CODE.value,
+            )
+        )
+    return out
+
+
+class ClaudeCodeHost:
+    """Host adapter for Claude Code CLI."""
+
+    host_id: str = HostId.CLAUDE_CODE.value
+    display_name: str = "Claude Code"
+    binary_name: str = "claude"
+    capabilities: HostCapabilities = HostCapabilities(
+        live_registry=True,
+        lifecycle_events=True,
+        context_injection=True,
+        wake=True,
+        usage_export=True,
+        hub_session_id=True,
+    )
+    hook_events: frozenset[str] = frozenset(
+        {
+            "SessionStart",
+            "SessionEnd",
+            "UserPromptSubmit",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Notification",
+            "Stop",
+            "StopFailure",
+        }
+    )
+    hooks_key: str = "hooks"
+
+    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+        return which(self.binary_name) is not None
+
+    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+        del state
+        event = str(payload.get("hook_event_name") or "")
+        ref = str(payload.get("session_id") or "").strip()
+        cwd = str(payload.get("cwd") or "")
+        model = str(payload.get("model") or "").strip() or None
+        agent_id = str(payload.get("agent_id") or "").strip() or None
+        transcript = str(payload.get("transcript_path") or "").strip() or None
+        turn_key = (
+            str(payload.get("prompt_id") or "").strip() or None if event in _TURN_EVENTS else None
+        )
+        if not ref:
+            return HookEvent(
+                host=self.host_id, kind=HookEventKind.NOOP, host_ref="", raw_event=event
+            )
+
+        if event == "SessionStart":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.START,
+                host_ref=ref,
+                cwd=cwd,
+                model=model,
+                agent_id=agent_id,
+                transcript_path=transcript,
+                source=str(payload.get("source") or "").strip() or None,
+                raw_event=event,
+            )
+        if event == "SessionEnd":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.CLOSE,
+                host_ref=ref,
+                cwd=cwd,
+                agent_id=agent_id,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+        if event == "UserPromptSubmit":
+            prompt = str(payload.get("prompt") or "").strip() or None
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=ref,
+                cwd=cwd,
+                attention="working",
+                prompt=prompt,
+                turn_key=turn_key,
+                model=model,
+                agent_id=agent_id,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+        if event in ("PostToolUse", "PostToolUseFailure"):
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=ref,
+                cwd=cwd,
+                attention="working",
+                model=model,
+                agent_id=agent_id,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+        if event == "Notification":
+            kind = str(payload.get("notification_type") or "")
+            if kind == _IDLE_NOTIFICATION:
+                return HookEvent(
+                    host=self.host_id,
+                    kind=HookEventKind.PERSON_IDLE,
+                    host_ref=ref,
+                    cwd=cwd,
+                    agent_id=agent_id,
+                    raw_event=event,
+                )
+            mapped = _BLOCKING_NOTIFICATIONS.get(kind)
+            if mapped is not None:
+                return HookEvent(
+                    host=self.host_id,
+                    kind=HookEventKind.ATTENTION,
+                    host_ref=ref,
+                    cwd=cwd,
+                    attention=mapped[0],
+                    blocked_on=mapped[1],
+                    model=model,
+                    agent_id=agent_id,
+                    raw_event=event,
+                )
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.NOOP,
+                host_ref=ref,
+                cwd=cwd,
+                agent_id=agent_id,
+                raw_event=event,
+            )
+        if event == "Stop":
+            reply = str(payload.get("last_assistant_message") or "").strip() or None
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=ref,
+                cwd=cwd,
+                attention="your_turn",
+                reply=reply,
+                turn_key=turn_key,
+                model=model,
+                agent_id=agent_id,
+                transcript_path=transcript,
+                is_turn_end=True,
+                raw_event=event,
+            )
+        if event == "StopFailure":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=ref,
+                cwd=cwd,
+                attention="your_turn",
+                turn_key=turn_key,
+                model=model,
+                agent_id=agent_id,
+                transcript_path=transcript,
+                is_turn_end=True,
+                raw_event=event,
+            )
+        return HookEvent(
+            host=self.host_id,
+            kind=HookEventKind.NOOP,
+            host_ref=ref,
+            cwd=cwd,
+            agent_id=agent_id,
+            raw_event=event,
+        )
+
+    def format_start_output(self, context: str) -> StartOutput:
+        return StartOutput(
+            stdout_payload={
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": context,
+                }
+            },
+            env_file_var="CLAUDE_ENV_FILE",
+        )
+
+    def live_sessions(self) -> list[LiveSession]:
+        cmd = " ".join(_REGISTRY_COMMAND)
+        try:
+            r = subprocess.run(  # noqa: S603  # argv is a literal list, no shell, no input from outside
+                list(_REGISTRY_COMMAND),
+                capture_output=True,
+                text=True,
+                timeout=REGISTRY_TIMEOUT_S,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise HostRegistryError("Claude Code is not installed here", cmd) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise HostRegistryError(f"no answer in {REGISTRY_TIMEOUT_S:.0f} s", cmd) from exc
+        if r.returncode != 0:
+            raise HostRegistryError(f"exited {r.returncode}: {r.stderr.strip()[:200]}", cmd)
+        return parse_registry(r.stdout)
+
+    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
+        block: dict[str, list[dict[str, Any]]] = {}
+        for event, is_async, timeout, mode in CLAUDE_HOOK_EVENTS:
+            if mode:
+                cmd = f"{command} {mode}"
+            elif relay and event == "SessionStart":
+                cmd = f"{command} --with-relay"
+            else:
+                cmd = command
+            entry: dict[str, Any] = {
+                "type": "command",
+                "command": cmd,
+                "timeout": timeout,
+            }
+            if is_async:
+                entry["async"] = True
+            block.setdefault(event, []).append({"hooks": [entry]})
+        return block
+
+
+ADAPTER = ClaudeCodeHost()

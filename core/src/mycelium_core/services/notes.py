@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, and_, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.ai_providers import (
@@ -51,6 +51,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import (
     audit,
     billing,
+    idempotency,
     lifecycle,
     note_inert,
     note_touch,
@@ -59,6 +60,7 @@ from mycelium_core.services import (
     text_patch,
 )
 from mycelium_core.services import entity_revisions as _revisions
+from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.note_effective import effective_note_clause, note_is_effective
@@ -113,23 +115,34 @@ def parse_command(text: str) -> ParsedCommand:
 
 
 async def resolve_project(
-    session: AsyncSession, *, org_id: uuid.UUID, name: str | None
+    session: AsyncSession, *, org_id: uuid.UUID, name: str | None, fuzzy: bool = True
 ) -> uuid.UUID | None:
     """Exact, then unambiguous fuzzy; ambiguous/unknown -> clarify.
-    Never silently defaults to another project (ADR-0007/0021)."""
+    Never silently defaults to another project (ADR-0007/0021).
+    ``fuzzy`` off for a name no person gave, a repository's directory: part
+    of it would match a project it is not."""
     if name is None:
         return None  # explicit "no project" = personal inbox scope
     exact = (
-        await session.execute(
-            select(Tag.id).where(
-                Tag.kind == TagKind.project,
-                func.lower(Tag.name) == name.lower(),
+        (
+            await session.execute(
+                select(Tag.id).where(
+                    Tag.kind == TagKind.project,
+                    func.lower(Tag.name) == name.lower(),
+                )
             )
         )
-    ).scalar_one_or_none()
-    if exact is not None:
-        return exact
-    fuzzy = (
+        .scalars()
+        .all()
+    )
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        # The uniqueness of a tag's name is case-sensitive, this match is not.
+        raise DomainError(MessageCode.TAG_AMBIGUOUS, name=name)
+    if not fuzzy:
+        raise NotFoundError(MessageCode.TAG_NOT_FOUND)
+    partial = (
         (
             await session.execute(
                 select(Tag.id).where(
@@ -141,9 +154,9 @@ async def resolve_project(
         .scalars()
         .all()
     )
-    if len(fuzzy) == 1:
-        return fuzzy[0]
-    if not fuzzy:
+    if len(partial) == 1:
+        return partial[0]
+    if not partial:
         raise NotFoundError(MessageCode.TAG_NOT_FOUND)
     raise DomainError(MessageCode.TAG_AMBIGUOUS, name=name)
 
@@ -375,11 +388,22 @@ async def list_notes(
                 .join(Tag, Tag.id == NoteTag.tag_id)
                 .where(Tag.name.ilike(like))
             )
+            # A term that is an entity code also names the note itself
+            # (task cf2e1540): before, pasting a note's code into /notes
+            # listed the notes citing it and never the note, whose own id
+            # is in none of its texts. Same recognition as the search
+            # path's (``lookup.looks_like_entity_code``).
+            own_id = (
+                [cast(Note.id, String).like(term.strip().lower() + "%")]
+                if lookup_svc.looks_like_entity_code(term)
+                else []
+            )
             stmt = stmt.where(
                 or_(
                     Note.title.ilike(like),
                     Note.id.in_(part_notes),
                     Note.id.in_(tag_notes),
+                    *own_id,
                 )
             )
     # Date-window predicates + sort (task 39e98a30); half-open [from, to).
@@ -560,6 +584,33 @@ async def attach_tag(
             entity_id=note_id,
             tag_id=tag_id,
         )
+
+
+async def move_if_in(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    note_id: uuid.UUID,
+    from_project: uuid.UUID | None,
+    to_project: uuid.UUID,
+) -> bool:
+    """Move the note into ``to_project`` only while it is still in
+    ``from_project``, under the note's row lock. False, with nothing
+    written, when somebody moved it first: the inbound connector's router
+    decides on what it read, and a move committed since then wins
+    (docs/adr/0107)."""
+    await require_role(session, org_id, actor_id, Role.member)
+    await get_note(session, org_id=org_id, note_id=note_id)
+    return await tag_assignment.move_to_project(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="note",
+        entity_id=note_id,
+        project_tag_id=to_project,
+        only_from=tag_assignment.OnlyFrom(from_project),
+    )
 
 
 async def detach_tag(
@@ -1253,6 +1304,10 @@ async def update_note(
         from mycelium_core.services import note_search as _note_search
 
         await _note_search.mark_note_parts_dirty(session, note_id=note_id)
+        # Its annotations follow the note's scope too (docs/adr/0120).
+        from mycelium_core.services import comment_search as _comment_search
+
+        await _comment_search.mark_comments_of_note_dirty(session, note_id=note_id)
         if index_scope == IndexScope.none:
             # A transplant is one thing in two rows: the task carries a
             # verbatim copy of this note's body, and its blob is written
@@ -1557,6 +1612,12 @@ async def create_note(
     # note's starting point.
     channel: str = "api",
     edit_session_id: str | None = None,
+    # Naming a client is the only way to say which perimeter a projectless
+    # note belongs to (docs/adr/0021); one that contradicts the project is
+    # refused by the choke-point and the create rolls back with it.
+    client_tag_id: uuid.UUID | None = None,
+    # A retry with the same key returns the first note (task 35f3f3a9).
+    idempotency_key: str | None = None,
 ) -> Note:
     """Capture only. NOT metered, works at zero credits (ADR-0020:
     never lose the idea).
@@ -1567,6 +1628,25 @@ async def create_note(
     await require_role(session, org_id, actor_id, Role.member)
     if text is not None:
         text_patch.assert_body_within_cap(text, max_bytes=get_settings().note_body_max_bytes)
+    claimed = await idempotency.claim_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        operation="notes.create",
+        idempotency_key=idempotency_key,
+        request={
+            "kind": kind,
+            "project_id": project_id,
+            "client_tag_id": client_tag_id,
+            "title": title,
+            "text": text,
+            "audio_ref": audio_ref,
+            "audio_seconds": audio_seconds,
+            "index_scope": index_scope,
+        },
+    )
+    if claimed is not None and claimed.created_id is not None:
+        return await get_note(session, org_id=org_id, note_id=claimed.created_id)
     if kind is NoteKind.text:
         status = NoteStatus.ready
     elif kind is NoteKind.conversation:
@@ -1604,6 +1684,7 @@ async def create_note(
         actor_id=actor_id,
         entity="note",
         project_tag_id=project_id,
+        client_tag_id=client_tag_id,
     )
     await tag_assignment.set_structural(
         session,
@@ -1647,6 +1728,7 @@ async def create_note(
     # Workspace webhooks (ADR-0090): after the project tag is set. Never
     # fails the write.
     await outbound_events.note_created(session, org_id=org_id, note_id=note.id)
+    await idempotency.record_created(session, claimed, note.id)
     return note
 
 
@@ -1698,7 +1780,14 @@ async def get_or_create_work_note(
     if note_ids:
         existing = (
             await session.execute(
-                select(Note).where(Note.id.in_(note_ids), effective_note_clause())
+                # The oldest when the task has several: ``create_note_for_task``
+                # links each of its notes the same way, and asking for the
+                # only one failed on the second (found writing a handoff on
+                # such a task).
+                select(Note)
+                .where(Note.id.in_(note_ids), effective_note_clause())
+                .order_by(Note.created_at, Note.id)
+                .limit(1)
             )
         ).scalar_one_or_none()
         if existing is not None:
@@ -2206,10 +2295,23 @@ async def gdpr_erase_note(
     Trashed parts (``note_part_trash``, migration 0089) hold bodies too;
     they go with the note row via the FK CASCADE, and their blobs were
     already dropped when they were trashed -- so an erase leaves nothing
-    of them behind either."""
+    of them behind either.
+
+    **The note's row is locked first, before anything of it is deleted.**
+    It is the order of every path that moves, erases or purges a note: a
+    move (``tag_assignment`` locks the note, then re-scopes its blobs), the
+    inbound router (the note, then its item, then the move), the purge
+    (:func:`trash.purge_rows`) and the retention sweep. The erasure used to
+    delete the blobs first and the note last, so a router that held the
+    note and re-scoped its blobs while the erasure held them deadlocked with
+    it, and Postgres cancelled the erasure a person had asked for (10 to 15
+    times out of 20 random interleavings, task e78478c3). Locked first, the
+    erasure waits for the move to commit, or the move waits for the erasure
+    and finds the note gone."""
     from mycelium_core.models.note_part import NotePart
 
     await require_role(session, org_id, actor_id, Role.member)
+    await session.execute(select(Note.id).where(Note.id == note_id).with_for_update(of=Note))
     note = await get_note(session, org_id=org_id, note_id=note_id)
     # Erasure is the most irreversible write there is, so it gets the
     # same rule rather than an exemption: a danger-scoped tool must not
@@ -2235,6 +2337,14 @@ async def gdpr_erase_note(
             actor_id=actor_id,
             source_kind="note_part",
             source_id=str(pid),
+        )
+    # The annotations on its parts die with them, and their blobs quote the
+    # note as much as the parts do (docs/adr/0120).
+    from mycelium_core.services import comment_search as _comment_search
+
+    for kind, sid in await _comment_search.sources_of_parts(session, part_ids):
+        blobs_deleted += await memory_svc.gdpr_erase(
+            session, org_id=org_id, actor_id=actor_id, source_kind=kind, source_id=sid
         )
     # Erase any knowledge-graph facts extracted from this note BEFORE the note
     # row goes (the FK is ON DELETE SET NULL, which would otherwise sever the

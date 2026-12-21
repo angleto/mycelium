@@ -14,6 +14,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -55,7 +56,11 @@ async def _revoke(o: _Org, who: dict[str, str], decision: uuid.UUID) -> None:
 async def test_a_revoked_decision_closes_nothing(_embedder: None) -> None:
     """The property of the first round's attack, stated again: a decision
     the person withdrew does not let a model close the task. Revoked once,
-    not twice; the database dates the revocation and names the person."""
+    not twice; the database dates the revocation and names the person.
+
+    theory/Close.sym, ``REVOKED_CLOSES_NOTHING``: observed failing on 2026-12-08 with
+    check_for_close not reading the revocation.
+    """
     o = await _org()
     task_id = await o.task()
     decision = await _decide(o, PERSON, [task_id])
@@ -84,7 +89,12 @@ async def test_a_decision_of_an_earlier_round_closes_nothing(_embedder: None) ->
     """The ninth verification's attack, at the service: the person decides
     the task is not to be done, then reopens it and asks for the work again.
     The decision is about the round it was taken in; in the new one it
-    closes nothing. A decision taken in the new round does."""
+    closes nothing. A decision taken in the new round does.
+
+    theory/Close.sym, ``WONTFIX_ONLY_ON_A_LIVE_DECISION_OF_THIS_ROUND`` and
+    ``REOPEN_RETIRES_THE_DECISIONS``: observed failing on 2026-12-08 with check_for_close not
+    comparing the rounds.
+    """
     o = await _org()
     task_id = await o.task()
     old = await _decide(o, PERSON, [task_id])
@@ -219,7 +229,7 @@ async def test_the_view_pages_oldest_first_with_its_total(_embedder: None) -> No
                 actor_id=o.user,
                 task_id=t,
                 reason=EscalationReason.scope,
-                proposal="split it",
+                request=asking("split it"),
             )
         escalated.append(t)
 
@@ -343,15 +353,23 @@ async def test_no_model_write_takes_the_round_off_the_view(_embedder: None, writ
     session no write closes the work, starts a new round, archives or
     deletes the task, whatever door reaches the table. Moving it to a state
     that ends without closing the work keeps it on the view, and is let
-    through."""
+    through.
+
+    theory/Escalate.sym, ``HIDDEN_ONLY_BY_A_PERSON``, for a model's move
+    (``VMSET``): observed failing on 2026-12-11 with trg_tasks_waiting_guard
+    disabled, for the close, the archive and the delete (second verification
+    of task afe570cd, which asked the README's row of the move for its test).
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
     await o.move(PERSON, task_id, "working")
+    # A model writes on a task as a worker of its own (docs/adr/0115).
+    agent_worker = await o.worker("raw")
     args = {"t": task_id, "closed": o.states["closed"], "dropped": o.states["dropped"]}
     stmt = text(f"UPDATE tasks SET {write} WHERE id = :t")  # noqa: S608 - the list above
     if write == "state_id = :dropped":
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
             await s.execute(stmt, args)
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
             waiting = await escalations_svc.waiting_for_a_person(s, org_id=o.org, actor_id=o.user)
@@ -362,10 +380,10 @@ async def test_no_model_write_takes_the_round_off_the_view(_embedder: None, writ
         # every session (``tasks_round_only_on_reopen``), before the waiting
         # guard is asked.
         with pytest.raises(DBAPIError, match="new round by a reopen"):
-            async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+            async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
                 await s.execute(stmt, args)
         return
     with pytest.raises(ConflictError) as exc:
-        async with o.session(AGENT) as s:  # type: ignore[attr-defined]
+        async with o.session(AGENT, agent_worker) as s:  # type: ignore[attr-defined]
             await s.execute(stmt, args)
     assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON

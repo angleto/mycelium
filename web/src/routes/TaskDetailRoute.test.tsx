@@ -40,11 +40,19 @@ const TASK = {
 
 const posts: { path: string; body: unknown }[] = []
 let task: Record<string, unknown> = TASK
+const reads: string[] = []
+let connections: unknown = []
+let endedWaits: unknown[] = []
 
 function answerAll(): void {
   fetchMock.mockImplementation(async (input: unknown) => {
     const req = input as Request
     const path = new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')
+    if (req.method === 'GET') reads.push(path)
+    if (req.method === 'DELETE') {
+      posts.push({ path, body: null })
+      return new Response(null, { status: 204 })
+    }
     if (req.method === 'POST' || req.method === 'PATCH') {
       posts.push({ path, body: await req.json() })
     }
@@ -71,7 +79,11 @@ function answerAll(): void {
                     }
                   : path === '/tasks/decisions'
                     ? { decisions: [] }
-                    : []
+                    : path === '/dependencies/ended'
+                      ? { items: endedWaits, next_cursor: null }
+                      : path === '/connections'
+                      ? connections
+                      : []
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { 'content-type': 'application/json' },
@@ -103,7 +115,10 @@ beforeEach(async () => {
   await i18n.changeLanguage('en')
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-000000000001' })
   posts.length = 0
+  reads.length = 0
   task = TASK
+  connections = []
+  endedWaits = []
   answerAll()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -142,3 +157,145 @@ describe('TaskDetailRoute verifier', () => {
     expect(posts).toEqual([{ path: '/tasks/verifier', body: { task_id: ID, expected_version: 4 } }])
   })
 })
+
+describe('TaskDetailRoute waits', () => {
+  const DEP = '00000000-0000-4000-8000-0000000000d1'
+  const FIRST = '00000000-0000-4000-8000-0000000000f1'
+  const why = {
+    type: 'FS',
+    reason: 'it reads what that writes',
+    set_by: 'ada',
+    set_by_agent: false,
+    set_at: '2026-12-19T10:00:00Z',
+  }
+  const count = (path: string) => reads.filter((r) => r === path).length
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await act(async () => new Promise((r) => setTimeout(r, 0)))
+  }
+  const press = async (label: string, within: ParentNode = document) => {
+    const found = [...within.querySelectorAll('button')].filter((b) => b.textContent === label)
+    expect(found, label).not.toHaveLength(0)
+    await act(async () => found.at(-1)!.click())
+    await settle()
+  }
+
+  it('reads the notice and the panel again after either of them changes something', async () => {
+    task = {
+      ...TASK,
+      held_back_by: [{ dependency_id: DEP, task_id: FIRST, title: 'First', state: 'todo', ...why }],
+    }
+    connections = {
+      choices: [],
+      items: [
+        {
+          handle: 'parent:x',
+          relation: 'subtask_of',
+          direction: 'out',
+          other_kind: 'task',
+          other_id: FIRST,
+          other_title: 'Epic',
+          removable: true,
+        },
+        {
+          handle: `dep:${DEP}`,
+          relation: 'depends_on',
+          direction: 'out',
+          other_kind: 'task',
+          other_id: FIRST,
+          other_title: 'First',
+          removable: true,
+          wait: {
+            id: DEP,
+            predecessor_id: FIRST,
+            predecessor_title: 'First',
+            predecessor_state: 'todo',
+            successor_id: ID,
+            successor_title: 'Una card',
+            successor_state: 'verify',
+            lag_working_minutes: 0,
+            version: 1,
+            holding: true,
+            other_holds: 0,
+            ...why,
+          },
+        },
+      ],
+    }
+    await mount()
+    const after = async (what: () => Promise<void>) => {
+      const before = [count(`/tasks/${ID}`), count('/connections')]
+      await what()
+      return [count(`/tasks/${ID}`) > before[0], count('/connections') > before[1]]
+    }
+    // From the notice at the top.
+    await press(i18n.t('waits.end'), host.querySelector('[data-testid=wait-notice]')!)
+    expect(
+      await after(() => press(i18n.t('waits.end'), document.querySelector('[role=dialog]')!)),
+    ).toEqual([true, true])
+    expect(posts).toEqual([{ path: `/dependencies/${DEP}`, body: null }])
+    // Its undo.
+    expect(await after(() => press(i18n.t('waits.undo')))).toEqual([true, true])
+    // Something else disconnected in the panel.
+    expect(await after(() => press(i18n.t('itemConnections.disconnect')))).toEqual([true, true])
+    // From the panel: one list of undos on the page, not one per part.
+    await press(i18n.t('waits.end'), host.querySelector('.connections')!)
+    await press(i18n.t('waits.end'), document.querySelector('[role=dialog]')!)
+    expect(host.querySelectorAll('.waitnotice--ended')).toHaveLength(1)
+  })
+
+  it('lists the waits ended on the task in its Connections, and puts one back from there', async () => {
+    connections = { choices: [], items: [] }
+    endedWaits = [
+      {
+        id: DEP,
+        type: 'FS',
+        reason: 'it reads what that writes',
+        set_by: 'ada',
+        set_by_agent: false,
+        set_at: '2026-12-19T10:00:00Z',
+        predecessor_id: FIRST,
+        predecessor_title: 'First',
+        predecessor_state: 'todo',
+        successor_id: ID,
+        successor_title: 'Una card',
+        successor_state: 'verify',
+        lag_working_minutes: 0,
+        ended_by: 'ada',
+        ended_by_agent: false,
+        ended_at: '2026-12-20T21:23:20Z',
+        would_hold: true,
+      },
+    ]
+    await mount()
+    const list = host.querySelector('.connections [data-testid=ended-waits]')!
+    expect(list.textContent).toContain('“Una card” waited for “First” to finish.')
+    const before = [count(`/tasks/${ID}`), count('/dependencies/ended')]
+    await press(i18n.t('waits.putBack'), list)
+    await press(i18n.t('waits.putBack'), document.querySelector('[role=dialog]')!)
+    expect(posts).toEqual([{ path: '/dependencies/restore', body: { dependency_id: DEP } }])
+    expect(count(`/tasks/${ID}`)).toBeGreaterThan(before[0])
+    expect(count('/dependencies/ended')).toBeGreaterThan(before[1])
+  })
+
+  it('reads the ended waits again when something is disconnected in the panel', async () => {
+    connections = {
+      choices: [],
+      items: [
+        {
+          handle: 'parent:x',
+          relation: 'subtask_of',
+          direction: 'out',
+          other_kind: 'task',
+          other_id: FIRST,
+          other_title: 'Epic',
+          removable: true,
+        },
+      ],
+    }
+    await mount()
+    const before = count('/dependencies/ended')
+    await press(i18n.t('itemConnections.disconnect'))
+    expect(count('/dependencies/ended')).toBeGreaterThan(before)
+  })
+})
+

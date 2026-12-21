@@ -67,6 +67,7 @@ _COARSE: dict[str, ActorKind] = {
     "human_direct": "human",
     "human_api": "human",
     "human_telegram": "human",
+    "human_stdio": "human",
     "agent_run": "agent",
     "mcp_token": "agent",
     "system": "system",

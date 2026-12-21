@@ -18,24 +18,30 @@ under its own key ``K``:
   exactly, and a cursor read after the text changed is
   ``concurrency.stale_version``, never a splice of two revisions.
 
+A recalled memory's ``text`` is cut from the same kind of budget by its own
+tool (:func:`memories`), under the ``text_truncated`` and ``text_chars`` its
+snippet cap already speaks. A problem report is one text in reading order, its
+body and then its messages, none of which is ever rewritten, so it is read on
+by position (:func:`report`): ``next_offset`` counts the characters given so
+far, and the reading tools take it back as ``offset``.
+
 Where the cut happens is the point of this module. A tool does not cut:
 its serializer wraps a long text in :class:`Long`, which is a ``str`` that
 also says where the rest of it is read, and :func:`render` spends the
-budget over the whole answer after the tool returns. :class:`Registry`, the
-FastMCP every tool is registered on, applies :func:`render` to each tool as
-it is added, so a tool cannot be reached on either transport, the gateway's
-``execute_tool`` or stdio, without it. A tool bound to an operation does
+budget over the whole answer after the tool returns. The registry every tool
+is added to (``worker_arg.Registry``) applies :func:`budgeted` to each as it
+is added, so a tool cannot be reached on any surface without it. A tool bound to an operation does
 not see :class:`Long` at all: it names the texts of the operation's answer
 by path (:class:`Mark`) and the binding wraps them.
 
 What it does not cover. The budget is on the texts, not on the rows around
 them: a list of many short rows is as long as its rows, which is paging's
-business, and every cut text adds its markers (about 150 bytes with a
-cursor) to its row. A text a serializer leaves as a plain ``str`` is not
-budgeted; ``core/tests/test_read_budget.py`` walks the registry for those
-and names the ones still open. The cut is presentation, not data: the
-operations return whole texts, and the web, which renders them, reads them
-whole.
+business. A cut never makes an answer longer: a text no longer than what
+would be left of it with its markers goes whole. A text a serializer leaves
+as a plain ``str`` is not budgeted; ``core/tests/test_read_budget.py`` walks
+the registry for those and names the ones still open. The cut is
+presentation, not data: the operations return whole texts, and the web, which
+renders them, reads them whole.
 """
 
 from __future__ import annotations
@@ -43,12 +49,10 @@ from __future__ import annotations
 import enum
 import functools
 import inspect
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
-
-from mcp.server.fastmcp import FastMCP
-from mcp.types import Icon, ToolAnnotations
 
 from mycelium_core import text_window
 from mycelium_core.errors import UnprocessableError
@@ -69,6 +73,11 @@ class TextKind(enum.StrEnum):
     summary = "summary"  # a note's summary
     turn = "turn"  # a conversation turn's content
     memo = "memo"  # a time entry's memo
+    # A long text of a revision's snapshot, addressed by the revision and by
+    # where in the snapshot it stands (``snapshot``).
+    task_revision = "trev"
+    comment_revision = "crev"
+    note_revision = "nrev"
 
 
 class Long(str):
@@ -128,6 +137,49 @@ def long(
     return Long(value, kind=kind, ref=None if ref is None else str(ref), **fields)
 
 
+def snapshot(value: Any, kind: TextKind, revision_id: object, at: str = "") -> Any:
+    """A revision's snapshot with each text in it as a :class:`Long`,
+    whatever the entity and however deep: addressed by the revision and the
+    path to it, so ``read_text`` finds it again (:func:`in_snapshot`)."""
+    if isinstance(value, dict):
+        return {k: snapshot(v, kind, revision_id, f"{at}/{k}") for k, v in value.items()}
+    if isinstance(value, list):
+        return [snapshot(v, kind, revision_id, f"{at}/{i}") for i, v in enumerate(value)]
+    return Long(value, kind=kind, ref=f"{revision_id}{at}") if isinstance(value, str) else value
+
+
+def in_snapshot(value: Any, path: Sequence[str]) -> str | None:
+    """The text at ``path`` of a snapshot, or None when there is none there."""
+    for step in path:
+        if isinstance(value, dict):
+            value = value.get(step)
+        elif isinstance(value, list) and step.isdecimal() and int(step) < len(value):
+            value = value[int(step)]
+        else:
+            return None
+    return value if isinstance(value, str) else None
+
+
+class Composed(dict[str, Any]):
+    """A part of an answer composed within a budget of its own, which says
+    itself what it left out (the start context of a task): never cut here, and
+    charged first, so the answer's one budget covers it. Beside a brief that
+    spent the whole budget again, taking a task answered 45 kB."""
+
+
+#: What the texts of an answer keep however much a composed part took: enough
+#: to say what each is, with its cursor for the rest.
+_FLOOR_BYTES = 1_200
+
+
+def _composed_bytes(node: Any) -> int:
+    if isinstance(node, Composed):
+        return len(json.dumps(node, ensure_ascii=False).encode())
+    if isinstance(node, dict):
+        return sum(_composed_bytes(v) for v in node.values())
+    return 0
+
+
 class _Budget:
     """What is left of one answer's budget, spent text by text."""
 
@@ -155,9 +207,9 @@ class _Budget:
     def cut(self, key: str, text: Long) -> dict[str, Any]:
         budget = self.left if text.cap is None else min(self.left, text.cap)
         w = text_window.window(text, start=text.start, budget=budget)
-        self.left -= w.bytes
         out: dict[str, Any] = {key: w.text}
         if not w.truncated:
+            self.left -= w.bytes
             return out
         out[f"{key}_truncated"] = True
         out[f"{key}_bytes"] = w.total_bytes
@@ -165,13 +217,84 @@ class _Budget:
             out[text.cursor_key or f"{key}_cursor"] = text_window.cursor(
                 w, text.digest or body_sha256(text), (text.kind.value, text.ref)
             )
+        # What the reader pays is the markers too: 500 descriptions of 200
+        # bytes, cut to nothing, answered more than the same rows whole.
+        spent = len(json.dumps(out, ensure_ascii=False).encode())
+        if text.start == 0 and w.total_bytes <= spent:
+            self.left -= w.total_bytes
+            return {key: str(text)}
+        self.left -= spent
         return out
+
+    def text(self, row: dict[str, Any], key: str) -> dict[str, Any]:
+        """``row[key]`` cut in place, for a tool that windows its own answer."""
+        if row.get(key):
+            row.update(self.cut(key, Long(row[key])))
+        return row
+
+
+def memories(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Recalled memories, in rank order. ``snippet_chars`` caps each text and
+    may be lifted, and a page holds up to a hundred: the answer is bounded
+    whatever the caller asks."""
+    budget = _Budget()
+    for row in rows:
+        whole = row["text"]
+        budget.text(row, "text")
+        if row.pop("text_bytes", None) is not None and row.get("text_chars") is None:
+            row["text_chars"] = len(whole)
+    return rows
 
 
 def render(result: Any) -> Any:
     """``result`` with every :class:`Long` in it cut to one shared budget,
     in the order the answer lists them, and every cut declared."""
-    return _Budget().walk(result)
+    return _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result))).walk(result)
+
+
+def report(data: dict[str, Any], *, offset: int = 0) -> dict[str, Any]:
+    """A problem report from ``offset`` characters into its body and
+    messages. A text already given whole is left out; when the budget ends
+    first, ``next_offset`` is where to go on and ``messages_left`` how many
+    messages were not reached at all."""
+    budget = _Budget()
+    messages = data.get("messages") or []
+    at = max(offset, 0)
+    kept: list[dict[str, Any]] = []
+    position = 0
+    for index, row in enumerate([data, *messages]):
+        text = row["body"]
+        end = position + len(text)
+        if at and end <= at:
+            if row is data:
+                del data["body"]
+            position = end
+            continue
+        w = text_window.window(text, start=max(at - position, 0), budget=budget.left)
+        if row is not data and text and not w.text:
+            # The budget ended exactly at this message.
+            data["next_offset"], data["messages_left"] = position, len(messages) - index + 1
+            break
+        budget.left -= w.bytes
+        row["body"] = w.text
+        if row is not data:
+            kept.append(row)
+        if w.next_start is not None:
+            row["body_truncated"] = True
+            data["next_offset"] = position + w.next_start
+            data["messages_left"] = len(messages) - index
+            break
+        position = end
+    data["messages"] = kept
+    return data
+
+
+def reports(data: dict[str, Any]) -> dict[str, Any]:
+    """A reporter's list: each body from its start, whole in ``report_read``."""
+    budget = _Budget()
+    for row in data["reports"]:
+        budget.text(row, "body")
+    return data
 
 
 def cap(requested: int | None, *, operation: str) -> int:
@@ -211,68 +334,6 @@ def budgeted(fn: Callable[..., Any]) -> Callable[..., Any]:
         wrapped = functools.wraps(fn)(run_sync)
     wrapped.__budgeted__ = True  # type: ignore[attr-defined]
     return wrapped
-
-
-class Registry(FastMCP):
-    """The registry of every Mycelium tool, each one rendered.
-
-    FastMCP builds a tool's schema from the function it is given, so that
-    is still the tool's own function; what is replaced afterwards is the
-    callable both transports run (``Tool.run`` on stdio, ``tool.fn`` in the
-    gateway). ``functools.wraps`` keeps the signature the gateway checks
-    arguments against. The decorator hands back that same rendered
-    callable, so a Python caller of a tool (the tests, the evaluation
-    scenarios) reads what a client reads."""
-
-    def tool(
-        self,
-        name: str | None = None,
-        title: str | None = None,
-        description: str | None = None,
-        annotations: ToolAnnotations | None = None,
-        icons: list[Icon] | None = None,
-        meta: dict[str, Any] | None = None,
-        structured_output: bool | None = None,
-    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        register = super().tool(
-            name,
-            title=title,
-            description=description,
-            annotations=annotations,
-            icons=icons,
-            meta=meta,
-            structured_output=structured_output,
-        )
-
-        def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-            register(fn)
-            added = self._tool_manager.get_tool(name or fn.__name__)
-            return added.fn if added is not None else fn
-
-        return decorator
-
-    def add_tool(
-        self,
-        fn: Callable[..., Any],
-        name: str | None = None,
-        title: str | None = None,
-        description: str | None = None,
-        annotations: ToolAnnotations | None = None,
-        icons: list[Icon] | None = None,
-        meta: dict[str, Any] | None = None,
-        structured_output: bool | None = None,
-    ) -> None:
-        tool = self._tool_manager.add_tool(
-            fn,
-            name=name,
-            title=title,
-            description=description,
-            annotations=annotations,
-            icons=icons,
-            meta=meta,
-            structured_output=structured_output,
-        )
-        tool.fn = budgeted(tool.fn)
 
 
 # --------------------------------------------------------------------------
@@ -331,13 +392,18 @@ def _mark(node: Any, m: Mark, path: tuple[str, ...]) -> None:
 
 __all__ = [
     "READ_BUDGET_BYTES",
+    "Composed",
     "Long",
     "Mark",
-    "Registry",
     "TextKind",
     "budgeted",
     "cap",
+    "in_snapshot",
     "long",
     "mark",
+    "memories",
     "render",
+    "report",
+    "reports",
+    "snapshot",
 ]

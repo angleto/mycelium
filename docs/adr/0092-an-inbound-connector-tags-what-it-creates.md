@@ -76,5 +76,6 @@ put them on.
   step in the zap, or the person at triage).
 - That an item carries exactly one kind is a convention of the person's, not
   a rule the server checks.
-- Routing by content (ADR-0086 phase 2). When it arrives, "unplaced" will mean
-  "fell into the fallback", and the second list keeps its meaning.
+- Routing by content (ADR-0086 phase 2, decided in ADR-0107). "Unplaced"
+  still means "fell into the fallback": a note the router moves out of it
+  loses the connector's `unplaced` tags, one it keeps there keeps them.

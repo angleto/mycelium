@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
+import { linkedCommentId } from '../lib/open'
 import { useTranslation } from 'react-i18next'
 import { EditorView as CmEditorView, type EditorView as CmView } from '@codemirror/view'
 import { InlineAnnotator, type InlineAnnotatorHandle } from './InlineAnnotator'
@@ -504,6 +505,28 @@ export function RichEditor({
     }),
     [flashSourceRange, locateIn],
   )
+
+  // A link to one comment (``comment=<annotation id>`` beside the dialog's
+  // ``open=``, as Oggi writes it for a comment assigned to the person) lands
+  // on it once its rows are read: the passage scrolled to and flashed, the
+  // comment opened. Read from the address at mount, because the editor is
+  // sometimes its own React root with no router above it; only the editor
+  // whose rows hold that id acts, so the other parts of a note stay put.
+  const linkedComment = useMemo(() => linkedCommentId(window.location.search), [])
+  const landedRef = useRef(false)
+  // Keyed on ``srcHandle`` as well as the rows: the rows can arrive before
+  // the source view exists, and the ref alone would not run this again.
+  useEffect(() => {
+    if (landedRef.current || !linkedComment || !srcHandle) return
+    const row = inlineAnnotations?.rows.find((r) => r.id === linkedComment)
+    if (!row) return
+    const r = locateIn(anchorOf(row))
+    if (!r) return
+    landedRef.current = true
+    navIdRef.current = row.id
+    flashSourceRange(r)
+    annoRef.current?.openAnnotation(row.id)
+  }, [linkedComment, srcHandle, inlineAnnotations?.rows, locateIn, flashSourceRange])
 
   // Any OPEN anchored annotation to navigate? Gates the toolbar prev/next.
   const hasAnchoredAnnotations = (inlineAnnotations?.rows ?? []).some(isNavigableAnnotation)

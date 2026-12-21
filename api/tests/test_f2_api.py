@@ -76,6 +76,7 @@ async def test_f2_api_flow() -> None:
                 "predecessor_id": t1["id"],
                 "successor_id": t2["id"],
                 "type": "FS",
+                "reason": "the order of the work",
             },
         )
         assert dep.status_code == 200 and dep.json()["type"] == "FS"
@@ -87,6 +88,7 @@ async def test_f2_api_flow() -> None:
                 "predecessor_id": t2["id"],
                 "successor_id": t1["id"],
                 "type": "FS",
+                "reason": "the order of the work",
             },
         )
         assert cyc.status_code == 400

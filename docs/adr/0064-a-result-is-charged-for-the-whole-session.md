@@ -120,7 +120,8 @@ any one decision.
 The registry surface (stdio, and most of the test suite) keeps full uuids. It
 has no expansion, so it must not hand out a form it cannot take back. The two
 surfaces therefore disagree about how an id is spelled, and that is the
-intended reading of ARC-01: shape is the domain's, spelling is the adapter's.
+intended reading of a domain that lives in one place with every surface an
+adapter over it: shape is the domain's, spelling is the adapter's.
 
 The bytes/token constant used by the `mcp_io` fee was 4, in three files.
 Measured here it is 2.87, so the fee was under-counting by 28%; it is now one
@@ -279,7 +280,9 @@ the later ones come back empty, declared, with a cursor.
 What is covered: a task's description (`get_task`, the work-handing tools,
 `work_digest`), a comment's body (every comment and annotation tool,
 `work_digest`), a note part, a note's summary and transcript, a
-conversation turn, a time entry's memo. A cut text says so under its own
+conversation turn, a time entry's memo, and every text in the snapshot of a
+revision of a task, a comment or a note, addressed by the revision and by
+where in the snapshot it stands. A cut text says so under its own
 key `K`: `K_truncated`, the whole `K_bytes`, and `K_cursor` (`next_cursor`
 on a note part, the name it already had). One tool, `read_text`, continues
 any of them from the cursor; its scope is the read scope of the kind of
@@ -299,6 +302,15 @@ A cursor now carries the kind and the id of its text with the offset and
 the digest, and a window ends, where it holds one, at a line end outside a
 markdown code block, so a reader is not handed half a fenced block.
 
+A cut never makes an answer longer: the markers are charged to the budget
+with the text, and a text no longer than what a cut would leave goes whole.
+2,000 rows of 60 bytes had come back longer than they were. A window holds at
+least one character, whatever was asked, or its cursor would be the one it
+came with. The start context that taking a task answers with is composed
+within a budget of its own and says itself what it left out: it is charged
+first, and the brief beside it has what is left, 1,200 bytes at least. Added
+to a brief with the whole budget, it answered 45 kB.
+
 **Alternatives rejected.** Re-running the tool to serve the next window,
 with the tool's arguments in the cursor: generic, and wrong for the tools
 that matter most here, since re-running `task_pull` takes another task.
@@ -309,9 +321,10 @@ gives each a sliver of every text and a cursor on all of them, where the
 order of the answer gives the first ones whole.
 
 **Limits.** The budget is on the texts, not on the rows around them: a
-digest of many events is as long as its events, and every cut text adds
-about 150 bytes of markers to its row. Still whole on this surface, each a
+digest of many events is as long as its events. It counts UTF-8 bytes, and
+JSON escapes some characters: a text of quotes and newlines is up to twice as
+long on the wire. Still whole on this surface, each a
 text column with no cap at write: the quoted and proposed texts of a
-suggestion, comment and note revision snapshots, a memory blob read whole,
+suggestion, a memory blob read whole,
 a checklist item, and client, project, workflow and link descriptions.
 `garden_review_read` keeps the window it makes in the operation.

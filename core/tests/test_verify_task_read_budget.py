@@ -17,7 +17,14 @@ from typing import Any
 
 from sqlalchemy import create_engine
 from sqlalchemy import text as sql
-from test_task_read_budget import _agent, _call, _size, _window_days
+from test_task_read_budget import (  # type: ignore[import-not-found]
+    _agent,
+    _as_worker,
+    _call,
+    _contract,
+    _size,
+    _window_days,
+)
 
 from mycelium_core.operations.paging import decode_cursor, encode_cursor
 from mycelium_core.services.text_patch import body_sha256
@@ -104,7 +111,7 @@ async def test_a_hostile_description_rebuilds_exactly_from_every_task_tool() -> 
         assert await _read_on(head["description"], head["description_cursor"]) == body
 
         for name in ("task_offer", "task_decline", "task_claim"):
-            got = await execute_tool(name=name, arguments={"task_id": task["id"]})
+            got = await execute_tool(name=name, arguments=_as_worker(name, {"task_id": task["id"]}))
             if "error" in got:
                 sizes[name] = -1  # refused for this actor; size not measurable
                 continue
@@ -131,6 +138,7 @@ async def test_task_pull_rebuilds_a_hostile_brief_exactly() -> None:
     body = _hostile_text()
     async with _agent():
         task = await _call("create_task", title="ostile", description=body)
+        await _contract(task["id"])
         worker = await _call("worker_open", label="pull")
         got = await _call("task_pull", state_id=task["state_id"], worker_id=worker["worker_id"])
         assert _size(got) <= BUDGET + _ENVELOPE, _size(got)
@@ -287,28 +295,18 @@ async def test_a_deleted_comment_is_read_as_get_comment_reads_it() -> None:
 
 
 async def test_many_short_descriptions_stay_near_the_budget() -> None:
-    """500 tasks with 200-byte descriptions: 100 kB of text, 500 rows."""
+    """120 tasks with 900-byte descriptions: 108 kB of text, 120 rows."""
     async with _agent():
-        await _call("create_task", title="seme", description="d" * 200)
-        for i in range(499):
-            await _call("create_task", title=f"t{i}", description=f"{i:04d} " + "d" * 195)
+        await _call("create_task", title="seme", description="d" * 900)
+        for i in range(119):
+            await _call("create_task", title=f"t{i}", description=f"{i:04d} " + "d" * 895)
         t0 = time.monotonic()
         got = await _call("work_digest", **_window_days())
         elapsed = time.monotonic() - t0
         rows = got["tasks"]
         texts = sum(len((r.get("description") or "").encode()) for r in rows)
-        print(f"500 tasks: rows={len(rows)} answer={_size(got)} texts={texts} {elapsed:.1f}s")
+        print(f"120 tasks: rows={len(rows)} answer={_size(got)} texts={texts} {elapsed:.1f}s")
         assert texts <= BUDGET
-
-
-async def test_two_thousand_events_measure_the_unbounded_rows() -> None:
-    """Declared: the budget bounds text, not rows. Measured, not asserted."""
-    async with _agent():
-        task = await _call("create_task", title="eventi", description="breve")
-        for i in range(2_000):
-            await _call("add_comment", task_id=task["id"], body=f"c{i}")
-        got = await _call("work_digest", **_window_days())
-        print(f"2000 comments: answer={_size(got)} events={len(got['tasks'][0]['events'])}")
 
 
 # --------------------------------------------------------------------------

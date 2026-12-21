@@ -21,13 +21,14 @@ from mycelium_api.schemas import (
     WorkflowOut,
     WorkflowPatchIn,
 )
+from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.models.membership import Role
 from mycelium_core.services import workflow as wf
 from mycelium_core.services import workflow_io as wf_io
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.workflow import StateEdit, StateSpec
 
-router = APIRouter(tags=["workflows"])
+router = APIRouter(route_class=StepKeyRoute, tags=["workflows"])
 
 
 @router.post("/workflows", response_model=WorkflowOut)
@@ -50,6 +51,7 @@ async def create_workflow(
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=s.close_evidence,
+                awaits_start=s.awaits_start,
                 is_hidden=s.is_hidden,
                 description=s.description,
             )
@@ -63,6 +65,8 @@ async def create_workflow(
         description=w.description,
         is_default=w.is_default,
         escalate_after_failures=w.escalate_after_failures,
+        escalation_at_risk_hours=w.escalation_at_risk_hours,
+        escalation_overdue_hours=w.escalation_overdue_hours,
         version=w.version,
     )
 
@@ -77,6 +81,8 @@ def _document(body: WorkflowDocIn) -> wf_io.WorkflowDoc:
         name=body.name,
         description=body.description,
         escalate_after_failures=body.escalate_after_failures,
+        escalation_at_risk_hours=body.escalation_at_risk_hours,
+        escalation_overdue_hours=body.escalation_overdue_hours,
         states=[
             wf_io.DocState(
                 name=s.name,
@@ -85,6 +91,7 @@ def _document(body: WorkflowDocIn) -> wf_io.WorkflowDoc:
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=s.close_evidence,
+                awaits_start=s.awaits_start,
                 is_hidden=s.is_hidden,
                 description=s.description,
             )
@@ -123,6 +130,8 @@ async def import_workflow(
         description=w.description,
         is_default=w.is_default,
         escalate_after_failures=w.escalate_after_failures,
+        escalation_at_risk_hours=w.escalation_at_risk_hours,
+        escalation_overdue_hours=w.escalation_overdue_hours,
         version=w.version,
     )
 
@@ -192,6 +201,7 @@ async def update_workflow(
                 closes_work=s.closes_work,
                 checks_work=s.checks_work,
                 close_evidence=s.close_evidence,
+                awaits_start=s.awaits_start,
                 is_hidden=s.is_hidden,
                 description=s.description,
             )
@@ -241,6 +251,8 @@ async def list_workflows(
             description=w.description,
             is_default=w.is_default,
             escalate_after_failures=w.escalate_after_failures,
+            escalation_at_risk_hours=w.escalation_at_risk_hours,
+            escalation_overdue_hours=w.escalation_overdue_hours,
             version=w.version,
         )
         for w in rows
@@ -263,6 +275,7 @@ async def workflow_states(
             closes_work=s.closes_work,
             checks_work=s.checks_work,
             close_evidence=s.close_evidence,
+            awaits_start=s.awaits_start,
             is_hidden=s.is_hidden,
             description=s.description,
         )

@@ -170,6 +170,24 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("GET", "/admin/sdi-environment"): HUMAN_ONLY,
     ("PUT", "/admin/sdi-environment"): HUMAN_ONLY,
     ("PUT", "/admin/sdi-environment/intermediary"): HUMAN_ONLY,
+    # --- reports (the platform administrator's settings, docs/adr/0130) ---
+    ("GET", "/admin/reports"): HUMAN_ONLY,
+    ("PUT", "/admin/reports"): HUMAN_ONLY,
+    ("GET", "/admin/report-sources"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources/pairing-code"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources/suspend"): HUMAN_ONLY,
+    ("POST", "/admin/report-sources/revoke"): HUMAN_ONLY,
+    # Another installation reporting here (docs/adr/0130): no session
+    # credential reaches these. Pairing presents a one-time code; every other
+    # call a token signed with the installation's own key, checked by the
+    # intake service before the body is read.
+    ("POST", "/report-intake/pair"): PUBLIC,
+    ("POST", "/report-intake/reports"): PUBLIC,
+    ("POST", "/report-intake/messages"): PUBLIC,
+    ("POST", "/report-intake/seen"): PUBLIC,
+    ("POST", "/report-intake/changes"): PUBLIC,
+    ("GET", "/report-intake/status"): PUBLIC,
     # --- admin_users ---
     ("GET", "/admin/users"): HUMAN_ONLY,
     ("PATCH", "/admin/users/{user_id}"): HUMAN_ONLY,
@@ -248,6 +266,16 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("DELETE", "/attachments/{attachment_id}"): "attachments:write",
     ("GET", "/attachments/{attachment_id}/download"): "attachments:write",
     # --- auth ---
+    # The PUBLIC /auth routes below are charged per network origin by
+    # ``services.auth_throttle`` (task 00e6eb46), one budget per route
+    # class, and each adds its own guard. forgot-password and
+    # resend-verification answer the same whether the address exists and
+    # charge the address typed, as signup's mail does; login and login-mfa check a
+    # password under a per-address wait that a trusted device escapes
+    # (docs/adr/0128), and answer an unknown address as a known one;
+    # refresh, reset-password and
+    # verify-email act only on a presented 256-bit token; signup is off
+    # when ``allow_signup`` is.
     ("POST", "/auth/forgot-password"): PUBLIC,
     ("POST", "/auth/login"): PUBLIC,
     ("POST", "/auth/login-mfa"): PUBLIC,

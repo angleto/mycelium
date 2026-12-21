@@ -2,7 +2,8 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 import i18n from '../i18n'
-import { useSession } from './useSession'
+import { getWorkspaceRole, isAdminMode } from './session'
+import { useAdminMode, useSession, useWorkspaceRole } from './useSession'
 
 export type Ws = components['schemas']['WorkspaceOut']
 type SettingsIn = components['schemas']['WorkspaceSettingsIn']
@@ -28,15 +29,22 @@ export type SaveResult = { ok: true } | { ok: false; message: string }
 // this module is. `saveWorkspaceSettings` is the only PATCH path, so
 // the version it sends is always the one the last write returned.
 //
-// Keyed by the active workspace id, so switching workspace drops the
-// previous tenant's settings instead of showing them under a new name.
+// Keyed by the active workspace id AND by how the request acts (the
+// "act as" role, admin mode): switching workspace drops the previous
+// tenant's settings instead of showing them under a new name, and
+// switching the acting role drops an answer the server gave to a
+// different role (`reads_economics`, the credit cap).
 
-type Snapshot = { wsId: string; ws: Ws }
+type Snapshot = { key: string; ws: Ws }
+
+function viewKey(wsId: string, role: string, admin: boolean): string {
+  return `${wsId}|${role}|${admin ? 1 : 0}`
+}
 
 let cache: Snapshot | null = null
-// Keyed by workspace id: an in-flight fetch for the workspace we just
-// LEFT must not be handed to a caller asking about the new one.
-let inflight: { wsId: string; p: Promise<void> } | null = null
+// Keyed like the snapshot: an in-flight fetch for the workspace (or the
+// role) we just LEFT must not be handed to a caller asking about the new one.
+let inflight: { key: string; p: Promise<void> } | null = null
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -55,7 +63,7 @@ function getStore(): Snapshot | null {
   return cache
 }
 
-async function fetchWs(wsId: string): Promise<void> {
+async function fetchWs(key: string, wsId: string): Promise<void> {
   const { data } = await api.GET('/workspaces/me', {
     params: { header: workspaceHeader() },
   })
@@ -63,7 +71,8 @@ async function fetchWs(wsId: string): Promise<void> {
   // A late response from the workspace we just left must not overwrite
   // the one we are now in.
   if (data.id !== wsId) return
-  cache = { wsId, ws: data }
+  if (currentKey() !== key) return
+  cache = { key, ws: data }
   emit()
 }
 
@@ -72,12 +81,18 @@ async function fetchWs(wsId: string): Promise<void> {
 export async function reloadMyWorkspace(): Promise<void> {
   const wsId = activeWorkspaceId()
   if (!wsId) return
-  if (inflight && inflight.wsId === wsId) return inflight.p
-  const p = fetchWs(wsId).finally(() => {
-    if (inflight && inflight.wsId === wsId) inflight = null
+  const key = viewKey(wsId, getWorkspaceRole(), isAdminMode())
+  if (inflight && inflight.key === key) return inflight.p
+  const p = fetchWs(key, wsId).finally(() => {
+    if (inflight && inflight.key === key) inflight = null
   })
-  inflight = { wsId, p }
+  inflight = { key, p }
   return p
+}
+
+function currentKey(): string | null {
+  const wsId = activeWorkspaceId()
+  return wsId ? viewKey(wsId, getWorkspaceRole(), isAdminMode()) : null
 }
 
 function activeWorkspaceId(): string | null {
@@ -140,16 +155,19 @@ export function useMyWorkspace(): {
   reload: () => Promise<void>
 } {
   const session = useSession()
+  const role = useWorkspaceRole()
+  const admin = useAdminMode()
   const wsId = session?.workspaceId ?? null
+  const key = wsId ? viewKey(wsId, role, admin) : null
   const snap = useSyncExternalStore(subscribeStore, getStore)
 
   useEffect(() => {
-    if (!wsId) return
-    if (cache && cache.wsId === wsId) return
+    if (!key) return
+    if (cache && cache.key === key) return
     void reloadMyWorkspace()
-  }, [wsId])
+  }, [key])
 
   const reload = useCallback(() => reloadMyWorkspace(), [])
-  const ws = snap && wsId && snap.wsId === wsId ? snap.ws : null
+  const ws = snap && key && snap.key === key ? snap.ws : null
   return { ws, reload }
 }

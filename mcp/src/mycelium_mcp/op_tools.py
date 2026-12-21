@@ -24,6 +24,8 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from mycelium_core import operations as ops
+from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.services import decision_requests as decisions_svc
 from mycelium_mcp import read_budget, tool_scopes
 
 #: tool name -> operation id, for every bound tool.
@@ -38,6 +40,45 @@ TOOL_FIXED: dict[str, frozenset[str]] = {}
 TOOL_TEXTS: dict[str, tuple[read_budget.Mark, ...]] = {}
 
 OpenCtx = Callable[[str, str], AbstractAsyncContextManager[ops.OpCtx]]
+
+
+#: The scope a proposal costs: asking the person, never deciding.
+PROPOSE_SCOPE = "person:propose"
+
+#: Put before the description of an act reserved to a person, which this
+#: surface proposes instead of doing (task 6568cd4d).
+PROPOSE_NOTE = (
+    "PROPOSES, for the person to confirm: an act reserved to a person. Calling "
+    "this does not do it. It answers status 'pending' with a decision_url; the "
+    "person reads the act and confirms it in their own session (the web app, the "
+    "phone, a terminal they unlocked), and it runs then as theirs, recording you as "
+    "the proposer. Give the person the link, and read where it stands with "
+    "decision_status. It expires, is answered once, and is refused if the arguments "
+    "or what it touches change before the person confirms.\n\nThe act:"
+)
+
+
+async def _propose(
+    open_ctx: OpenCtx, token: str, org_id: str, op: ops.Operation, arguments: Any
+) -> Any:
+    async with open_ctx(token, org_id) as ctx:
+        if op.admit is not None:
+            await op.admit(ctx, arguments)
+        row = await decisions_svc.propose_act(
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.actor_id,
+            operation=op.id,
+            params=arguments,
+        )
+        return {
+            "status": "pending",
+            "decision_id": str(row.id),
+            "operation": op.id,
+            "decision_url": decisions_svc.url(row.id, row.org_id),
+            # Set by the database on every request about an act (0097).
+            "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        }
 
 
 #: Appended to the description of a tool bound with ``lean_answer=True``, so the
@@ -175,7 +216,12 @@ def bind_tool(
                 default=xdefault,
             )
         )
+    proposes = op.access is HUMAN_ONLY
+    if proposes and (present is not None or extras or lean_answer):
+        raise RuntimeError(f"tool {name}: a proposal answers its own shape, not the act's")
     description = f"{op.doc}\n\n{LEAN_NOTE}" if lean_answer else op.doc
+    if proposes:
+        description = f"{PROPOSE_NOTE} {description}"
     signature = inspect.Signature(params, return_annotation=Any)
 
     async def tool(*args: Any, **kwargs: Any) -> Any:
@@ -189,6 +235,8 @@ def bind_tool(
         org_id = kwargs.pop("org_id", "")
         shaping = {x: kwargs.pop(x) for x in (extras or {})}
         arguments = op.parse({**kwargs, **(fixed or {})})
+        if proposes:
+            return await _propose(open_ctx, token, org_id, op, arguments)
         async with open_ctx(token, org_id) as ctx:
             result = await op(ctx, arguments)
         # Marked before ``present`` reshapes it, so a mark names a text by
@@ -216,7 +264,15 @@ def bind_tool(
         ),
         structured_output=False,
     )(tool)
-    tool_scopes.TOOL_SCOPES[name] = None if op.access is ops.META else op.access
+    access = op.access
+    if access is ops.META:
+        tool_scopes.TOOL_SCOPES[name] = None
+    elif isinstance(access, str | frozenset):
+        tool_scopes.TOOL_SCOPES[name] = access
+    elif proposes:
+        tool_scopes.TOOL_SCOPES[name] = PROPOSE_SCOPE
+    else:
+        raise RuntimeError(f"{op_id}: access {access!r} has no scope on this surface")
     TOOL_OPERATIONS[name] = op_id
     if fixed:
         TOOL_FIXED[name] = frozenset(fixed)
@@ -226,6 +282,8 @@ def bind_tool(
 
 __all__ = [
     "LEAN_NOTE",
+    "PROPOSE_NOTE",
+    "PROPOSE_SCOPE",
     "TOOL_FIXED",
     "TOOL_OPERATIONS",
     "TOOL_TEXTS",

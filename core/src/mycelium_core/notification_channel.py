@@ -14,6 +14,24 @@ from typing import Protocol, runtime_checkable
 from mycelium_core.models.notification import NotificationChannelKind
 
 
+class ChannelUnavailable(Exception):
+    """The channel itself could not carry the message, whoever it was for:
+    the relay is unreachable, refuses this deploy's credentials, or drops
+    the connection. A sender raises it instead of the transport's own error
+    so the dispatcher can tell a broken channel, which every person on it
+    shares and nobody on it can see, from a destination that refused one
+    message, which is that person's alone.
+
+    Found on 15 December 2026: every email notification of production had
+    failed for at least 14 days (Errno 101, then SMTP 535) and the only
+    record was ``failed`` on each row (task ee2e7db3)."""
+
+    def __init__(self, channel: NotificationChannelKind, reason: str) -> None:
+        super().__init__(reason)
+        self.channel = channel
+        self.reason = reason
+
+
 @runtime_checkable
 class NotificationSender(Protocol):
     async def send(

@@ -1,0 +1,6 @@
+# The Symbolum release the theory is checked with, in CI and by theory/fetch.sh.
+# A theory written in forms a later release introduced moves this pin in the
+# same commit, so the check never runs the documents against a checker that
+# cannot read them. The digest is of the release asset, as GitHub serves it.
+version=7.0.14
+sha256=bf936b0744c6f685f30a45954ecb9ea25ce673980f6ee028446d19d74396549e

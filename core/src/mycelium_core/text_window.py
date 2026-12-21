@@ -97,7 +97,10 @@ def window(whole: str, *, start: int = 0, budget: int = READ_BUDGET_BYTES) -> Wi
     piece = whole[start : start + budget]
     raw = piece.encode("utf-8")
     if len(raw) > budget:
-        piece = raw[:budget].decode("utf-8", errors="ignore")
+        # At least one character, though it be wider than what was asked: an
+        # empty window hands back its own cursor, and a client that follows
+        # it never ends.
+        piece = raw[:budget].decode("utf-8", errors="ignore") or piece[:1]
     end = start + len(piece)
     if end < total_chars:
         end = start + _cut_point(piece, fence=_fence_at(whole, start))

@@ -80,10 +80,15 @@ checked.
 
 ### 3. What stays the person's
 
-Pausing and resuming (a paused entry keeps only its active total, so its
-interval could not be told apart from a gap), correcting an entry's
-interval or task, and deleting an entry, whoever wrote it. ADR-0083 section 1
-is otherwise unchanged.
+Correcting an entry's interval or task, and deleting an entry, whoever
+wrote it. ADR-0083 section 1 is otherwise unchanged.
+
+Pausing and resuming were listed here too (a paused entry keeps only its
+active total, so its interval could not be told apart from a gap). That
+part is superseded on 2026-12-12 by the amendment of ADR-0083 section 1,
+Angelo's decision on task 6568cd4d: a model pauses and resumes the timer
+of the worker it works as, never the person's; its pause closes the entry
+and its resume opens a new one, so no agent entry carries a pause.
 
 ## Alternatives rejected
 

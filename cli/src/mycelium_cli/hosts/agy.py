@@ -1,0 +1,302 @@
+"""Antigravity (``agy``) host adapter (docs/adr/0078, amendment of 2026-12-17).
+
+Every field and behaviour here was measured live on ``agy 1.5.32`` (2026-12-17):
+
+- Payloads and hook stdout use strict protojson camelCase: any unknown output
+  key fails deserialisation and silently fails open, so ``SessionStart`` emits
+  ``{"injectSteps": [{"systemMessage": {"systemMessage": ...}}]}``.
+- Every payload carries both ``conversationId`` and ``rootConversationId``.
+  Subagent hooks (``conversationId != rootConversationId``) return ``NOOP``
+  while carrying ``agent_id`` and ``root_host_ref`` so they do not pollute the
+  root session list.
+- ``PreInvocation`` fires with ``invocationNum == 0`` and the same
+  ``lastUserInput`` both on a fresh user prompt and again when a subagent
+  replies. The second is dropped while the turn lasts (the digest kept in
+  ``HookState``); once the turn has ended, the same words are a new prompt.
+- ``Stop`` carries ``fullyIdle``: ``false`` while awaiting a subagent and
+  ``true`` at real turn end. The final reply is not in the ``Stop`` payload
+  and is read from the bounded tail of ``transcriptPath``
+  (``transcript_full.jsonl``, latest ``PLANNER_RESPONSE`` with non-empty
+  ``content`` after the turn's ``USER_INPUT``).
+- ``agy 1.5.32`` exposes no live terminal process registry, no ``SessionEnd``,
+  and no permission/idle ``Notification``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from mycelium_cli.agent_host import (
+    HookEvent,
+    HookEventKind,
+    HookState,
+    HostCapabilities,
+    HostId,
+    LiveSession,
+    StartOutput,
+)
+
+#: Bounded byte window read from the tail of ``transcript_full.jsonl`` on Stop,
+#: so a multi-megabyte session transcript never stalls the hook or blows memory.
+_TRANSCRIPT_TAIL_BYTES = 262_144
+
+
+def _infer_event_name(payload: dict[str, Any]) -> str:
+    """Identify the ``agy`` hook event from its protojson payload shape.
+
+    ``agy 1.5.32`` passes ``hookEventName`` / ``eventName`` when set, and each
+    hook type also has a distinct field signature when the event field is
+    absent.
+    """
+    explicit = str(
+        payload.get("hookEventName")
+        or payload.get("eventName")
+        or payload.get("hook_event_name")
+        or ""
+    ).strip()
+    if explicit:
+        return explicit
+    if "terminationReason" in payload or "fullyIdle" in payload or "continuationActive" in payload:
+        return "Stop"
+    if "toolCall" in payload:
+        return "PostToolUse"
+    if "invocationNum" in payload or "lastUserInput" in payload:
+        return "PreInvocation"
+    if "workspacePaths" in payload or "artifactDirectoryPath" in payload:
+        return "SessionStart"
+    return ""
+
+
+def _cwd_of(payload: dict[str, Any]) -> str:
+    cwd = str(payload.get("cwd") or "").strip()
+    if cwd:
+        return cwd
+    paths = payload.get("workspacePaths")
+    if isinstance(paths, list) and paths:
+        return str(paths[0] or "").strip()
+    return ""
+
+
+def _last_reply_from_transcript(transcript_path: str | None) -> tuple[str | None, str | None]:
+    """Read the latest non-empty ``PLANNER_RESPONSE`` content and model of the
+    last turn from the tail of ``transcript_full.jsonl``, bounded by
+    ``_TRANSCRIPT_TAIL_BYTES``. A turn begins at its ``USER_INPUT``: one that
+    ended in an error or was cancelled with no text has no reply, and the
+    answer before it belongs to the turn before."""
+    if not transcript_path:
+        return None, None
+    path = Path(transcript_path)
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            if size > _TRANSCRIPT_TAIL_BYTES:
+                f.seek(size - _TRANSCRIPT_TAIL_BYTES)
+                f.readline()  # discard partial first line after seek
+            chunk = f.read(_TRANSCRIPT_TAIL_BYTES)
+    except OSError:
+        return None, None
+    for raw_line in reversed(chunk.decode("utf-8", errors="replace").splitlines()):
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "USER_INPUT":
+            return None, None
+        if entry.get("type") != "PLANNER_RESPONSE":
+            continue
+        content = entry.get("content")
+        if isinstance(content, str) and content.strip():
+            model = str(entry.get("model") or "").strip() or None
+            return content.strip(), model
+    return None, None
+
+
+class AgyHost:
+    """Host adapter for Antigravity (``agy``)."""
+
+    host_id: str = HostId.AGY.value
+    display_name: str = "Antigravity (agy)"
+    binary_name: str = "agy"
+    capabilities: HostCapabilities = HostCapabilities(
+        live_registry=False,
+        lifecycle_events=True,
+        context_injection=True,
+        wake=False,
+        usage_export=True,
+        hub_session_id=False,
+    )
+    hook_events: frozenset[str] = frozenset(
+        {
+            "SessionStart",
+            "PreInvocation",
+            "PostToolUse",
+            "Stop",
+        }
+    )
+    #: ``hooks.json`` maps the name of a hook to its events. Events at the top
+    #: level make the loader skip the whole file, the person's hooks with it
+    #: (``agy plugin validate --strict``, 1.5.32).
+    hooks_key: str = "mycelium"
+
+    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+        return which(self.binary_name) is not None
+
+    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+        event = _infer_event_name(payload)
+        conv_id = str(payload.get("conversationId") or "").strip()
+        root_id = str(payload.get("rootConversationId") or "").strip() or None
+        cwd = _cwd_of(payload)
+        model = str(payload.get("modelName") or payload.get("model") or "").strip() or None
+        transcript = str(payload.get("transcriptPath") or "").strip() or None
+
+        if not conv_id:
+            return HookEvent(
+                host=self.host_id, kind=HookEventKind.NOOP, host_ref="", raw_event=event
+            )
+
+        # Subagent conversations carry conversationId != rootConversationId
+        # (measured on agy 1.5.32). Preserve correlation ids without creating
+        # or overwriting the root session row.
+        if root_id and conv_id != root_id:
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.NOOP,
+                host_ref=conv_id,
+                root_host_ref=root_id,
+                agent_id=conv_id,
+                cwd=cwd,
+                model=model,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+
+        if event == "SessionStart":
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.START,
+                host_ref=conv_id,
+                root_host_ref=root_id,
+                cwd=cwd,
+                model=model,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+
+        if event == "PreInvocation":
+            invocation_num = payload.get("invocationNum")
+            raw_input = str(payload.get("lastUserInput") or "").strip()
+            prompt: str | None = None
+            prompt_hash: str | None = None
+            if invocation_num == 0 and raw_input:
+                digest = hashlib.sha256(raw_input.encode("utf-8")).hexdigest()[:32]
+                again = (
+                    state is not None
+                    and state.last_prompt_hash == digest
+                    and not state.sent.startswith("your_turn")
+                )
+                if not again:
+                    prompt = raw_input
+                    prompt_hash = digest
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=conv_id,
+                root_host_ref=root_id,
+                cwd=cwd,
+                attention="working",
+                prompt=prompt,
+                prompt_hash=prompt_hash,
+                model=model,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+
+        if event in ("PostToolUse", "PreToolUse", "PostInvocation"):
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=conv_id,
+                root_host_ref=root_id,
+                cwd=cwd,
+                attention="working",
+                model=model,
+                transcript_path=transcript,
+                raw_event=event,
+            )
+
+        if event == "Stop":
+            # fullyIdle is false when the root session pauses waiting for an
+            # asynchronous subagent (measured on agy 1.5.32); do not flip the
+            # session to your_turn prematurely.
+            if payload.get("fullyIdle") is False:
+                return HookEvent(
+                    host=self.host_id,
+                    kind=HookEventKind.NOOP,
+                    host_ref=conv_id,
+                    root_host_ref=root_id,
+                    cwd=cwd,
+                    model=model,
+                    transcript_path=transcript,
+                    raw_event=event,
+                )
+            reply, transcript_model = _last_reply_from_transcript(transcript)
+            return HookEvent(
+                host=self.host_id,
+                kind=HookEventKind.ATTENTION,
+                host_ref=conv_id,
+                root_host_ref=root_id,
+                cwd=cwd,
+                attention="your_turn",
+                reply=reply,
+                model=model or transcript_model,
+                transcript_path=transcript,
+                is_turn_end=True,
+                raw_event=event,
+            )
+
+        return HookEvent(
+            host=self.host_id,
+            kind=HookEventKind.NOOP,
+            host_ref=conv_id,
+            root_host_ref=root_id,
+            cwd=cwd,
+            model=model,
+            transcript_path=transcript,
+            raw_event=event,
+        )
+
+    def format_start_output(self, context: str) -> StartOutput:
+        return StartOutput(
+            stdout_payload={"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
+        )
+
+    def live_sessions(self) -> list[LiveSession]:
+        return []
+
+    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
+        del relay
+        cmd = f"{command} --host {self.host_id}"
+        return {
+            "SessionStart": [{"type": "command", "command": cmd, "timeout": 10}],
+            "PreInvocation": [{"type": "command", "command": cmd, "timeout": 10}],
+            "PostToolUse": [
+                {
+                    "matcher": ".*",
+                    "hooks": [{"type": "command", "command": cmd, "timeout": 10}],
+                }
+            ],
+            "Stop": [{"type": "command", "command": cmd, "timeout": 15}],
+        }
+
+
+ADAPTER = AgyHost()

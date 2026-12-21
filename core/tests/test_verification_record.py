@@ -22,6 +22,7 @@ from decimal import Decimal
 import pytest
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import func, select, update
+from tests_helpers import contract_passed, handoff_if_owed
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -62,8 +63,12 @@ class _Org:
         self.user = user
         self.states = states
 
-    def session(self, who: dict[str, str]) -> object:
-        return tenant_session(str(self.org), str(self.user), **who)  # type: ignore[arg-type]
+    def session(self, who: dict[str, str], worker: uuid.UUID | None = None) -> object:
+        """A session as ``who``; ``worker`` is the worker it writes as, which
+        a model with a credential of its own names (docs/adr/0115)."""
+        return tenant_session(  # type: ignore[call-overload]
+            str(self.org), str(self.user), worker_id=worker, **who
+        )
 
     async def worker(
         self, label: str, model: str | None = None, provider: str | None = None
@@ -106,6 +111,14 @@ class _Org:
     ) -> int:
         version = await self.version(task_id)
         async with self.session(who) as s:  # type: ignore[attr-defined]
+            await handoff_if_owed(
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                into_state_id=self.states[state],
+                worker_id=worker,
+            )
             return await tasks_svc.set_state(
                 s,
                 org_id=self.org,
@@ -114,7 +127,12 @@ class _Org:
                 expected_version=version,
                 state_id=self.states[state],
                 worker_id=worker,
-                **extra,  # type: ignore[arg-type]
+                **{
+                    **extra,
+                    "report": await contract_passed(
+                        s, task_id, self.states[state], extra.get("report")
+                    ),
+                },  # type: ignore[arg-type]
             )
 
     async def author_hands_in(self, task_id: uuid.UUID, author: uuid.UUID) -> None:
@@ -548,7 +566,9 @@ async def test_a_reopen_by_a_change_of_workflow_is_written_too(_embedder: None, 
         default=not by_project,
     )
     if by_project:
-        async with o.session(AGENT if by_a_model else PERSON) as s:  # type: ignore[attr-defined]
+        mover_worker = await shipping.worker("mover") if by_a_model else None
+        who = AGENT if by_a_model else PERSON
+        async with o.session(who, mover_worker) as s:  # type: ignore[attr-defined]
             await tasks_svc.attach_tag(
                 s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=projects[0]
             )

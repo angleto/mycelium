@@ -26,6 +26,19 @@ def _function(tree: ast.Module, source: str, name: str) -> str:
     return ""
 
 
+def _does_nothing(tree: ast.Module, name: str) -> bool:
+    """A function whose body is only a docstring and ``pass``: it takes no
+    lock, so it has nothing to bound (an irreversible migration's downgrade)."""
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return all(
+                isinstance(stmt, ast.Pass)
+                or (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
+                for stmt in node.body
+            )
+    return False
+
+
 def _unbounded_downgrades(versions: pathlib.Path) -> list[str]:
     found = []
     for path in sorted(versions.glob("[0-9][0-9][0-9][0-9]_*.py")):
@@ -37,7 +50,11 @@ def _unbounded_downgrades(versions: pathlib.Path) -> list[str]:
             _function(tree, source, "upgrade"),
             _function(tree, source, "downgrade"),
         )
-        if "lock_timeout" in upgrade and "lock_timeout" not in downgrade:
+        if (
+            "lock_timeout" in upgrade
+            and "lock_timeout" not in downgrade
+            and not _does_nothing(tree, "downgrade")
+        ):
             found.append(path.name)
     return found
 
@@ -54,5 +71,9 @@ def test_the_check_sees_an_unbounded_downgrade(tmp_path: pathlib.Path) -> None:
     (tmp_path / "0059_before.py").write_text(
         "def upgrade():\n    op.execute(\"SET LOCAL lock_timeout = '10s'\")\n\n"
         "def downgrade():\n    pass\n"
+    )
+    (tmp_path / "0098_irreversible.py").write_text(
+        "def upgrade():\n    op.execute(\"SET LOCAL lock_timeout = '10s'\")\n\n"
+        'def downgrade():\n    """Irreversible."""\n    pass\n'
     )
     assert _unbounded_downgrades(tmp_path) == ["0099_example.py"]

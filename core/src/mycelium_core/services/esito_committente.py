@@ -50,6 +50,7 @@ from mycelium_core.models.invoice import BuyerVerdict
 from mycelium_core.models.sdi_notification import ReceivedInvoiceNotification
 from mycelium_core.models.sdi_received import ReceivedInvoice
 from mycelium_core.services import audit
+from mycelium_core.services.economics import require_owner
 from mycelium_core.services.sdi_notification_xsd import NS_MESSAGGI, validate_sdi_notification
 from mycelium_core.services.sdi_transport import esito_filename, send_esito_via_sdicoop
 from mycelium_core.services.system_settings import get_sdi_intermediary_id_codice
@@ -140,7 +141,7 @@ async def send_esito_committente(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    actor_id: uuid.UUID | None,
+    actor_id: uuid.UUID,
     received_invoice_id: uuid.UUID,
     esito: str,
     descrizione: str | None = None,
@@ -150,7 +151,13 @@ async def send_esito_committente(
     on the parent received invoice. The actual SdI submission is decoupled
     from this call (handled by a transport adapter, F7c) -- this is the
     durable persistence step.
+
+    The owner's, and asked before the received invoice is looked up: a
+    supplier's invoice is the workspace's money, and a member answered
+    "not found" for a guessed id and accepted for a real one learned which
+    received invoices exist (docs/adr/0109).
     """
+    await require_owner(session, org_id=org_id, actor_id=actor_id)
     ri = (
         await session.execute(
             select(ReceivedInvoice).where(ReceivedInvoice.id == received_invoice_id)

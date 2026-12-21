@@ -19,12 +19,13 @@ import uuid
 from typing import Any
 
 from httpx import ASGITransport, AsyncClient
+from test_escalation_surfaces import ASKED  # type: ignore[import-not-found]
 from test_verification_record_surfaces import (  # type: ignore[import-not-found]
     _cli_token,
     _task,
     _to,
 )
-from tests_helpers import as_agent
+from tests_helpers import as_agent, mcp_handoff, rest_handoff, stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
@@ -83,6 +84,8 @@ async def test_rest_answers_a_lease_as_it_is_recorded() -> None:
         )
         assert taken.status_code == 200, taken.text
         lease = taken.json()
+        # The take's own, beside the lease it answers with.
+        assert lease.pop("context")["task_id"] == tid
         assert lease == await _recorded_lease(c, owner, tid, lease["id"])
         held = (_at(lease["expires_at"]) - _at(lease["acquired_at"])).total_seconds()
         assert held == _granted(TTL), lease
@@ -98,6 +101,7 @@ async def test_rest_answers_a_lease_as_it_is_recorded() -> None:
         held = (_at(lease["expires_at"]) - _at(lease["renewed_at"])).total_seconds()
         assert held == _granted(TTL // 3), lease
 
+        await rest_handoff(c, agent, tid, w)
         released = await c.post(
             f"/tasks/{tid}/leases/release", headers=agent, json={"worker_id": w}
         )
@@ -140,11 +144,13 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
         states = await _states(c, owner, tid)
         assert (await _to(c, owner, tid, states["in_progress"])).status_code == 200
     raw = agent["Authorization"].split(" ", 1)[1]
+    owners_model = await stdio_agent(raw_owner, org)
 
     async def recorded(lease_id: str) -> dict[str, Any]:
-        rows = await task_leases_list(
-            token=raw_owner, org_id=org, task_id=tid, include_released=True
-        )
+        async with as_agent(owners_model):
+            rows = await task_leases_list(
+                token=raw_owner, org_id=org, task_id=tid, include_released=True
+            )
         return next(x for x in rows["items"] if x["lease_id"] == lease_id)
 
     async with as_agent(raw):
@@ -152,6 +158,7 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
         lease = await task_lease_acquire(
             token="", org_id="", task_id=tid, worker_id=w, ttl_seconds=TTL
         )
+        assert lease.pop("context")["task_id"] == tid
         assert lease == await recorded(lease["lease_id"])
         held = (_at(lease["expires_at"]) - _at(lease["acquired_at"])).total_seconds()
         assert held == _granted(TTL), lease
@@ -159,6 +166,7 @@ async def test_mcp_answers_a_lease_as_it_is_recorded() -> None:
             token="", org_id="", task_id=tid, worker_id=w, ttl_seconds=TTL // 3
         )
         assert lease == await recorded(lease["lease_id"])
+        await mcp_handoff(tid, w)
         lease = await task_lease_release(token="", org_id="", task_id=tid, worker_id=w)
         assert lease["released_at"] is not None
         assert lease == await recorded(lease["lease_id"])
@@ -175,7 +183,7 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
     from mycelium_mcp import tools_tasks
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
-        owner, raw_owner, org = await _signup(c)
+        owner, _raw_owner, _org = await _signup(c)
         agent = await _cli_token(c, owner)
         raw = agent["Authorization"].split(" ", 1)[1]
 
@@ -191,21 +199,32 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             ).json()
             return {d["id"]: d for d in got["decisions"]}
 
-        # REST: raised by a model, resolved by a person; decided, revoked.
+        # REST: raised by a model, its request answered by a person (which
+        # resolves it, migration 0097); decided, revoked.
         tid = await _task(c, owner)
         r = await c.post(
             "/tasks/escalate",
             headers=agent,
-            json={"task_id": tid, "reason": "spec", "proposal": "read it as A"},
+            json={"task_id": tid, "reason": "spec", "request": ASKED},
         )
         assert r.status_code == 200, r.text
         assert r.json() == (await escalations(tid))[r.json()["id"]]
+        esc_id, question = r.json()["id"], r.json()["question"]
         r = await c.post(
-            "/tasks/escalation/resolve", headers=owner, json={"task_id": tid, "resolution": "A"}
+            "/decisions/answer",
+            headers=owner,
+            json={
+                "decision_id": question["decision_id"],
+                "digest": question["digest"],
+                "other": "A",
+            },
         )
         assert r.status_code == 200, r.text
-        assert r.json()["resolved_at"] is not None
-        assert r.json() == (await escalations(tid))[r.json()["id"]]
+        assert r.json()["answer"]["answered_at"] is not None
+        assert r.json() == (await c.get(f"/decisions/{r.json()['id']}", headers=owner)).json()
+        resolved = (await escalations(tid))[esc_id]
+        assert resolved["resolved_at"] is not None
+        assert resolved["question"]["status"] == "answered"
         r = await c.post(
             "/tasks/decisions",
             headers=owner,
@@ -220,28 +239,14 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
         assert r.json()["revoked_at"] is not None
         assert r.json() == (await decisions(tid))[r.json()["id"]]
 
-        # MCP: the same four writes, read back over REST.
+        # MCP: the agent's write, read back over REST. Resolving, deciding and
+        # revoking are a person's: over MCP they are proposals, and the row is
+        # written when the person confirms it over REST, read back above
+        # (task 6568cd4d).
         tid = await _task(c, owner)
         async with as_agent(raw):
             raised = await tools_tasks.TOOLS["escalate_task"](
-                token="", org_id="", task_id=tid, reason="scope", proposal="split it"
+                token="", org_id="", task_id=tid, reason="scope", request=ASKED
             )
         raised = raised.model_dump(mode="json") if hasattr(raised, "model_dump") else raised
         assert raised == (await escalations(tid))[raised["id"]]
-        resolved = await tools_tasks.TOOLS["resolve_escalation"](
-            token=raw_owner, org_id=org, task_id=tid, resolution="split"
-        )
-        resolved = resolved.model_dump(mode="json") if hasattr(resolved, "model_dump") else resolved
-        assert resolved["resolved_at"] is not None
-        assert resolved == (await escalations(tid))[resolved["id"]]
-        decided = await tools_tasks.TOOLS["task_decide"](
-            token=raw_owner, org_id=org, kind="wontfix", task_ids=[tid], reason="no"
-        )
-        decided = decided.model_dump(mode="json") if hasattr(decided, "model_dump") else decided
-        assert decided == (await decisions(tid))[decided["id"]]
-        revoked = await tools_tasks.TOOLS["task_revoke_decision"](
-            token=raw_owner, org_id=org, decision_id=decided["id"]
-        )
-        revoked = revoked.model_dump(mode="json") if hasattr(revoked, "model_dump") else revoked
-        assert revoked["revoked_at"] is not None
-        assert revoked == (await decisions(tid))[revoked["id"]]

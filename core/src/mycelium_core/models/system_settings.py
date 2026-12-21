@@ -9,7 +9,10 @@ pinned TRUE so exactly one row can exist.
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CheckConstraint, String, text
+import uuid
+
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, String, text
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.models.base import Base, TimestampMixin
@@ -22,6 +25,7 @@ class SystemSettings(TimestampMixin, Base):
         CheckConstraint(
             "sdi_environment IN ('test', 'production')", name="system_settings_sdi_env"
         ),
+        CheckConstraint("report_mode IN ('off', 'here')", name="system_settings_report_mode"),
     )
 
     id: Mapped[bool] = mapped_column(Boolean, primary_key=True, server_default=text("true"))
@@ -36,4 +40,17 @@ class SystemSettings(TimestampMixin, Base):
     #: what makes the move expand-only. 28 is CodiceType's maximum.
     sdi_intermediary_id_codice: Mapped[str] = mapped_column(
         String(28), nullable=False, server_default=""
+    )
+    #: How this installation handles a problem a person reports with it
+    #: (docs/adr/0130): ``off`` offers no way to report, ``here`` files each
+    #: report as a task in the project below, created under the person below.
+    report_mode: Mapped[str] = mapped_column(String(16), nullable=False, server_default="off")
+    report_org_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True
+    )
+    report_project_tag_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True
+    )
+    report_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

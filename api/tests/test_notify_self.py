@@ -28,6 +28,8 @@ os.environ["MYCELIUM_TELEGRAM_BOT_TOKEN"] = "test:token"
 os.environ["MYCELIUM_TELEGRAM_BOT_USERNAME"] = "mycelium_test_bot"
 os.environ["MYCELIUM_TELEGRAM_WEBHOOK_SECRET"] = "wh-secret-1234"
 
+from tests_helpers import stdio_agent
+
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
 from mycelium_core.db import tenant_session
@@ -208,6 +210,7 @@ async def test_the_mcp_tool_is_the_same_operation() -> None:
     email = _email()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         a = await _signup(c, email)
+    await stdio_agent(a["token"], a["workspace_id"])
     out = await TOOLS["notify_self"](
         token=a["token"], org_id=a["workspace_id"], title="blocked on a permission"
     )

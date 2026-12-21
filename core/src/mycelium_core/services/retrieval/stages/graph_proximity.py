@@ -27,8 +27,9 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
+from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.services import graph_local
 from mycelium_core.services.retrieval.types import Candidate, RetrievalContext, Stage
@@ -169,13 +170,30 @@ class GraphProximityStage(Stage):
     async def _blobs_for_notes(
         ctx: RetrievalContext, note_rank: dict[uuid.UUID, int]
     ) -> dict[uuid.UUID, int]:
-        """Every indexed blob of the reached notes, carrying its note's
-        graph rank. Org-scoped."""
+        """Every indexed blob of the reached notes that the search's own
+        perimeter and tag filters admit, carrying its note's graph rank.
+
+        A link crosses projects, so the walk does too; what it injects goes
+        through ``ctx.project_pred`` and ``ctx.tag_clauses`` like the blobs
+        of every other branch. Without them a search filtered on project P
+        returned a note of project Q reached by a link (read in the code by
+        the verification of task ba568e20; ``test_graph_stage``, injected
+        blob outside the perimeter, observed failing before this)."""
         rows = (
             await ctx.session.execute(
-                select(NotePartIndexPointer.blob_id, NotePartIndexPointer.note_id).where(
+                select(NotePartIndexPointer.blob_id, NotePartIndexPointer.note_id)
+                .join(
+                    MemoryBlob,
+                    and_(
+                        MemoryBlob.id == NotePartIndexPointer.blob_id,
+                        MemoryBlob.org_id == NotePartIndexPointer.org_id,
+                    ),
+                )
+                .where(
                     NotePartIndexPointer.org_id == ctx.org_id,
                     NotePartIndexPointer.note_id.in_(list(note_rank)),
+                    ctx.project_pred,
+                    *ctx.tag_clauses,
                 )
             )
         ).all()

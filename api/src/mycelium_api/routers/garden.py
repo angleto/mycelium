@@ -15,8 +15,9 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from mycelium_api.op_routes import bind_route
+from mycelium_api.step_keys import StepKeyRoute
 
-router = APIRouter(prefix="/garden", tags=["garden"])
+router = APIRouter(route_class=StepKeyRoute, prefix="/garden", tags=["garden"])
 
 _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     # sensors

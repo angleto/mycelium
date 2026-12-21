@@ -17,6 +17,7 @@ import uuid
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
+from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
@@ -29,14 +30,16 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 from test_verify_round6_attacks import _run_moves_into_station  # type: ignore[import-not-found]
 
 from mycelium_core.errors import ConflictError, DomainError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.verification import FailureCause, Verification
 from mycelium_core.services import ai_assistants as assistants_svc
+from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import identities as identities_svc
+from mycelium_core.services import person_notify
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.taxonomy import create_project
@@ -147,7 +150,8 @@ async def test_the_threshold_reached_by_a_change_of_workflow_returns_the_task(
     _embedder: None,
 ) -> None:
     """The send-back recorded for a change of workflow reaches the threshold
-    like any other, and needs no proposal: nobody checked to write one."""
+    like any other, and needs no request from the model that moved it:
+    nobody checked to write one, so the question is the server's own."""
     o = await _org()
     aside = await _plain_project(o)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
@@ -164,12 +168,14 @@ async def test_the_threshold_reached_by_a_change_of_workflow_returns_the_task(
     await o.move(PERSON, task_id, "working")
     await o.move(PERSON, task_id, "checking")
     bot, _ = await _assistant_session(o, "bot")
-    async with o.session(bot) as s:  # type: ignore[attr-defined]
+    async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
         await tasks_svc.attach_tag(s, org_id=o.org, actor_id=o.user, task_id=task_id, tag_id=aside)
     async with o.session(PERSON) as s:  # type: ignore[attr-defined]
         esc = await escalations_svc.open_for(s, task_id=task_id)
-    assert esc is not None and esc.reason == "rounds"
-    assert esc.proposal is None
+        assert esc is not None and esc.reason == "rounds"
+        asked = await requests_svc.of_escalation(s, esc.id)
+        lang = await person_notify.language_of(s, asked.person_id)
+    assert asked.context == render(MessageCode.DECISION_CTX_REALIGNED, lang)
 
 
 # ----- a model does not hide a round only a person closes ---------------------
@@ -178,17 +184,21 @@ async def test_the_threshold_reached_by_a_change_of_workflow_returns_the_task(
 async def test_a_model_does_not_purge_a_round_only_a_person_closes(_embedder: None) -> None:
     """The trigger refuses a hard delete as it refuses the soft one and the
     archive (the round-eight attack covers those); the person may do all
-    three, and a model may still move the task."""
+    three, and a model may still move the task.
+
+    theory/Escalate.sym, ``MODEL_ARCHIVES_NO_ROUND`` for a purge: observed failing on
+    2026-12-08 with trg_tasks_waiting_guard disabled.
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
     bot, _ = await _assistant_session(o, "bot")
     with pytest.raises(ConflictError) as exc:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
             await s.execute(text("DELETE FROM tasks WHERE id = :t"), {"t": task_id})
     assert exc.value.code == MessageCode.TASK_CLOSE_NEEDS_PERSON
     with pytest.raises(ConflictError) as exc:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
             await s.execute(
                 text("UPDATE tasks SET is_archived = true WHERE id = :t"), {"t": task_id}
             )
@@ -211,7 +221,11 @@ async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
 ) -> None:
     """Out of the station the round is still the person's (ninth
     verification of f17b0650): a model's archive is refused. Once a person
-    closed the work nothing waits, and a model archives it."""
+    closed the work nothing waits, and a model archives it.
+
+    theory/Escalate.sym, ``MODEL_ARCHIVES_NO_ROUND`` out of a station: observed failing on
+    2026-12-08 with trg_tasks_waiting_guard disabled.
+    """
     o = await _org()
     task_id = await o.task()
     await _run_moves_into_station(o, task_id, None)
@@ -219,7 +233,7 @@ async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
     bot, _ = await _assistant_session(o, "bot")
 
     async def archive() -> None:
-        async with o.session(bot) as s:  # type: ignore[attr-defined]
+        async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
             await tasks_svc.archive_task(
                 s,
                 org_id=o.org,
@@ -238,7 +252,7 @@ async def test_a_round_out_of_the_station_is_still_no_model_s_to_archive(
     # synchronisation in concurrency.optimistic_update), and the revision
     # written from it failed.
     before = await o.version(task_id)
-    async with o.session(bot) as s:  # type: ignore[attr-defined]
+    async with o.session(bot, await o.worker("bot", bot)) as s:  # type: ignore[attr-defined]
         after = await tasks_svc.archive_task(
             s, org_id=o.org, actor_id=o.user, task_id=task_id, expected_version=before
         )
@@ -409,7 +423,7 @@ async def test_a_waiting_task_is_still_refused_to_a_model_after_the_view_change(
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.scope,
-            proposal="drop half",
+            request=asking("drop half"),
             worker_id=checker,
         )
     with pytest.raises(ConflictError) as exc:
@@ -523,7 +537,7 @@ async def test_the_view_lists_escalated_tasks_and_no_deleted_one(_embedder: None
             actor_id=o.user,
             task_id=task_id,
             reason=EscalationReason.scope,
-            proposal="drop half",
+            request=asking("drop half"),
             worker_id=worker,
         )
 

@@ -1089,6 +1089,7 @@ async def _perturb(kind: str, s: AsyncSession, *, org: uuid.UUID, user: uuid.UUI
             predecessor_id=other.id,
             successor_id=task.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
     elif kind == "executor":
         agent = (await s.execute(select(Executor).where(Executor.name == "Worker"))).scalar_one()
@@ -1166,6 +1167,7 @@ async def test_a_task_waiting_for_its_predecessor_is_not_admitted(_fake_embedder
             predecessor_id=first.id,
             successor_id=second.id,
             type=DependencyType.FS,
+            reason="the order of the work",
         )
         await loop.tick(s, org_id=org, actor_id=user, as_of=_AS_OF)
         requested = set(

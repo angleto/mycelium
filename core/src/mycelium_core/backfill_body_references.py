@@ -14,10 +14,9 @@ bodies nobody edits. Occurrences found here have ``first_seen_at`` NULL. The wor
 hourly repair (``mycelium_worker.body_references``) reaches the same state
 on its own; this command exists to run it at once and to read the report.
 
-Workspaces are enumerated the way ``normalize_note_uuids`` does, through the
-non-org-scoped ``users`` table and the SECURITY DEFINER
-``list_user_organizations``, and each one is processed inside its own tenant
-session, so RLS applies throughout.
+Workspaces are enumerated by ``every_workspace.workspaces_with_actor``, and
+each one is processed inside its own tenant session, so RLS applies
+throughout.
 
 Run (backend image, same DB URL as the app)::
 
@@ -37,11 +36,9 @@ from dataclasses import dataclass, field
 from sqlalchemy import select
 
 from mycelium_core.db import tenant_session
+from mycelium_core.every_workspace import workspaces_with_actor
 from mycelium_core.models.body_reference import BodyReference, BodyReferenceSource
 from mycelium_core.models.note_part import NotePart
-from mycelium_core.normalize_note_uuids import (
-    _orgs_with_actor,  # pyright: ignore[reportPrivateUsage]
-)
 from mycelium_core.services import body_references as refs_svc
 
 logger = logging.getLogger("mycelium.backfill_body_references")
@@ -112,7 +109,7 @@ def render(reports: list[OrgReport]) -> str:
 
 
 async def backfill_all() -> list[OrgReport]:
-    org_actor = await _orgs_with_actor()
+    org_actor = await workspaces_with_actor()
     logger.info("enumerated %d workspace(s)", len(org_actor))
     return [await backfill_org(org_id, actor) for org_id, actor in org_actor.items()]
 
