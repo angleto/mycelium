@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 import uvicorn
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.mcp_scopes import SCOPE_CATALOG
@@ -557,3 +557,21 @@ def peak_connections() -> Iterator[Callable[[], int]]:
     finally:
         event.remove(pool, "checkout", out)
         event.remove(pool, "checkin", back)
+
+
+@asynccontextmanager
+async def logged_as_system(session: AsyncSession) -> AsyncIterator[None]:
+    """What is written inside is logged as the system's, which is no touch of
+    a note (``note_touch``). For a note that is backdated next: its row can be
+    moved back and the append-only log cannot, so a part created with it as a
+    person's would be a touch of today, where in a note that is really old
+    both have the same instant."""
+    kind = "SELECT set_config('app.current_actor_kind', :k, true)"
+    before = (
+        await session.execute(text("SELECT current_setting('app.current_actor_kind', true)"))
+    ).scalar_one()
+    await session.execute(text(kind), {"k": "system"})
+    try:
+        yield
+    finally:
+        await session.execute(text(kind), {"k": before or ""})

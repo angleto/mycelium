@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 from sqlalchemy import func, select, update
+from tests_helpers import logged_as_system
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -297,7 +298,8 @@ async def test_agent_commit_on_live_note_is_refused() -> None:
 async def test_agent_commit_on_inert_note_allowed_and_on_bus() -> None:
     org, user = await _workspace()
     async with tenant_session(str(org), str(user)) as s:
-        note = await _note(s, org, user, "old")
+        async with logged_as_system(s):
+            note = await _note(s, org, user, "old")
         tag = await taxonomy.create_tag(
             s, org_id=org, actor_id=user, kind=TagKind.generic, name="t"
         )

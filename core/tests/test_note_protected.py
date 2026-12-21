@@ -25,6 +25,7 @@ if str(ROOT) not in sys.path:
 
 import pytest  # noqa: E402
 from sqlalchemy import select, text  # noqa: E402
+from tests_helpers import logged_as_system  # noqa: E402
 
 from mycelium_core.db import admin_session, tenant_session  # noqa: E402
 from mycelium_core.errors import DomainError  # noqa: E402
@@ -52,14 +53,15 @@ async def _inert_note(
     s: object, org: uuid.UUID, user: uuid.UUID, title: str, days: int = 30
 ) -> Note:
     """A note archived and aged past the quiet window -> inert / distillable."""
-    n = await nt.create_note(
-        s,  # type: ignore[arg-type]
-        org_id=org,
-        actor_id=user,
-        kind=NoteKind.text,
-        title=title,
-        text=f"body of {title}, long enough to be a real note worth distilling",
-    )
+    async with logged_as_system(s):
+        n = await nt.create_note(
+            s,  # type: ignore[arg-type]
+            org_id=org,
+            actor_id=user,
+            kind=NoteKind.text,
+            title=title,
+            text=f"body of {title}, long enough to be a real note worth distilling",
+        )
     n.is_archived = True
     await s.flush()  # type: ignore[attr-defined]
     await s.execute(  # type: ignore[attr-defined]

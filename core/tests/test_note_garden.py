@@ -23,6 +23,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import select, text
+from tests_helpers import logged_as_system
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError, NotFoundError
@@ -331,7 +332,8 @@ async def test_tick_promotes_seed_to_growing_on_recent_touch() -> None:
 async def test_tick_marks_old_growing_as_dormant() -> None:
     org, user = await _make_workspace()
     async with tenant_session(str(org), str(user)) as s:
-        n = await _make_note(s, org, user, "old")
+        async with logged_as_system(s):
+            n = await _make_note(s, org, user, "old")
         # Force the note into growing and age it past the dormant
         # threshold: creation is its liveness clock when nobody has touched
         # it since (note_touch), so created_at moves with updated_at.

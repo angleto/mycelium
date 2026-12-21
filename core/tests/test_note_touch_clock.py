@@ -33,6 +33,7 @@ import datetime as dt
 import uuid
 
 from sqlalchemy import select, text
+from tests_helpers import logged_as_system
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.note import Note, NoteKind, NoteMaturity
@@ -57,11 +58,14 @@ async def _aged_note(org: uuid.UUID, user: uuid.UUID, *, maturity: str, days: in
     """A note a person wrote ``days`` ago and has not touched since: its
     creation and its row clock are moved back. The activity log is
     append-only even for the test role, so it is left alone: creating a
-    note logs only ``create``, which is genesis and not a touch."""
+    note logs its ``create``, which is genesis and not a touch, and that of
+    its first part, which is the note's own instant in a note that is really
+    old and would be the test's here (``logged_as_system``)."""
     async with tenant_session(str(org), str(user)) as s:
-        note = await notes_svc.create_note(
-            s, org_id=org, actor_id=user, kind=NoteKind.text, title="old", text="body"
-        )
+        async with logged_as_system(s):
+            note = await notes_svc.create_note(
+                s, org_id=org, actor_id=user, kind=NoteKind.text, title="old", text="body"
+            )
         note_id = note.id
         past = dt.datetime.now(dt.UTC) - dt.timedelta(days=days)
         await s.execute(

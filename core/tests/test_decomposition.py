@@ -27,6 +27,7 @@ if str(ROOT) not in sys.path:
 
 from _fake_ai import FakeLLM  # noqa: E402
 from sqlalchemy import select, text  # noqa: E402
+from tests_helpers import logged_as_system  # noqa: E402
 
 from mycelium_core.ai_providers import LLMResult, set_llm_override  # noqa: E402
 from mycelium_core.config import get_settings  # noqa: E402
@@ -81,18 +82,19 @@ async def test_distill_note_creates_humus_atom(_wire_llm: None) -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         await _seed_billing(s, org, user)
-        source = await nt.create_note(
-            s,
-            org_id=org,
-            actor_id=user,
-            kind=NoteKind.text,
-            title="Long thought",
-            text=(
-                "Decided to stop building Y because the failure mode only "
-                "shows up after weeks; the week-2 workaround masked a config "
-                "drift between staging and prod."
-            ),
-        )
+        async with logged_as_system(s):
+            source = await nt.create_note(
+                s,
+                org_id=org,
+                actor_id=user,
+                kind=NoteKind.text,
+                title="Long thought",
+                text=(
+                    "Decided to stop building Y because the failure mode only "
+                    "shows up after weeks; the week-2 workaround masked a config "
+                    "drift between staging and prod."
+                ),
+            )
         # Even an inert source (archived, aged past the quiet window) is left
         # alone when the distillation is created: it becomes humus only when a
         # person approves the distillation (test_humus_on_approval.py).
