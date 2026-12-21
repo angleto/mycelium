@@ -571,7 +571,7 @@ async def step_schema(step: str, revision: str) -> None:
     A pooled connection keeps the statements it prepared, and a statement
     prepared over a type a step dropped and created again still names the old
     type: its next use fails with "cache lookup failed for type". Seen on
-    2026-12-21 once migration 0109 added a type above 0083 (CI run
+    2026-12-21 once a migration above 0083 added a type (CI run
     50742021010, a test stepping down to 0083 and back). A server never steps
     its own schema, so this is the test's state to reset, not the
     application's. The step runs in a thread because env.py drives its own
