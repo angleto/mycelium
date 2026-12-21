@@ -11,6 +11,7 @@ import { formatDueDate } from '../lib/time'
 import type { components } from '../shared'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { Toggle } from '../components/Toggle'
+import { EndedWaits } from '../components/EndedWaits'
 import { useEndWait } from '../components/useEndWait'
 import { WaitWhy } from '../components/Waits'
 
@@ -102,7 +103,12 @@ export function GraphRoute() {
     if (tg.data) setTags(tg.data)
   }, [tagQuery])
 
-  const { ask, ui: endWait } = useEndWait(reload)
+  // A wait ended or put back changes the edges and the ended list both.
+  const [waitsRead, setWaitsRead] = useState(0)
+  const { ask, askBack, ui: endWait } = useEndWait(async () => {
+    setWaitsRead((n) => n + 1)
+    await reload()
+  })
 
   useEffect(() => {
     let active = true
@@ -518,6 +524,7 @@ export function GraphRoute() {
             </li>
           ))}
       </ul>
+      <EndedWaits readAgain={waitsRead} askBack={askBack} />
     </section>
   )
 }

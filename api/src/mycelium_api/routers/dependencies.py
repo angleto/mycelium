@@ -34,6 +34,7 @@ bind_route(
     "tasks.release_dependency_hold",
     name="release_dependency_hold",
 )
+bind_route(router, "GET", "/dependencies/ended", "connections.ended_waits", name="ended_waits")
 bind_route(
     router,
     "POST",

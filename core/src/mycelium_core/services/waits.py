@@ -21,6 +21,17 @@ said beside who set it and never in its place: the reason and the date are
 the setter's, and the wait being there now is the other's act. Without it a
 wait a person had ended and an agent put back read as the person's.
 
+**An ended wait** is a row of ``removed_dependencies``, read here too so
+that it can be put back from wherever waits are met, after the page that
+ended it is gone. Who ended it is its latest ``delete`` entry in the log,
+as who set it is the ``create`` one; when is the row's ``removed_at``,
+written by the same act. It is listed while it can be
+put back as it was and is the latest of its kind: both tasks out of the
+bin, the same wait (both tasks, one type) not in place, and not ended again
+later. The rows it leaves out stay, so that an undo still open on a page is
+told why it is refused (``dependency.exists``) rather than that nothing is
+there.
+
 **Holding** is stricter than ``readiness.holds_back``: a wait holds a task
 only while that task awaits its start, and not from the bin. A finish
 constraint (FF, SF) never holds a start.
@@ -44,7 +55,7 @@ from sqlalchemy.orm import aliased
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.agent_token import AgentToken
-from mycelium_core.models.dependency import DependencyType, TaskDependency
+from mycelium_core.models.dependency import DependencyType, RemovedDependency, TaskDependency
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
@@ -110,6 +121,25 @@ class Wait(Why):
     )
 
 
+class Ended(Why):
+    """A wait that was ended and can be put back as it was, under ``id``."""
+
+    id: uuid.UUID
+    predecessor_id: uuid.UUID
+    predecessor_title: str
+    predecessor_state: str
+    successor_id: uuid.UUID
+    successor_title: str
+    successor_state: str
+    lag_working_minutes: int
+    ended_by: str | None = Field(description="The handle of who ended it; null when not known.")
+    ended_by_agent: bool = Field(description="Whether an agent ended it, and not a person.")
+    ended_at: dt.datetime
+    would_hold: bool = Field(
+        description="Whether, put back now, it would keep the successor from starting."
+    )
+
+
 def _holding(succ: Any, succ_state: Any, pred: Any, pred_state: Any, dep: Any) -> Any:
     return and_(
         succ_state.awaits_start.is_(True),
@@ -168,8 +198,9 @@ async def _who(
     return out
 
 
-def _logged(org_id: uuid.UUID, action: str, *, latest: bool) -> Any:
-    """The first or the latest entry of ``action`` under each dependency."""
+def _logged(org_id: uuid.UUID, action: str, *, latest: bool, under: Any = TaskDependency.id) -> Any:
+    """The first or the latest entry of ``action`` under each dependency,
+    whose id is ``under``."""
     return (
         select(
             ActivityLog.actor_id.label("actor"),
@@ -180,7 +211,7 @@ def _logged(org_id: uuid.UUID, action: str, *, latest: bool) -> Any:
         .where(
             ActivityLog.org_id == org_id,
             ActivityLog.entity == "dependency",
-            ActivityLog.entity_id == TaskDependency.id,
+            ActivityLog.entity_id == under,
             ActivityLog.action == action,
         )
         .order_by(ActivityLog.ts.desc() if latest else ActivityLog.ts)
@@ -342,6 +373,136 @@ async def holds(
                 title=w.predecessor_title,
                 state=w.predecessor_state,
                 **w.model_dump(include=set(Why.model_fields)),
+            )
+        )
+    return out
+
+
+async def ended(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID | None = None,
+    limit: int,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
+) -> list[Ended]:
+    """The waits ended on ``task_id``, as either end, or in the whole
+    workspace without it; the latest ended first, ``limit`` of them after
+    the ``after`` cursor (``removed_at``, ``id``)."""
+    R = RemovedDependency
+    pred, succ = aliased(Task), aliased(Task)
+    pred_state, succ_state = aliased(WorkflowState), aliased(WorkflowState)
+    twin = aliased(TaskDependency)
+    later = aliased(RemovedDependency)
+    # The page is chosen first and the log read for its rows only: with the
+    # log entries joined before the limit, a page of 20 out of 5000 ended
+    # waits read the log 5000 times over (measured: 235-290 ms).
+    chosen = (
+        select(
+            R.id.label("id"),
+            R.removed_at.label("removed_at"),
+            pred.title.label("pred_title"),
+            pred_state.name.label("pred_state"),
+            succ.title.label("succ_title"),
+            succ_state.name.label("succ_state"),
+            _holding(succ, succ_state, pred, pred_state, R).label("would_hold"),
+        )
+        .join(pred, pred.id == R.predecessor_id)
+        .join(pred_state, pred_state.id == pred.state_id)
+        .join(succ, succ.id == R.successor_id)
+        .join(succ_state, succ_state.id == succ.state_id)
+        .where(
+            R.org_id == org_id,
+            pred.deleted_at.is_(None),
+            succ.deleted_at.is_(None),
+            ~select(twin.id)
+            .where(
+                twin.predecessor_id == R.predecessor_id,
+                twin.successor_id == R.successor_id,
+                twin.type == R.type,
+            )
+            .exists(),
+            ~select(later.id)
+            .where(
+                later.predecessor_id == R.predecessor_id,
+                later.successor_id == R.successor_id,
+                later.type == R.type,
+                or_(
+                    later.removed_at > R.removed_at,
+                    and_(later.removed_at == R.removed_at, later.id > R.id),
+                ),
+            )
+            .exists(),
+        )
+        .order_by(R.removed_at.desc(), R.id)
+        .limit(limit)
+    )
+    if task_id is not None:
+        chosen = chosen.where(or_(R.successor_id == task_id, R.predecessor_id == task_id))
+    if after is not None:
+        at, last = after
+        chosen = chosen.where(or_(R.removed_at < at, and_(R.removed_at == at, R.id > last)))
+    page = chosen.subquery()
+    made = _logged(org_id, "create", latest=False, under=page.c.id)
+    gone = _logged(org_id, "delete", latest=True, under=page.c.id)
+    stmt = (
+        select(
+            R,
+            page.c.pred_title,
+            page.c.pred_state,
+            page.c.succ_title,
+            page.c.succ_state,
+            page.c.would_hold,
+            made.c.actor.label("made_actor"),
+            made.c.kind.label("made_kind"),
+            made.c.subject.label("made_subject"),
+            made.c.at.label("made_at"),
+            gone.c.actor.label("gone_actor"),
+            gone.c.kind.label("gone_kind"),
+            gone.c.subject.label("gone_subject"),
+            gone.c.at.label("gone_at"),
+        )
+        .select_from(page)
+        .join(R, R.id == page.c.id)
+        .outerjoin(made, true())
+        .outerjoin(gone, true())
+        .order_by(page.c.removed_at.desc(), page.c.id)
+    )
+    rows = (await session.execute(stmt)).all()
+    acts = [
+        (
+            _Act(r.made_actor, r.made_kind, r.made_subject, r.made_at) if r.made_kind else None,
+            _Act(r.gone_actor, r.gone_kind, r.gone_subject, r.gone_at) if r.gone_kind else None,
+        )
+        for r in rows
+    ]
+    who = await _who(session, org_id=org_id, acts=[a for pair in acts for a in pair if a])
+    out = []
+    for r, (set_, gone_) in zip(rows, acts, strict=True):
+        d: RemovedDependency = r.RemovedDependency
+        set_by, set_by_agent = who[set_] if set_ else (None, False)
+        by, by_agent = who[gone_] if gone_ else (None, False)
+        out.append(
+            Ended(
+                id=d.id,
+                predecessor_id=d.predecessor_id,
+                predecessor_title=r.pred_title,
+                predecessor_state=r.pred_state,
+                successor_id=d.successor_id,
+                successor_title=r.succ_title,
+                successor_state=r.succ_state,
+                type=d.type,
+                lag_working_minutes=d.lag_working_minutes,
+                reason=d.reason,
+                set_by=set_by,
+                set_by_agent=set_by_agent,
+                set_at=d.set_at,
+                ended_by=by,
+                ended_by_agent=by_agent,
+                # The row's, which orders the pages; the log entry is
+                # written in the same transaction, at the same ``now()``.
+                ended_at=d.removed_at,
+                would_hold=bool(r.would_hold),
             )
         )
     return out

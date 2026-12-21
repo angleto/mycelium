@@ -435,6 +435,27 @@ export const it: Catalog = {
     },
     ended: '«{{successor}}» non aspetta più «{{predecessor}}».',
     undo: 'Annulla',
+    putBack: 'Rimetti l’attesa',
+    backTitle: 'Rimettere l’attesa?',
+    backThen: {
+      holds: '«{{successor}}» non potrà iniziare finché l’attesa non finisce.',
+      nothing: 'Ora non trattiene niente: «{{successor}}» non ne resta bloccato.',
+    },
+    endedList: {
+      title: 'Attese tolte',
+      was: {
+        FS: '«{{successor}}» aspettava che finisse «{{predecessor}}».',
+        SS: '«{{successor}}» aspettava che iniziasse «{{predecessor}}».',
+        FF: '«{{successor}}» era pianificato per finire non prima che finisse «{{predecessor}}».',
+        SF: '«{{successor}}» era pianificato per finire non prima che iniziasse «{{predecessor}}».',
+      },
+      by: {
+        person: 'Tolta da {{who}} il {{when}}.',
+        agent: 'Tolta da un agente ({{who}}) il {{when}}.',
+        unknown: 'Tolta il {{when}}.',
+      },
+      more: 'Mostra le precedenti',
+    },
     reasonLabel: 'Perché deve aspettare',
     reasonHint: 'Chi incontrerà questa attesa deciderà in base a queste parole.',
     newTitle: 'Farlo aspettare?',

@@ -436,6 +436,27 @@ export const en = {
     },
     ended: '“{{successor}}” no longer waits for “{{predecessor}}”.',
     undo: 'Undo',
+    putBack: 'Put the wait back',
+    backTitle: 'Put the wait back?',
+    backThen: {
+      holds: '“{{successor}}” will not be able to start until the wait is over.',
+      nothing: 'It holds nothing now: “{{successor}}” is not kept from starting by it.',
+    },
+    endedList: {
+      title: 'Ended waits',
+      was: {
+        FS: '“{{successor}}” waited for “{{predecessor}}” to finish.',
+        SS: '“{{successor}}” waited for “{{predecessor}}” to start.',
+        FF: '“{{successor}}” was planned to finish no earlier than “{{predecessor}}” finished.',
+        SF: '“{{successor}}” was planned to finish no earlier than “{{predecessor}}” started.',
+      },
+      by: {
+        person: 'Ended by {{who}} on {{when}}.',
+        agent: 'Ended by an agent ({{who}}) on {{when}}.',
+        unknown: 'Ended on {{when}}.',
+      },
+      more: 'Show earlier ones',
+    },
     reasonLabel: 'Why it has to wait',
     reasonHint: 'Whoever meets this wait later decides about it from these words.',
     newTitle: 'Make it wait?',

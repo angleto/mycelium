@@ -3247,6 +3247,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dependencies/ended": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ended Waits
+         * @description Waits that were ended and can be put back as they were with
+         *     restore_dependency: both tasks, why it waited, who set it, who ended it
+         *     and when, and whether putting it back would hold the waiting task now.
+         *     The latest ended first; pass ``next_cursor`` back as ``cursor``.
+         */
+        get: operations["ended_waits_dependencies_ended_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dependencies/restore": {
         parameters: {
             query?: never;
@@ -13323,6 +13346,88 @@ export interface components {
             base_url?: string | null;
             /** Api Key */
             api_key?: string | null;
+        };
+        /**
+         * Ended
+         * @description A wait that was ended and can be put back as it was, under ``id``.
+         */
+        Ended: {
+            /** @description FS: until the other finishes. SS: until it starts. FF and SF bind the planned dates and hold no start. */
+            type: components["schemas"]["DependencyType"];
+            /**
+             * Reason
+             * @description Why it waits, as whoever set it wrote; null: set before reasons were recorded.
+             */
+            reason: string | null;
+            /**
+             * Set By
+             * @description The handle of who set it; null when not known.
+             */
+            set_by: string | null;
+            /**
+             * Set By Agent
+             * @description Whether an agent set it, and not a person.
+             */
+            set_by_agent: boolean;
+            /**
+             * Set At
+             * Format: date-time
+             */
+            set_at: string;
+            /** @description Who put it back, when it was ended and put back; null: never ended. */
+            put_back?: components["schemas"]["PutBack"] | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Predecessor Id
+             * Format: uuid
+             */
+            predecessor_id: string;
+            /** Predecessor Title */
+            predecessor_title: string;
+            /** Predecessor State */
+            predecessor_state: string;
+            /**
+             * Successor Id
+             * Format: uuid
+             */
+            successor_id: string;
+            /** Successor Title */
+            successor_title: string;
+            /** Successor State */
+            successor_state: string;
+            /** Lag Working Minutes */
+            lag_working_minutes: number;
+            /**
+             * Ended By
+             * @description The handle of who ended it; null when not known.
+             */
+            ended_by: string | null;
+            /**
+             * Ended By Agent
+             * @description Whether an agent ended it, and not a person.
+             */
+            ended_by_agent: boolean;
+            /**
+             * Ended At
+             * Format: date-time
+             */
+            ended_at: string;
+            /**
+             * Would Hold
+             * @description Whether, put back now, it would keep the successor from starting.
+             */
+            would_hold: boolean;
+        };
+        /** EndedWaitsPage */
+        EndedWaitsPage: {
+            /** Items */
+            items: components["schemas"]["Ended"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /** ErasedOut */
         ErasedOut: {
@@ -30769,6 +30874,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseDependencyHoldOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ended_waits_dependencies_ended_get: {
+        parameters: {
+            query?: {
+                /** @description The waits ended on this task, as either end; null: the whole workspace. */
+                task_id?: string | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndedWaitsPage"];
                 };
             };
             /** @description Validation Error */

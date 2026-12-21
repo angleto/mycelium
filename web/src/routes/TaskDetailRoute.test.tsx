@@ -42,6 +42,7 @@ const posts: { path: string; body: unknown }[] = []
 let task: Record<string, unknown> = TASK
 const reads: string[] = []
 let connections: unknown = []
+let endedWaits: unknown[] = []
 
 function answerAll(): void {
   fetchMock.mockImplementation(async (input: unknown) => {
@@ -78,7 +79,9 @@ function answerAll(): void {
                     }
                   : path === '/tasks/decisions'
                     ? { decisions: [] }
-                    : path === '/connections'
+                    : path === '/dependencies/ended'
+                      ? { items: endedWaits, next_cursor: null }
+                      : path === '/connections'
                       ? connections
                       : []
     return new Response(JSON.stringify(body), {
@@ -115,6 +118,7 @@ beforeEach(async () => {
   reads.length = 0
   task = TASK
   connections = []
+  endedWaits = []
   answerAll()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -238,4 +242,60 @@ describe('TaskDetailRoute waits', () => {
     await press(i18n.t('waits.end'), document.querySelector('[role=dialog]')!)
     expect(host.querySelectorAll('.waitnotice--ended')).toHaveLength(1)
   })
+
+  it('lists the waits ended on the task in its Connections, and puts one back from there', async () => {
+    connections = { choices: [], items: [] }
+    endedWaits = [
+      {
+        id: DEP,
+        type: 'FS',
+        reason: 'it reads what that writes',
+        set_by: 'ada',
+        set_by_agent: false,
+        set_at: '2026-12-19T10:00:00Z',
+        predecessor_id: FIRST,
+        predecessor_title: 'First',
+        predecessor_state: 'todo',
+        successor_id: ID,
+        successor_title: 'Una card',
+        successor_state: 'verify',
+        lag_working_minutes: 0,
+        ended_by: 'ada',
+        ended_by_agent: false,
+        ended_at: '2026-12-20T21:23:20Z',
+        would_hold: true,
+      },
+    ]
+    await mount()
+    const list = host.querySelector('.connections [data-testid=ended-waits]')!
+    expect(list.textContent).toContain('“Una card” waited for “First” to finish.')
+    const before = [count(`/tasks/${ID}`), count('/dependencies/ended')]
+    await press(i18n.t('waits.putBack'), list)
+    await press(i18n.t('waits.putBack'), document.querySelector('[role=dialog]')!)
+    expect(posts).toEqual([{ path: '/dependencies/restore', body: { dependency_id: DEP } }])
+    expect(count(`/tasks/${ID}`)).toBeGreaterThan(before[0])
+    expect(count('/dependencies/ended')).toBeGreaterThan(before[1])
+  })
+
+  it('reads the ended waits again when something is disconnected in the panel', async () => {
+    connections = {
+      choices: [],
+      items: [
+        {
+          handle: 'parent:x',
+          relation: 'subtask_of',
+          direction: 'out',
+          other_kind: 'task',
+          other_id: FIRST,
+          other_title: 'Epic',
+          removable: true,
+        },
+      ],
+    }
+    await mount()
+    const before = count('/dependencies/ended')
+    await press(i18n.t('itemConnections.disconnect'))
+    expect(count('/dependencies/ended')).toBeGreaterThan(before)
+  })
 })
+

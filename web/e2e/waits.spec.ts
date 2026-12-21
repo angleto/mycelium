@@ -18,6 +18,8 @@ async function login(page: Page) {
 const END = /^(Stop waiting|Non aspettare più)$/
 const ASK = /^(Stop waiting\?|Non aspettare più\?)$/
 const UNDO = /^(Undo|Annulla)$/
+const BACK = /^(Put the wait back|Rimetti l’attesa)$/
+const BACK_ASK = /^(Put the wait back\?|Rimettere l’attesa\?)$/
 
 async function world() {
   const { ctx, headers } = await authedApi()
@@ -83,7 +85,7 @@ test('two waits for one task are told apart before either is ended', async ({ pa
   await login(page)
   await page.goto(`/tasks/${w.first}`)
   for (const name of ['reader A', 'reader B']) {
-    const row = page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })
+    const row = page.locator('.connections__row:not(.connections__row--ended)', { hasText: `${name} ${w.stamp}` })
     await row.getByRole('button', { name: /^(Let it start|Non farlo aspettare più)$/ }).click()
     const dialog = page.getByRole('dialog', { name: ASK })
     await expect(dialog).toContainText(`${name} ${w.stamp}`)
@@ -145,7 +147,7 @@ test('the undo of the latest wait ended is in view when they are many', async ({
   await page.goto(`/tasks/${w.first}`)
   const box = page.locator('.waitnotice--ended')
   for (const name of names) {
-    const row = page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })
+    const row = page.locator('.connections__row:not(.connections__row--ended)', { hasText: `${name} ${w.stamp}` })
     await row.getByRole('button', { name: /^(Let it start|Non farlo aspettare più)$/ }).click()
     await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
     const undo = box.locator('li', { hasText: `${name} ${w.stamp}` }).getByRole('button', { name: UNDO })
@@ -165,7 +167,7 @@ test('two waits ended in a row are each put back, also on a phone', async ({ pag
   await login(page)
   await page.goto(`/tasks/${w.first}`)
   for (const name of ['reader A', 'reader B']) {
-    const row = page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })
+    const row = page.locator('.connections__row:not(.connections__row--ended)', { hasText: `${name} ${w.stamp}` })
     await row.getByRole('button', { name: /^(Let it start|Non farlo aspettare più)$/ }).click()
     await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
     await expect(row).toHaveCount(0)
@@ -176,10 +178,70 @@ test('two waits ended in a row are each put back, also on a phone', async ({ pag
     const undo = ended.filter({ hasText: `${name} ${w.stamp}` }).getByRole('button', { name: UNDO })
     await expect(undo).toBeInViewport()
     await undo.click()
-    await expect(page.locator('.connections__row', { hasText: `${name} ${w.stamp}` })).toHaveCount(1)
+    await expect(page.locator('.connections__row:not(.connections__row--ended)', { hasText: `${name} ${w.stamp}` })).toHaveCount(1)
   }
   await expect(ended).toHaveCount(0)
   expect(await w.holds(w.a)).toHaveLength(1)
   expect(await w.holds(w.b)).toHaveLength(1)
   await w.ctx.dispose()
 })
+
+// On 2026-12-20 a person ended a wait in production, closed the task, opened
+// it again and found no way to put the wait back: the undo lived only on the
+// page that had ended it.
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`a wait ended is put back after the page is left, at ${viewport.width}px`, async ({ page }) => {
+    const w = await world()
+    await page.setViewportSize(viewport)
+    await login(page)
+    await page.goto(`/tasks/${w.a}`)
+    const notice = page.getByTestId('wait-notice')
+    await notice.getByRole('button', { name: END }).click()
+    await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
+    await expect(notice).toHaveCount(0)
+    expect(await w.holds(w.a)).toEqual([])
+
+    const ended = (where: Page) => where.getByTestId('ended-waits').filter({ hasText: `shared first ${w.stamp}` })
+    const putBack = async () => {
+      const list = ended(page)
+      await list.scrollIntoViewIfNeeded()
+      await expect(list).toContainText(/waited for|aspettava che finisse/)
+      await expect(list).toContainText('it reads what that writes')
+      await expect(list).toContainText(/Ended by|Tolta da/)
+      await list.getByRole('button', { name: BACK }).click()
+      const dialog = page.getByRole('dialog', { name: BACK_ASK })
+      await expect(dialog).toContainText(`reader A ${w.stamp}`)
+      await expect(dialog).toContainText(/will not be able to start|non potrà iniziare/)
+      await dialog.getByRole('button', { name: BACK }).click()
+      await expect(page.getByTestId('wait-notice')).toContainText(`shared first ${w.stamp}`)
+      await expect(ended(page)).toHaveCount(0)
+      expect(await w.holds(w.a)).toHaveLength(1)
+    }
+
+    // Reloaded: the undo is gone with the page, the list is not.
+    await page.reload()
+    await expect(page.getByRole('button', { name: UNDO })).toHaveCount(0)
+    await putBack()
+
+    // Ended again, the task closed, and opened as a window over the list.
+    await page.getByTestId('wait-notice').getByRole('button', { name: END }).click()
+    await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
+    await page.keyboard.press('Escape')
+    await page.goto('/tasks')
+    await page.locator(`text=reader A ${w.stamp}`).first().click()
+    await expect(page.locator('.entity-dialog')).toBeVisible()
+    await putBack()
+    // The other end of the wait lists it too, and the graph.
+    await page.getByTestId('wait-notice').getByRole('button', { name: END }).click()
+    await page.getByRole('dialog', { name: ASK }).getByRole('button', { name: END }).click()
+    await page.goto(`/tasks/${w.first}`)
+    await expect(page.getByTestId('ended-waits')).toContainText(`reader A ${w.stamp}`)
+    await page.goto('/graph')
+    await expect(page.getByTestId('ended-waits')).toContainText(`reader A ${w.stamp}`)
+    await w.ctx.dispose()
+  })
+}
+

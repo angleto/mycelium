@@ -18,6 +18,7 @@ import { GraphRoute } from './GraphRoute'
 const A = '00000000-0000-4000-8000-000000000001'
 const B = '00000000-0000-4000-8000-000000000002'
 const posted: unknown[] = []
+let ended: unknown[] = []
 let host: HTMLDivElement
 let root: Root
 
@@ -25,6 +26,7 @@ beforeEach(async () => {
   await i18n.changeLanguage('it')
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-0000000000aa' })
   posted.length = 0
+  ended = []
   fetchMock.mockImplementation(async (input: unknown) => {
     const req = input as Request
     const path = new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')
@@ -33,7 +35,9 @@ beforeEach(async () => {
     const body =
       path === '/graph'
         ? { nodes: [node(A, 'Build'), node(B, 'Ship')], edges: [] }
-        : path === '/tasks'
+        : path === '/dependencies/ended'
+          ? { items: ended, next_cursor: null }
+          : path === '/tasks'
           ? [A, B].map((id, i) => ({ id, title: ['Build', 'Ship'][i], state_id: 's', tags: [] }))
           : []
     return new Response(JSON.stringify(body), {
@@ -84,5 +88,42 @@ it('two clicks ask why the second waits, and set nothing without a reason', asyn
   await settle()
   expect(posted).toEqual([
     { predecessor_id: A, successor_id: B, type: 'FS', lag_working_minutes: 0, reason: 'it ships it' },
+  ])
+})
+
+it('lists the waits ended in the workspace, to put one back', async () => {
+  ended = [
+    {
+      id: '00000000-0000-4000-8000-0000000000d1',
+      type: 'FS',
+      reason: 'it ships it',
+      set_by: 'ada',
+      set_by_agent: false,
+      set_at: '2026-12-19T10:00:00Z',
+      predecessor_id: A,
+      predecessor_title: 'Build',
+      predecessor_state: 'todo',
+      successor_id: B,
+      successor_title: 'Ship',
+      successor_state: 'todo',
+      lag_working_minutes: 0,
+      ended_by: 'ada',
+      ended_by_agent: false,
+      ended_at: '2026-12-20T21:23:20Z',
+      would_hold: true,
+    },
+  ]
+  await act(async () =>
+    root.render(
+      <MemoryRouter>
+        <GraphRoute />
+      </MemoryRouter>,
+    ),
+  )
+  await settle()
+  const list = host.querySelector('[data-testid=ended-waits]')!
+  expect(list.textContent).toContain('«Ship» aspettava che finisse «Build».')
+  expect([...list.querySelectorAll('button')].map((b) => b.textContent)).toEqual([
+    i18n.t('waits.putBack'),
   ])
 })

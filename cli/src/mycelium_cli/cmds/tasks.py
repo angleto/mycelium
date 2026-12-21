@@ -23,7 +23,7 @@ from mycelium_cli.cmds._common import (
     upload_attachments,
 )
 from mycelium_cli.completion import complete_task_id
-from mycelium_cli.http import CLIError
+from mycelium_cli.http import CLIError, error_code
 from mycelium_cli.ui import (
     body_or_none,
     edit_in_editor,
@@ -175,10 +175,31 @@ def show(
     with client() as c:
         full = _resolve_task(c, task_id)
         task = get_json(c.get(f"/tasks/{full}"))
-        comments = get_json(c.get(f"/tasks/{full}/comments"))
-        reminders = get_json(c.get(f"/tasks/{full}/reminders"))
+        # Comments, reminders and ended waits are each their own read with its
+        # own scope (comments:read, notifications:read, dependencies:read), and
+        # a credential may hold tasks:read without them: the self-service and
+        # the extension scope sets hold none of the three. A read refused for
+        # a missing scope is left out and said; any other failure still fails.
+        left_out: list[dict[str, str]] = []
+        comments = _optional_read(c.get(f"/tasks/{full}/comments"), "comments", left_out)
+        reminders = _optional_read(c.get(f"/tasks/{full}/reminders"), "reminders", left_out)
+        ended = _optional_read(
+            c.get("/dependencies/ended", params={"task_id": full, "limit": 5}),
+            "ended_waits",
+            left_out,
+        )
     if json_mode():
-        emit_json({"task": task, "comments": comments, "reminders": reminders})
+        emit_json(
+            {
+                "task": task,
+                "comments": comments,
+                "reminders": reminders,
+                "ended_waits": ended["items"] if ended is not None else None,
+                # Each part that is null above because it was refused, with
+                # the server's code; null with no entry here does not occur.
+                "left_out": left_out,
+            }
+        )
         return
     out().print(f"[bold]{task['title']}[/bold]  [dim]({task['state']})[/dim]")
     out().print(
@@ -195,6 +216,15 @@ def show(
             f"  stop waiting: mycelium task unwait {short_id(task['id'])} "
             f"{short_id(hold['task_id'])}"
         )
+    for gone in ended["items"] if ended is not None else []:
+        out().print(
+            f"[bold]Ended:[/bold] {escape(gone['successor_title'])} waited for "
+            f"{escape(gone['predecessor_title'])} {_WAITS_FOR[gone['type']]}"
+        )
+        out().print(f"  {escape(_why(gone))}")
+        out().print(f"  {escape(_ended(gone))}; put back: mycelium task rewait {gone['id']}")
+    if ended is not None and ended["next_cursor"]:
+        out().print("  [dim]and more ended before: GET /dependencies/ended[/dim]")
     if task.get("verifier_id"):
         # Who checks the work in the checking station; a person here asked
         # to, and an agent does not close the task while they are.
@@ -218,6 +248,26 @@ def show(
         out().print("\n[bold]comments[/bold]")
         for cm in comments:
             out().print(f"  [{short_id(cm.get('id'))}] {cm.get('body')}")
+    for part in left_out:
+        out().print(
+            f"[dim]{_LEFT_OUT[part['part']]} not shown: this credential may not read them "
+            f"({part['code']}).[/dim]"
+        )
+
+
+_SCOPE_DENIED = "agent.scope_denied"
+_LEFT_OUT = {"comments": "Comments", "reminders": "Reminders", "ended_waits": "Ended waits"}
+
+
+def _optional_read(resp: Any, part: str, left_out: list[dict[str, str]]) -> Any:
+    """The body of a read `task show` can do without, or None when the
+    server refused it for a scope the credential lacks, recorded in
+    ``left_out``. Only that refusal: a 403 for a role or a person-only act,
+    or any other failure, raises as every read does."""
+    if resp.status_code == 403 and error_code(resp) == _SCOPE_DENIED:
+        left_out.append({"part": part, "code": _SCOPE_DENIED})
+        return None
+    return get_json(resp)
 
 
 class _IndexScope(enum.StrEnum):
@@ -1666,6 +1716,15 @@ def _why(wait: dict[str, Any]) -> str:
         by_whom = f"an agent ({who})" if back.get("by_agent") else who
         again = f"; put back by {by_whom} on {str(back['at'])[:10]}"
     return f"why: {reason}  (set{by} on {str(wait.get('set_at') or '?')[:10]}{again})"
+
+
+def _ended(gone: dict[str, Any]) -> str:
+    """Who ended a wait and when."""
+    who = gone.get("ended_by")
+    by = ""
+    if who:
+        by = f" by an agent ({who})" if gone.get("ended_by_agent") else f" by {who}"
+    return f"ended{by} on {str(gone['ended_at'])[:10]}"
 
 
 def _find_wait(c: Any, task_id: str, other_id: str) -> dict[str, Any]:
