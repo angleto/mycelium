@@ -504,10 +504,12 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    not being heard is refused, and one nobody claims expires, so an agent
    never starts at a time its person no longer expects. One claimed and
    never reported is uncertain, as a message is in ADR-0079, and the person
-   decides. Two driven sessions never share a folder: an order without a
-   worktree is refused while another holds it. The instruction is read by
-   its author and by the credential that claims it, not by other members
-   and not over MCP, as ADR-0079 section 1 has it for messages.
+   decides. Two driven sessions never share a folder, whatever profile
+   drives them: an order without a worktree is refused while another holds
+   it. The order's record gives its instruction only to its author and to
+   the credential that claims it. Once the session starts, that text is its
+   first prompt, and is read as every last prompt is (ADR-0079, amendment
+   of 2026-12-08): redacted, on the session's row, by the workspace.
 4. **The machine sets a ceiling the hub cannot raise.** A local file maps
    each allowed project to a folder and bounds services, permission mode
    and number of sessions. An order outside it is refused with the reason.
@@ -518,9 +520,10 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    the file turns it on. The file is read once at start and may not live
    inside an allowed folder. Folder paths stay on the machine; the hub sees
    project names. This list is the only gate on a folder, since `-p` asks
-   no trust question. The mode does not undo what the person already allows
-   in the service's own settings: such a call runs with no question, as in
-   their terminal.
+   no trust question. A driver registers "read only"
+   only if it denies every write whatever the service's own settings say.
+   "Ask before acting" does not undo what the person already allows there:
+   such a call runs with no question, as in their terminal.
 5. **A permission prompt becomes a decision request** (ADR-0122) with the
    session as its subject, written by the server from what the orchestrator
    reports: the tool, its input and the reason. Two options, allow this
@@ -547,7 +550,8 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    closes one the orchestrator reports, because a host's list need not name
    it. A driven session is idle when its turn has ended and no permission
    is open: nobody types into it, so the idle signal ADR-0079 waits for
-   before a `wake` would never come. A turn that ended says only that: work
+   before a `wake` would never come. Its other condition stays: no wake
+   while a decision request of the session is open. A turn that ended says only that: work
    is done when the task is handed over, never because an agent stopped.
 8. **Ends are explicit.** The person stops one session, every session of a
    machine, or all of theirs. A stop for a machine that is not heard is
@@ -555,8 +559,8 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    before anything else. Each local agent runs in a process group of its
    own, recorded on the machine with its start time, and ending it ends the
    group. **An orchestrator that dies leaves its agents running**, so at
-   its next start it ends the groups it finds alive before it resumes any
-   session: otherwise two agents would work in one conversation. It then
+   its next start it ends the groups it finds alive before it resumes any session: otherwise two agents would work in one
+   conversation. It ends only groups its own profile recorded. It then
    resumes by id where the service can, sends nothing, and marks a turn
    that was cut as interrupted for the person to decide. Every end is
    reported, killed agents included. To go on in a terminal the person

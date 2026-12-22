@@ -493,7 +493,9 @@ applies for Claude Code).
 - Sessions from `claude_code`, `codex`, `gemini_cli`, and `agy` appear together
   on the sessions page and in `workers_list` with honest capability gaps.
 - Adding another harness means dropping one adapter module and widening the
-  closed `SessionAgent` enum, without rewriting hook routing or UI logic.
+  closed `SessionAgent` enum, without rewriting hook routing or UI logic. (Amended
+  2026-12-22: the enum goes, and only the adapter module is added; task
+  693520a9.)
 
 **Alternatives rejected.**
 
