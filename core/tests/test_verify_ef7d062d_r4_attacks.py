@@ -51,6 +51,7 @@ from mycelium_core.services import (
     annotations,
     kg,
     note_derivation,
+    note_lineage,
     note_links,
     note_parts,
     trash,
@@ -325,16 +326,8 @@ async def test_what_the_backfill_must_tie(
         for table in ("generation_source", "note_derivation"):
             conn.execute(sa.text(f"DELETE FROM {table} WHERE org_id = :o"), {"o": org})  # noqa: S608 (two literals)
         conn.execute(sa.text(f"ALTER TABLE generation_source DISABLE {trigger}"))
-        for statement in (
-            mig._BACKFILL_LINKS,
-            mig._BACKFILL_REVISIONS,
-            mig._BACKFILL_MERGED_PARTS,
-            mig._LINEAGE,
-            mig._BACKFILL_WHOLE_PARTS,
-            mig._BACKFILL_WHOLE_NOTES,
-        ):
+        for statement in (mig._BACKFILL_LINKS, mig._BACKFILL_REVISIONS, *mig._BACKFILL_LINEAGE):
             conn.exec_driver_sql(statement)
-        conn.exec_driver_sql("DROP TABLE note_lineage_backfill")
         conn.execute(sa.text(f"ALTER TABLE generation_source ENABLE {trigger}"))
     if case != "a part deleted for good":
         async with _person(org, user) as s:
@@ -357,8 +350,12 @@ async def test_the_log_of_a_part_deleted_for_good_keeps_no_words(
     owner: sa.Engine,  # noqa: F811
     merged: bool,
 ) -> None:
-    """An edit of a part logs its new body under the part's id. The part is
-    deleted for good, so it is in no table when the note is erased."""
+    """An edit of a part logged its new body under the part's id. The part is
+    deleted for good, so it is in no table when the note is erased.
+
+    An edit no longer logs the words (they are in the note's revision), and a
+    row written before that is redacted: it is planted here as the edit wrote
+    it, ``{"body": ...}`` under the part's id and nothing naming the note."""
     org, user = await _org()
     m = _marker()
     async with tenant_session(str(org), str(user)) as s:
@@ -382,6 +379,20 @@ async def test_the_log_of_a_part_deleted_for_good_keeps_no_words(
     async with _person(org, user) as s:
         await note_parts.trash_part(s, org_id=org, actor_id=user, part_id=part_id)
         await note_parts.delete_part(s, org_id=org, actor_id=user, part_id=part_id)
+    assert "activity_log.diff" not in _where(owner, m)
+    with owner.begin() as c:
+        c.execute(
+            sa.text(
+                "INSERT INTO activity_log (org_id, actor_id, entity, entity_id, action, diff) "
+                "VALUES (:org, :user, 'note_part', :part, 'update', CAST(:diff AS jsonb))"
+            ),
+            {
+                "org": org,
+                "user": user,
+                "part": part_id,
+                "diff": json.dumps({"body": f"diagnosis {m}"}),
+            },
+        )
     assert "activity_log.diff" in _where(owner, m)
     await _erase(org, user, src)
     assert _where(owner, m) == []
@@ -416,7 +427,7 @@ async def test_a_writer_locks_the_origin_before_a_note_that_passed_its_parts_on(
 
     async def write() -> None:
         async with tenant_session(str(org), str(user)) as s:
-            await note_derivation.hold_lineage(s, [b])
+            await note_lineage.hold_lineage(s, [b])
 
     async with _person(org, user) as s:
         await s.execute(select(Note.id).where(Note.id == src).with_for_update())
@@ -442,11 +453,11 @@ async def test_a_generator_s_hold_stops_only_an_erasure(second: str) -> None:
     async with tenant_session(str(org), str(user)) as s:
         note_id = (await _note(s, org, user, "n", "words")).id
     async with tenant_session(str(org), str(user)) as run:
-        await note_derivation.hold_lineage(run, [note_id])
+        await note_lineage.hold_lineage(run, [note_id])
         async with _person(org, user) as s:
             await s.execute(sa.text("SET LOCAL lock_timeout = '2s'"))
             if second == "another generator":
-                await note_derivation.hold_lineage(s, [note_id])
+                await note_lineage.hold_lineage(s, [note_id])
             else:
                 note = await s.get(Note, note_id)
                 assert note is not None

@@ -27,6 +27,7 @@ tsvectors, ``entity_revision.snapshot``, ``kg_entity.name`` and
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import logging.config
 import os
@@ -310,7 +311,8 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
             {"o": str(org), "n": str(d1_id)},
         )
     before = _where(owner, m)
-    assert "activity_log.diff" in before, before
+    # An edit of a part logs which fields changed, not their words.
+    assert "activity_log.diff" not in before, before
 
     async with _person(org, user) as s:
         erased = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src_id)
@@ -811,8 +813,8 @@ async def test_only_a_person_erases(kind: str, subject: str | None) -> None:
 
 
 async def test_the_log_keeps_no_words_of_an_erased_note(owner: sa.Engine) -> None:
-    """The activity log is append-only, and a part's edit logs the text it
-    wrote. The erasure replaces the ``diff`` of the rows about what it erased
+    """The activity log is append-only, and a part's edit logged the text it
+    wrote until this revision. The erasure replaces the ``diff`` of the rows about what it erased
     with a marker, and nothing else: the other columns, the other rows and
     the erasure's own row (which holds ids) are as they were."""
     org, user = await _org()
@@ -820,6 +822,7 @@ async def test_the_log_keeps_no_words_of_an_erased_note(owner: sa.Engine) -> Non
     async with tenant_session(str(org), str(user)) as s:
         src = await _note(s, org, user, "s", "first words")
         other = await _note(s, org, user, "o", "other words")
+        parts: list[uuid.UUID] = []
         for note in (src, other):
             part = (
                 await s.execute(select(NotePart).where(NotePart.note_id == note.id))
@@ -832,7 +835,21 @@ async def test_the_log_keeps_no_words_of_an_erased_note(owner: sa.Engine) -> Non
                 expected_version=part.version,
                 body=f"edited {m}",
             )
+            parts.append(part.id)
         src_id, other_id = src.id, other.id
+    # An edit logs which fields it changed, not their words. A row written
+    # before that held the body, under the part's id and nothing naming the
+    # note: planted as it was written, for both notes.
+    assert "activity_log.diff" not in _where(owner, m)
+    with owner.begin() as c:
+        for part_id in parts:
+            c.execute(
+                text(
+                    "INSERT INTO activity_log (org_id, actor_id, entity, entity_id, action, diff)"
+                    " VALUES (:o, :u, 'note_part', :p, 'update', CAST(:d AS jsonb))"
+                ),
+                {"o": org, "u": user, "p": part_id, "d": json.dumps({"body": f"edited {m}"})},
+            )
     with owner.connect() as c:
         before = {
             r[0]: r
@@ -855,7 +872,7 @@ async def test_the_log_keeps_no_words_of_an_erased_note(owner: sa.Engine) -> Non
         assert [v for k, v in enumerate(after[i]) if k != diff] == [
             v for k, v in enumerate(before[i]) if k != diff
         ]
-    # The erased note's edit lost its words; the other note's kept them.
+    # The erased note's row lost its words; the other note's kept them.
     with owner.connect() as c:
         holding = c.execute(
             text("SELECT count(*) FROM activity_log WHERE org_id = :o AND diff::text LIKE :m"),

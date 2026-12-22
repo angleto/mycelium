@@ -57,7 +57,7 @@ class GenerationSource(OrgScopedMixin, Base):
     __table_args__ = (
         CheckConstraint(
             "num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id,"
-            " part_id) = 1",
+            " part_id, moved_part_id, host_note_id, kg_edge_id) = 1",
             name="ck_generation_source_one_output",
         ),
         CheckConstraint(
@@ -67,6 +67,10 @@ class GenerationSource(OrgScopedMixin, Base):
         CheckConstraint(
             "derived_note_id IS NULL OR source_note_id IS NULL",
             name="ck_generation_source_note_from_note_is_a_derivation",
+        ),
+        CheckConstraint(
+            "host_note_id <> source_note_id",
+            name="ck_generation_source_not_its_own_host",
         ),
     )
 
@@ -96,6 +100,20 @@ class GenerationSource(OrgScopedMixin, Base):
     # task's work note. No foreign key: a part binned and restored keeps its
     # id across two tables, and the record with it.
     part_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # A part a merge moved out of the source into another note. No foreign
+    # key, for the same reason.
+    moved_part_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    # A note that received text of the source without being written from it:
+    # a merge into it, a handoff written into it. The row stays when the part
+    # moves on or is deleted for good; the erasure finds the hosts by it, and a
+    # writer orders its locks by it (``services.note_lineage``).
+    host_note_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True
+    )
+    # A fact read from the source (``kg.add_fact``).
+    kg_edge_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("kg_edge.id", ondelete="CASCADE"), nullable=True
+    )
     source_note_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True
     )

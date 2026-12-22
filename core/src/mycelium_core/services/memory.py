@@ -55,13 +55,12 @@ from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
-from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, billing, idempotency, taxonomy
+from mycelium_core.services import audit, billing, idempotency, note_lineage, taxonomy
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import Chunker
 from mycelium_core.services.rbac import require_role
@@ -1153,6 +1152,10 @@ async def write_memory(
         # memory it merged into when it deduplicated; what the first answer
         # said about the merge is not stored, so the replay does not repeat it.
         return WriteOutcome(blob=await get_blob(session, org_id=org_id, blob_id=claimed.created_id))
+    # A memory written from a note holds text of what that note came from:
+    # cited too, so the erasure of the origin finds it after the note it
+    # names is deleted for good (docs/adr/0106).
+    sources = await note_lineage.cited_with_origins(session, sources)
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
     # the write came in through an agent token, so a blob's ``created_by`` is
@@ -2379,15 +2382,17 @@ async def consolidate(
     await session.execute(
         update(MemoryBlob).where(MemoryBlob.id.in_(member_ids)).values(cluster_id=cluster_id)
     )
-    # Preserve provenance: copy every member source onto the concept.
+    # Preserve provenance: copy every member source onto the concept, with
+    # what the notes they cite came from (a member written before its notes'
+    # origins were cited, docs/adr/0106).
     src_rows = (
         await session.execute(
             select(BlobSource.source_kind, BlobSource.source_id)
             .where(BlobSource.blob_id.in_(member_ids))
             .distinct()
         )
-    ).all()
-    for kind, sid in src_rows:
+    ).tuples()
+    for kind, sid in await note_lineage.cited_with_origins(session, sorted(src_rows)):
         session.add(
             BlobSource(
                 blob_id=consolidated.id,
@@ -2470,12 +2475,8 @@ async def _hold_what_members_cite(
             .all()
         )
     if note_ids:
-        await session.execute(
-            select(Note.id)
-            .where(Note.id.in_(sorted(note_ids, key=str)))
-            .order_by(Note.id)
-            .with_for_update(key_share=True)
-        )
+        # Their ancestors first, as every writer holds them (note_lineage).
+        await note_lineage.hold_lineage(session, note_ids, require=False)
     if by_kind["email_message"]:
         await session.execute(
             select(EmailMessage.id)

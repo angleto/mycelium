@@ -27,7 +27,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, comment_search
+from mycelium_core.services import audit, comment_search, note_lineage
 from mycelium_core.services.memory import erase_blobs_for_sources
 from mycelium_core.services.rbac import require_role
 
@@ -120,15 +120,16 @@ async def purge_rows(
     Off-DB attachment bytes go first, then the search blobs by provenance,
     then the row DELETEs whose FK CASCADEs clear the satellites.
 
-    The notes' rows are locked first, in id order, before their blobs are
-    erased: the note before its blobs is the order of a move, which
-    re-scopes the blobs of a note it holds (the inbound router's move
-    too), and the erasure of one note deadlocked with the router when it
-    took the blobs first (``note_erasure.gdpr_erase_note``)."""
-    if note_ids:
-        await session.execute(
-            select(Note.id).where(Note.id.in_(note_ids)).order_by(Note.id).with_for_update(of=Note)
-        )
+    The notes' rows are locked first, before their blobs are erased: the
+    note before its blobs is the order of a move, which re-scopes the blobs
+    of a note it holds (the inbound router's move too), and the erasure of
+    one note deadlocked with the router when it took the blobs first
+    (``note_erasure.gdpr_erase_note``). They are locked one at a time in
+    the order a writer holds the notes it read (``note_lineage``), not by
+    id: a writer holding an earlier one and waiting for a later one would
+    otherwise wait for this, which waits for it."""
+    for note_id in await note_lineage.in_lock_order(session, note_ids):
+        await session.execute(select(Note.id).where(Note.id == note_id).with_for_update(of=Note))
     if task_ids or note_ids:
         # S3-backed attachments need the bucket cleanup before the row
         # CASCADE drops their metadata (otherwise we orphan objects).

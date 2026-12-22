@@ -40,11 +40,17 @@ ADR, and an erasure of such a note reaches the note and what was written from
 it, not the source that is already gone.
 
 ``generation_source`` also gets a row for every part that came out of another
-note: from ``merged_from_note_id`` of the live and the binned parts, which
-names the last merge, and from the revisions of a note that photographed a
-part which now sits in another, which tell the earlier ones. Both tables hold
-the whole lineage of a text and not its last step, so the backfill ends by
-adding to every row what its source itself came from.
+note (``moved_part_id``) and for every note that received such a part
+(``host_note_id``): from ``merged_from_note_id`` of the live and the binned
+parts, which names the last merge, and from the revisions of every note that
+held a part, read in the order of each note's first photograph, which tell
+the earlier ones, also of a part since deleted for good. Both tables hold the
+whole lineage of a text and not its last step, so the backfill then adds to
+every row what its source itself came from; and to every free memory that
+cites a note or a part, every fact read in a note (``kg_edge_id``) and every
+entity linked to a note, the notes that note came from. Without that, a
+memory or a fact read in a distillation stopped naming the source once the
+distillation was purged (verification of d154ad98).
 
 ``entity_revision_no_update_sealed`` lets a sealed revision lose the pointer to
 the revision it restored, once that one is gone. The foreign key sets it to
@@ -68,7 +74,12 @@ kept), so the next sync does not store it again.
     when the redaction runs)
     The log is append-only and the application holds no UPDATE on it. A row
     about an erased note (its subject, or a mention in its ``diff``) can hold
-    the note's text: the edit of a part logs the fields it changed. The
+    the note's text: the edit of a part logged the words it wrote, until the
+    revision that made it log the names of the fields. The first function
+    also finds the parts of the declared notes already deleted for good,
+    which the application cannot name, from the notes' revisions, the log's
+    own record of the parts created in them and the record of the parts
+    written or moved out of them. The
     redaction replaces the ``diff`` of those rows with a marker, and only of
     those. The application can write any row it likes into the log, so the
     ids are not taken on its word: the erasure declares them to
@@ -358,11 +369,8 @@ def upgrade() -> None:
     op.execute(_GENERATION_SOURCE)
     # Before the trigger below, which admits a live part only: a merged part
     # may be in the bin.
-    op.execute(_BACKFILL_MERGED_PARTS)
-    op.execute(_LINEAGE)
-    op.execute(_BACKFILL_WHOLE_PARTS)
-    op.execute(_BACKFILL_WHOLE_NOTES)
-    op.execute("DROP TABLE note_lineage_backfill")
+    for statement in _BACKFILL_LINEAGE:
+        op.execute(statement)
     op.execute(_SEALED.format(pointer=_POINTER_OF_A_GONE_REVISION))
     for col in (
         "derived_note_id",
@@ -371,6 +379,9 @@ def upgrade() -> None:
         "task_id",
         "comment_id",
         "part_id",
+        "moved_part_id",
+        "host_note_id",
+        "kg_edge_id",
         "source_note_id",
         "source_email_message_id",
     ):
@@ -397,7 +408,7 @@ def upgrade() -> None:
         "CREATE TRIGGER trg_activity_log_append_only BEFORE DELETE OR UPDATE ON activity_log "
         "FOR EACH ROW EXECUTE FUNCTION activity_log_append_only()"
     )
-    for body, sig in ((_OPEN, _OPEN_SIG), (_REDACT, _REDACT_SIG)):
+    for body, sig in ((_GONE, _GONE_SIG), (_OPEN, _OPEN_SIG), (_REDACT, _REDACT_SIG)):
         op.execute(body)
         op.execute(f"REVOKE ALL ON FUNCTION {sig} FROM PUBLIC")
         op.execute(f"GRANT EXECUTE ON FUNCTION {sig} TO mycelium_app")
@@ -418,9 +429,15 @@ _JOB_STATUS = (
 # Exactly one output and one source per row; a note written from a note is
 # ``note_derivation``'s, so the erasure reads that pair in one place.
 # ``part_id`` is a part a model wrote into a note that is not its own (a
-# handoff in a task's work note). It has no foreign key: a part binned and
-# restored moves between ``note_part`` and ``note_part_trash`` under one id,
-# and a cascade would lose the record at the first of the two.
+# handoff in a task's work note); ``moved_part_id`` is a part a merge moved
+# out of the source into another note. Neither has a foreign key: a part
+# binned and restored moves between ``note_part`` and ``note_part_trash``
+# under one id, and a cascade would lose the record at the first of the two.
+# ``host_note_id`` is a note that received text of the source without being
+# written from it (a merge into it, a handoff written into it), and keeps
+# the row after the part has moved on or was deleted for good: the erasure
+# finds the hosts by it, and a writer orders its locks by it. ``kg_edge_id``
+# is a fact read from the source.
 _GENERATION_SOURCE = f"""
 CREATE TABLE {_G} (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -431,19 +448,24 @@ CREATE TABLE {_G} (
     task_id uuid REFERENCES tasks(id) ON DELETE CASCADE,
     comment_id uuid REFERENCES comments(id) ON DELETE CASCADE,
     part_id uuid,
+    moved_part_id uuid,
+    host_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
+    kg_edge_id uuid REFERENCES kg_edge(id) ON DELETE CASCADE,
     source_note_id uuid REFERENCES notes(id) ON DELETE CASCADE,
     source_email_message_id uuid REFERENCES email_messages(id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT ck_{_G}_one_output
         CHECK (num_nonnulls(derived_note_id, telegram_job_id, email_job_id, task_id, comment_id,
-                            part_id) = 1),
+                            part_id, moved_part_id, host_note_id, kg_edge_id) = 1),
     CONSTRAINT ck_{_G}_one_source
         CHECK (num_nonnulls(source_note_id, source_email_message_id) = 1),
     CONSTRAINT ck_{_G}_note_from_note_is_a_derivation
         CHECK (derived_note_id IS NULL OR source_note_id IS NULL),
+    CONSTRAINT ck_{_G}_not_its_own_host
+        CHECK (host_note_id <> source_note_id),
     CONSTRAINT uq_{_G}_pair UNIQUE NULLS NOT DISTINCT
         (derived_note_id, telegram_job_id, email_job_id, task_id, comment_id, part_id,
-         source_note_id, source_email_message_id)
+         moved_part_id, host_note_id, kg_edge_id, source_note_id, source_email_message_id)
 )
 """
 
@@ -475,40 +497,78 @@ _POINTER_OF_A_GONE_REVISION = """
            AND NOT (NEW.restored_from IS NULL AND NOT EXISTS (
                  SELECT 1 FROM entity_revision r WHERE r.id = OLD.restored_from))"""
 
+# The parts a merge moved, and the notes that received them. Two histories
+# say where a part has been: ``merged_from_note_id`` of a live or binned part
+# (the last merge), and the revisions of every note that held it, read in the
+# order of each note's first photograph, the note holding it now last. Every
+# note that held the part before another is a source of the part and of that
+# later note, which received its text (a host). A part deleted for good is
+# read from the revisions alone: its last photographer received it.
+# What this cannot tell: a part merged back into a note that held it before
+# keeps that note's first photograph, so the note counts as an earlier holder
+# only. Measured on the checker's two histories of 21 December 2026 (task
+# ef7d062d): a part merged into a host and deleted for good, and a host
+# distilled with a part now in the bin.
 _BACKFILL_MERGED_PARTS = f"""
-INSERT INTO {_G} (org_id, part_id, source_note_id)
+INSERT INTO {_G} (org_id, moved_part_id, host_note_id, source_note_id)
 WITH part AS (
     SELECT id, org_id, note_id, merged_from_note_id FROM note_part
     UNION ALL
     SELECT id, org_id, note_id, merged_from_note_id FROM note_part_trash
 ), photographed AS (
-    SELECT DISTINCT r.org_id, r.entity_id AS note_id, p ->> 'id' AS part_id
+    SELECT r.org_id, r.entity_id AS note_id, p ->> 'id' AS part_id,
+           min(r.started_at) AS first_at
     FROM entity_revision r
     CROSS JOIN LATERAL jsonb_array_elements(
         CASE WHEN jsonb_typeof(r.snapshot -> 'parts') = 'array'
              THEN r.snapshot -> 'parts' ELSE '[]'::jsonb END) p
     WHERE r.entity_kind = 'note'
+      AND (p ->> 'id') ~ '^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$'
+    GROUP BY r.org_id, r.entity_id, p ->> 'id'
+), held AS (
+    -- Every note that held the part, in the order it first did: those its
+    -- revisions photographed, and the one holding it now, last.
+    SELECT ph.org_id, ph.part_id::uuid AS part_id, ph.note_id, ph.first_at
+    FROM photographed ph
+    JOIN notes n ON n.id = ph.note_id AND n.org_id = ph.org_id
+    WHERE NOT EXISTS (
+        SELECT 1 FROM part WHERE part.id::text = ph.part_id AND part.note_id = ph.note_id)
+    UNION ALL
+    SELECT part.org_id, part.id, part.note_id, 'infinity'::timestamptz
+    FROM part
+), passed AS (
+    -- Each note that held the part before another gave it its text.
+    SELECT earlier.org_id, earlier.part_id, earlier.note_id AS source_id,
+           later.note_id AS holder_id
+    FROM held earlier
+    JOIN held later ON later.part_id = earlier.part_id AND later.org_id = earlier.org_id
+     AND (later.first_at, later.note_id::text) > (earlier.first_at, earlier.note_id::text)
+    WHERE earlier.note_id <> later.note_id
+    UNION
+    SELECT part.org_id, part.id, part.merged_from_note_id, part.note_id
+    FROM part JOIN notes n ON n.id = part.merged_from_note_id AND n.org_id = part.org_id
+    WHERE part.merged_from_note_id <> part.note_id
 )
-SELECT part.org_id, part.id, part.merged_from_note_id
-FROM part JOIN notes n ON n.id = part.merged_from_note_id AND n.org_id = part.org_id
-WHERE part.merged_from_note_id <> part.note_id
+SELECT org_id, part_id, NULL::uuid, source_id FROM passed
 UNION
-SELECT part.org_id, part.id, ph.note_id
-FROM part
-JOIN photographed ph ON ph.part_id = part.id::text AND ph.org_id = part.org_id
-JOIN notes n ON n.id = ph.note_id AND n.org_id = part.org_id
-WHERE ph.note_id <> part.note_id
+SELECT org_id, NULL::uuid, holder_id, source_id FROM passed
 ON CONFLICT DO NOTHING
 """
 
-# (note, a note its text came from), followed to the origin.
+# (note, a note its text came from), followed to the origin: what a model
+# wrote it from, and what its parts came from, live or in its part bin.
 _LINEAGE = f"""
 CREATE TEMPORARY TABLE note_lineage_backfill ON COMMIT DROP AS
-WITH RECURSIVE step AS (
+WITH RECURSIVE part AS (
+    SELECT id, note_id FROM note_part
+    UNION ALL
+    SELECT id, note_id FROM note_part_trash
+), step AS (
     SELECT derived_note_id AS note_id, source_note_id FROM {_T}
     UNION
     SELECT p.note_id, g.source_note_id
-    FROM {_G} g JOIN note_part p ON p.id = g.part_id
+    FROM {_G} g JOIN part p ON p.id = coalesce(g.part_id, g.moved_part_id)
+    WHERE g.source_note_id IS NOT NULL
 ), whole AS (
     SELECT note_id, source_note_id FROM step
     UNION
@@ -518,11 +578,13 @@ WITH RECURSIVE step AS (
 SELECT note_id, source_note_id FROM whole WHERE note_id <> source_note_id
 """
 
+# A part, and a host, came from what their source came from.
 _BACKFILL_WHOLE_PARTS = f"""
-INSERT INTO {_G} (org_id, part_id, source_note_id)
-SELECT DISTINCT g.org_id, g.part_id, l.source_note_id
+INSERT INTO {_G} (org_id, moved_part_id, host_note_id, source_note_id)
+SELECT DISTINCT g.org_id, g.moved_part_id, g.host_note_id, l.source_note_id
 FROM {_G} g JOIN note_lineage_backfill l ON l.note_id = g.source_note_id
-WHERE g.part_id IS NOT NULL
+WHERE (g.moved_part_id IS NOT NULL OR g.host_note_id IS NOT NULL)
+  AND l.source_note_id IS DISTINCT FROM g.host_note_id
 ON CONFLICT DO NOTHING
 """
 
@@ -532,6 +594,67 @@ SELECT DISTINCT d.org_id, l.source_note_id, d.derived_note_id
 FROM {_T} d JOIN note_lineage_backfill l ON l.note_id = d.derived_note_id
 ON CONFLICT DO NOTHING
 """
+
+# A memory citing a note, or a part of one, cites what that note came from
+# (``note_lineage.cited_with_origins``). Only a free memory: the index of a
+# note part cites the part alone, and goes with it.
+_BACKFILL_MEMORIES = """
+INSERT INTO blob_sources (blob_id, org_id, source_kind, source_id, chunk_index)
+WITH cited AS (
+    SELECT bs.blob_id, bs.org_id, n.id AS note_id
+    FROM blob_sources bs JOIN notes n ON n.id::text = bs.source_id AND n.org_id = bs.org_id
+    WHERE bs.source_kind = 'note'
+    UNION
+    SELECT bs.blob_id, bs.org_id, p.note_id
+    FROM blob_sources bs
+    JOIN (SELECT id, org_id, note_id FROM note_part
+          UNION ALL SELECT id, org_id, note_id FROM note_part_trash) p
+      ON p.id::text = bs.source_id AND p.org_id = bs.org_id
+    WHERE bs.source_kind = 'note_part'
+)
+SELECT DISTINCT c.blob_id, c.org_id, 'note', o.note_id::text, 0
+FROM cited c
+CROSS JOIN LATERAL (
+    SELECT c.note_id
+    UNION SELECT l.source_note_id FROM note_lineage_backfill l WHERE l.note_id = c.note_id
+) o
+WHERE NOT EXISTS (SELECT 1 FROM note_part_index_pointer x WHERE x.blob_id = c.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM task_index_pointer x WHERE x.blob_id = c.blob_id)
+  AND NOT EXISTS (SELECT 1 FROM comment_index_pointer x WHERE x.blob_id = c.blob_id)
+ON CONFLICT DO NOTHING
+"""
+
+# A fact, and an entity, read from a note came from what that note came
+# from (``kg.add_fact``, ``kg._link_entity_source``).
+_BACKFILL_FACTS = f"""
+INSERT INTO {_G} (org_id, kg_edge_id, source_note_id)
+SELECT e.org_id, e.id, e.source_note_id FROM kg_edge e WHERE e.source_note_id IS NOT NULL
+UNION
+SELECT e.org_id, e.id, l.source_note_id
+FROM kg_edge e JOIN note_lineage_backfill l ON l.note_id = e.source_note_id
+ON CONFLICT DO NOTHING
+"""
+
+_BACKFILL_ENTITIES = """
+INSERT INTO kg_entity_source (org_id, entity_id, source_note_id)
+SELECT DISTINCT s.org_id, s.entity_id, l.source_note_id
+FROM kg_entity_source s JOIN note_lineage_backfill l ON l.note_id = s.source_note_id
+ON CONFLICT DO NOTHING
+"""
+
+# In this order, after ``_BACKFILL_LINKS`` and ``_BACKFILL_REVISIONS``: what
+# a merge moved, the lineage of every note, then everything recorded from a
+# note gets that note's lineage. The tests replay the same tuple.
+_BACKFILL_LINEAGE = (
+    _BACKFILL_MERGED_PARTS,
+    _LINEAGE,
+    _BACKFILL_WHOLE_PARTS,
+    _BACKFILL_WHOLE_NOTES,
+    _BACKFILL_MEMORIES,
+    _BACKFILL_FACTS,
+    _BACKFILL_ENTITIES,
+    "DROP TABLE note_lineage_backfill",
+)
 
 # Read as the caller, like ``note_derivation_same_workspace``: under row-level
 # security a row of another workspace is absent, and the pair is refused.
@@ -552,6 +675,12 @@ BEGIN
         SELECT 1 FROM comments WHERE id = NEW.comment_id AND org_id = NEW.org_id))
      OR (NEW.part_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM note_part WHERE id = NEW.part_id AND org_id = NEW.org_id))
+     OR (NEW.moved_part_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM note_part WHERE id = NEW.moved_part_id AND org_id = NEW.org_id))
+     OR (NEW.host_note_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM notes WHERE id = NEW.host_note_id AND org_id = NEW.org_id))
+     OR (NEW.kg_edge_id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM kg_edge WHERE id = NEW.kg_edge_id AND org_id = NEW.org_id))
      OR (NEW.source_note_id IS NOT NULL AND NOT EXISTS (
         SELECT 1 FROM notes WHERE id = NEW.source_note_id AND org_id = NEW.org_id))
      OR (NEW.source_email_message_id IS NOT NULL AND NOT EXISTS (
@@ -604,13 +733,54 @@ _PENDING = f"""
 CREATE TABLE {_P} (
     xact xid8 NOT NULL DEFAULT pg_current_xact_id(),
     org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    kind text NOT NULL CHECK (kind IN ('note', 'part', 'task', 'comment')),
+    kind text NOT NULL CHECK (kind IN ('note', 'part', 'gone_part', 'task', 'comment')),
     entity_id uuid NOT NULL,
     PRIMARY KEY (xact, kind, entity_id)
 )
 """
 
 _OPEN_SIG = "activity_log_open_erasure(uuid[], uuid[], uuid[], uuid[])"
+
+# A text that is a uuid, whole: what a snapshot or a log row names may be
+# anything, and only an id is cast.
+_UUID_TEXT = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+
+# The parts of these notes that no table holds any more: deleted for good.
+# Named by the notes' revisions, which photographed every part they held, by
+# the log's record of the parts created in them, and by the record of the
+# parts written or moved out of them. The one place this is decided: the
+# erasure's declaration reads it, and so does the service, for the memories
+# that still cite such a part.
+_GONE_SIG = "note_parts_gone(uuid, uuid[])"
+_GONE = f"""
+CREATE FUNCTION note_parts_gone(p_org uuid, p_notes uuid[]) RETURNS SETOF uuid
+    LANGUAGE sql STABLE
+    SET search_path TO 'public', 'pg_temp'
+    AS $fn$
+SELECT DISTINCT c.raw::uuid
+  FROM (
+    SELECT p ->> 'id' AS raw
+      FROM entity_revision r
+     CROSS JOIN LATERAL jsonb_array_elements(
+           CASE WHEN jsonb_typeof(r.snapshot -> 'parts') = 'array'
+                THEN r.snapshot -> 'parts' ELSE '[]'::jsonb END) p
+     WHERE r.org_id = p_org AND r.entity_kind = 'note' AND r.entity_id = ANY(p_notes)
+    UNION
+    SELECT a.entity_id::text
+      FROM activity_log a
+     WHERE a.org_id = p_org AND a.entity = 'note_part' AND a.entity_id IS NOT NULL
+       AND a.diff ->> 'note_id' = ANY(p_notes::text[])
+    UNION
+    SELECT coalesce(g.part_id, g.moved_part_id)::text
+      FROM generation_source g
+     WHERE g.org_id = p_org AND g.source_note_id = ANY(p_notes)
+       AND coalesce(g.part_id, g.moved_part_id) IS NOT NULL
+  ) c
+ WHERE c.raw ~ '{_UUID_TEXT}'
+   AND NOT EXISTS (SELECT 1 FROM note_part WHERE id = c.raw::uuid)
+   AND NOT EXISTS (SELECT 1 FROM note_part_trash WHERE id = c.raw::uuid)
+$fn$
+"""
 
 _OPEN = f"""
 CREATE FUNCTION activity_log_open_erasure(
@@ -658,6 +828,13 @@ BEGIN
   SELECT v_org, 'task', x FROM unnest(v_tasks) x
   UNION ALL
   SELECT v_org, 'comment', x FROM unnest(v_comments) x;
+  -- The parts of these notes already deleted for good, which no table holds
+  -- and the application could not name: their log rows can still hold their
+  -- words (an edit of a part logged its body). Found here, not taken from
+  -- the caller (``note_parts_gone``).
+  INSERT INTO {_P} (org_id, kind, entity_id)
+  SELECT v_org, 'gone_part', x FROM note_parts_gone(v_org, v_notes) x
+   WHERE x <> ALL(v_parts);
 END
 $fn$
 """
@@ -738,7 +915,11 @@ BEGIN
     RAISE EXCEPTION 'erasure % names a task that still holds its text', p_erasure
       USING ERRCODE = 'check_violation';
   END IF;
-  v_all := v_all || v_tasks || v_comments;
+  v_all := v_all || v_tasks || v_comments || ARRAY(
+    SELECT entity_id FROM {_P}
+     WHERE xact = pg_current_xact_id() AND org_id = v_org AND kind = 'gone_part'
+       AND NOT EXISTS (SELECT 1 FROM note_part WHERE id = entity_id)
+       AND NOT EXISTS (SELECT 1 FROM note_part_trash WHERE id = entity_id));
   IF v_ts <> now()
      OR v_notes IS DISTINCT FROM ARRAY(
           SELECT entity_id FROM {_P}
@@ -999,6 +1180,7 @@ def downgrade() -> None:
     op.drop_column("telegram_assistant_jobs", "unbound_at")
     op.execute(f"DROP FUNCTION {_REDACT_SIG}")
     op.execute(f"DROP FUNCTION {_OPEN_SIG}")
+    op.execute(f"DROP FUNCTION {_GONE_SIG}")
     op.execute(f"DROP TABLE {_P}")
     op.execute("DROP TRIGGER trg_notes_generated_have_a_source ON notes")
     op.execute("DROP FUNCTION notes_generated_have_a_source()")

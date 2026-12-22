@@ -87,16 +87,26 @@ async def test_the_backfill_follows_a_text_to_its_origin(
         for statement in (
             migration._BACKFILL_LINKS,
             migration._BACKFILL_REVISIONS,
-            migration._BACKFILL_MERGED_PARTS,
-            migration._LINEAGE,
-            migration._BACKFILL_WHOLE_PARTS,
-            migration._BACKFILL_WHOLE_NOTES,
+            *migration._BACKFILL_LINEAGE,
         ):
             conn.exec_driver_sql(statement)
         parts = {
             (r[0], r[1])
             for r in conn.execute(
-                sa.text("SELECT part_id, source_note_id FROM generation_source WHERE org_id = :o"),
+                sa.text(
+                    "SELECT moved_part_id, source_note_id FROM generation_source "
+                    "WHERE org_id = :o AND moved_part_id IS NOT NULL"
+                ),
+                {"o": org},
+            )
+        }
+        hosts = {
+            (r[0], r[1])
+            for r in conn.execute(
+                sa.text(
+                    "SELECT host_note_id, source_note_id FROM generation_source "
+                    "WHERE org_id = :o AND host_note_id IS NOT NULL"
+                ),
                 {"o": org},
             )
         }
@@ -111,6 +121,9 @@ async def test_the_backfill_follows_a_text_to_its_origin(
         }
         conn.rollback()
     assert parts == {(twice, src), (twice, middle), (once, middle)}
+    # Each note that received the text, from every note it had been in
+    # before: not the source from the middle note, which never gave it any.
+    assert hosts == {(middle, src), (last, src), (last, middle)}
     # The binned part is in no text a model could read.
     assert notes == {
         (atom, last), (atom, middle), (atom, src),

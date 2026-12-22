@@ -256,10 +256,21 @@ async def test_every_step_of_a_lineage_is_recorded() -> None:
             (
                 await s.execute(
                     select(GenerationSource.source_note_id).where(
-                        GenerationSource.part_id.is_not(None)
+                        GenerationSource.moved_part_id.is_not(None),
+                        GenerationSource.org_id == org,
+                    )
+                )
+            ).scalars()
+        )
+        received = set(
+            (
+                await s.execute(
+                    select(GenerationSource.source_note_id).where(
+                        GenerationSource.host_note_id == host
                     )
                 )
             ).scalars()
         )
     assert sources == {src, mid, host}
     assert moved == {src, mid}
+    assert received == {src, mid}

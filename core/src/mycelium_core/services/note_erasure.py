@@ -12,18 +12,27 @@ is found.
   recorded by the generator in the transaction that created it, and refused
   at commit when it is missing).
 - The parts merged out of a note of the closure into another note
-  (``generation_source.part_id``, recorded by the merge). The note that holds
-  them, or whose revisions photographed them (the *host*), stays, without
-  them.
+  (``generation_source.moved_part_id``, recorded by the merge), wherever they
+  are now. Every note that received them, at any remove (the *host*,
+  ``generation_source.host_note_id``, recorded when the text arrived), stays,
+  without them and without the revisions that photographed them. A note the
+  part left before it reached the closure is not a host: it gave the text,
+  it did not receive it.
 - The part a model wrote from a note of the closure into a note that is not
   its own: a handoff in a task's work note (``generation_source.part_id``).
-  The work note is a host like the one above.
+  The work note is a host like the one above, and so are its parts a model
+  wrote from the host; the host's own parts, merged on elsewhere, stay.
 - Everything generated from a host: the notes a model wrote from it, the
   facts extracted from it and the memory blobs that cite it. Nothing
   records whether a generation over the host came before or after the
   merge, so all of it goes; it is generated again from what is left. The
   search blobs of the host's own parts stay: they hold the text of those
   parts, which stays too.
+- What a model, a memory or the knowledge graph wrote from a note that was
+  itself written from the closure and deleted for good since: every writer
+  records the whole lineage of what it read (``note_lineage.lineage``), so
+  the erasure finds it by the erased note's id (``blob_sources``,
+  ``kg_entity_source``, ``generation_source.kg_edge_id``).
 - A note a model wrote from the email message a note of the closure was
   made from (``generation_source``).
 
@@ -144,6 +153,7 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("comments", "note_part_id", Reach.CASCADE),
     ("email_messages", "linked_note_id", Reach.ERASED),
     ("generation_source", "derived_note_id", Reach.DERIVATION),
+    ("generation_source", "host_note_id", Reach.DERIVATION),
     ("generation_source", "source_note_id", Reach.DERIVATION),
     ("ingest_items", "note_id", Reach.ERASED),
     ("kg_edge", "source_note_id", Reach.ERASED),
@@ -251,9 +261,15 @@ async def _lock(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> list[No
 async def _holders(
     session: AsyncSession, part_ids: Iterable[uuid.UUID]
 ) -> tuple[set[uuid.UUID], set[uuid.UUID], set[uuid.UUID]]:
-    """(live part ids, binned part ids, the notes holding them) among these. A
-    note whose revisions photographed one holds it too, when the part has
-    moved on to another note or was deleted for good."""
+    """(live part ids, binned part ids, the notes holding them) among these.
+
+    Only the notes holding a part now. The notes a part passed through on its
+    way, or that deleted it for good, are hosts by their own record
+    (``note_derivation.hosts_from``); a note whose revisions photographed the
+    part *before* it came from the closure is not a host. Taking every note
+    that photographed the part counted that one too: merge S into H, H into
+    L, erase H, and S, which the part left before it ever reached H, lost
+    its revisions and its distillation (verification of d154ad98)."""
     ids = list(set(part_ids))
     if not ids:
         return set(), set(), set()
@@ -265,31 +281,19 @@ async def _holders(
             select(NotePartTrash.id, NotePartTrash.note_id).where(NotePartTrash.id.in_(ids))
         )
     ).all()
-    photographed = (
-        await session.execute(
-            text(
-                """
-                SELECT DISTINCT r.entity_id
-                  FROM entity_revision r
-                  JOIN notes n ON n.id = r.entity_id
-                 WHERE r.entity_kind = 'note'
-                   AND jsonb_typeof(r.snapshot -> 'parts') = 'array'
-                   AND EXISTS (
-                     SELECT 1 FROM jsonb_array_elements(r.snapshot -> 'parts') p
-                      WHERE p ->> 'id' = ANY(CAST(:parts AS text[])))
-                """
-            ),
-            {"parts": [str(p) for p in ids]},
-        )
-    ).scalars()
     return (
         {r[0] for r in live},
         {r[0] for r in binned},
-        {r[1] for r in live} | {r[1] for r in binned} | set(photographed),
+        {r[1] for r in live} | {r[1] for r in binned},
     )
 
 
 async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
+    """The notes erased with ``source_id`` and the hosts that lose text, each
+    locked before what was written from it is read. Every note found here has
+    ``source_id`` among its ancestors (``note_lineage``), so a writer, which
+    holds ancestors first, never holds one of them while it waits for one this
+    has locked."""
     notes: set[uuid.UUID] = {source_id}
     hosts: set[uuid.UUID] = set()
     # Every part whose text came from the closure, held somewhere or not.
@@ -297,7 +301,7 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
     parts: set[uuid.UUID] = set()
     binned: set[uuid.UUID] = set()
     frontier: set[uuid.UUID] = {source_id}
-    # Hosts found in the round before: what was written from them is looked
+    # Hosts found in the round before: what a model wrote from them is looked
     # up in the next, as for a note of the closure.
     fresh: set[uuid.UUID] = set()
     while frontier or fresh:
@@ -314,7 +318,7 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
         )
         found_parts = (
             await note_derivation.parts_from(
-                session, note_ids=frontier | fresh, message_ids=made_from
+                session, note_ids=frontier, message_ids=made_from, host_ids=fresh
             )
             - came
         )
@@ -322,7 +326,10 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
         live_parts, binned_parts, holders = await _holders(session, found_parts)
         parts |= live_parts
         binned |= binned_parts
-        new_hosts = holders - notes - hosts
+        received = await note_derivation.hosts_from(
+            session, note_ids=frontier, message_ids=made_from
+        )
+        new_hosts = (holders | received) - notes - hosts
         await _lock(session, new_hosts)
         hosts |= new_hosts
         found = await note_derivation.derived_from(session, source_note_ids=frontier | new_hosts)
@@ -340,6 +347,40 @@ async def _closure(session: AsyncSession, source_id: uuid.UUID) -> _Closure:
         foreign_trashed_parts=frozenset(binned),
         came=frozenset(came),
     )
+
+
+async def _parts_deleted_for_good(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    note_ids: list[uuid.UUID],
+    came: Iterable[uuid.UUID],
+) -> set[uuid.UUID]:
+    """The parts that held text of the closure and are in no table any more:
+    deleted for good by the person, from one of these notes or from a host.
+    A memory may still cite one by its id. The parts of these notes are
+    found by the database (``note_parts_gone``, which the declaration to the
+    activity log reads too); a part that left the closure for a host is in
+    ``came``."""
+    found = set(
+        (
+            await session.execute(
+                text("SELECT note_parts_gone(:org, CAST(:notes AS uuid[]))"),
+                {"org": org_id, "notes": [str(n) for n in note_ids]},
+            )
+        ).scalars()
+    )
+    left = sorted(set(came) - found, key=str)
+    if left:
+        present = set(
+            (await session.execute(select(NotePart.id).where(NotePart.id.in_(left)))).scalars()
+        ) | set(
+            (
+                await session.execute(select(NotePartTrash.id).where(NotePartTrash.id.in_(left)))
+            ).scalars()
+        )
+        found |= set(left) - present
+    return found
 
 
 async def _bury_email_messages(
@@ -550,6 +591,11 @@ async def gdpr_erase_note(
     )
     foreign_parts = (closure.foreign_parts | closure.foreign_trashed_parts) - own_parts
     part_ids = sorted(own_parts | foreign_parts, key=str)
+    # Deleted for good before the erasure: a memory may still cite one. Their
+    # log rows the database finds by itself (``activity_log_open_erasure``).
+    gone_parts = await _parts_deleted_for_good(
+        session, org_id=org_id, note_ids=erased_ids, came=closure.came
+    )
     # The email messages the notes were made from become tombstones before
     # the blobs ingested from them are looked up: the UPDATE waits for a sync
     # still writing such a blob (``email.ingest_account_to_memory`` holds the
@@ -600,7 +646,7 @@ async def gdpr_erase_note(
     )
     citations = (
         [("note", str(n)) for n in [*erased_ids, *host_ids]]
-        + [("note_part", str(p)) for p in part_ids]
+        + [("note_part", str(p)) for p in [*part_ids, *sorted(gone_parts, key=str)]]
         + [("email_message", str(m)) for m in message_ids]
         # The task's search blob and every memory written from its text.
         + [("task", str(t)) for t in task_ids]
@@ -622,11 +668,16 @@ async def gdpr_erase_note(
         await task_search.flush_task_search_dirty(session)
     # Facts before the rows: ``kg_edge.source_note_id`` is SET NULL, and a
     # fact whose source is emptied can no longer be found by it.
+    read_in = await note_derivation.facts_from(session, note_ids=[*erased_ids, *host_ids])
     fact_ids = (
         (
             await session.execute(
                 select(KgEdge.id).where(
-                    KgEdge.org_id == org_id, KgEdge.source_note_id.in_([*erased_ids, *host_ids])
+                    KgEdge.org_id == org_id,
+                    or_(
+                        KgEdge.source_note_id.in_([*erased_ids, *host_ids]),
+                        KgEdge.id.in_(sorted(read_in, key=str)),
+                    ),
                 )
             )
         )
