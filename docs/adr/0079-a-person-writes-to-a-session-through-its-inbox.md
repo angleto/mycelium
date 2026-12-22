@@ -279,7 +279,11 @@ that already closes stale sessions, and with the session if it is erased.
 - **Answering a permission prompt from the page.** The inbox cannot approve
   anything, by Claude Code's design; a session blocked on a permission still
   needs its terminal. The route is the channel permission relay, which needs
-  sessions launched with `--channels`; it is the next record.
+  sessions launched with `--channels`; it is the next record. (Amended
+  2026-12-22: a session started by the orchestrator of
+  [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md) has its prompts
+  answered as decision requests, and its messages written on its own input
+  instead of the inbox. The gap stays for a session started in a terminal.)
 - **Processes of the same user.** Any of them can claim, read or swallow a
   message meant for a session on that machine, using the CLI token; see the
   last rejected alternative. The boundary this design holds is between
