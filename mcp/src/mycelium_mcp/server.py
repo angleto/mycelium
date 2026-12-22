@@ -5818,10 +5818,13 @@ async def memory_write(
     that names another project than ``project_id`` is refused
     (memory.project_tag_mismatch).
 
-    ``reach`` is how far the memory is recalled from (ADR-0123):
-    ``project`` (only from its origin project: a fact about that project's
-    state) or ``workspace`` (from every project, labelled with its origin: a
-    lesson, a decision of method, a design to reuse, a preference). REQUIRED
+    ``reach`` decides which searches return the memory (ADR-0123), never
+    who may read it: every member of the workspace reads every memory.
+    ``project``: a search filtered on its origin project or naming no
+    project returns it, one filtered on another project does not (a fact
+    about that project's state). ``workspace``: every search returns it,
+    labelled with its origin (a lesson, a decision of method, a design to
+    reuse, a preference). REQUIRED
     on the ``agent`` channel (memory.reach_required); elsewhere it defaults
     to ``project``.
 

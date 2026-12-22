@@ -17816,7 +17816,7 @@ export interface components {
              * Format: uuid
              */
             blob_id: string;
-            /** @description 'workspace': recalled from every project, labelled with its origin; 'project': recalled from its origin project only. */
+            /** @description Which searches return the memory, never who reads it: every workspace member reads every memory. 'workspace': every search, labelled with its origin; 'project': a search filtered on its origin project or naming no project, not one filtered on another project. */
             reach: components["schemas"]["Reach"];
             /** @description The reach you read on the memory. If it changed since, nothing changes and the refusal names the current one. */
             expected_reach: components["schemas"]["Reach"];
@@ -20476,10 +20476,12 @@ export interface components {
         RateUnit: "token" | "audio_min" | "tts_char" | "gb_month";
         /**
          * Reach
-         * @description How far a memory is recalled from (docs/adr/0123, migration 0099).
+         * @description Which searches return a memory (docs/adr/0123, migration 0099); never
+         *     who reads it, which is every member of the workspace.
          *
-         *     ``project``: from its origin project only. ``workspace``: from every
-         *     project of the workspace, labelled with its origin. The origin itself is
+         *     ``project``: a search filtered on its origin project, or naming no
+         *     project; not one filtered on another project. ``workspace``: every
+         *     search, labelled with its origin. The origin itself is
          *     ``project_id`` and does not move with the reach (ADR-0114).
          * @enum {string}
          */

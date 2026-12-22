@@ -99,8 +99,9 @@ end-to-end per phase.
 ## End-to-end verification criteria
 
 - **F0**: `docker compose up` (arm64) starts everything; signup/login;
-  Org A does not see Org B's data; project P1 does not see P2's memory
-  (RLS + partition + predicate); a concurrent stale write -> 409.
+  Org A does not see Org B's data (RLS); a memory search filtered on project
+  P1 does not return P2's project-reach memories, and one naming no project
+  returns both; a concurrent stale write -> 409.
 - **F1**: the same task created from GUI/REST/MCP -> identical state;
   a client+project tag on a task and consistent filtering.
 - **F2**: an edge that creates a cycle is rejected; a project workflow
