@@ -32,6 +32,7 @@ from tests_helpers import stdio_agent
 from mycelium_api.main import app
 from mycelium_core.attachment_store import set_attachment_store_override
 from mycelium_core.config import get_settings
+from mycelium_core.errors import AuthError
 from mycelium_mcp import server as mcp_server
 
 _PDF = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"
@@ -106,6 +107,9 @@ async def test_a_minted_token_authenticates_one_upload_only() -> None:
 
 
 async def test_a_token_minted_for_one_task_does_not_open_another() -> None:
+    """Capability.sym, ``KSTEP_KEEPS`` (a request holds a grant for the object
+    it asks for). Observed failing on 2026-12-21 with the object's comparison
+    taken out of ``deps._capability_or_bearer``."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
         tid = (await c.post("/tasks", headers=h, json={"title": "T"})).json()["id"]
@@ -318,7 +322,8 @@ async def test_a_concurrent_second_use_of_a_streaming_capability_is_refused_at_o
     on the claimed row would hold a database connection for the length of
     the upload. Observed failing (2026-12-02) both ways: with the claim after
     the stream (two objects stored) and with a claim that waits on the row
-    (the refusal arrived only after the first upload's 1.5 s)."""
+    (the refusal arrived only after the first upload's 1.5 s).
+    Capability.sym, ``SECOND_SPEND_REFUSED``, the first still open."""
     import asyncio
     import time
 
@@ -387,8 +392,8 @@ async def test_a_compressed_file_is_labelled_as_the_compression(
 
 
 async def test_a_revoked_token_is_not_claimed() -> None:
-    """``authenticate`` checks revocation milliseconds before the claim; the
-    claim itself must not spend a token revoked in between."""
+    """``authenticate`` checks revocation milliseconds before the spend; the
+    spend itself must not spend a token revoked in between."""
     from mycelium_core.db import tenant_session
     from mycelium_core.services import capability_tokens as cap
 
@@ -413,7 +418,8 @@ async def test_a_revoked_token_is_not_claimed() -> None:
         assert await cap.revoke(
             s, org_id=uuid.UUID(ws), actor_id=uuid.UUID(uid), token_id=grant.token_id
         )
-        assert not await cap.claim_before_work(s, token_id=grant.token_id)
+        with pytest.raises(AuthError):
+            await cap.spend(s, token_id=grant.token_id)
 
 
 async def test_a_failure_after_the_bytes_are_stored_leaves_no_orphan(

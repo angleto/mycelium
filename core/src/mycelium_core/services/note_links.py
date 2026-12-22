@@ -63,7 +63,7 @@ from mycelium_core.models.note_link import (
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, note_inert, note_touch, tag_assignment
+from mycelium_core.services import audit, link_ends, note_inert, note_touch, tag_assignment
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.note_effective import effective_note_clause
@@ -72,7 +72,9 @@ from mycelium_core.services.rbac import require_role
 _VALID_MATURITY: frozenset[str] = frozenset(m.value for m in NoteMaturity)
 
 
-async def _get_note(session: AsyncSession, *, org_id: uuid.UUID, note_id: uuid.UUID) -> Note:
+async def _get_note(
+    session: AsyncSession, *, org_id: uuid.UUID, note_id: uuid.UUID, for_update: bool = False
+) -> Note:
     """The write-side guard of this module -- link AND unlink, set_maturity,
     promote / derive / start / record: the note must be EFFECTIVE
     (task a186c989).
@@ -83,16 +85,21 @@ async def _get_note(session: AsyncSession, *, org_id: uuid.UUID, note_id: uuid.U
     the one mutation that still succeeded on an un-approved proposal.
     The org filter stays explicit even though the shared clause does not
     carry it: the FK alone does not enforce an org match.
+
+    ``for_update`` locks the row until the transaction ends, for a caller
+    whose decision rests on a column of the note it is about to change
+    (``promote_note_to_task`` and ``promoted_at``), and refreshes an
+    instance the session already holds so the decision reads the value the
+    lock was granted on.
     """
-    row = (
-        await session.execute(
-            select(Note).where(
-                Note.id == note_id,
-                Note.org_id == org_id,
-                effective_note_clause(),
-            )
-        )
-    ).scalar_one_or_none()
+    stmt = select(Note).where(
+        Note.id == note_id,
+        Note.org_id == org_id,
+        effective_note_clause(),
+    )
+    if for_update:
+        stmt = stmt.with_for_update(of=Note).execution_options(populate_existing=True)
+    row = (await session.execute(stmt)).scalar_one_or_none()
     if row is None:
         # A note, not a memory blob: the old MEMORY_NOT_FOUND named the
         # wrong entity, which now also reads wrong for a gated proposal.
@@ -224,11 +231,7 @@ async def link_notes(
         )
     if parent_note_id == child_note_id:
         raise DomainError(MessageCode.NOTE_LINK_SELF)
-    # Undirected kinds (``related``) have unordered endpoints:
-    # canonicalise to parent < child by id string so (a, b) and (b, a)
-    # collapse to one edge under the UNIQUE constraint.
-    if kind in NOTE_NOTE_LINK_UNDIRECTED_KINDS and str(parent_note_id) > str(child_note_id):
-        parent_note_id, child_note_id = child_note_id, parent_note_id
+    parent_note_id, child_note_id = link_ends.stored(kind, parent_note_id, child_note_id)
     await require_role(session, org_id, actor_id, Role.member)
     # Both notes must exist in this org (FK alone does not enforce
     # org match; defence in depth).
@@ -984,7 +987,12 @@ async def promote_note_to_task(
     the transcript when the title is empty).
     """
     await require_role(session, org_id, actor_id, Role.member)
-    note = await _get_note(session, org_id=org_id, note_id=note_id)
+    # Locked: the refusal below is read from ``promoted_at``, and without
+    # the lock two concurrent promotions both read it empty and each made a
+    # task (task 638b8b73). The second now waits and is refused like a later
+    # call; ``uq_note_task_link_one_promotion`` (migration 0116) holds it in
+    # the database.
+    note = await _get_note(session, org_id=org_id, note_id=note_id, for_update=True)
     if note.promoted_at is not None:
         raise DomainError(MessageCode.NOTE_PROMOTED_READONLY)
     chosen_title = (title or note.title or "").strip()

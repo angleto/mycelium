@@ -38,6 +38,14 @@ def _granted(ttl: int) -> float:
     return float(max(s.task_lease_min_ttl_seconds, min(ttl, s.task_lease_max_ttl_seconds)))
 
 
+def _recorded(decision: dict[str, Any]) -> dict[str, Any]:
+    """A decision as the database records it. ``of_current_round`` is not
+    recorded: it is read about the one task a listing asks after, whether
+    the decision was taken in the round that task is in now (task
+    774fed68), so a write about several tasks answers it as null."""
+    return {k: v for k, v in decision.items() if k != "of_current_round"}
+
+
 def _at(value: str) -> dt.datetime:
     return dt.datetime.fromisoformat(value)
 
@@ -197,7 +205,7 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             got = (
                 await c.get("/tasks/decisions", headers=owner, params={"task_id": task_id})
             ).json()
-            return {d["id"]: d for d in got["decisions"]}
+            return {d["id"]: _recorded(d) for d in got["decisions"]}
 
         # REST: raised by a model, its request answered by a person (which
         # resolves it, migration 0097); decided, revoked.
@@ -231,13 +239,13 @@ async def test_an_escalation_and_a_decision_are_answered_as_recorded() -> None:
             json={"kind": "wontfix", "task_ids": [tid], "reason": "not needed"},
         )
         assert r.status_code == 200, r.text
-        assert r.json() == (await decisions(tid))[r.json()["id"]]
+        assert _recorded(r.json()) == (await decisions(tid))[r.json()["id"]]
         r = await c.post(
             "/tasks/decisions/revoke", headers=owner, json={"decision_id": r.json()["id"]}
         )
         assert r.status_code == 200, r.text
         assert r.json()["revoked_at"] is not None
-        assert r.json() == (await decisions(tid))[r.json()["id"]]
+        assert _recorded(r.json()) == (await decisions(tid))[r.json()["id"]]
 
         # MCP: the agent's write, read back over REST. Resolving, deciding and
         # revoking are a person's: over MCP they are proposals, and the row is

@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
+from mycelium_core.models.note_link import NoteLinkKind
 from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation, paging
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import note_history as history_svc
@@ -60,7 +61,7 @@ class ProposalOut(BaseModel):
     fact_predicate: str | None = None
     fact_object: str | None = None
     reason: str | None = None
-    link_kinds: list[str] = []
+    link_kinds: list[NoteLinkKind] = []
 
 
 class ProposalListIn(BaseModel):
@@ -83,7 +84,17 @@ class ProposalDecideIn(BaseModel):
     id: uuid.UUID
     verdict: Verdict
     expected_version: int | None = Field(None, json_schema_extra=null(NullMeans.keeps))
-    link_kind: str | None = Field(None, max_length=20, json_schema_extra=null(NullMeans.keeps))
+    link_kind: NoteLinkKind | None = Field(None, json_schema_extra=null(NullMeans.keeps))
+
+    @model_validator(mode="after")
+    def _decidable(self) -> Self:
+        proposals_svc.check(
+            kind=self.kind,
+            verdict=self.verdict,
+            expected_version=self.expected_version,
+            link_kind=self.link_kind,
+        )
+        return self
 
 
 class ProposalRefIn(BaseModel):

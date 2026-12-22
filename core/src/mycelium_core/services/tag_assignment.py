@@ -166,6 +166,47 @@ def _pick(current: dict[uuid.UUID, TagKind], kind: TagKind) -> uuid.UUID | None:
     return None
 
 
+@dataclass(frozen=True)
+class Named:
+    """What a bag of tag ids names: at most one project and one client, and
+    the free-form tags."""
+
+    client_tag_id: uuid.UUID | None
+    project_tag_id: uuid.UUID | None
+    generic_ids: tuple[uuid.UUID, ...]
+
+
+async def read_named(
+    session: AsyncSession,
+    *,
+    requested: Sequence[uuid.UUID] = (),
+    project_tag_id: uuid.UUID | None = None,
+    client_tag_id: uuid.UUID | None = None,
+) -> Named:
+    """Sort the tags a caller names, refusing what no entity can carry: an
+    unknown tag, a tag of another kind passed as the project or the client, a
+    memory channel, two projects, two clients."""
+    ordered = _dedupe([*requested, *(t for t in (project_tag_id, client_tag_id) if t is not None)])
+    kinds = await _load_kinds(session, ordered)
+    if project_tag_id is not None and kinds[project_tag_id] is not TagKind.project:
+        raise DomainError(MessageCode.TAG_KIND_MISMATCH)
+    if client_tag_id is not None and kinds[client_tag_id] is not TagKind.client:
+        raise DomainError(MessageCode.TAG_KIND_MISMATCH)
+    if any(kinds[t] is TagKind.memory_channel for t in ordered):
+        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
+    projects = [t for t in ordered if kinds[t] is TagKind.project]
+    clients = [t for t in ordered if kinds[t] is TagKind.client]
+    if len(clients) > 1:
+        raise DomainError(MessageCode.TAG_MULTIPLE_CLIENTS)
+    if len(projects) > 1:
+        raise DomainError(MessageCode.TAG_MULTIPLE_PROJECTS)
+    return Named(
+        client_tag_id=clients[0] if clients else None,
+        project_tag_id=projects[0] if projects else None,
+        generic_ids=tuple(t for t in ordered if kinds[t] in _FREEFORM_KINDS),
+    )
+
+
 async def resolve_structural(
     session: AsyncSession,
     *,
@@ -190,22 +231,14 @@ async def resolve_structural(
     note keeps ``project_tag_id=None`` and falls back to the default
     client, which is the personal perimeter, not a defect.
     """
-    ordered = _dedupe([*requested, *(t for t in (project_tag_id, client_tag_id) if t is not None)])
-    kinds = await _load_kinds(session, ordered)
-    if project_tag_id is not None and kinds[project_tag_id] is not TagKind.project:
-        raise DomainError(MessageCode.TAG_KIND_MISMATCH)
-    if client_tag_id is not None and kinds[client_tag_id] is not TagKind.client:
-        raise DomainError(MessageCode.TAG_KIND_MISMATCH)
-    if any(kinds[t] is TagKind.memory_channel for t in ordered):
-        raise DomainError(MessageCode.CHANNEL_NOT_ENTITY_TAG)
-    projects = [t for t in ordered if kinds[t] is TagKind.project]
-    clients = [t for t in ordered if kinds[t] is TagKind.client]
-    if len(clients) > 1:
-        raise DomainError(MessageCode.TAG_MULTIPLE_CLIENTS)
-    if len(projects) > 1:
-        raise DomainError(MessageCode.TAG_MULTIPLE_PROJECTS)
-    project = projects[0] if projects else None
-    named_client = clients[0] if clients else None
+    named = await read_named(
+        session,
+        requested=requested,
+        project_tag_id=project_tag_id,
+        client_tag_id=client_tag_id,
+    )
+    project = named.project_tag_id
+    named_client = named.client_tag_id
     if project is None and entity == "task":
         # No orphan tasks: a task with no project falls back to the
         # default "General" project under the default "Personal" client.
@@ -221,7 +254,7 @@ async def resolve_structural(
     return Structural(
         client_tag_id=client,
         project_tag_id=project,
-        generic_ids=tuple(t for t in ordered if kinds[t] in _FREEFORM_KINDS),
+        generic_ids=named.generic_ids,
     )
 
 

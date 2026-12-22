@@ -5,6 +5,8 @@ import type { TFunction } from 'i18next'
 import { api, errCode, errMessage, errParam, workspaceHeader, type ApiError } from '../api/client'
 import { fetchDecision, useDecision, type Decision } from '../lib/useDecision'
 import type { components } from '../shared'
+import { DecisionAsker, DecisionTask } from './DecisionWords'
+import { Said, Worded, Written } from './Said'
 import { WaitWhy } from './Waits'
 
 // A question to a person is a record, answered once, from the person's own
@@ -24,8 +26,11 @@ import { WaitWhy } from './Waits'
 // so a request revised after it was read is refused rather than answered
 // blind. Each refusal is branched on by its code and said in the
 // catalogue's words; where the request may have moved on (revised,
-// answered elsewhere, expired, withdrawn, its act's objects changed) the
-// component reads it again and shows what is true now.
+// answered elsewhere, expired, withdrawn, its act's objects or terms
+// changed) the component reads it again and shows what is true now.
+//
+// An act's terms (a client's rate) go back as they were read: the server
+// refuses them once they changed, and says what did.
 
 type Option = components['schemas']['OptionOut']
 type Field = components['schemas']['FieldOut']
@@ -107,6 +112,11 @@ function refusal(t: TFunction, error: unknown): { text: string; reread: boolean 
       return { text: t('decisionRequest.error.argumentsChanged'), reread: true }
     case 'decision.target_changed':
       return { text: t('decisionRequest.error.targetChanged'), reread: true }
+    case 'decision.terms_changed':
+      return {
+        text: t('decisionRequest.error.termsChanged', { changes: errParam(error, 'changes') ?? '' }),
+        reread: true,
+      }
     case 'decision.not_found':
       return { text: t('decisionRequest.missing'), reread: false }
     case 'decision.person_only':
@@ -142,27 +152,61 @@ function useWhen() {
 
 function FieldValue({ f }: { f: Field }) {
   const { t } = useTranslation()
-  if (f.unset) return <em>{t('decisionRequest.unset')}</em>
-  if (f.objects.length === 0) return <>{f.value}</>
+  if (f.objects.length === 0) return <Said pieces={f.said} />
   return (
     <ul>
-      {f.objects.map((o) => (
-        <li key={o.id}>
-          {o.wait ? (
-            <>
-              {t(`waits.sentence.${o.wait.type}`, {
-                successor: o.wait.successor_title,
-                predecessor: o.wait.predecessor_title,
-              })}{' '}
-              <WaitWhy wait={o.wait} />
-            </>
-          ) : (
-            (o.label ?? <em>{t('decisionRequest.gone')}</em>)
-          )}{' '}
-          <span className="hint">{o.id.slice(0, 8)}</span>
-        </li>
-      ))}
+      {f.objects.map((o) => {
+        const wait = o.wait
+        return (
+          <li key={o.id}>
+            {wait ? (
+              <>
+                <Worded
+                  say={(m) => t(`waits.sentence.${wait.type}`, m)}
+                  theirs={{ successor: wait.successor_title, predecessor: wait.predecessor_title }}
+                />{' '}
+                <WaitWhy wait={wait} />
+              </>
+            ) : o.said.length > 0 ? (
+              <Said pieces={o.said} />
+            ) : (
+              <em>{t('decisionRequest.gone')}</em>
+            )}{' '}
+            <span className="hint">{o.id.slice(0, 8)}</span>
+          </li>
+        )
+      })}
     </ul>
+  )
+}
+
+/** The control of an argument the person may change. A closed set is
+ *  picked by what each value does, not typed. */
+function FieldInput({
+  id,
+  f,
+  value,
+  disabled,
+  onEdit,
+}: {
+  id: string
+  f: Field
+  value: string
+  disabled: boolean
+  onEdit: (value: string) => void
+}) {
+  if (f.choices.length === 0) {
+    return <input id={id} value={value} disabled={disabled} onChange={(e) => onEdit(e.target.value)} />
+  }
+  return (
+    <select id={id} value={value} disabled={disabled} onChange={(e) => onEdit(e.target.value)}>
+      {f.raw === null && <option value="">{f.value ?? ''}</option>}
+      {f.choices.map((c) => (
+        <option key={c.value} value={c.value}>
+          {c.label}
+        </option>
+      ))}
+    </select>
   )
 }
 
@@ -194,11 +238,12 @@ function ActFields({
                   <label htmlFor={`${option.key}-${f.name}`}>{f.label}</label>
                 </dt>
                 <dd>
-                  <input
+                  <FieldInput
                     id={`${option.key}-${f.name}`}
-                    value={edits[f.name] ?? f.value ?? ''}
+                    f={f}
+                    value={edits[f.name] ?? f.raw ?? ''}
                     disabled={disabled}
-                    onChange={(e) => onEdit(f.name, e.target.value)}
+                    onEdit={(v) => onEdit(f.name, v)}
                   />
                 </dd>
               </div>
@@ -250,9 +295,11 @@ export function QuestionText<O extends OptionText>({
   const { t } = useTranslation()
   return (
     <>
-      <p className="decisionrequest__context">{context}</p>
+      <p className="decisionrequest__context">
+        <Written text={context} />
+      </p>
       <h3 id={`decision-${id}`} className="decisionrequest__question">
-        {question}
+        <Written text={question} />
       </h3>
       {children}
       <ul className="decisionrequest__options" aria-label={t('decisionRequest.options')}>
@@ -271,12 +318,19 @@ export function QuestionText<O extends OptionText>({
               {isRecommended && (
                 <span className="decisionrequest__recommended">{t('decisionRequest.recommended')}</span>
               )}
-              <p className="decisionrequest__consequence">{o.consequence}</p>
+              <p className="decisionrequest__consequence">
+                <Written text={o.consequence} />
+              </p>
               {records && o.kind === 'answer' && (
                 <p className="hint">{t('decisionRequest.recordsOnly')}</p>
               )}
               {isRecommended && recommendation && (
-                <p className="hint">{t('decisionRequest.recommendation', { why: recommendation })}</p>
+                <p className="hint">
+                  <Worded
+                    say={(m) => t('decisionRequest.recommendation', m)}
+                    theirs={{ why: recommendation }}
+                  />
+                </p>
               )}
             </li>
           )
@@ -294,7 +348,7 @@ function changedParams(option: Option, edits: Record<string, string>): Record<st
   for (const f of option.act?.fields ?? []) {
     if (!f.editable || !(f.name in edits)) continue
     const v = edits[f.name].trim()
-    if (v === (f.value ?? '')) continue
+    if (v === (f.raw ?? '')) continue
     out[f.name] = v === '' ? null : v
   }
   return Object.keys(out).length > 0 ? out : null
@@ -303,9 +357,14 @@ function changedParams(option: Option, edits: Record<string, string>): Record<st
 export function DecisionRequest({
   decision,
   onAnswered,
+  onReread,
 }: {
   decision: Decision
   onAnswered?: (d: Decision) => void
+  /** A refusal brought back a newer version, still open: a parent that
+   *  draws the request too (Oggi's row) reads it again. Not told of one no
+   *  longer open, whose row would go and take the refusal's words along. */
+  onReread?: () => void
 }) {
   const { t } = useTranslation()
   const when = useWhen()
@@ -318,7 +377,11 @@ export function DecisionRequest({
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
-  async function send(body: { key: string; params: Record<string, unknown> | null } | { other: string }) {
+  async function send(
+    body:
+      | { key: string; params: Record<string, unknown> | null; terms?: Record<string, string> }
+      | { other: string },
+  ) {
     setBusy(true)
     setNotice(null)
     const { data, error } = await api.POST('/decisions/answer', {
@@ -333,6 +396,7 @@ export function DecisionRequest({
         if (fresh.state === 'ready') {
           setD(fresh.decision)
           setEdits({})
+          if (fresh.decision.status === 'open') onReread?.()
         }
       }
       setBusy(false)
@@ -367,7 +431,13 @@ export function DecisionRequest({
                 type="button"
                 className={isRecommended ? 'btn btn--primary' : 'btn'}
                 disabled={busy}
-                onClick={() => void send({ key: o.key, params: changedParams(o, edits[o.key] ?? {}) })}
+                onClick={() =>
+                  void send({
+                    key: o.key,
+                    params: changedParams(o, edits[o.key] ?? {}),
+                    terms: o.act?.terms,
+                  })
+                }
               >
                 {o.label}
               </button>
@@ -387,16 +457,26 @@ export function DecisionRequest({
       >
         <p className="hint">
           <span className="chip">{statusText(t, d.status)}</span>{' '}
-          {t('decisionRequest.askedBy', { who: d.asked_by })}
+          <DecisionAsker d={d} />
           {d.expires_at && <> · {t('decisionRequest.expires', { when: when(d.expires_at) })}</>}
         </p>
+        {d.task && (
+          <p>
+            <DecisionTask d={d} />
+          </p>
+        )}
         {d.answer && (
           <p className="decisionrequest__answer" data-testid="decision-answer">
-            {t('decisionRequest.answered', {
-              answer: d.answer.label ?? '',
-              via: viaText(t, d.answer.via),
-              channel: channelText(t, d.answer.channel),
-            })}
+            <Worded
+              say={(m) =>
+                t('decisionRequest.answered', {
+                  ...m,
+                  via: viaText(t, d.answer?.via),
+                  channel: channelText(t, d.answer?.channel),
+                })
+              }
+              theirs={{ answer: d.answer.label ?? '' }}
+            />
           </p>
         )}
         {notice && (

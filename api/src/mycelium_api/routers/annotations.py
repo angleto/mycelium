@@ -51,7 +51,6 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.identity import Identity
 from mycelium_core.services import annotations as svc
-from mycelium_core.services import capability_tokens as capability_tokens_svc
 from mycelium_core.services import entity_revisions as rev_svc
 from mycelium_core.services import identities as identities_svc
 
@@ -540,8 +539,6 @@ async def edit_annotation_body_stream(
         expected_version=expected_version,
         actor_identity_id=ident,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return VersionOut(id=annotation_id, version=v)
 
 
@@ -589,8 +586,6 @@ async def patch_annotation_body(
         base_sha256=base_sha256,
         actor_identity_id=ident,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return VersionOut(id=annotation_id, version=v)
 
 

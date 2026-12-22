@@ -20,15 +20,18 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from typing import Literal, get_args
 
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -56,9 +59,8 @@ from mycelium_core.models.base import Base, OrgScopedMixin, UUIDPKMixin
 # Importance (PageRank) is computed undirected over the weighted weave,
 # so a child idea can outrank its origin: direction carries meaning,
 # never authority.
-NOTE_NOTE_LINK_KINDS: frozenset[str] = frozenset(
-    {"hypha_of", "related", "supersedes", "contradicts"}
-)
+NoteLinkKind = Literal["hypha_of", "related", "supersedes", "contradicts"]
+NOTE_NOTE_LINK_KINDS: frozenset[NoteLinkKind] = frozenset(get_args(NoteLinkKind))
 # Kinds whose endpoints are unordered: stored with parent < child (by id
 # string) so (a, b) and (b, a) collapse to one edge.
 NOTE_NOTE_LINK_UNDIRECTED_KINDS: frozenset[str] = frozenset({"related"})
@@ -120,7 +122,16 @@ class NoteNoteLink(UUIDPKMixin, OrgScopedMixin, Base):
 
 class NoteTaskLink(UUIDPKMixin, OrgScopedMixin, Base):
     __tablename__ = "note_task_link"
-    __table_args__ = (UniqueConstraint("note_id", "task_id", "kind", name="uq_note_task_link"),)
+    __table_args__ = (
+        UniqueConstraint("note_id", "task_id", "kind", name="uq_note_task_link"),
+        # A note is promoted into one task at most (migration 0116).
+        Index(
+            "uq_note_task_link_one_promotion",
+            "note_id",
+            unique=True,
+            postgresql_where=text("kind = 'promoted_from'"),
+        ),
+    )
 
     note_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),

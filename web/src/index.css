@@ -753,8 +753,14 @@ button.running__n {
     padding: env(safe-area-inset-top, 0px) max(var(--sp-12), env(safe-area-inset-right, 0px))
       0 max(var(--sp-12), env(safe-area-inset-left, 0px));
   }
-  .topbar__brand { min-width: 0; overflow: hidden; }
-  .topbar__actions { gap: var(--sp-6); min-width: 0; }
+  /* The name is drawn whole and the controls keep their width: on a phone
+     what waits is counted by a number alone (TodayBadge). With its words the
+     controls took 255 px, and either the page scrolled sideways or the name
+     was cut, 61 of its 87 px left in a window of 390. Measured with a count
+     of two digits: whole, and no scroll, at 390, 360 and 320 (task
+     5f5e8241). */
+  .topbar__brand { flex-shrink: 0; }
+  .topbar__actions { gap: var(--sp-6); flex-shrink: 0; }
   .running__title { max-width: 6rem; }
 
   /* Sidebar becomes an off-canvas drawer; ``.app--sidebar-open`` slides
@@ -1937,6 +1943,44 @@ button.btn--danger:hover {
   letter-spacing: 0.02em;
 }
 .taskpicklist__empty { padding: var(--sp-8) var(--sp-8); }
+
+/* TaskStateControl (task 774fed68): the select that moves a task, the
+   evidence a closing state asks for, and the refusal, written beside the
+   control that caused it rather than at the foot of the page. */
+.statemove {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-6);
+  min-width: 0;
+}
+.statemove__err:empty { display: none; }
+.statemove__evidence {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-6);
+  flex-basis: 100%;
+  padding: var(--sp-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  background: var(--surface);
+}
+.statemove__evidence .taskpicklist { align-self: stretch; }
+.statemove__decisions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+.statemove__reason {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: var(--sp-2);
+}
 
 /* LinkedTasksPanel / LinkedNotesPanel (task 892f40b1): note↔task
    typed relations (ADR-0029). One section per kind: subject, artifact,
@@ -3987,23 +4031,49 @@ button.btn--danger:hover {
   color: var(--muted);
   margin: 0 0 var(--sp-4);
 }
+/* The rows measure the list and not the window: the panel is as narrow in a
+   side column as on a phone. */
 .connections__list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: var(--sp-4);
-}
-.connections__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: var(--sp-8);
+  container-type: inline-size;
+}
+/* The kind, a body, the act. The body has whatever the other two leave, and
+   everything said of the item is in it, one line under the other: beside the
+   title, the reason of a wait took its width and left it a column of a few
+   characters (task 87e0f3b2). */
+.connections__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--sp-4) var(--sp-8);
   font-size: 0.9rem;
 }
-.connections__name {
-  flex: 1;
-  min-width: 0;
+.connections__row--ended {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.connections__body {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
+}
+/* A wait has sentences to read and an act with a long name, so on a narrow
+   list the act goes under them, in the body's column and nearer to its own
+   text than to the next row. Every other act stays beside its title: under
+   it, "Disconnect" read as belonging to the item below. */
+@container (max-width: 32rem) {
+  .connections__row--wait > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .connections__row--ended > button {
+    grid-column: 1;
+    justify-self: start;
+  }
 }
 .connections__add {
   margin-top: var(--sp-16);
@@ -5305,7 +5375,10 @@ button.btn--danger:hover {
     margin: calc(var(--sp-6) * -1);
   }
 }
-.taskrow__state {
+/* The row's TaskStateControl: the cap is the select's, so a refusal or
+   the evidence a close asks for, written beside it, is not squeezed into
+   the select's width. */
+.taskrow__state select {
   font-size: 0.8rem;
   padding: var(--sp-2) var(--sp-4);
   /* A select is as wide as its WIDEST option, so one long workflow
@@ -8790,6 +8863,10 @@ button.btn--danger:hover {
 .sessionrow--working {
   --session-tone: var(--ok);
 }
+/* The session a message's link opened the page on. */
+.sessionrow--focused {
+  box-shadow: 0 0 0 var(--sp-2) var(--accent);
+}
 .sessionrow__mark {
   flex: none;
   width: 3px;
@@ -8995,6 +9072,17 @@ button.btn--danger:hover {
   border-radius: var(--radius-circle);
   background: var(--info);
 }
+.sessionsbadge__count {
+  display: none;
+}
+@media (max-width: 480px) {
+  .sessionsbadge__words {
+    display: none;
+  }
+  .sessionsbadge__count {
+    display: inline;
+  }
+}
 .sessionsbadge--blocked {
   border-color: color-mix(in srgb, var(--err) 50%, var(--border));
   background: color-mix(in srgb, var(--err) 10%, var(--surface));
@@ -9184,6 +9272,14 @@ button.btn--danger:hover {
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
+  min-width: 0;
+}
+/* A title with no spaces breaks where it must: it made the page 3135 px
+   wide in a window of 1280 (task 5f5e8241). */
+.decisionrequest,
+.decisions__list,
+.todayrow__title {
+  overflow-wrap: anywhere;
 }
 .decisionrequest__question {
   margin: 0;
@@ -9223,7 +9319,7 @@ button.btn--danger:hover {
 }
 .decisionrequest__fields {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
   gap: var(--sp-4) var(--sp-12);
   margin: var(--sp-8) 0 0;
 }

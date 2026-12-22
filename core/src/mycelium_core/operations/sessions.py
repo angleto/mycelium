@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
 
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -27,6 +27,7 @@ from mycelium_core.models.agent_session import (
     ResetArm,
     SessionAgent,
     SessionCloseReason,
+    SessionStart,
 )
 from mycelium_core.models.agent_session_exchange import (
     MAX_PROMPT_CHARS,
@@ -143,6 +144,18 @@ class SessionOpenIn(BaseModel):
         description="With succeeds: the turn (Claude Code's prompt_id) at whose end the reset "
         "was decided, as the launcher's order named it.",
     )
+    start: SessionStart | None = Field(
+        default=None,
+        description="Why the host started now: startup, resume, clear or compact. A resume or a "
+        "compaction of a session still open keeps its attention and the time it entered it; any "
+        "other start, or none said, begins as your_turn.",
+    )
+    person_prompts_reported: bool = Field(
+        default=False,
+        description="The host's reports carry person_prompt_at, when the person last prompted. "
+        "Its prompts then count as the person's only through it, since a background task's "
+        "notification reaches a host's prompt hook as a prompt. Said on every opening.",
+    )
 
 
 class SessionResumeOut(BaseModel):
@@ -195,6 +208,8 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
         accepts_messages=p.accepts_messages,
         succeeds=p.succeeds,
         succeeds_prompt=p.succeeds_prompt,
+        start=p.start,
+        person_prompts_reported=p.person_prompts_reported,
     )
     return SessionOpenedOut(
         session=_out(row),
@@ -264,6 +279,18 @@ async def start_context(ctx: OpCtx, p: SessionStartContextIn) -> startup_svc.Sta
     raise UnprocessableError(MessageCode.STARTUP_SUBJECT_REQUIRED)
 
 
+def _in_utc(value: dt.datetime) -> dt.datetime:
+    try:
+        return value.astimezone(dt.UTC)
+    except OverflowError as e:
+        raise ValueError("the time has no equivalent in UTC") from e
+
+
+#: A time a host sends. One with no timezone names no instant, so it cannot be
+#: compared with the server's clock, and is refused rather than guessed.
+_Instant = Annotated[AwareDatetime, AfterValidator(_in_utc)]
+
+
 class SessionReportIn(BaseModel):
     session_id: uuid.UUID
     attention: Attention = Field(
@@ -309,6 +336,12 @@ class SessionReportIn(BaseModel):
         "it began waiting (Claude Code's idle notification). Kept until the attention changes; "
         "it is what tells the person, when they are away, that the session waits for them.",
     )
+    person_prompt_at: _Instant | None = Field(
+        default=None,
+        description="When the person last prompted in the session, as the host's own record "
+        "shows it. An act of the person: what the session asks after it is a new wait, told "
+        "once. A time ahead of the server's clock counts as now.",
+    )
 
 
 @operation(
@@ -338,6 +371,7 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
         reply=p.reply,
         turn=p.turn,
         person_idle=p.person_idle,
+        person_prompt_at=p.person_prompt_at,
     )
     return _out(row)
 

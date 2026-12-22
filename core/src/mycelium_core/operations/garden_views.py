@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from mycelium_core.models.note_link import NoteLinkKind
 from mycelium_core.models.proposal_check import CheckVerdict, ClaimStatus
 from mycelium_core.operations import NullMeans, null
 from mycelium_core.services.garden_delegation import DecisionKind, TargetKind, Verdict
@@ -855,7 +856,7 @@ class GardenProposalShownOut(BaseModel):
 
 class GardenProposalAcceptIn(BaseModel):
     proposal_id: uuid.UUID
-    kind: Literal["hypha_of", "related", "supersedes", "contradicts"]
+    kind: NoteLinkKind
     swap: bool = Field(
         False, description="Make the target the parent instead of the source (directed kinds)."
     )

@@ -89,6 +89,11 @@ class _Facts:
             )
         return out
 
+    def check(
+        self, *, verdict: Verdict, expected_version: int | None, link_kind: str | None
+    ) -> None:
+        """Any: a fact is decided on its state."""
+
     async def decide(
         self,
         session: AsyncSession,

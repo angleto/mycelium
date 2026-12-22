@@ -8,8 +8,9 @@ is a person's (``workflow.WORKFLOW_PERSON_ONLY``, docs/adr/0072).
 from __future__ import annotations
 
 import uuid
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.workflow import CloseEvidence
@@ -78,6 +79,11 @@ class WorkflowCreateIn(BaseModel):
         None, description="What the workflow is for.", json_schema_extra=null(NullMeans.keeps)
     )
 
+    @model_validator(mode="after")
+    def _is_one(self) -> Self:
+        svc.check_shape(self.states, self.transitions)
+        return self
+
 
 def _spec(st: StateIn) -> svc.StateSpec:
     return svc.StateSpec(
@@ -94,6 +100,17 @@ def _spec(st: StateIn) -> svc.StateSpec:
     )
 
 
+async def _admit_create(ctx: OpCtx, p: WorkflowCreateIn) -> None:
+    await svc.admit_create(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        name=p.name,
+        states=p.states,
+        transitions=p.transitions,
+    )
+
+
 @operation(
     "workflows.create",
     domain=WORKFLOWS,
@@ -102,6 +119,7 @@ def _spec(st: StateIn) -> svc.StateSpec:
     params=WorkflowCreateIn,
     result=WorkflowOut,
     targets=(),
+    admit=_admit_create,
 )
 async def create_workflow(ctx: OpCtx, p: WorkflowCreateIn) -> WorkflowOut:
     """Create a workflow: its states, exactly one initial, and its allowed
@@ -137,10 +155,27 @@ class WorkflowUpdateIn(BaseModel):
         None, description="What the workflow is for.", json_schema_extra=null(NullMeans.clears)
     )
 
+    @model_validator(mode="after")
+    def _is_one(self) -> Self:
+        svc.check_shape(self.states, self.transitions)
+        return self
+
 
 class WorkflowRefOut(BaseModel):
     workflow_id: uuid.UUID
     done: bool
+
+
+async def _admit_update(ctx: OpCtx, p: WorkflowUpdateIn) -> None:
+    await svc.admit_update(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        workflow_id=p.workflow_id,
+        name=p.name,
+        states=p.states,
+        transitions=p.transitions,
+    )
 
 
 @operation(
@@ -151,6 +186,7 @@ class WorkflowRefOut(BaseModel):
     params=WorkflowUpdateIn,
     result=WorkflowRefOut,
     targets=(Target("workflow_defs", "workflow_id"), Target("workflow_states", "states.id")),
+    admit=_admit_update,
 )
 async def update_workflow(ctx: OpCtx, p: WorkflowUpdateIn) -> WorkflowRefOut:
     """Rename a workflow, reconcile its states by id and replace its
@@ -187,6 +223,15 @@ class WorkflowIn(BaseModel):
     workflow_id: uuid.UUID
 
 
+async def _admit_delete(ctx: OpCtx, p: WorkflowIn) -> None:
+    await svc.admit_delete(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        workflow_id=p.workflow_id,
+    )
+
+
 @operation(
     "workflows.delete",
     domain=WORKFLOWS,
@@ -195,6 +240,7 @@ class WorkflowIn(BaseModel):
     params=WorkflowIn,
     result=WorkflowRefOut,
     targets=(Target("workflow_defs", "workflow_id"),),
+    admit=_admit_delete,
 )
 async def delete_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     """Delete a workflow; refused for the default and while its states hold
@@ -205,6 +251,15 @@ async def delete_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     return WorkflowRefOut(workflow_id=p.workflow_id, done=True)
 
 
+async def _admit_set_default(ctx: OpCtx, p: WorkflowIn) -> None:
+    await svc.admit_set_default(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        workflow_id=p.workflow_id,
+    )
+
+
 @operation(
     "workflows.set_default",
     domain=WORKFLOWS,
@@ -213,6 +268,7 @@ async def delete_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     params=WorkflowIn,
     result=WorkflowRefOut,
     targets=(Target("workflow_defs", "workflow_id"),),
+    admit=_admit_set_default,
 )
 async def set_default_workflow(ctx: OpCtx, p: WorkflowIn) -> WorkflowRefOut:
     """Make a workflow the workspace's default (there is exactly one). A
@@ -238,6 +294,17 @@ class ProjectWorkflowOut(BaseModel):
     version: int
 
 
+async def _admit_set_project(ctx: OpCtx, p: ProjectWorkflowIn) -> None:
+    await svc.admit_set_project(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        project_tag_id=p.project_tag_id,
+        workflow_id=p.workflow_id,
+        expected_version=p.expected_version,
+    )
+
+
 @operation(
     "workflows.set_project",
     domain=WORKFLOWS,
@@ -246,6 +313,7 @@ class ProjectWorkflowOut(BaseModel):
     params=ProjectWorkflowIn,
     result=ProjectWorkflowOut,
     targets=(Target("tags", "project_tag_id"), Target("workflow_defs", "workflow_id")),
+    admit=_admit_set_project,
 )
 async def set_project_workflow(ctx: OpCtx, p: ProjectWorkflowIn) -> ProjectWorkflowOut:
     """Set or clear a project's workflow override. A person's act."""

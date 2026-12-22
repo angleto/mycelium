@@ -38,16 +38,20 @@ const ASKED = '00000000-0000-4000-8000-00000000d002'
 
 type Decision = components['schemas']['mycelium_core__operations__decisions__DecisionOut']
 
+const RUN = { operation: 'tasks.set_budget', summary: 'Set the budget', description: '', fields: [], terms: { hourly_rate: '40.00 EUR' } }
+const ROW = 'Run this act: Set the budget “Fix it” (@15457fa8)'
+
 function decision(id: string, question: string): Decision {
   return {
     id,
     subject: id === CONF ? 'act' : 'escalation',
     escalation_id: null,
     session_id: null,
+    task: null,
     context: 'The task spent its budget.',
     question,
     options: [
-      { key: 'k-run', kind: 'act', label: 'Set it', consequence: 'The budget is set now, as yours.', act: null },
+      { key: 'k-run', kind: 'act', label: 'Set it', consequence: 'The budget is set now, as yours.', act: id === CONF ? RUN : null },
       { key: 'k-no', kind: 'answer', label: 'Leave it', consequence: 'Nothing runs.', act: null },
     ],
     recommended: 'Set it',
@@ -57,6 +61,9 @@ function decision(id: string, question: string): Decision {
     status: 'open',
     answer: null,
     asked_by: 'agent',
+    asker: [{ text: 'agent', theirs: false }],
+    worker: null,
+    about: id === CONF ? [{ text: '“Fix it” (@15457fa8)', theirs: false }] : [],
     created_at: ago(600),
     revised_at: null,
     expires_at: ago(-3600),
@@ -229,7 +236,7 @@ describe('TodayRoute', () => {
     await mount(<TodayRoute />)
     expect(text('h2')).toEqual(['Asks you something', 'Addressed to you', 'Today on the agenda'])
     expect(text('.todaygroup--asks_you .todayrow__title')).toEqual([
-      'Set the budget of Fix it',
+      ROW,
       'Task to verify',
     ])
     expect(host.textContent).toContain('4 more')
@@ -240,7 +247,7 @@ describe('TodayRoute', () => {
     const reads = fetchMock.mock.calls.length
     current = page({ groups: page().groups.map((g) => (g.key === 'asks_you' ? { ...g, items: g.items.slice(1) } : g)) })
     const link = [...host.querySelectorAll('a.todayrow__title')].find(
-      (a) => a.textContent === 'Set the budget of Fix it',
+      (a) => a.textContent === ROW,
     )
     expect(link?.getAttribute('href')).toBe(`/decisions/${CONF}`)
     await act(async () => {
@@ -248,10 +255,52 @@ describe('TodayRoute', () => {
     })
     await settle()
     expect(posted).toEqual([
-      { path: '/api/decisions/answer', body: { decision_id: CONF, digest: 'abc', key: 'k-run', params: null } },
+      { path: '/api/decisions/answer', body: { decision_id: CONF, digest: 'abc', key: 'k-run', params: null, terms: RUN.terms } },
     ])
     expect(fetchMock.mock.calls.length).toBeGreaterThan(reads + 1)
-    expect(host.textContent).not.toContain('Set the budget of Fix it')
+    expect(host.textContent).not.toContain(ROW)
+  })
+
+  // The row is Oggi's and the request under it reads itself again: without
+  // Oggi reading too, the row kept the terms that were refused (observed
+  // failing with onReread left out, 2026-12-22).
+  it("shows a refused act's current terms on its row", async () => {
+    const at = (rate: string): Decision => ({
+      ...decision(CONF, 'Set the budget of Fix it'),
+      about: [{ text: `Hourly rate: ${rate}`, theirs: false }],
+    })
+    const withRate = (rate: string) =>
+      page({
+        groups: page().groups.map((g) => ({
+          ...g,
+          items: g.items.map((i) => (i.kind === 'confirmation' ? { ...i, decision: at(rate) } : i)),
+        })),
+      })
+    current = withRate('40.00 EUR')
+    const others = fetchMock.getMockImplementation()
+    fetchMock.mockImplementation((input: unknown, init?: unknown) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : String(input))
+      if (pathname === '/api/decisions/answer') {
+        const changes = 'Hourly rate: 60.00 EUR (it was 40.00 EUR)'
+        return Promise.resolve(
+          new Response(JSON.stringify({ code: 'decision.terms_changed', params: { changes } }), {
+            status: 409,
+            headers: { 'content-type': 'application/json' },
+          }),
+        )
+      }
+      if (pathname === `/api/decisions/${CONF}`) return json(at('60.00 EUR'))
+      return others!(input, init)
+    })
+    await mount(<TodayRoute />)
+    expect(text('.todaygroup--asks_you .todayrow__title')[0]).toContain('40.00 EUR')
+    current = withRate('60.00 EUR')
+    await act(async () => {
+      button('Set it').click()
+    })
+    await settle()
+    expect(text('.todaygroup--asks_you .todayrow__title')[0]).toContain('60.00 EUR')
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('it was 40.00 EUR')
   })
 
   it("answers an escalation's question on its row only for the person it asks", async () => {

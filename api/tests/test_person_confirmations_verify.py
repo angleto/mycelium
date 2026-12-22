@@ -29,6 +29,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.services import decision_requests as svc
 from mycelium_core.services import person_acts, person_notify
+from mycelium_core.services.act_words import Reader
 from mycelium_mcp.tools_person_acts import TOOLS
 
 
@@ -108,7 +109,7 @@ async def _described(operation: str, params: dict[str, Any]) -> dict[str, dict[s
     async with _client() as c:
         p = await _signup(c)
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
-        fields = await person_acts.describe(s, operation, params)
+        fields = await person_acts.describe(s, operation, params, Reader("en"))
     return {f.name: {"value": f.value, "objects": f.objects} for f in fields}
 
 

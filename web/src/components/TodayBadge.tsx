@@ -25,7 +25,14 @@ export function TodayBadge() {
       title={t('today.badge.label', { count: n })}
     >
       <span className="sessionsbadge__dot" aria-hidden="true" />
-      <span aria-hidden="true">{t('today.badge.text', { count: n })}</span>
+      {/* On a phone the number alone: the words took the place of the
+          product's name in the top bar. The label says them either way. */}
+      <span className="sessionsbadge__words" aria-hidden="true">
+        {t('today.badge.text', { count: n })}
+      </span>
+      <span className="sessionsbadge__count" aria-hidden="true">
+        {n}
+      </span>
     </Link>
   )
 }

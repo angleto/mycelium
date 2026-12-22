@@ -411,7 +411,7 @@ export const en = {
     edge: { FS: 'end', SS: 'start', FF: 'dates', SF: 'dates' },
     legend:
       'On an arrow: “end”, the task it points at waits for the other to finish; “start”, it waits for it to start; “dates”, it only affects the planned dates.',
-    reason: 'Why: {{reason}}',
+    reason: 'Why: “{{reason}}”.',
     noReason: 'Why: not recorded.',
     set: {
       person: 'Set by {{who}} on {{when}}.',
@@ -634,11 +634,15 @@ export const en = {
     intro:
       'Questions an agent or the system asked you, and acts a model proposed over MCP. Nothing runs until you answer here; an act you pick runs as yours.',
     none: 'Nothing waits for your decision.',
-    unset: 'removed (the label says what that means)',
     back: '← Decisions',
     missing: 'This request does not exist here, or it is not addressed to you.',
     notYours: 'This question is addressed to someone else: only they answer it.',
-    askedBy: 'Asked by {{who}}',
+    askedBy: 'Asked by',
+    askedBySession: ', session',
+    aboutTask: 'Task:',
+    runAct: 'Run this act:',
+    question: 'Question:',
+    quoted: '“{{text}}”',
     expires: 'expires {{when}}',
     options: 'Your answer',
     recommended: 'Recommended',
@@ -673,6 +677,7 @@ export const en = {
       closed: 'This request was withdrawn: it takes no answer.',
       argumentsChanged: 'The act is not the one that was proposed any more. Read it again.',
       targetChanged: 'Something this act touches changed after it was proposed, so it is not the act you were shown. Ask for a new request.',
+      termsChanged: 'Nothing was done: this act no longer does what you read. {{changes}}. Here is what it does now: read it and answer again.',
       personOnly: 'Only a person answers this, from their own session.',
       otherNotAdmitted: 'This request takes only one of its options, not an answer in your own words.',
       otherInvalid: 'An answer in your own words is text, up to {{limit}} characters.',
@@ -921,6 +926,22 @@ export const en = {
     hint: 'Your decision, recorded as yours, about the round each task is in now: an agent checking one of these tasks in that round may then close it as not to be done, citing it. Reopening the task retires it, and you may revoke it. No agent can record or revoke one.',
     revoke: 'Revoke',
     revoked: 'revoked {{when}}',
+  },
+  taskMove: {
+    evidenceFor: 'What closing as {{state}} asks for',
+    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not archived, not itself closed as a duplicate or as not to be done.',
+    duplicateSearch: 'Find the original task',
+    closeAsDuplicate: 'Close as {{state}} of this task',
+    closeCiting: 'Close as {{state}} citing this decision',
+    decideReason: 'Or decide it now: why it is not to be done',
+    decideAndClose: 'Decide and close as {{state}}',
+    bulkMixed: 'No state is reachable from where every selected task is.',
+    bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
+    bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'The move did not reach the server, or its answer did not come back: the task shows the state it is in.',
+    rereadFailed: 'The task could not be read again: the state shown may be out of date.',
+    listRereadFailed: 'The tasks could not be read again: what is shown may be out of date.',
+    graphFailed: 'The workflow could not be read: no move is offered until the page is reloaded.',
   },
   verifierPicker: {
     label: 'Verifier',
@@ -3899,7 +3920,11 @@ export const en = {
     httpStatus: 'HTTP',
     receivedAt: 'Received',
   },
-  error: { generic: 'Something went wrong.', network: 'Network error.' },
+  error: {
+    generic: 'Something went wrong.',
+    network: 'Network error.',
+    unworded: 'The server answered HTTP {{status}} without saying why.',
+  },
 }
 
 export type Catalog = typeof en

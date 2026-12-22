@@ -64,6 +64,13 @@ from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.llm_resolver import resolve_provider
 from mycelium_core.services.note_effective import effective_note_clause, note_is_effective
+from mycelium_core.services.note_part_rows import (
+    FromRevision,
+    PartIdentity,
+    insert_part,
+    overwrite_body,
+    snapshot_row,
+)
 from mycelium_core.services.rbac import require_role
 
 
@@ -830,12 +837,15 @@ async def _upsert_part_zero(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     note_id: uuid.UUID,
     body: str,
+    source: FromRevision | None = None,
 ) -> None:
     """Upsert the canonical part(ord=0) of a note with the given body.
     Used by ``create_note``, ``update_note`` and ``transcribe`` after
-    Phase 6 drops the ``notes.transcript`` column."""
+    Phase 6 drops the ``notes.transcript`` column. ``source`` is given when
+    the body is a revision's."""
     from mycelium_core.models.note_part import NotePart
 
     existing = (
@@ -844,10 +854,19 @@ async def _upsert_part_zero(
         )
     ).scalar_one_or_none()
     if existing is None:
-        session.add(NotePart(org_id=org_id, note_id=note_id, ord=0, body=body))
+        await insert_part(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            note_id=note_id,
+            ord=0,
+            body=body,
+            source=source,
+        )
     else:
-        existing.body = body
-    await session.flush()
+        await overwrite_body(
+            session, org_id=org_id, actor_id=actor_id, part=existing, body=body, source=source
+        )
 
 
 async def _assert_writable_by_this_credential(session: AsyncSession, note: Note) -> None:
@@ -1013,10 +1032,12 @@ async def restore_revision(
         restored_from=revision_id,
     )
     if parts_target is not None:
-        await _restore_parts(session, org_id=org_id, note_id=note_id, parts=parts_target)
+        await _restore_parts(
+            session, org_id=org_id, actor_id=actor_id, note_id=note_id, parts=parts_target
+        )
     elif transcript_target is not None:
         await _collapse_parts_to_body(
-            session, org_id=org_id, note_id=note_id, body=transcript_target
+            session, org_id=org_id, actor_id=actor_id, note_id=note_id, body=transcript_target
         )
     return new_version
 
@@ -1025,6 +1046,7 @@ async def _restore_parts(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     note_id: uuid.UUID,
     parts: Sequence[Mapping[str, Any]],
 ) -> None:
@@ -1081,11 +1103,18 @@ async def _restore_parts(
         if existing is not None:
             existing.ord = ord_
             existing.title = entry.get("title")
-            existing.body = body
             existing.lang = entry.get("lang")
             # Monotone: a restore is a write like any other, so anyone
             # holding the pre-restore version must lose their next save.
             existing.version = int(existing.version) + 1
+            await overwrite_body(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                part=existing,
+                body=body,
+                source=snapshot_row(entry.get("handoff")),
+            )
         else:
             # The part may have been trashed since the snapshot. It is
             # live again now, so the trash copy is moot -- and leaving
@@ -1099,23 +1128,36 @@ async def _restore_parts(
                     )
                 )
             ).scalar_one_or_none()
-            session.add(
-                NotePart(
-                    id=pid,
-                    org_id=org_id,
-                    note_id=note_id,
-                    ord=ord_,
-                    title=entry.get("title"),
-                    body=body,
-                    lang=entry.get("lang"),
-                    version=max(int(entry.get("version") or 1), int(trashed_version or 1)),
-                )
+            await insert_part(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                note_id=note_id,
+                ord=ord_,
+                title=entry.get("title"),
+                body=body,
+                lang=entry.get("lang"),
+                source=snapshot_row(entry.get("handoff")),
+                returning=PartIdentity(
+                    pid, max(int(entry.get("version") or 1), int(trashed_version or 1))
+                ),
             )
             if trashed_version is not None:
                 await session.execute(
                     delete(NotePartTrash).where(
                         NotePartTrash.id == pid, NotePartTrash.org_id == org_id
                     )
+                )
+                # A return from the bin like ``restore_part``'s, on record
+                # like it: without the row the part looks purged there.
+                await audit.log(
+                    session,
+                    org_id=org_id,
+                    actor_id=actor_id,
+                    entity="note_part",
+                    entity_id=pid,
+                    action="restore",
+                    diff={"note_id": str(note_id), "ord": str(ord_)},
                 )
         note_search.mark_note_part_dirty(session, pid)
     for pid in set(live) - wanted:
@@ -1128,6 +1170,7 @@ async def _collapse_parts_to_body(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    actor_id: uuid.UUID,
     note_id: uuid.UUID,
     body: str,
 ) -> None:
@@ -1165,7 +1208,14 @@ async def _collapse_parts_to_body(
     # already accepted. A cap here would not stop an over-cap body from
     # being written -- that happened long ago -- it would only make a
     # legitimate revision impossible to restore.
-    await _upsert_part_zero(session, org_id=org_id, note_id=note_id, body=body)
+    await _upsert_part_zero(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        note_id=note_id,
+        body=body,
+        source=FromRevision(None),
+    )
 
 
 async def update_note(
@@ -1329,13 +1379,8 @@ async def update_note(
                         values={"index_scope": IndexScope.none},
                         channel="system",
                     )
-    # Phase 6 final: write the text edit to note_part(ord=0). The
-    # _note_set call above no longer touches a ``transcript`` column
-    # (it's gone in migration 0012); the part write completes the
-    # body edit. Sequenced after _note_set so an optimistic version
-    # conflict aborts both writes together.
-    if text is not None and not skip_body_write:
-        await _upsert_part_zero(session, org_id=org_id, note_id=note_id, body=text)
+    # The link before the body: a text that becomes a handoff is of the task
+    # its note is linked to at that moment.
     if pending_task_link[0]:
         new_task_id = pending_task_link[1]
         if new_task_id is None:
@@ -1350,6 +1395,15 @@ async def update_note(
                 note_id=note_id,
                 task_id=new_task_id,
             )
+    # Phase 6 final: write the text edit to note_part(ord=0). The
+    # _note_set call above no longer touches a ``transcript`` column
+    # (it's gone in migration 0012); the part write completes the
+    # body edit. Sequenced after _note_set so an optimistic version
+    # conflict aborts both writes together.
+    if text is not None and not skip_body_write:
+        await _upsert_part_zero(
+            session, org_id=org_id, actor_id=actor_id, note_id=note_id, body=text
+        )
     return new_version
 
 
@@ -1475,7 +1529,9 @@ async def append_to_note_field(
         channel=channel,
     )
     if target == "transcript":
-        await _upsert_part_zero(session, org_id=org_id, note_id=note_id, body=new_value)
+        await _upsert_part_zero(
+            session, org_id=org_id, actor_id=actor_id, note_id=note_id, body=new_value
+        )
     return new_version, len(text)
 
 
@@ -1612,6 +1668,10 @@ async def create_note(
     client_tag_id: uuid.UUID | None = None,
     # A retry with the same key returns the first note (task 35f3f3a9).
     idempotency_key: str | None = None,
+    # The task whose work note this is. Linked here, before the body, and not
+    # by the caller afterwards: a body that is a handoff is of the task its
+    # note is linked to at that moment.
+    artifact_of: uuid.UUID | None = None,
 ) -> Note:
     """Capture only. NOT metered, works at zero credits (ADR-0020:
     never lose the idea).
@@ -1637,6 +1697,8 @@ async def create_note(
             "audio_ref": audio_ref,
             "audio_seconds": audio_seconds,
             "index_scope": index_scope,
+            # Only when given: the keys claimed before it existed still match.
+            **({"artifact_of": artifact_of} if artifact_of is not None else {}),
         },
     )
     if claimed is not None and claimed.created_id is not None:
@@ -1689,11 +1751,19 @@ async def create_note(
         structural=structural,
         on_create=True,
     )
+    if artifact_of is not None:
+        # docs/adr/0029 P3: the Proposal A link is the typed
+        # ``artifact`` row, not a column on the note.
+        await note_links_svc.ensure_artifact_link(
+            session, org_id=org_id, actor_id=actor_id, note_id=note.id, task_id=artifact_of
+        )
     # Phase 6 final: the text the caller supplied lands in
     # note_part(ord=0). The Note row no longer carries a transcript
     # column; the parts table is the source of truth.
     if text:
-        await _upsert_part_zero(session, org_id=org_id, note_id=note.id, body=text)
+        await _upsert_part_zero(
+            session, org_id=org_id, actor_id=actor_id, note_id=note.id, body=text
+        )
     await audit.log(
         session,
         org_id=org_id,
@@ -1798,16 +1868,7 @@ async def get_or_create_work_note(
         project_id=project_id,
         title=task.title or "Work note",
         text=None,
-    )
-    await session.flush()
-    # docs/adr/0029 P3: the Proposal A link is the typed
-    # ``artifact`` row, not a column on the note.
-    await note_links_svc.ensure_artifact_link(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        note_id=note.id,
-        task_id=task_id,
+        artifact_of=task_id,
     )
     await _copy_task_tags_to_note(
         session, org_id=org_id, actor_id=actor_id, note_id=note.id, task_id=task_id
@@ -1849,16 +1910,7 @@ async def create_note_for_task(
         title=title if (title and title.strip()) else (task.title or "Work note"),
         text=text,
         index_scope=index_scope,
-    )
-    await session.flush()
-    # docs/adr/0029 P3: the Proposal A link is the typed
-    # ``artifact`` row, not a column on the note.
-    await note_links_svc.ensure_artifact_link(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        note_id=note.id,
-        task_id=task_id,
+        artifact_of=task_id,
     )
     await _copy_task_tags_to_note(
         session, org_id=org_id, actor_id=actor_id, note_id=note.id, task_id=task_id
@@ -2092,7 +2144,9 @@ async def transcribe(
     # ceiling that belongs on this path is on the audio accepted for
     # upload, upstream of the spend.
     if res.text:
-        await _upsert_part_zero(session, org_id=org_id, note_id=note.id, body=res.text)
+        await _upsert_part_zero(
+            session, org_id=org_id, actor_id=actor_id, note_id=note.id, body=res.text
+        )
     note.status = NoteStatus.ready
     note.last_error = None
     await session.flush()

@@ -172,11 +172,13 @@ class Operation:
     #: For an act reserved to a person: the objects it touches, recorded
     #: when a model proposes it and compared when the person confirms it.
     targets: tuple[Target, ...] = ()
-    #: For an act reserved to a person: the refusal the act gives before it
-    #: reads anything, asked of the proposer before a proposal is written.
-    #: The act asks it again when it runs, as the person who confirms. A
-    #: proposal nobody could confirm promises a capability the surface does
-    #: not have (task 6568cd4d meeting ADR-0109 on the integration of 2.6).
+    #: For an act reserved to a person: what refuses the act as things are
+    #: now, asked before a request to run it is written, whichever way it is
+    #: asked (``person_acts.write_down``), for the person who would confirm.
+    #: The act asks it again when it runs. A proposal nobody could confirm
+    #: promises a capability the surface does not have (task 6568cd4d meeting
+    #: ADR-0109 on the integration of 2.6). What it does not cover: a refusal
+    #: that comes to hold after the proposal, which the run gives.
     admit: Callable[[OpCtx, Any], Awaitable[None]] | None = None
 
     @property
@@ -255,11 +257,11 @@ def _names_an_object(annotation: Any) -> bool:
     return any(_names_an_object(a) for a in get_args(annotation))
 
 
-def _models_in(annotation: Any) -> list[type[BaseModel]]:
+def models_in(annotation: Any) -> list[type[BaseModel]]:
     """The models an argument's type holds: alone, optional or in a list."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return [annotation]
-    return [m for a in get_args(annotation) for m in _models_in(a)]
+    return [m for a in get_args(annotation) for m in models_in(a)]
 
 
 class NullMeans(enum.Enum):
@@ -306,7 +308,7 @@ def object_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
     for name, fi in model.model_fields.items():
         if _names_an_object(fi.annotation):
             out.append(prefix + name)
-        for inner in _models_in(fi.annotation):
+        for inner in models_in(fi.annotation):
             out.extend(object_paths(inner, f"{prefix}{name}."))
     return out
 

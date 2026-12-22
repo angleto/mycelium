@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { DecisionById, DecisionRequest } from '../components/DecisionRequest'
+import { DecisionAsks } from '../components/DecisionWords'
 import { SessionItem } from '../components/SessionItem'
 import { useInbox } from '../lib/useInbox'
 import { act } from '../lib/annotationsApi'
@@ -145,7 +146,7 @@ function Row({ item: i, now, search }: { item: TodayItem; now: number; search: s
       </Link>
     ) : i.kind === 'confirmation' && i.decision ? (
       <Link to={`/decisions/${i.decision.id}`} className="todayrow__title">
-        {title}
+        <DecisionAsks d={i.decision} />
       </Link>
     ) : i.kind === 'proposal' ? (
       <Link to="/garden/review" className="todayrow__title">
@@ -281,7 +282,11 @@ function Actions({
           An escalation's question is addressed to one person: to anyone
           else the request reads as absent, and the row offers no answer. */}
       {i.kind === 'confirmation' && i.decision && has('confirm') && (
-        <DecisionRequest decision={i.decision} onAnswered={() => void refreshToday()} />
+        <DecisionRequest
+          decision={i.decision}
+          onAnswered={() => void refreshToday()}
+          onReread={() => void refreshToday()}
+        />
       )}
       {i.kind === 'escalation' && i.escalation && has('decide') && (
         <DecisionById id={i.escalation.decision_id} onAnswered={() => void refreshToday()} />

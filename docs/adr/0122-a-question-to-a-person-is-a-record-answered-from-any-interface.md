@@ -6,7 +6,10 @@ task 4fd0eee5, project mycelium, branch decision-requests-adr; design note
 channel the model cannot reach, one gesture per interface; decisions 2, 6
 and 7 are replaced and 5 is amended. Amended again 2026-12-15 (task
 564847f4, below): questions and confirmations are one record, an option may
-be an act, and decision 9 is replaced. Amends
+be an act, and decision 9 is replaced. Amended 2026-12-21 (task 5f5e8241,
+below): a request says what it is about and which session asked. Amended
+2026-12-22 (task 7b159e99, below): the terms an act states are confirmed with
+it, and an act that would be refused is not proposed. Amends
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
 and the resolution of an escalation stop being free text) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
@@ -504,3 +507,197 @@ and the digest changes with it.
 - The backfill gives the escalations raised before migration 0097 the frozen
   English text of their proposal, with two options (accept, reject). A
   confirmation pending at the migration keeps its act and its expiry.
+
+## Amendment (2026-12-21, task 5f5e8241): a request says what it does, to what, and which session asked
+
+**Context.** Three proposals of one operation on different dependencies read
+word for word the same in the person's list. The question was the
+operation's description, and the asker was the identity, which every session
+on one agent token shares. An escalation's row did not name its task. The
+arguments that decide what an act does (silence or lift the silence, accept
+or decline) were not in the list at all, and on the request's page they were
+the parameter's description with "yes" after it.
+
+**Decision.**
+
+- **The act has a label per value.** The question says what the act does with
+  a short label from the catalogue, in the person's language
+  (`act.<operation id>`). Where one argument picks between acts, there is a
+  label for each of its values (`act.sessions.mute.true` and `.false`).
+- **The objects are named by the server**, from the operation's declared
+  targets, and always with their short id. Past ten the question says how
+  many are left, with a digest of which. Where the targets sit inside the
+  items of one argument, as the tasks a decision closes each with the state
+  it closes in, every item is one sentence naming all of its objects
+  (`act_words.ITEMS_SAID`), so two items that differ in one object never read
+  alike.
+- **Every other argument is in the row**, by a name and in words that say
+  what will be (`act_arg.*`, `act_value.*`): a level, a budget, a threshold, a
+  time in the person's time zone, and what a removed value leaves. Not said
+  are a null that keeps things as they are and an argument the service
+  ignores. The states and transitions of a workflow are on the request's page
+  and the row says so; there they are as they will be stored, what the edit
+  left out included, with the states it deletes. A text past its first 80
+  characters ends with an ellipsis (`services/act_words.py` lists each of
+  these with the reason).
+- **What an act makes is said by the code that makes it.** Which note a link
+  puts above the other, and what a workflow's states are left as, come from
+  the functions the service writes with (`link_ends.if_accepted`,
+  `workflow.settle`), and the sentence says the outcome: "X becomes a hypha
+  of Y". Words written apart from that code said a direction, "from the first
+  note to the second", that was the reverse of the hypha stored. A link with
+  no direction is given none.
+- **What an act does to money and to time is said, argument or not.** Moving a
+  time entry, or saying again that it is billed, gives it the rate its task
+  has now; correcting its interval counts the pauses it had. The row says so,
+  from the function that writes the entry (`entry_terms.corrected`), with the
+  time counted before and after (`entry_terms.counted`, which stopping and
+  pausing a timer use too). Before is what the entry counts when the row is
+  read: a closed entry its duration, an open timer the time it banked and
+  the segment running, if any. Compared with the duration alone, a paused
+  timer with one hour counted, closed at an end four hours after its start,
+  read only "End" and billed four hours. A timer left open runs from its
+  start and is said to be running. Of a running timer both figures are those
+  of the moment the text was written, and the question keeps those of the
+  proposal. The rates before and after are in the row and
+  on the page for who may read them ([ADR-0100](0100-economic-data-is-the-owners.md)), and never in the
+  question, which is stored and sent. A budget is what is spent before the
+  task goes back to its owner, not a ceiling: tokens and credits are counted
+  once reported, so the spend can pass it. The owner is "you" to the person
+  whose task it is and is named to anybody else ("before it goes back to
+  @handle"), since only an owner of the workspace sets a budget, often on a
+  member's task.
+- **Every act does what its row says, and a test runs it.** For each act of
+  the registry a person can be asked to run, a test proposes it, reads the
+  row and the page, confirms it and compares what the database then holds
+  with the words, for every value of a closed argument and every argument at
+  least once, in both languages, whose words the test holds itself. An act
+  with no such case fails.
+- **Arguments that contradict each other are not put to a person.** What the
+  service would refuse whatever the stored state is refused while the
+  arguments are read, by the service's own check: a work note linked and
+  unlinked at once, an end before its start, a link accepted with no kind, a
+  workflow with no way to an end.
+- **Two acts that do different things never read alike.** One test makes two
+  objects with the same text for every target of every act that can be
+  proposed, another two proposals that differ in one argument, for every
+  argument; both read the registry, so a new act fails until it has its
+  words. A third fails when an argument or a value has none in some locale.
+- **A sentence travels in pieces.** Each piece says whether somebody else
+  wrote it (`services/shown_text.py`). The page draws each of those in an
+  element isolated from the rest, and the sentence around them has the
+  direction of the interface's language. In plain text (the question, a
+  message) a piece that could reorder what is around it is enclosed in
+  isolate marks. One string isolated as a whole took the direction of its
+  first letter: a Hebrew title drew the two ends of a dependency in reverse.
+- **A text somebody wrote is cleaned before it is shown beside a
+  confirmation**: control characters, bidirectional embeddings and overrides,
+  isolates left open and characters with no appearance are removed. The
+  joiners a script or a joined emoji needs stay, and so do characters this
+  version of Unicode does not know. A title is on one line between quotation
+  marks it cannot contain; a reason stands between the same marks, and like a
+  context keeps its lines.
+- **Who asked** is in the row, on the page and in the message: the identity,
+  the session's label and its short id, because two sessions may choose one
+  label. `worker_id` records the session, stamped by the database from the
+  transaction's worker (migration 0119, as ADR-0115 does for revisions). The
+  application cannot rewrite it.
+
+**Alternatives rejected.** Isolating the titles with bidirectional marks
+alone: they stop a title from reordering the row, not from ending its
+sentence with words of its own. Taking the sentence apart in the page: the
+page would have to guess where a title ends, which is what a title written
+like a sentence exploits. Removing every format character: isolation already
+contains the direction of a text, and removal broke Persian words and joined
+emoji. A test that two different acts read differently, alone: it passes
+when both sentences are false, as it did for the link. Leaving opposite acts to the request's page: the list is where a
+person tells one request from another. Letting the proposing agent describe
+the act: the person would confirm on the word of the proposer, not on the
+arguments that run.
+
+**Limits.**
+
+- The page's context paragraph holds the operation's own description, in
+  English in every language. What the act does and settles is said beside it
+  in the person's language.
+- The question is written once, in the language the person has when it is
+  asked, with the names of that moment; the row and the page's fields are
+  read when they are shown.
+- Letters of one script that look like another's stay as written: such texts
+  are told apart by the short id. A double quotation mark inside a title is
+  shown as a single one.
+- The question, the options and the reasons an agent writes for an escalation
+  are its words by nature: they are cleaned and isolated, not checked.
+- In a message (a notification, a push, Telegram, a mail) a right-to-left
+  title keeps its isolate marks, two characters with no appearance: there is
+  no element to isolate it with, and without them the sentence reorders.
+  Copied from there into a search the title does not match, because the mark
+  stays attached to the word (measured on PostgreSQL's text search and on
+  ILIKE); the short id beside it is outside the marks and does. The page
+  isolates with elements and copies without them.
+- An act the service refuses because of the stored state (an entry already
+  invoiced, a start moved past the stored end) can still be asked: the state
+  may change before the answer, and the refusal then comes when it runs.
+  *Narrowed by the amendment of 2026-12-22 below: not the acts on a
+  workflow.*
+- Two texts that share their first 80 characters differ on the request's page
+  and not in the row.
+- Nothing is backfilled. An act proposed before this change keeps its
+  question, which a trigger forbids rewriting, and expires within 30 minutes;
+  the session behind an older request was never recorded.
+
+## Amendment (2026-12-22, task 7b159e99): the terms an act states are confirmed with it, and an act that would be refused is not proposed
+
+**Context.** The fifth check of task 5f5e8241 found two cases where the
+person confirmed something other than what ran:
+
+- the row of a time correction states the client's rate. The rate changed
+  while the page was open, and the entry was billed at the new one. The
+  comparison made when an act runs covers the objects it touches, and a
+  client is not one of them;
+- an edit of a workflow that the service would refuse was offered like any
+  other, and the refusal came after the person confirmed it.
+
+**Decision.**
+
+- **An act carries its terms.** What it settles from things it does not
+  touch, a client's rate and whether the entry is billed, travels with the
+  act by name (`terms`), in values that read the same in every language. The
+  answer sends them back as read. If one is no longer so the answer is
+  refused (`decision.terms_changed`), says each that changed, now and as
+  read, and nothing is written. The request stays open: the page and its row
+  in Oggi read again and show the current terms.
+- **Terms not sent back are refused**, so a client that does not show them
+  cannot confirm them.
+- **The client's terms are held** from the comparison to the end of the
+  transaction: a rate changed in between waits for the act.
+- **A rate is told only to who may read it** (ADR-0109), in the terms and in
+  the refusal. Anyone else confirms whether the entry is billed.
+- **What refuses an act on a workflow is one function**
+  (`services/workflow.py`, `admit_*`), asked by the act and before the
+  request is written, for the person who would confirm.
+- **Every request asks it** (`Operation.admit`, from
+  `person_acts.write_down`): an act offered by an escalation's option was not
+  asked, only one proposed by a tool.
+- **An edit in which two states swap names is written.** It is valid, and it
+  was refused halfway by the uniqueness of the name.
+
+**Alternatives rejected.** Putting the terms in the request's digest: the
+digest names a stored text, the refusal could not say what changed, and a
+digest of a rate lets someone who may not read it test guesses. Declaring the
+client a target: its state would refuse the act for any change of the client,
+its address included, and the request could then never be answered. Running
+the act and rolling it back when it is proposed: it would refuse everything
+the act refuses, but the act is reserved to a person, and its effects outside
+the transaction would not roll back.
+
+**Limits.**
+
+- A workflow that changes after the proposal still refuses the act when it
+  runs: a task moved into a state the edit drops, for one.
+- Which client a task's project has is compared, not held: a change of it in
+  the instant between the comparison and the write is not seen.
+- The rate the entry had, which the row states beside the new one, is not
+  compared: it is what the act replaces, not what it bills.
+- Where the person may edit an argument that prices the act, the terms are
+  those of the arguments as proposed.

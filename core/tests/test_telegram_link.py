@@ -20,6 +20,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.notification import NotificationChannelKind, NotificationPref
 from mycelium_core.models.task import Task
 from mycelium_core.models.telegram import TelegramLink, TelegramLinkCode, TelegramUpdate
+from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import telegram_link as svc
 from mycelium_core.services.auth import signup
 from mycelium_core.telegram_client import (
@@ -101,7 +102,7 @@ def _fake_tg() -> Iterator[FakeTelegramApi]:
 
 async def test_create_link_code_returns_deep_link_and_invalidates_previous() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         first = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -125,7 +126,7 @@ async def test_create_link_code_returns_deep_link_and_invalidates_previous() -> 
 
 async def test_link_status_starts_false_and_unlink_is_noop_without_link() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         status = await svc.get_link_status(s, user_id=user)
         assert status.linked is False
         assert await svc.unlink(s, user_id=user) is False
@@ -169,7 +170,7 @@ def _voice_update(
 
 async def test_start_with_valid_code_links_and_syncs_pref(_fake_tg: FakeTelegramApi) -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -195,12 +196,16 @@ async def test_start_with_valid_code_links_and_syncs_pref(_fake_tg: FakeTelegram
                 )
             )
         ).scalar_one()
-        assert pref.enabled is True and pref.target == str(chat_id)
+        assert pref.enabled is True
+        # The destination is the link, read when a notification is sent.
+        assert await notif_svc.proved_destination(
+            s, user_id=user, channel=NotificationChannelKind.telegram
+        ) == str(chat_id)
 
 
 async def test_webhook_is_idempotent_by_update_id() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -228,7 +233,7 @@ async def test_start_with_invalid_code_does_not_link() -> None:
 
 async def test_note_command_creates_note() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -250,7 +255,7 @@ async def test_note_command_creates_note() -> None:
 
 async def test_plain_text_is_not_stored_and_returns_hint() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -268,7 +273,7 @@ async def test_plain_text_is_not_stored_and_returns_hint() -> None:
 
 async def test_task_prefix_creates_task_not_note() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -287,7 +292,7 @@ async def test_task_prefix_creates_task_not_note() -> None:
 
 async def test_help_command_replies_without_storing() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -305,7 +310,7 @@ async def test_help_command_replies_without_storing() -> None:
 
 async def test_unknown_command_is_not_saved_as_note() -> None:
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -337,7 +342,7 @@ async def test_unknown_chat_returns_instruction() -> None:
 async def test_link_is_user_scoped_other_user_cannot_see() -> None:
     org_a, user_a = await _signup()
     org_b, user_b = await _signup()
-    async with tenant_session(str(org_a), str(user_a)) as s:
+    async with tenant_session(str(org_a), str(user_a), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org_a, user_id=user_a, bot_username="mycelium_test_bot"
         )
@@ -355,7 +360,7 @@ async def test_link_is_user_scoped_other_user_cannot_see() -> None:
 async def test_link_codes_are_org_isolated() -> None:
     org_a, user_a = await _signup()
     org_b, user_b = await _signup()
-    async with tenant_session(str(org_a), str(user_a)) as s:
+    async with tenant_session(str(org_a), str(user_a), actor_kind="human_api") as s:
         await svc.create_link_code(
             s, org_id=org_a, user_id=user_a, bot_username="mycelium_test_bot"
         )
@@ -383,7 +388,7 @@ async def test_voice_transcription_failure_tells_user(_fake_tg: FakeTelegramApi)
             raise RuntimeError("STT unavailable")
 
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
@@ -434,7 +439,7 @@ async def _linked_user(_fake_tg: FakeTelegramApi) -> tuple[uuid.UUID, uuid.UUID,
     """Signup + mint + redeem: a user with a linked Telegram chat and a
     staged fake voice file (file_id ``vf1``)."""
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await svc.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )

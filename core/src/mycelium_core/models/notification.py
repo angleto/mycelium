@@ -57,6 +57,10 @@ class RecurrenceFreq(enum.StrEnum):
     yearly = "yearly"
 
 
+#: The column's length; ``notifications.enqueue`` cuts a longer title to it.
+TITLE_MAX_CHARS = 300
+
+
 class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "notifications"
     __table_args__ = (UniqueConstraint("org_id", "dedupe_key", name="uq_notifications_org_id"),)
@@ -103,7 +107,7 @@ class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         ForeignKey("tasks.id", ondelete="CASCADE"),
         nullable=True,
     )
-    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    title: Mapped[str] = mapped_column(String(TITLE_MAX_CHARS), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     dedupe_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     status: Mapped[NotificationStatus] = mapped_column(
@@ -167,7 +171,12 @@ class NotificationPref(TimestampMixin, VersionMixin, Base):
         nullable=False,
     )
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
-    target: Mapped[str] = mapped_column(String(320), nullable=False, server_default="")
+    # No destination column: where a channel reaches the person is read at
+    # send time from an identity the person proved (the account address, the
+    # linked Telegram chat, the person's device subscriptions), see
+    # ``services.notifications.proved_destination``. A stored copy went stale
+    # on an unlink or a relink and kept sending to a chat that was no longer
+    # the person's (migration 0115).
 
 
 class TaskRecurrence(TimestampMixin, VersionMixin, Base):

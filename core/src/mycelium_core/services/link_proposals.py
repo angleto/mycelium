@@ -43,7 +43,7 @@ from mycelium_core.models.link_proposal import (
 )
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_link import NoteNoteLink
-from mycelium_core.services import eval_stats
+from mycelium_core.services import eval_stats, link_ends
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.note_effective import effective_note_clause
 
@@ -337,9 +337,7 @@ async def accept(
     notes (source as parent, or target as parent with ``swap``), carrying
     the proposer and its evidence reference. No body is edited."""
     p = await _open_proposal(session, org_id=org_id, proposal_id=proposal_id)
-    parent, child = (
-        (p.target_note_id, p.source_note_id) if swap else (p.source_note_id, p.target_note_id)
-    )
+    parent, child = link_ends.of_proposal(p, kind=kind, swap=swap)
     link = await note_links_svc.link_notes(
         session,
         org_id=org_id,

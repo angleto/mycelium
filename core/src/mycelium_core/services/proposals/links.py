@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +13,7 @@ from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.link_proposal import LinkProposal
 from mycelium_core.models.note import Note
-from mycelium_core.models.note_link import NOTE_NOTE_LINK_KINDS
+from mycelium_core.models.note_link import NOTE_NOTE_LINK_KINDS, NoteLinkKind
 from mycelium_core.services import link_proposals as proposals_svc
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.proposals import (
@@ -27,7 +27,7 @@ from mycelium_core.services.proposals import (
 
 #: The kinds a person may choose when accepting, ``related`` first: the one
 #: that claims least about the two notes.
-_KINDS = ["related", *sorted(NOTE_NOTE_LINK_KINDS - {"related"})]
+_KINDS: list[NoteLinkKind] = ["related", *sorted(NOTE_NOTE_LINK_KINDS - {"related"})]
 
 
 class _Links:
@@ -99,6 +99,12 @@ class _Links:
             )
         return out
 
+    def check(
+        self, *, verdict: Verdict, expected_version: int | None, link_kind: str | None
+    ) -> None:
+        if verdict is Verdict.accept and not link_kind:
+            raise DomainError(MessageCode.GARDEN_PROPOSAL_LINK_KIND_MISSING)
+
     async def decide(
         self,
         session: AsyncSession,
@@ -111,14 +117,12 @@ class _Links:
         link_kind: str | None,
     ) -> None:
         if verdict is Verdict.accept:
-            if not link_kind:
-                raise DomainError(MessageCode.DOMAIN_ERROR)
             await proposals_svc.accept(
                 session,
                 org_id=org_id,
                 actor_id=actor_id,
                 proposal_id=proposal_id,
-                kind=link_kind,
+                kind=cast(str, link_kind),  # ``check`` refused its absence
             )
         else:
             await proposals_svc.reject(
