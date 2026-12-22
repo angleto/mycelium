@@ -69,7 +69,6 @@ the web, which renders them, reads them whole.
 
 from __future__ import annotations
 
-import enum
 import functools
 import inspect
 import logging
@@ -81,6 +80,7 @@ from mycelium_core import text_window
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services.text_patch import body_sha256
+from mycelium_core.text_window import TextKind
 
 #: The ceiling of one answer's texts, and of any budget a caller asks for.
 READ_BUDGET_BYTES = text_window.READ_BUDGET_BYTES
@@ -89,34 +89,6 @@ READ_BUDGET_BYTES = text_window.READ_BUDGET_BYTES
 #: calls it unbounded: what the budget does not charge (keys, ids, numbers,
 #: the markers of the texts it cut) around texts that spent all of it.
 ANSWER_ENVELOPE_BYTES = 8_000
-
-
-class TextKind(enum.StrEnum):
-    """Which text a cursor continues, so ``read_text`` knows what to load.
-    The values travel inside every cursor, which is why they are short."""
-
-    task = "task"  # a task's description
-    comment = "comment"  # a comment's body
-    part = "part"  # a note part's body
-    summary = "summary"  # a note's summary
-    turn = "turn"  # a conversation turn's content
-    memo = "memo"  # a time entry's memo
-    # A long text of a revision's snapshot, addressed by the revision and by
-    # where in the snapshot it stands (``snapshot``).
-    task_revision = "trev"
-    comment_revision = "crev"
-    note_revision = "nrev"
-    # A field of a text with several, addressed by the row and the field's
-    # path in the answer that showed it (``Mark.anchor``): a handoff's
-    # sections by its task and its part, an escalation's question by the
-    # escalation, a person's decision's reason by the decision.
-    handoff = "hoff"
-    escalation = "esc"
-    decision = "pdec"
-    # The quoted, original and proposed texts of a comment, by the comment
-    # and the field; an item of a task's checklist.
-    comment_field = "cfld"
-    checklist = "chk"
 
 
 class Long(str):
@@ -204,7 +176,11 @@ class Composed(dict[str, Any]):
     itself what it left out (the start context of a task, a problem report, a
     recalled memory, a garden reading): never cut here, and charged first, so
     the answer's one budget covers it. Beside a brief that spent the whole
-    budget again, taking a task answered 45 kB."""
+    budget again, taking a task answered 45 kB. What makes that safe is the
+    composer's, not this module's: it gives no text whole past its budget,
+    and cuts each with the cursor that reads it on. The start context of a
+    task gave a checker its handoff and the send-back whole, and a take
+    answered 446,682 bytes (task 0fa73a5c)."""
 
 
 #: What the texts of an answer keep however much a composed part took: enough

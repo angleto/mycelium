@@ -1447,8 +1447,9 @@ export interface paths {
          * @description What happened on the tasks of a client or project in a window: the
          *     material of a progress report, collected, not summarised.
          *
-         *     Every task with something in ``[start_from, start_to)``, most recent
-         *     activity first, each with its events in order: created, state changes,
+         *     Every task with something in ``[start_from, start_to)``, in the order
+         *     the tasks were created, each with its events in the order they were
+         *     recorded: created, state changes,
          *     description edits (consecutive ones folded, ``count``), work-diary
          *     comments in full, and the time entries started in the window with their
          *     memo: every person's for the owner, the caller's own otherwise. Hours
@@ -1465,7 +1466,10 @@ export interface paths {
          *     every page. A task whose events do not fit one page goes on over the
          *     next: ``events_total`` says how many it has, and the page that
          *     continues it says ``events_from`` and leaves out the description it
-         *     already gave. Every event is on exactly one page. One event larger than
+         *     already gave. The first page fixes ``as_of`` and the cursor carries it:
+         *     every page reads the digest as of that instant, so every event recorded
+         *     by then is on exactly one page, whatever is written during the walk, and
+         *     what is recorded after it is on none. One event larger than
          *     a page is a page of its own, and over MCP the texts are cut to fit: a
          *     text cut says ``<field>_truncated`` and its whole ``<field>_bytes``,
          *     and read_text with its ``<field>_cursor`` reads on.
@@ -12858,6 +12862,11 @@ export interface components {
              * @description The tool call that returns it.
              */
             ask: string;
+            /**
+             * Cursor
+             * @description Where a text the context cut goes on: read_text(cursor=...) returns the rest, window by window.
+             */
+            cursor?: string | null;
         };
         /**
          * ContextSection
@@ -22702,7 +22711,7 @@ export interface components {
             tokens: number;
             /**
              * Budget Tokens
-             * @description What it was composed within. The last send-back, the step to do next and the handoff a checker reads are whole even past it.
+             * @description What it was composed within, everything included: a text that does not fit is cut, and its omission carries the cursor that reads it on.
              */
             budget_tokens: number;
             /**
@@ -24257,6 +24266,12 @@ export interface components {
              * Format: date-time
              */
             start_to: string;
+            /**
+             * As Of
+             * Format: date-time
+             * @description The instant the digest is read as of: set by the first page and carried by the cursor, so every page reads the same digest. What was recorded after it is on no page; read the digest again for it.
+             */
+            as_of: string;
             /** Client Tag Id */
             client_tag_id?: string | null;
             /** Project Tag Id */

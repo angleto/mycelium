@@ -7238,6 +7238,13 @@ async def _text_source(
         case read_budget.TextKind.checklist:
             item = await checklist_svc.get_task_item(s, org_id=org, item_id=ref)
             return item.text, item.version
+        case read_budget.TextKind.verification:
+            # A note of a check's report, as a task's context quotes it
+            # after a send-back; the check's task read first, as the
+            # handoff's is.
+            v = await verifications_svc.get(s, org_id=org, actor_id=user, verification_id=ref)
+            await tasks.get_task(s, org_id=org, task_id=v.task_id)
+            return _field(verifications_svc.texts(v), path, MessageCode.TASK_NOT_FOUND), None
         case read_budget.TextKind.decision:
             # Recorded once and never rewritten, so no version either.
             d = await person_decisions_svc.get(s, org_id=org, actor_id=user, decision_id=ref)
@@ -7260,8 +7267,9 @@ async def read_text(
     comment, a note part, a note's summary, a conversation turn, a time
     entry's memo, a text in the snapshot of a revision of any of them, what
     a comment quotes, replaces or proposes, a checklist item, a field of a
-    task's handoff, a text of an escalation's question, or the reason of a
-    person's decision.
+    task's handoff, a text of an escalation's question, the reason of a
+    person's decision, or a note of a check's report that a task's context
+    quoted.
 
     Every answer spends one budget of 24,000 bytes, counted as the wire
     carries them (JSON, so a quote or a newline is two bytes and a control

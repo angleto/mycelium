@@ -233,6 +233,11 @@ class TaskDigestOut(BaseModel):
 class WorkDigestOut(BaseModel):
     start_from: dt.datetime
     start_to: dt.datetime
+    as_of: dt.datetime = Field(
+        description="The instant the digest is read as of: set by the first page and "
+        "carried by the cursor, so every page reads the same digest. What was recorded "
+        "after it is on no page; read the digest again for it."
+    )
     client_tag_id: uuid.UUID | None = None
     project_tag_id: uuid.UUID | None = None
     withheld: list[str]
@@ -260,8 +265,9 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     """What happened on the tasks of a client or project in a window: the
     material of a progress report, collected, not summarised.
 
-    Every task with something in ``[start_from, start_to)``, most recent
-    activity first, each with its events in order: created, state changes,
+    Every task with something in ``[start_from, start_to)``, in the order
+    the tasks were created, each with its events in the order they were
+    recorded: created, state changes,
     description edits (consecutive ones folded, ``count``), work-diary
     comments in full, and the time entries started in the window with their
     memo: every person's for the owner, the caller's own otherwise. Hours
@@ -278,11 +284,15 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     every page. A task whose events do not fit one page goes on over the
     next: ``events_total`` says how many it has, and the page that
     continues it says ``events_from`` and leaves out the description it
-    already gave. Every event is on exactly one page. One event larger than
+    already gave. The first page fixes ``as_of`` and the cursor carries it:
+    every page reads the digest as of that instant, so every event recorded
+    by then is on exactly one page, whatever is written during the walk, and
+    what is recorded after it is on none. One event larger than
     a page is a page of its own, and over MCP the texts are cut to fit: a
     text cut says ``<field>_truncated`` and its whole ``<field>_bytes``,
     and read_text with its ``<field>_cursor`` reads on."""
     readable = frozenset(s for s in digest_svc.Section if ctx.may(s.value))
+    after = _digest_after(p.cursor)
     d = await digest_svc.digest(
         ctx.session,
         org_id=ctx.org_id,
@@ -292,8 +302,9 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         client_tag_id=p.client_tag_id,
         project_tag_id=p.project_tag_id,
         readable=readable,
+        as_of=after.as_of if after else None,
     )
-    units = _digest_units(d.tasks, p.cursor)
+    units = _digest_units(d.tasks, after)
     out = WorkDigestOut.model_validate(dataclasses.replace(d, tasks=[]), from_attributes=True)
     beside = text_window.wire_size(out.model_dump(mode="json"))
     if units and units[0][1] > 0:
@@ -304,39 +315,56 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         units,
         budget=ctx.page_bytes,
         as_written=lambda u: _digest_unit(*u),
-        key=lambda u: [u[0].last_event_at, u[0].task_id, u[1]],
+        key=lambda u: [d.as_of, u[0].created_at, u[0].task_id, *u[0].events[u[1]].key],
         beside=beside,
     )
     out.tasks = _digest_rows(items)
     return out
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _DigestAfter:
+    """Where a page of the digest resumes: the instant the walk reads the
+    digest as of, the task the page before ended in, and the last of its
+    events that page gave, each by the key no later write changes."""
+
+    as_of: dt.datetime
+    task: tuple[dt.datetime, str]
+    event: tuple[dt.datetime, str]
+
+
+def _digest_after(cursor: str | None) -> _DigestAfter | None:
+    if not cursor:
+        return None
+    try:
+        as_of, created, task_id, recorded, event_id = paging.decode_cursor(cursor)
+        return _DigestAfter(
+            dt.datetime.fromisoformat(as_of),
+            (dt.datetime.fromisoformat(created), str(uuid.UUID(task_id))),
+            (dt.datetime.fromisoformat(recorded), str(event_id)),
+        )
+    except (ValueError, TypeError) as exc:
+        raise paging.invalid("tasks.work_digest", "cursor: not one this read issued") from exc
+
+
 def _digest_units(
-    tasks: list[digest_svc.TaskDigest], cursor: str | None
+    tasks: list[digest_svc.TaskDigest], after: _DigestAfter | None
 ) -> list[tuple[digest_svc.TaskDigest, int]]:
     """The digest as the units it is paged by, each event of each task in
-    the digest's order, from after ``cursor``.
+    the digest's order, from after ``after``.
 
     The unit is the event, not the task: a task with 250 comments in the
     window was measured at 80,134 bytes as one row, past any page, and
     what made it so long was its events' ids and times, which no text cut
     shortens."""
     units = [(t, i) for t in tasks for i in range(len(t.events))]
-    if not cursor:
+    if after is None:
         return units
-    try:
-        at_raw, id_raw, index = paging.decode_cursor(cursor)
-        at, task_id = dt.datetime.fromisoformat(at_raw), str(uuid.UUID(id_raw))
-        if not isinstance(index, int) or isinstance(index, bool):
-            raise TypeError(index)
-    except (ValueError, TypeError) as exc:
-        raise paging.invalid("tasks.work_digest", "cursor: not one this read issued") from exc
-    # Tasks most recent activity first, a task's events in order.
     return [
         (t, i)
         for t, i in units
-        if (k := (t.last_event_at, str(t.task_id))) < (at, task_id)
-        or (k == (at, task_id) and i > index)
+        if (k := (t.created_at, str(t.task_id))) > after.task
+        or (k == after.task and t.events[i].key > after.event)
     ]
 
 

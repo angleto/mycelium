@@ -19,12 +19,12 @@ with no answer is a writer that broke that rule or a write in two
 transactions; what this module does not know is which. A repeat of it is
 answered ``idempotency.in_progress`` by the hub, never applied twice.
 
-**After a send-back** the reason comes first, whole, with the sentence that
-the reader's notes may be out of date. The handoff of the round that failed
+**After a send-back** the reason comes first, with the sentence that the
+reader's notes may be out of date. The handoff of the round that failed
 then depends on who reads:
 
-- a checker, at a station, gets the whole handoff of the round under check:
-  it is what is being checked;
+- a checker, at a station, gets the handoff of the round under check: it is
+  what is being checked;
 - the session that wrote the round does not get it again: it wrote it;
 - any other session gets it only together with the notes it was written on
   (``work_handoff.basis``), both whole, or not at all, and is told so. On the
@@ -34,10 +34,16 @@ then depends on who reads:
 
 **Order and budget.** What changes least comes first, so that two takes of a
 task share a prefix a provider can cache; the send-back precedes it all. The
-budget is in tokens estimated from the text. The send-back, the step to do
-next and a checker's handoff are given whole even past it; everything else
-fits or is cut or left out, and the answer lists what was and the call that
-returns it.
+budget is in tokens estimated from the text, and nothing is given past it
+(task 0fa73a5c: a checker's take answered 446,682 bytes when the send-back
+and the checker's handoff were given whole past it). The send-back takes at
+most half of it, so the handoff it precedes keeps room. Every piece fits or
+is cut or left out, and the answer lists what was and the call that returns
+it; a text cut that has a cursor (a description, a comment, a note of a
+check's report, a field of a handoff) is listed with the cursor, which
+``read_text`` reads on from exactly where the cut left it. The contract, the
+notes a handoff was written on, an incoming message and a memory have none:
+a cut one is listed with the call that returns it whole.
 
 Text others wrote is framed as data (``quoting``), short fields included.
 """
@@ -54,6 +60,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import text_window
 from mycelium_core.config import get_settings
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
@@ -85,6 +92,7 @@ from mycelium_core.services.idempotency import step_key
 from mycelium_core.services.quoting import frame, short
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.verifications import AssertionOutcome
+from mycelium_core.text_window import TextKind
 
 # What the parent's plan and the memories may take of the budget at most, in
 # tokens: both are background, and an epic's description is often longer than
@@ -92,6 +100,11 @@ from mycelium_core.services.verifications import AssertionOutcome
 _PARENT_MAX_TOKENS = 900
 _INCOMING_MAX_TOKENS = 700
 _MEMORY_LIMIT = 5
+# What the send-back may take of the budget at most, as a share: it comes
+# first, and cut to the whole budget it left nothing of the handoff a checker
+# checks (a 90 kB reason against a 430 kB handoff, task 0fa73a5c). Both are
+# cut with cursors, so neither is lost by sharing.
+_SEND_BACK_SHARE = 2
 # A piece cut below this says too little to be worth its heading.
 _MIN_CUT_TOKENS = 80
 
@@ -169,6 +182,11 @@ class ContextOmission(BaseModel):
     section: ContextSection
     reason: LeftOut
     ask: str = Field(description="The tool call that returns it.")
+    cursor: str | None = Field(
+        default=None,
+        description="Where a text the context cut goes on: read_text(cursor=...) returns the "
+        "rest, window by window.",
+    )
 
 
 class NextStep(BaseModel):
@@ -191,8 +209,8 @@ class TaskContext(BaseModel):
     )
     tokens: int = Field(description="The text's size, estimated from it.")
     budget_tokens: int = Field(
-        description="What it was composed within. The last send-back, the step to do next and "
-        "the handoff a checker reads are whole even past it."
+        description="What it was composed within, everything included: a text that does not "
+        "fit is cut, and its omission carries the cursor that reads it on."
     )
     sections: list[ContextSection] = Field(description="What it carries, in order.")
     omitted: list[ContextOmission] = Field(
@@ -213,6 +231,10 @@ class _Quote:
     what: str
     author: str | None = None
     when: dt.datetime | None = None
+    # Where ``read_text`` reads ``text`` whole, when it does: the kind and the
+    # reference of a cursor. ``text`` is then exactly that text, so a cut can
+    # say where the rest goes on.
+    source: tuple[TextKind, str] | None = None
 
 
 @dataclass(slots=True)
@@ -223,8 +245,6 @@ class _Piece:
     said: list[str] = field(default_factory=list)
     quotes: list[_Quote] = field(default_factory=list)
     ask: str = ""
-    # Given whole even past the budget.
-    always: bool = False
     # Given with the other pieces marked so, all whole, or not at all.
     together: bool = False
     max_tokens: int | None = None
@@ -376,25 +396,42 @@ async def _send_back(
     if v.commands:
         ran = [f"- {short(str(c['command']))} exit {c['exit_code']}" for c in v.commands]
         said.append("\n".join([say(MessageCode.TASK_CONTEXT_CHECK_COMMANDS), *ran]))
-    not_passed = [a for a in v.assertions if a.get("outcome") != AssertionOutcome.pass_.value]
+    # The notes of the report are quoted, each with where it goes on: a
+    # note is the checker's text, as long as the checker made it.
+    notes: list[_Note] = []
+    not_passed = [
+        (i, a)
+        for i, a in enumerate(v.assertions)
+        if a.get("outcome") != AssertionOutcome.pass_.value
+    ]
     if not_passed and not reopened:
         lines = [
             f"- {a['number']}: {a.get('outcome') or none}"
             + (f", {short(str(a['command']))}" if a.get("command") else "")
             + (f" exit {a['exit_code']}" if a.get("exit_code") is not None else "")
-            + (f", {short(str(a['note']), max_chars=4000)}" if a.get("note") else "")
-            for a in not_passed
+            for _, a in not_passed
         ]
         said.append("\n".join([say(MessageCode.TASK_CONTEXT_CHECK_ASSERTIONS), *lines]))
-    findings = [a for a in v.attacks if a.get("exit_code") != a.get("expected_exit")]
+        notes += [
+            _Note(v, "assertions", i, f"assertion {a['number']}")
+            for i, a in not_passed
+            if isinstance(a.get("note"), str) and a["note"]
+        ]
+    findings = [
+        (i, a) for i, a in enumerate(v.attacks) if a.get("exit_code") != a.get("expected_exit")
+    ]
     if findings:
         lines = [
             f"- {a['kind']}: {short(str(a['command']))} exit {a['exit_code']}, "
             f"expected {a['expected_exit']}"
-            + (f", {short(str(a['note']), max_chars=4000)}" if a.get("note") else "")
-            for a in findings
+            for _, a in findings
         ]
         said.append("\n".join([say(MessageCode.TASK_CONTEXT_CHECK_ATTACKS), *lines]))
+        notes += [
+            _Note(v, "attacks", i, f"attack {a['kind']}")
+            for i, a in findings
+            if isinstance(a.get("note"), str) and a["note"]
+        ]
     ask = f"list_comments(task_id='{v.task_id}')"
     quotes: list[_Quote] = []
     if reader.may("comments:read"):
@@ -410,6 +447,7 @@ async def _send_back(
                 "comment",
                 handles.get(c.author_identity_id) if c.author_identity_id else None,
                 c.created_at,
+                source=(TextKind.comment, str(c.id)),
             )
             for c in comments
         ]
@@ -426,11 +464,31 @@ async def _send_back(
                 else MessageCode.TASK_CONTEXT_SENT_BACK
             ),
             said,
-            quotes,
+            [*(n.quote for n in notes), *quotes],
             ask=ask,
-            always=True,
         )
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Note:
+    """A note of a check's report, quoted as the checker wrote it."""
+
+    check: Verification
+    entries: str
+    index: int
+    what: str
+
+    @property
+    def quote(self) -> _Quote:
+        entry = getattr(self.check, self.entries)[self.index]
+        return _Quote(
+            str(entry["note"]),
+            self.what,
+            None,
+            self.check.recorded_at,
+            source=(TextKind.verification, f"{self.check.id}/{self.entries}/{self.index}/note"),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +519,7 @@ async def _what_is_asked(
                         "description",
                         await _author(session, org_id, task),
                         task.created_at,
+                        source=(TextKind.task, str(task.id)),
                     )
                 ],
                 ask=f"get_task(task_id='{task.id}', full_description=True)",
@@ -546,6 +605,7 @@ async def _parent(
                     "description",
                     await _author(session, org_id, parent),
                     parent.created_at,
+                    source=(TextKind.task, str(parent.id)),
                 )
             ],
             ask=f"get_task(task_id='{parent.id}', full_description=True)",
@@ -610,6 +670,13 @@ async def _handoff(
             draft.leave(section, LeftOut.no_handoff_this_round, ask)
         return set()
     say = reader.say
+    fields = handoff_svc.context_entries(found, reader.locale)
+    said = []
+    if fields[0][2]:
+        said.append(say(MessageCode.HANDOFF_REREAD_FIRST))
+    empty = [heading for _, heading, text in fields if not text]
+    if empty:
+        said.append(", ".join(empty) + ": " + say(MessageCode.HANDOFF_NOTHING))
     piece = _Piece(
         section,
         say(
@@ -617,16 +684,19 @@ async def _handoff(
             if reader.checking
             else MessageCode.TASK_CONTEXT_HANDOFF
         ),
+        said,
         quotes=[
             _Quote(
-                handoff_svc.context_block(found, reader.locale),
-                "handoff",
+                text,
+                f"handoff: {heading}",
                 found.worker_label,
                 found.written_at,
+                source=(TextKind.handoff, f"{task.id}/{found.part_id}/{field}"),
             )
+            for field, heading, text in fields
+            if text
         ],
         ask=ask,
-        always=reader.checking,
     )
     if found.this_round:
         draft.pieces.append(piece)
@@ -743,7 +813,6 @@ async def _state(
                 ContextSection.next_step,
                 say(MessageCode.TASK_CONTEXT_NEXT_STEP),
                 said + foreign,
-                always=True,
             )
         )
 
@@ -891,17 +960,29 @@ async def _memory(
 # ---------------------------------------------------------------------------
 
 
-def _cut(piece: _Piece, room: int) -> str | None:
+@dataclass(frozen=True, slots=True)
+class _Cut:
+    """A piece given in part: its text, how much of each quote it gave (the
+    quotes in order; 0 for one it did not reach), and whether the hub's own
+    words before the quotes all fit."""
+
+    text: str
+    given: tuple[int, ...]
+    said_whole: bool = True
+
+
+def _cut(piece: _Piece, room: int) -> _Cut | None:
     """As much of ``piece`` as ``room`` tokens hold: its quotes in order, the
     last one cut at the end of a line. None when that is too little to be
     worth giving."""
     if room < _MIN_CUT_TOKENS:
         return None
+    none = (0,) * len(piece.quotes)
     if estimate_tokens(piece.render([])) > room:
         lines = piece.render([]).splitlines()
         while lines and estimate_tokens("\n".join(lines)) > room:
             lines.pop()
-        return "\n".join(lines) if len(lines) > 1 else None
+        return _Cut("\n".join(lines), none, said_whole=False) if len(lines) > 1 else None
     kept: list[_Quote] = []
     for quote in piece.quotes:
         if estimate_tokens(piece.render([*kept, quote])) <= room:
@@ -920,11 +1001,23 @@ def _cut(piece: _Piece, room: int) -> str | None:
         if head.strip():
             kept.append(_Quote(head, quote.what, quote.author, quote.when))
         break
-    return piece.render(kept) if kept or piece.said else None
+    if not kept and not piece.said:
+        return None
+    given = tuple(len(q.text) for q in kept) + (0,) * (len(piece.quotes) - len(kept))
+    return _Cut(piece.render(kept), given)
+
+
+#: What the line of one cut text in the list of what was left out costs, in
+#: tokens, to keep room for before cutting: the section, the reason and a
+#: read_text call with a cursor of about 130 characters.
+_CURSOR_LINE_TOKENS = 90
 
 
 class _Assembly:
-    """The pieces given within the budget, and the text they make."""
+    """The pieces given within the budget, and the text they make. Nothing
+    is given past the budget: a piece that does not fit whole is cut, and
+    each text it quotes that has a cursor and was not given whole is listed
+    with the cursor that reads it on from where the cut left it."""
 
     def __init__(self, draft: _Draft, reader: _Reader, *, task: Task, budget: int) -> None:
         self._draft = draft
@@ -933,6 +1026,7 @@ class _Assembly:
         self._budget = budget
         self._given: dict[int, str] = {}
         self._why: dict[int, LeftOut] = {}
+        self._cursors: dict[int, list[ContextOmission]] = {}
         self._fill()
 
     def _in_order(self) -> list[int]:
@@ -946,6 +1040,7 @@ class _Assembly:
             why = self._why.get(i) if i in self._given else self._why.get(i, LeftOut.budget)
             if why is not None:
                 out.append(ContextOmission(section=p.section, reason=why, ask=p.ask))
+            out += self._cursors.get(i, [])
         order = list(ContextSection)
         return sorted(out, key=lambda o: order.index(o.section))
 
@@ -978,34 +1073,62 @@ class _Assembly:
             del self._given[i]
         return False
 
+    def _go_on(self, i: int, cut: _Cut) -> tuple[list[ContextOmission], bool]:
+        """The cursors of the texts piece ``i`` quotes that ``cut`` did not
+        give whole, and whether the cursors are all of what it lost: if so
+        the piece needs no call of its own besides them."""
+        piece = self._draft.pieces[i]
+        out = []
+        whole = cut.said_whole
+        for quote, n in zip(piece.quotes, cut.given, strict=True):
+            if n >= len(quote.text):
+                continue
+            if quote.source is None:
+                whole = False
+                continue
+            kind, ref = quote.source
+            cursor = text_window.cursor_at(quote.text, n, kind, ref)
+            out.append(
+                ContextOmission(
+                    section=piece.section,
+                    reason=LeftOut.cut,
+                    ask=f"read_text(cursor='{cursor}')",
+                    cursor=cursor,
+                )
+            )
+        return out, whole
+
     def _fill(self) -> None:
         pieces = self._draft.pieces
-        self._given = {i: p.render() for i, p in enumerate(pieces) if p.always}
-        served = sorted(
-            (i for i, p in enumerate(pieces) if not p.always),
-            key=lambda i: (_SERVED.index(pieces[i].section), i),
-        )
+        served = sorted(range(len(pieces)), key=lambda i: (_SERVED.index(pieces[i].section), i))
         # The handoff of a failed round and the notes it was written on are
-        # one thing: both whole, or neither.
+        # one thing: both whole, or neither, served where the first of them
+        # comes in the order.
         together = [i for i in served if pieces[i].together]
-        if together and not self._fits({i: pieces[i].render() for i in together}):
-            self._why |= dict.fromkeys(together, LeftOut.notes_over_budget)
         for i in served:
             p = pieces[i]
             if p.together:
+                if i == together[0] and not self._fits({j: pieces[j].render() for j in together}):
+                    self._why |= dict.fromkeys(together, LeftOut.notes_over_budget)
                 continue
             text = p.render()
             if (p.max_tokens is None or estimate_tokens(text) <= p.max_tokens) and self._fits(
                 {i: text}
             ):
                 continue
-            # Less a few tokens, for the line that says it was cut.
-            room = self._room() - 20
-            part = _cut(p, room if p.max_tokens is None else min(p.max_tokens, room))
-            if part is not None:
+            # Less a few tokens for the line that says it was cut, and one
+            # line for each text it quotes that can be read on.
+            reserve = 20 + _CURSOR_LINE_TOKENS * sum(q.source is not None for q in p.quotes)
+            room = self._room() - reserve
+            cut = _cut(p, room if p.max_tokens is None else min(p.max_tokens, room))
+            if cut is None:
+                continue
+            self._cursors[i], whole = self._go_on(i, cut)
+            if not whole:
                 self._why[i] = LeftOut.cut
-                if not self._fits({i: part}):
-                    del self._why[i]
+            if not self._fits({i: cut.text}):
+                self._why.pop(i, None)
+                del self._cursors[i]
 
 
 # ---------------------------------------------------------------------------
@@ -1115,6 +1238,7 @@ async def _compose(
     sent_back = await _last_send_back(session, task.id)
     if sent_back is not None:
         await _send_back(session, draft, reader, org_id=org_id, v=sent_back)
+        draft.pieces[-1].max_tokens = budget // _SEND_BACK_SHARE
     await _what_is_asked(session, draft, reader, org_id=org_id, task=task)
     await _parent(session, draft, reader, org_id=org_id, task=task)
     given = await _handoff(session, draft, reader, org_id=org_id, task=task, sent_back=sent_back)

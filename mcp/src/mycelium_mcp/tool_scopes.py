@@ -452,6 +452,8 @@ _READ_TEXT_SCOPES: dict[TextKind, str] = {
     TextKind.decision: "tasks:read",
     TextKind.comment_field: "comments:read",
     TextKind.checklist: "tasks:read",
+    # As tasks.checks reads a check's report.
+    TextKind.verification: "tasks:read",
 }
 
 

@@ -1,7 +1,8 @@
 # 0126 A task hands its context to whoever takes it
 
 What a worker is given when it takes a task, which function composes it, what
-it gets after a send-back, and what happens when it does not all fit.
+it gets after a send-back, and what happens when it does not all fit: since
+the amendment at the end, it is cut, never given past the budget.
 
 - Status: proposed 2026-12-19
 - Amends: [0025](0025-work-orchestration-resource-scheduling.md) and
@@ -113,3 +114,37 @@ dropped and the failed handoff is always left out.
   the work back a second time.
 - **Consuming the handoffs in a call of their own after the take.** A crash
   between the two repeats them or loses them.
+
+## Amendment (2026-12-22, task 0fa73a5c): nothing is given past the budget
+
+Rules 2, 3 and 7 gave three pieces whole past any budget: the send-back,
+the step to do next and a checker's handoff. A checker's take then has no
+bound at all. The second check of task 0fa73a5c measured one through the
+MCP gateway: a handoff of the most each field admits and a send-back with
+a long comment made `task_lease_acquire` answer 446,682 bytes, its context
+362,962 tokens against a budget of 8,000. The read budget charges a
+composed part and does not cut it again (docs/adr/0064), so nothing
+downstream bounded it either.
+
+**Decision.** No piece is given past the budget. A piece that does not fit
+whole is cut, and each text it quotes that is not given whole is listed
+among what was left out with a cursor that `read_text` reads on from
+exactly where the cut left it: a task's description, a checker's comment,
+a note of a check's report (an assertion's or an attack's, a new kind of
+cursor addressed by the check and the note's place in it), and each field
+of a handoff, quoted one by one under its own name so each has its own
+cursor. The send-back still comes first and takes at most half the
+budget, so the handoff a checker checks, which comes after it, keeps
+room. The contract, the notes a handoff was written on, a predecessor's
+message and a memory have no cursor of their own: cut, they are listed
+with the call that returns them whole, as before. A failed round's handoff
+and its notes still go together or not at all (rule 3).
+
+This reverses the rejection of "cutting the send-back to the budget". What
+that rejection protected was the reader having the reason, and a cut that
+says where the reason goes on, one call away, keeps it; a send-back given
+whole without bound broke the take for everyone who read it.
+
+**What it does not cover.** The budget is an estimate in tokens from the
+text (2.87 bytes a token), the read budget's is in bytes on the wire; the
+take's whole answer was measured within the second, not proved to be.

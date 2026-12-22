@@ -50,6 +50,7 @@ cursor and a reader following it would never end.
 
 from __future__ import annotations
 
+import enum
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -73,6 +74,39 @@ READ_BUDGET_BYTES = 24_000
 #: How much of the digest a cursor carries: enough that an edit is never
 #: mistaken for the same text, short enough to keep the cursor small.
 _DIGEST_CHARS = 16
+
+
+class TextKind(enum.StrEnum):
+    """Which text a cursor continues, so ``read_text`` knows what to load.
+    The values travel inside every cursor, which is why they are short.
+    Here, not in the MCP adapter, because the hub makes cursors too: a
+    composed context cuts the texts it quotes and says where each goes on."""
+
+    task = "task"  # a task's description
+    comment = "comment"  # a comment's body
+    part = "part"  # a note part's body
+    summary = "summary"  # a note's summary
+    turn = "turn"  # a conversation turn's content
+    memo = "memo"  # a time entry's memo
+    # A long text of a revision's snapshot, addressed by the revision and by
+    # where in the snapshot it stands (``snapshot``).
+    task_revision = "trev"
+    comment_revision = "crev"
+    note_revision = "nrev"
+    # A field of a text with several, addressed by the row and the field's
+    # path in the answer that showed it (``Mark.anchor``): a handoff's
+    # sections by its task and its part, an escalation's question by the
+    # escalation, a person's decision's reason by the decision.
+    handoff = "hoff"
+    escalation = "esc"
+    decision = "pdec"
+    # The quoted, original and proposed texts of a comment, by the comment
+    # and the field; an item of a task's checklist.
+    comment_field = "cfld"
+    checklist = "chk"
+    # A note of a check's report (an assertion's or an attack's), by the
+    # check and the note's path in the report.
+    verification = "vrf"
 
 
 @dataclass(frozen=True)
@@ -153,12 +187,24 @@ def page[Row](
 
     Counting rows was the rule before, and rows of one list were measured
     from 400 bytes to 1,600: 250 tasks titled in four-byte characters made
-    one ``work_digest`` answer of 399,782 bytes. What this does not cover:
-    the cost is the row as written before an MCP answer drops its empty
-    fields, so a page can be smaller than the budget allows, never larger;
-    and a row whose position in the order moves between two calls (new
-    activity in the window) can be read twice or not at all, as with any
-    keyset."""
+    one ``work_digest`` answer of 399,782 bytes.
+
+    What ``key`` must be, for every row to be on exactly one page: the
+    order ``rows`` come in, total (no two rows share a key: end it with an
+    id), and made of what no write changes once the row exists (a creation
+    time, an ordinal, an id). A key that moves lets a row pass the cursor
+    between two pages and be read on none: ``work_digest`` ordered by
+    latest activity lost a task that was commented on during the walk
+    (task 0fa73a5c). A list whose membership can grow behind the cursor
+    must also fix the instant it is read as of, in the cursor
+    (``work_digest``'s ``as_of``); one whose new rows can only come after
+    the last key (comments by creation time) needs not.
+
+    What this does not cover: the cost is the row as written before an MCP
+    answer drops its empty fields, so a page can be smaller than the budget
+    allows, never larger; and a row written by a transaction that was still
+    open when a page passed its key, with a creation time before that key,
+    is on no page, as with any keyset over server timestamps."""
     items, _, _ = paging.page(list(rows), limit, key)
     if budget is not None:
         room = budget - beside - _PAGE_ENVELOPE_BYTES
@@ -294,6 +340,14 @@ def cursor(w: Window, digest: str, address: Sequence[str] = ()) -> str | None:
     return encode_cursor([*address, w.next_start, digest[:_DIGEST_CHARS]])
 
 
+def cursor_at(whole: str, start: int, kind: TextKind, ref: str) -> str:
+    """The cursor that reads ``whole`` on from ``start``, addressed as the
+    text of ``kind`` that ``ref`` names: what a composer that quoted the
+    first ``start`` characters of a text gives for the rest, which
+    ``read_text`` takes like any cursor an answer gave."""
+    return encode_cursor([kind.value, ref, start, body_sha256(whole)[:_DIGEST_CHARS]])
+
+
 def address(token: str, *, length: int, operation: str) -> tuple[str, ...]:
     """The first ``length`` values of a cursor, the address of the text it
     was cut from, before anything is read: a reader that serves several
@@ -352,9 +406,11 @@ def _invalid(operation: str) -> UnprocessableError:
 
 __all__ = [
     "READ_BUDGET_BYTES",
+    "TextKind",
     "Window",
     "address",
     "cursor",
+    "cursor_at",
     "page",
     "resume",
     "shares",

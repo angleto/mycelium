@@ -45,6 +45,7 @@ from test_task_read_budget import (  # type: ignore[import-not-found]
 
 from mycelium_core import text_window
 from mycelium_core.db import tenant_session
+from mycelium_core.operations.paging import decode_cursor
 from mycelium_mcp import read_budget
 from mycelium_mcp.gateway import _wire, execute_tool
 from mycelium_mcp.read_budget import Long, TextKind
@@ -760,6 +761,210 @@ async def test_list_comments_pages_a_long_diary_by_the_bytes_of_its_comments() -
                     break
             assert sorted(read) == sorted(_long_title(i) for i in range(250)), tool
             assert len(read) == 250 and pages > 1, (tool, len(read), pages)
+
+
+async def test_a_digest_walk_reads_every_event_once_as_of_its_first_page() -> None:
+    """30 tasks, each with a comment, walked over pages while the hub is
+    written: a comment on a task not yet read, one on a task read, and a new
+    task. Every event recorded when the walk began is read exactly once,
+    none recorded after it is read, and every page says the same ``as_of``.
+
+    On 8bd5dbf4 (its ``core/src`` and ``mcp/src``, these tests) the walk read
+    58 of the 60 events in 10 pages: the task commented on after the first
+    page moved before the cursor, its creation and its earlier comment on
+    no page, and the answer had no ``as_of``."""
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_mcp.server import _PRINCIPAL
+
+    async with _agent():
+        user, org, _token = _PRINCIPAL.get()
+        before: set[tuple[str, str]] = set()
+        async with tenant_session(str(org), str(user)) as s:
+            for i in range(30):
+                task = await tasks_svc.create_task(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    title=f"t{i}",
+                    description=f"{i} " + _MUSHROOM * 1_500,
+                )
+                c = await tasks_svc.add_comment(
+                    s, org_id=org, actor_id=user, task_id=task.id, body=f"c{i}"
+                )
+                # An answer names a row by the first 8 digits of its id.
+                before |= {(str(task.id)[:8], "task_created"), (str(task.id)[:8], str(c.id)[:8])}
+        window = _window_days()
+        page = await _call("work_digest", **window)
+        pages = [page]
+        read_ids = {row["task_id"] for row in page["tasks"]}
+        unread = [t for t, _ in sorted(before) if t not in read_ids][-1]
+        read = next(iter(read_ids))
+        during = {
+            (await _call("add_comment", task_id=unread, body="dopo"))["id"],
+            (await _call("add_comment", task_id=read, body="dopo"))["id"],
+        }
+        new = await _call("create_task", title="nuovo", description="nuovo")
+        while page.get("next_cursor"):
+            page = await _call("work_digest", cursor=page["next_cursor"], **window)
+            pages.append(page)
+    events = [
+        (row["task_id"][:8], e["comment_id"][:8] if e["kind"] == "comment" else e["kind"])
+        for p in pages
+        for row in p["tasks"]
+        for e in row["events"]
+        if e["kind"] in ("comment", "task_created")
+    ]
+    counts = {e: events.count(e) for e in before}
+    missed = sorted(e for e, n in counts.items() if n == 0)
+    twice = sorted(e for e, n in counts.items() if n > 1)
+    late = [e for e in events if e[1] in {d[:8] for d in during} or e[0] == new["id"][:8]]
+    assert not missed and not twice and not late, (
+        f"{len(pages)} pages, {len(set(events) & before)} of {len(before)} events read, "
+        f"{len(missed)} missed, {len(twice)} twice, {len(late)} recorded after the walk began"
+    )
+    assert len(pages) > 1
+    assert len({p["as_of"] for p in pages}) == 1
+
+
+async def test_a_comment_walk_reads_each_comment_once_while_the_diary_changes() -> None:
+    """``list_comments`` and ``list_annotations`` walk a task's 120 comments
+    by creation time and id, keys no write changes: a comment added, one
+    not yet read deleted and one not yet read made ten times longer between
+    two pages, every comment there when the walk began and still there is
+    read exactly once.
+
+    On 8bd5dbf4 (its ``core/src`` and ``mcp/src``, these tests) it passed as
+    well: these keysets did not move, and the check that sent the task back
+    measured ``work_digest``'s only. It is here so that they do not start
+    to."""
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_mcp.server import _PRINCIPAL
+
+    for tool in ("list_comments", "list_annotations"):
+        async with _agent():
+            user, org, _token = _PRINCIPAL.get()
+            (task_id,) = await _many_tasks(1)
+            async with tenant_session(str(org), str(user)) as s:
+                made = [
+                    await tasks_svc.add_comment(
+                        s,
+                        org_id=org,
+                        actor_id=user,
+                        task_id=uuid.UUID(task_id),
+                        body=_long_title(i),
+                    )
+                    for i in range(120)
+                ]
+            args = (
+                {"task_id": task_id}
+                if tool == "list_comments"
+                else {"doc_kind": "task_description", "doc_id": task_id}
+            )
+            page = await _call(tool, **args)
+            read = [r["id"][:8] for r in page["items"]]
+            pages = 1
+            later = [c for c in made if str(c.id)[:8] not in read]
+            gone, longer = later[-1], later[-2]
+            await _call("delete_comment", comment_id=str(gone.id), expected_version=gone.version)
+            await _call(
+                "update_comment",
+                comment_id=str(longer.id),
+                body=_long_title(0) * 10,
+                expected_version=longer.version,
+            )
+            await _call("add_comment", task_id=task_id, body="dopo")
+            while page.get("next_cursor"):
+                page = await _call(tool, cursor=page["next_cursor"], **args)
+                read += [r["id"][:8] for r in page["items"]]
+                pages += 1
+            expected = {str(c.id)[:8] for c in made} - {str(gone.id)[:8]}
+            assert pages > 1, tool
+            assert len(read) == len(set(read)), (tool, len(read) - len(set(read)))
+            assert expected <= set(read), (tool, len(expected - set(read)))
+            assert str(gone.id)[:8] not in read, tool
+
+
+async def _to(task_id: str, state: uuid.UUID, **more: Any) -> None:
+    """The task moved to ``state`` by whoever ``more`` names."""
+    got = await _call("get_task", task_id=task_id)
+    await _call(
+        "set_task_state",
+        task_id=task_id,
+        expected_version=got["version"],
+        state_id=str(state),
+        **more,
+    )
+
+
+async def test_a_checkers_take_cuts_its_context_and_every_text_reads_on() -> None:
+    """A checker takes a task whose last round was sent back with a long
+    comment and a long note in the report, and whose round under check has a
+    long handoff. The whole answer stays within the budget, and every text
+    the context cut reads on from its cursor to exactly the text it quotes.
+
+    On 8bd5dbf4 (its ``core/src`` and ``mcp/src``, these tests) the take
+    answered 594,370 bytes on the wire: the send-back and the checker's
+    handoff were given whole past the context's budget, and render does not
+    cut a composed part."""
+    from test_verify_attribution_r3 import _project  # type: ignore[import-not-found]
+
+    from mycelium_mcp.server import _PRINCIPAL
+
+    reason = "perché " + _MUSHROOM * 30_000
+    note = "visto: " + "\x01" * 3_900
+    async with _agent():
+        user, org, _token = _PRINCIPAL.get()
+        project, states = await _project(org, user, station=True)
+        task = await _call(
+            "create_task", title="checked", description="breve", tag_ids=[str(project)]
+        )
+        await _contract(task["id"])
+        await _call("task_lease_acquire", task_id=task["id"], include_context=False)
+        await _to(task["id"], states["working"])
+        await _call("task_lease_acquire", task_id=task["id"], include_context=False)
+        await _call("task_handoff_write", **_handoff_args(task["id"]))
+        await _to(task["id"], states["checking"])
+        first = (await _call("worker_open", label="first checker"))["worker_id"]
+        await _call(
+            "task_lease_acquire", task_id=task["id"], worker_id=first, include_context=False
+        )
+        await _call("add_comment", task_id=task["id"], body=reason, worker_id=first)
+        await _to(
+            task["id"],
+            states["working"],
+            worker_id=first,
+            report={
+                "cause": "implementation",
+                "assertions": [{"number": 1, "outcome": "fail", "note": note}],
+            },
+        )
+        await _call("task_lease_acquire", task_id=task["id"], include_context=False)
+        await _call("task_handoff_write", **_handoff_args(task["id"]))
+        await _to(task["id"], states["checking"])
+        handoff = await _call("task_handoff_get", task_id=task["id"])
+        fields = await _read_every_cut(handoff["handoff"])
+        checker = (await _call("worker_open", label="checker"))["worker_id"]
+        taken = await execute_tool(
+            name="task_lease_acquire", arguments={"task_id": task["id"], "worker_id": checker}
+        )
+        assert "error" not in taken, taken
+        assert _wire_size(taken) <= BUDGET + read_budget.ANSWER_ENVELOPE_BYTES, _wire_size(taken)
+        context = taken["context"]
+        assert context["tokens"] <= context["budget_tokens"]
+        expected = {"comment": reason, "vrf": note} | {f"hoff:{k}": v for k, v in fields.items()}
+        cursors = [o["cursor"] for o in context["omitted"] if o.get("cursor")]
+        read = set()
+        for cursor in cursors:
+            kind, ref, start, _digest = decode_cursor(cursor)
+            key = kind if kind != "hoff" else f"hoff:{ref.rsplit('/', 1)[1]}"
+            whole = expected[key]
+            rest = await _read_on("", cursor)
+            assert whole[:start] + rest == whole, key
+            if start:
+                assert whole[:start].splitlines()[-1] in context["text"], key
+            read.add(key)
+    assert "comment" in read and "vrf" in read, read
+    assert any(k.startswith("hoff:") for k in read), read
 
 
 #: The read tools that a workspace of many rows makes answer past the read

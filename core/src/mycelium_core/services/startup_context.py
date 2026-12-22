@@ -20,9 +20,11 @@ identity wrote.
 
 **Order and budget.** The tasks come first, then what changes at every start:
 what waits for a person, and who holds what. The budget is in tokens
-estimated from the text, and the whole text stays within it. A task whose
-context cannot be made that small (a long send-back is never cut) is left out
-and named with the call that returns it. Everything left out is counted.
+estimated from the text, and the whole text stays within it. Each task's
+context is composed within its part of the budget, cutting its long texts
+with the cursors that read them on; a task whose context still does not fit
+is left out and named with the call that returns it. Everything left out is
+counted.
 
 State comes from the tasks' tables. Memory enters only inside a task's
 context, where it is asked for constraints and lessons.

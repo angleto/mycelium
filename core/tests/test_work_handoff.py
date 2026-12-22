@@ -787,23 +787,27 @@ async def test_a_partial_handoff_outlives_the_lease_it_was_written_under(_embedd
 
 @pytest.mark.parametrize("locale", ["en", "it"])
 async def test_the_context_opens_with_what_lives_outside(_embedder: None, locale: str) -> None:
+    """Outside first, then the rest in the order written, each field whole
+    and under the name ``read_text`` reads it by."""
     o = await _org()
     task_id, worker = await _in_work(o)
     await _write(o, task_id, worker, remaining="merge it", outside=[_CLUSTER])
     last = await _latest(o, task_id)
     assert last is not None
-    block = handoff_svc.context_block(last, locale)
-    order = [
-        block.index(x)
-        for x in (
-            render(MessageCode.HANDOFF_OUTSIDE, locale),
-            render(MessageCode.HANDOFF_REREAD_FIRST, locale),
-            "k3d cluster list",
-            render(MessageCode.HANDOFF_DONE, locale),
-            "merge it",
-        )
+    entries = handoff_svc.context_entries(last, locale)
+    assert [field for field, _, _ in entries] == [
+        "outside_text",
+        "done",
+        "remaining",
+        "decided",
+        "doubts",
     ]
-    assert order == sorted(order) and block.startswith("## ")
+    texts = handoff_svc.texts(last.sections)
+    assert all(text == texts[field] for field, _, text in entries)
+    assert entries[0][1] == render(MessageCode.HANDOFF_OUTSIDE, locale)
+    assert "k3d cluster list" in entries[0][2]
+    assert entries[1][1] == render(MessageCode.HANDOFF_DONE, locale)
+    assert entries[2][2] == "merge it"
 
 
 async def test_the_last_one_written_is_read_and_a_remark_after_it_is_not_one(

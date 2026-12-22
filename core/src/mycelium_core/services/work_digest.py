@@ -47,7 +47,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.models.activity_log import ActivityLog
@@ -146,6 +146,12 @@ class DigestEvent:
     #: between, are one event: an editor that saves as you type would
     #: otherwise bury the diary under them. ``count`` says how many.
     count: int = 1
+    #: When the row it comes from was recorded, and its id: what no later
+    #: write changes, so the order of a task's events and a page's cursor
+    #: over them hold while the digest is walked. ``at`` is not it: a time
+    #: entry's start is corrected after the fact. A fold has its last
+    #: edit's.
+    key: tuple[dt.datetime, str] = (dt.datetime.min.replace(tzinfo=dt.UTC), "")
 
 
 @dataclass(slots=True)
@@ -165,15 +171,12 @@ class TaskDigest:
     billable_seconds: int = 0
     events: list[DigestEvent] = field(default_factory=list)
 
-    @property
-    def last_event_at(self) -> dt.datetime:
-        return self.events[-1].at
-
 
 @dataclass(frozen=True, slots=True)
 class WorkDigest:
     start_from: dt.datetime
     start_to: dt.datetime
+    as_of: dt.datetime
     client_tag_id: uuid.UUID | None
     project_tag_id: uuid.UUID | None
     withheld: list[str]
@@ -198,6 +201,7 @@ async def _task_events(
     scope: Select[tuple[uuid.UUID]],
     start_from: dt.datetime,
     start_to: dt.datetime,
+    as_of: dt.datetime,
 ) -> list[tuple[uuid.UUID, DigestEvent, uuid.UUID | None]]:
     """``(task_id, event, actor_user_id)``; the handle is filled in later in
     one batch with the others."""
@@ -213,6 +217,7 @@ async def _task_events(
                 ActivityLog.action.in_(_TASK_ACTIONS),
                 ActivityLog.ts >= start_from,
                 ActivityLog.ts < start_to,
+                ActivityLog.ts <= as_of,
             )
             .order_by(ActivityLog.ts, ActivityLog.id)
         )
@@ -273,6 +278,7 @@ async def _task_events(
                     to_state=_state(diff.get("state_id"))
                     if kind is EventKind.state_changed
                     else None,
+                    key=(row.ts, str(row.id)),
                 ),
                 row.actor_id,
             )
@@ -286,6 +292,7 @@ async def _comment_events(
     scope: Select[tuple[uuid.UUID]],
     start_from: dt.datetime,
     start_to: dt.datetime,
+    as_of: dt.datetime,
 ) -> list[tuple[uuid.UUID, DigestEvent]]:
     rows = (
         await session.execute(
@@ -298,6 +305,7 @@ async def _comment_events(
                 Annotation.deleted_at.is_(None),
                 Annotation.created_at >= start_from,
                 Annotation.created_at < start_to,
+                Annotation.created_at <= as_of,
             )
             .order_by(Annotation.created_at, Annotation.id)
         )
@@ -322,6 +330,7 @@ async def _comment_events(
                     text=r.body,
                     comment_id=r.id,
                     reply_to=r.parent_id,
+                    key=(r.created_at, str(r.id)),
                 ),
             )
         )
@@ -336,6 +345,7 @@ async def _time_events(
     project_tag_id: uuid.UUID | None,
     start_from: dt.datetime,
     start_to: dt.datetime,
+    as_of: dt.datetime,
 ) -> list[tuple[uuid.UUID, DigestEvent, uuid.UUID]]:
     # Through the reader's rule (``services.economics``): an owner's digest
     # lists everyone's time, anyone else's only their own.
@@ -360,10 +370,13 @@ async def _time_events(
                 duration_seconds=e.duration_seconds,
                 billable=e.billable,
                 running=e.ended_at is None,
+                key=(e.created_at, str(e.id)),
             ),
             e.user_id,
         )
         for e in entries
+        # Entered after the walk began: on no page of it.
+        if e.created_at <= as_of
     ]
 
 
@@ -391,6 +404,7 @@ def _fold_description_edits(events: Sequence[DigestEvent]) -> list[DigestEvent]:
                 actor=prev.actor,
                 via_agent=prev.via_agent,
                 count=prev.count + 1,
+                key=ev.key,
             )
             continue
         out.append(ev)
@@ -407,13 +421,26 @@ async def digest(
     client_tag_id: uuid.UUID | None = None,
     project_tag_id: uuid.UUID | None = None,
     readable: frozenset[Section] = frozenset(Section),
+    as_of: dt.datetime | None = None,
 ) -> WorkDigest:
     """The digest of ``[start_from, start_to)`` over the tasks carrying
     ``client_tag_id`` and/or ``project_tag_id`` (every task of the workspace
-    when neither is given), restricted to the ``readable`` sections.
+    when neither is given), restricted to the ``readable`` sections, as of
+    ``as_of`` (the database's now when None): what was recorded after it is
+    left out, so a walk over pages that passes the same instant reads one
+    digest, whatever is written while it walks.
+
+    Tasks come in the order they were created, each task's events in the
+    order they were recorded: both keys are what no later write changes, so
+    a page's cursor is never passed by a row that moved. Most recent activity
+    first was the order before, and a comment on a task the walk had not
+    reached moved it before the cursor and off every page (task 0fa73a5c:
+    39 of 40 tasks read).
 
     The window is validated by the caller's argument model; this function
     trusts it."""
+    if as_of is None:
+        as_of = (await session.execute(select(func.now()))).scalar_one()
     scope = _scoped_tasks(org_id, client_tag_id, project_tag_id)
 
     by_task: dict[uuid.UUID, list[DigestEvent]] = {}
@@ -421,10 +448,10 @@ async def digest(
     seconds: dict[uuid.UUID, list[int]] = {}
 
     if Section.tasks in readable:
-        pending.extend(await _task_events(session, org_id, scope, start_from, start_to))
+        pending.extend(await _task_events(session, org_id, scope, start_from, start_to, as_of))
     if Section.time in readable:
         for task_id, ev, user_id in await _time_events(
-            session, org_id, actor_id, client_tag_id, project_tag_id, start_from, start_to
+            session, org_id, actor_id, client_tag_id, project_tag_id, start_from, start_to, as_of
         ):
             pending.append((task_id, ev, user_id))
             if ev.duration_seconds is not None:
@@ -433,7 +460,9 @@ async def digest(
                 if ev.billable:
                     acc[1] += ev.duration_seconds
     if Section.comments in readable:
-        for task_id, ev in await _comment_events(session, org_id, scope, start_from, start_to):
+        for task_id, ev in await _comment_events(
+            session, org_id, scope, start_from, start_to, as_of
+        ):
             by_task.setdefault(task_id, []).append(ev)
 
     user_ids = {u for _, _, u in pending if u is not None}
@@ -463,7 +492,7 @@ async def digest(
         show_task = Section.tasks in readable
         for task, state_name, is_terminal in rows:
             ctx = ctxs.get(task.id)
-            events = sorted(by_task[task.id], key=lambda e: e.at)
+            events = sorted(by_task[task.id], key=lambda e: e.key)
             acc = seconds.get(task.id, [0, 0])
             tasks.append(
                 TaskDigest(
@@ -483,12 +512,12 @@ async def digest(
                     events=_fold_description_edits(events),
                 )
             )
-    # Most recent activity first: what a report opens with is what is moving.
-    tasks.sort(key=lambda t: (t.last_event_at, str(t.task_id)), reverse=True)
+    tasks.sort(key=lambda t: (t.created_at, str(t.task_id)))
 
     return WorkDigest(
         start_from=start_from,
         start_to=start_to,
+        as_of=as_of,
         client_tag_id=client_tag_id,
         project_tag_id=project_tag_id,
         withheld=sorted(s.value for s in Section if s not in readable),

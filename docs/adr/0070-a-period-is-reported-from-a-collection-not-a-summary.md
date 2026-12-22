@@ -8,9 +8,9 @@ the operation is declared once for REST and MCP.
 
 This record decides how Mycelium answers "what happened on this client's or
 this project's tasks between two dates", the question a weekly status
-meeting asks: what the answer contains, where each part of it is read from,
-what a credential with a narrow scope sees of it, and why the server
-collects but does not summarise.
+meeting asks: what the answer contains and in what order, where each part
+of it is read from, what a credential with a narrow scope sees of it, and
+why the server collects but does not summarise.
 
 ## Context
 
@@ -48,7 +48,8 @@ The existing reads could not do it together. Measured on 2026-11-16:
    are the caller's, so the elapsed span can exceed 92 days by at most 26
    hours. It answers
    every task of that scope with something in the window, most recent
-   activity first, each with its events in order and its hours.
+   activity first, each with its events in order and its hours (in the
+   order the tasks were created since the amendment below).
 
 2. **The events and their sources.**
    - Created, state changed, description edited: the activity log, which is
@@ -110,3 +111,40 @@ The existing reads could not do it together. Measured on 2026-11-16:
   internal remarks included; choosing what is fit to tell the client remains
   the reader's job. Work done on a task in another client's scope is not in
   this client's digest, and work recorded nowhere is in no digest.
+
+## Amendment (2026-12-22, task 0fa73a5c): an order that does not move, read as of one instant
+
+Decision 1's order, most recent activity first, moves while the digest is
+read: over MCP the digest comes in pages (docs/adr/0064), and a page's
+cursor is a key in that order. A second check of task 0fa73a5c measured
+it: 40 tasks, a comment on a task the walk had not reached, and 13 pages
+read 39 tasks. The comment made the task the most recent, before the
+cursor, and every one of its events, the earlier ones included, was on no
+page.
+
+**Decision.** The tasks come in the order they were created, and each
+task's events in the order they were recorded, by the row's own creation
+time and id (a time entry's start can be corrected, so it is not the key;
+a time entry entered by hand for an earlier day comes where it was
+entered). Both are what no later write changes. The first page fixes the
+instant the digest is read as of (`as_of`, the database's clock), the
+cursor carries it, and every page leaves out what was recorded after it.
+So every event recorded when the walk began is on exactly one page,
+whatever is written while it walks, and the answer says the instant, so a
+reader knows a later comment is in a later digest. REST answers in one
+page with the same order, so the web Diary lists tasks by creation too.
+
+**What it does not cover.** A row is read as it is at each page: a comment
+edited or a timer stopped during the walk shows its new text or duration
+on the page that carries it, and the hours are those of the page's read.
+A row deleted during the walk is on no later page. An event deleted
+between two description edits by one actor can fold them into one, which
+then shows again with its count on the page after. A row written by a
+transaction still open when a page passed its key, with a creation time
+before that key, is on no page.
+
+**Alternative rejected.** Most recent activity first with the event set
+fixed at `as_of`: the last event of a task then moves only when it is
+deleted, which reads the task twice rather than losing it. It still moves,
+and the order is the only thing it buys; a reader composing a report
+orders the tasks as the report needs.

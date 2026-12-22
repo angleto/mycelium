@@ -356,13 +356,25 @@ a task answers with (the brief beside it has what is left, 1,200 bytes at
 least; added to a brief with the whole budget, it answered 45 kB), a problem
 report read by position, a page of recalled memories, and `garden_review_read`,
 which shares its window among the proposal, the original and the sources.
+That holds only if such a part never gives a text whole past its own
+budget, and the start context did: the send-back and a checker's handoff,
+whole by rule, made a checker's take answer 446,682 bytes. It now cuts them
+like any other piece, each text cut listed with the cursor that reads it on
+(docs/adr/0126, amendment); a note of a check's report is a kind of text
+with a cursor of its own for it.
 
 A list of a task's texts is paged over MCP by what its rows cost, not by
 how many there are: `work_digest`, `list_turns`, `list_comments` and
 `list_annotations` end a page before the first row that would take it past
 the budget, each row measured as the answer writes it, and say
 `next_cursor` (a keyset on the list's order, so every row is on exactly one
-page and none is cut mid-list) and `truncated`. A row larger than the budget
+page and none is cut mid-list) and `truncated`. The keyset holds only on
+keys no write changes: `list_turns` orders by the turn's ordinal,
+`list_comments` and `list_annotations` by creation time and id, and the
+digest by the task's creation and each event's recording, read as of the
+instant its first page fixes and its cursor carries (`as_of`, docs/adr/0070,
+amendment). Ordered by latest activity, a digest walk lost a task commented
+on while it walked: 39 of 40 tasks read. A row larger than the budget
 is a page of its own, and the render windows its texts as it windows any
 answer's. `list_comments` answered a bare list before and answers that
 envelope now, as `list_annotations` already did; 250 comments as long as a

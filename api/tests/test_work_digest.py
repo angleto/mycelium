@@ -600,8 +600,9 @@ async def test_an_archived_task_is_kept_and_says_so() -> None:
 
 
 async def test_terminal_state_order_and_reply_are_reported() -> None:
-    """The newest activity first; a finished task says it is finished; a
-    reply names the comment it answers."""
+    """The tasks in the order they were created; a finished task says it is
+    finished; a reply names the comment it answers. The newest activity came
+    first until task 0fa73a5c: that order moves while a digest is paged."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Order")
@@ -634,7 +635,7 @@ async def test_terminal_state_order_and_reply_are_reported() -> None:
         )
         assert r.status_code == 200, r.text
         d = await _digest(c, h, **_window(start, await _now(), client_tag_id=cli))
-        assert [x["title"] for x in d["tasks"]] == ["newer", "older"]
+        assert [x["title"] for x in d["tasks"]] == ["older", "newer"]
         by_title = {x["title"]: x for x in d["tasks"]}
         assert by_title["older"]["state_is_terminal"] is True
         assert by_title["newer"]["state_is_terminal"] is False

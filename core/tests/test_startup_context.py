@@ -326,9 +326,14 @@ async def test_it_stays_within_the_budget_and_counts_what_it_left_out() -> None:
     assert str(project) in said.ask
 
 
-async def test_a_context_that_cannot_be_cut_to_fit_is_named_and_the_next_given() -> None:
-    """A send-back is given whole or not at all (``task_context``), so past
-    the budget its task is left out rather than the budget passed."""
+async def test_a_long_send_back_is_cut_to_fit_and_the_next_task_given() -> None:
+    """A send-back is cut to the task's part of the budget, with the cursor
+    that reads it on (``task_context``), so its task is given within the
+    budget and the next one after it.
+
+    Until task 0fa73a5c a send-back was given whole or not at all, and past
+    the budget its task was left out: on 8bd5dbf4 the start gave the short
+    task only."""
     o = await _org()
     project = await _project(o)
     long = await _task(o, project, "long", importance=1, urgency=1)
@@ -348,8 +353,8 @@ async def test_a_context_that_cannot_be_cut_to_fit_is_named_and_the_next_given()
     got = await _start(o, project)
 
     assert got.tokens <= got.budget_tokens
-    assert got.task_ids == [short]
-    assert _left(got, StartSection.queue) == {StartLeftOut.budget: 1}
+    assert got.task_ids == [long, short]
+    assert "read_text(cursor='" in got.text
 
 
 async def test_many_decisions_and_holders_do_not_crowd_out_the_tasks() -> None:

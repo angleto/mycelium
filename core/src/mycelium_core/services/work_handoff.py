@@ -274,23 +274,30 @@ async def of_part(
     return sections, part.version
 
 
-def context_block(handoff: WorkHandoff, locale: str = DEFAULT_LOCALE) -> str:
-    """The handoff as the context of a task carries it: what lives outside
-    the hub first, with the instruction to read its state again, then the rest
-    in the order it was written. Outside first because it is the one section
-    that goes stale by itself: everything else is as true as when it was
-    written."""
-    nothing = render(MessageCode.HANDOFF_NOTHING, locale)
+#: The handoff's fields as a task's context quotes them: what lives outside
+#: the hub first, then the rest in the order it is written. Outside first
+#: because it is the one section that goes stale by itself: everything else
+#: is as true as when it was written. Each name is the field's in
+#: :func:`texts`, which is how ``read_text`` reads one on.
+CONTEXT_ORDER: tuple[tuple[str, HandoffSection], ...] = (
+    ("outside_text", HandoffSection.outside),
+    ("done", HandoffSection.done),
+    ("remaining", HandoffSection.remaining),
+    ("decided", HandoffSection.decided),
+    ("doubts", HandoffSection.doubts),
+)
+
+
+def context_entries(
+    handoff: WorkHandoff, locale: str = DEFAULT_LOCALE
+) -> list[tuple[str, str, str]]:
+    """The handoff as a task's context carries it, as ``(field, heading,
+    text)`` in :data:`CONTEXT_ORDER`: each text whole, as :func:`texts` has
+    it, so a context that cuts one can give the cursor that reads it on."""
     text = handoff.sections.text
-    outside = text[HandoffSection.outside]
-    blocks = [
-        f"## {render(MessageCode.HANDOFF_OUTSIDE, locale)}",
-        f"{render(MessageCode.HANDOFF_REREAD_FIRST, locale)}\n\n{outside}" if outside else nothing,
+    return [
+        (name, render(HEADINGS[section], locale), text[section]) for name, section in CONTEXT_ORDER
     ]
-    for section, code in HEADINGS.items():
-        if section is not HandoffSection.outside:
-            blocks += [f"## {render(code, locale)}", text[section] or nothing]
-    return "\n\n".join(blocks)
 
 
 class NoBasis(StrEnum):
@@ -549,6 +556,7 @@ async def assert_written(
 
 
 __all__ = [
+    "CONTEXT_ORDER",
     "Basis",
     "BasisNote",
     "NoBasis",
@@ -556,7 +564,7 @@ __all__ = [
     "WorkHandoff",
     "assert_written",
     "basis",
-    "context_block",
+    "context_entries",
     "latest",
     "of_no_task",
     "of_part",
