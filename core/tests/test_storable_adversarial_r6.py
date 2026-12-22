@@ -164,7 +164,8 @@ def test_a_graphic_control_of_another_length_is_refused(control: bytes) -> None:
     plain = _gif(NETSCAPE + b"\x03\x01\x00\x00\x00")
     with Image.open(io.BytesIO(plain)) as im:
         red = im.getpixel((0, 0))  # the index the first frame's pixels name
-    source = _gif(NETSCAPE + b"\x03\x01\x00\x00\x00", control.replace(b"\xee", bytes([red])))
+    index = bytes([red])  # type: ignore[list-item]  # a palette picture's pixel is an int
+    source = _gif(NETSCAPE + b"\x03\x01\x00\x00\x00", control.replace(b"\xee", index))
     assert _store(source) is None
 
 
