@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,6 +102,13 @@ class _Synthesis:
             )
         return out
 
+    def check(
+        self, *, verdict: Verdict, expected_version: int | None, link_kind: str | None
+    ) -> None:
+        if expected_version is None:
+            # A synthesis is decided on the text the person read.
+            raise DomainError(MessageCode.GARDEN_PROPOSAL_VERSION_MISSING)
+
     async def decide(
         self,
         session: AsyncSession,
@@ -113,16 +120,14 @@ class _Synthesis:
         expected_version: int | None,
         link_kind: str | None,
     ) -> None:
-        if expected_version is None:
-            # A synthesis is decided on the text the person read.
-            raise DomainError(MessageCode.DOMAIN_ERROR)
+        version = cast(int, expected_version)  # ``check`` refused its absence
         if verdict is Verdict.accept:
             await review_svc.approve_node(
                 session,
                 org_id=org_id,
                 actor_id=actor_id,
                 note_id=proposal_id,
-                expected_version=expected_version,
+                expected_version=version,
             )
         else:
             await review_svc.decline_node(
@@ -130,7 +135,7 @@ class _Synthesis:
                 org_id=org_id,
                 actor_id=actor_id,
                 note_id=proposal_id,
-                expected_version=expected_version,
+                expected_version=version,
             )
 
     async def reopen(

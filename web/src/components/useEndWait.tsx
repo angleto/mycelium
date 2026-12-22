@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Worded } from './Said'
 
 // Ending one is confirmed, and it can be undone. Both, because they answer
 // two different mistakes: the confirmation names the two tasks, so a person
@@ -103,12 +104,30 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
     await onChanged()
   }
 
-  function then(w: EndedWait): string {
-    if (!w.holding) return t('waits.then.nothing', { successor: w.successor_title })
-    return w.other_holds > 0
-      ? t('waits.then.others', { successor: w.successor_title, count: w.other_holds })
-      : t('waits.then.free', { successor: w.successor_title })
+  function then(w: EndedWait): ReactNode {
+    const theirs = { successor: w.successor_title }
+    if (!w.holding) return <Worded say={(m) => t('waits.then.nothing', m)} theirs={theirs} />
+    return w.other_holds > 0 ? (
+      <Worded
+        say={(m) => t('waits.then.others', { ...m, count: w.other_holds })}
+        theirs={theirs}
+      />
+    ) : (
+      <Worded say={(m) => t('waits.then.free', m)} theirs={theirs} />
+    )
   }
+
+  // The titles and the reason beside a button that acts: each is its own.
+  const both = (w: { successor_title: string; predecessor_title: string }) => ({
+    successor: w.successor_title,
+    predecessor: w.predecessor_title,
+  })
+  const why = (reason: string | null | undefined) =>
+    reason ? (
+      <Worded say={(m) => t('waits.reason', m)} theirs={{ reason }} />
+    ) : (
+      t('waits.noReason')
+    )
 
   const ui = (
     <>
@@ -118,10 +137,7 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
             {ended.map(({ wait, err }) => (
               <li key={wait.id} className="waitnotice__row">
                 <span className="waitnotice__text">
-                  {t('waits.ended', {
-                    successor: wait.successor_title,
-                    predecessor: wait.predecessor_title,
-                  })}
+                  <Worded say={(m) => t('waits.ended', m)} theirs={both(wait)} />
                   {err && <span className="err">{err}</span>}
                 </span>
                 <button
@@ -147,17 +163,16 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
       {asked && (
         <ConfirmDialog
           title={t('waits.confirmTitle')}
-          intro={t(`waits.sentence.${asked.type}`, {
-            successor: asked.successor_title,
-            predecessor: asked.predecessor_title,
-          })}
+          intro={
+            <Worded say={(m) => t(`waits.sentence.${asked.type}`, m)} theirs={both(asked)} />
+          }
           confirmLabel={t('waits.end')}
           busy={busy}
           error={askedErr}
           onConfirm={() => void end(asked)}
           onClose={() => setAsked(null)}
         >
-          <p>{asked.reason ? t('waits.reason', { reason: asked.reason }) : t('waits.noReason')}</p>
+          <p>{why(asked.reason)}</p>
           <p>
             <strong>{then(asked)}</strong>
           </p>
@@ -166,22 +181,22 @@ export function useEndWait(onChanged: () => void | Promise<void>): {
       {back && (
         <ConfirmDialog
           title={t('waits.backTitle')}
-          intro={t(`waits.sentence.${back.type}`, {
-            successor: back.successor_title,
-            predecessor: back.predecessor_title,
-          })}
+          intro={
+            <Worded say={(m) => t(`waits.sentence.${back.type}`, m)} theirs={both(back)} />
+          }
           confirmLabel={t('waits.putBack')}
           busy={busy}
           error={backErr}
           onConfirm={() => void putBack(back)}
           onClose={() => setBack(null)}
         >
-          <p>{back.reason ? t('waits.reason', { reason: back.reason }) : t('waits.noReason')}</p>
+          <p>{why(back.reason)}</p>
           <p>
             <strong>
-              {t(back.would_hold ? 'waits.backThen.holds' : 'waits.backThen.nothing', {
-                successor: back.successor_title,
-              })}
+              <Worded
+                say={(m) => t(back.would_hold ? 'waits.backThen.holds' : 'waits.backThen.nothing', m)}
+                theirs={{ successor: back.successor_title }}
+              />
             </strong>
           </p>
         </ConfirmDialog>

@@ -261,11 +261,11 @@ def _names_an_object(annotation: Any) -> bool:
     return any(_names_an_object(a) for a in get_args(annotation))
 
 
-def _models_in(annotation: Any) -> list[type[BaseModel]]:
+def models_in(annotation: Any) -> list[type[BaseModel]]:
     """The models an argument's type holds: alone, optional or in a list."""
     if isinstance(annotation, type) and issubclass(annotation, BaseModel):
         return [annotation]
-    return [m for a in get_args(annotation) for m in _models_in(a)]
+    return [m for a in get_args(annotation) for m in models_in(a)]
 
 
 class NullMeans(enum.Enum):
@@ -312,7 +312,7 @@ def object_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
     for name, fi in model.model_fields.items():
         if _names_an_object(fi.annotation):
             out.append(prefix + name)
-        for inner in _models_in(fi.annotation):
+        for inner in models_in(fi.annotation):
             out.extend(object_paths(inner, f"{prefix}{name}."))
     return out
 

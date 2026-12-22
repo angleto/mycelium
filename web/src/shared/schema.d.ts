@@ -11143,7 +11143,7 @@ export interface components {
             operation: string;
             /**
              * Summary
-             * @description What the act does, in one line.
+             * @description What the act does, in a few words of the person's language.
              */
             summary: string;
             /**
@@ -12390,6 +12390,19 @@ export interface components {
          * @enum {string}
          */
         CheckVerdict: "supported" | "issues";
+        /** ChoiceOut */
+        ChoiceOut: {
+            /**
+             * Value
+             * @description What to send.
+             */
+            value: string;
+            /**
+             * Label
+             * @description What it does, in the person's words.
+             */
+            label: string;
+        };
         /**
          * ClaimStatus
          * @enum {string}
@@ -14320,12 +14333,27 @@ export interface components {
             label: string;
             /**
              * Value
-             * @description The value as text; null for a field naming objects, or removed.
+             * @description What it will be, in the person's words; null for a field naming objects.
              */
             value: string | null;
             /**
+             * Said
+             * @description The same in pieces; empty for objects.
+             */
+            said: components["schemas"]["SaidOut"][];
+            /**
+             * Raw
+             * @description The value as the act takes it, for an input to start from; null for objects and for a value the act removes.
+             */
+            raw: string | null;
+            /**
+             * Choices
+             * @description Every value it can take, when they are few; empty otherwise.
+             */
+            choices: components["schemas"]["ChoiceOut"][];
+            /**
              * Unset
-             * @description The act removes this value; the label says what that means.
+             * @description The act removes this value; ``value`` says what is left.
              */
             unset: boolean;
             /**
@@ -19261,6 +19289,11 @@ export interface components {
              * @description Its title or name; null if it is gone.
              */
             label: string | null;
+            /**
+             * Said
+             * @description The same in pieces.
+             */
+            said: components["schemas"]["SaidOut"][];
             /** @description For a dependency: both tasks, why the one waits, and who said so. */
             wait?: components["schemas"]["Wait"] | null;
         };
@@ -19974,7 +20007,7 @@ export interface components {
             /** Expected Version */
             expected_version?: number | null;
             /** Link Kind */
-            link_kind?: string | null;
+            link_kind?: ("hypha_of" | "related" | "supersedes" | "contradicts") | null;
         };
         /**
          * ProposalKind
@@ -20042,7 +20075,7 @@ export interface components {
              * Link Kinds
              * @default []
              */
-            link_kinds?: string[];
+            link_kinds?: ("hypha_of" | "related" | "supersedes" | "contradicts")[];
         };
         /** ProposalPage */
         ProposalPage: {
@@ -21064,6 +21097,21 @@ export interface components {
          * @enum {string}
          */
         RoutingState: "pending" | "routed" | "kept" | "skipped";
+        /**
+         * SaidOut
+         * @description A piece of a sentence. Draw each piece that is ``theirs`` apart from
+         *     the words around it (an isolated element): somebody else wrote it, and
+         *     its direction and its words are its own.
+         */
+        SaidOut: {
+            /** Text */
+            text: string;
+            /**
+             * Theirs
+             * @description Written by somebody else: a title, a name, a reason.
+             */
+            theirs: boolean;
+        };
         /** ScalewayModelsOut */
         ScalewayModelsOut: {
             /** Models */
@@ -23171,6 +23219,16 @@ export interface components {
             /** Pinned At */
             pinned_at?: string | null;
         };
+        /** TaskRefOut */
+        TaskRefOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+        };
         /** TaskRelationCreateIn */
         TaskRelationCreateIn: {
             /**
@@ -24464,6 +24522,19 @@ export interface components {
             /** Missing Capabilities */
             missing_capabilities?: components["schemas"]["HostCapability"][];
         };
+        /** WorkerRefOut */
+        WorkerRefOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Label
+             * @description The label the session gave its worker, which two sessions may share: show it as the session's words, with the id.
+             */
+            label: string | null;
+        };
         /** WorkflowCreateIn */
         WorkflowCreateIn: {
             /** Name */
@@ -24873,12 +24944,19 @@ export interface components {
             escalation_id: string | null;
             /** Session Id */
             session_id: string | null;
+            /** @description For an escalation, the task that waits for the decision. */
+            task: components["schemas"]["TaskRefOut"] | null;
             /** Context */
             context: string;
             /** Question */
             question: string;
             /** Options */
             options: components["schemas"]["OptionOut"][];
+            /**
+             * About
+             * @description For a proposed act, what it would touch and settle, as its question says it, in pieces: its row in a list. Empty for any other request.
+             */
+            about: components["schemas"]["SaidOut"][];
             /**
              * Recommended
              * @description The label of the recommended option.
@@ -24910,6 +24988,13 @@ export interface components {
              * @description Who asked.
              */
             asked_by: string;
+            /**
+             * Asker
+             * @description The same in pieces.
+             */
+            asker: components["schemas"]["SaidOut"][];
+            /** @description The working session that asked, which tells apart sessions sharing one agent token; null when no worker wrote the request. */
+            worker: components["schemas"]["WorkerRefOut"] | null;
             /**
              * Created At
              * Format: date-time

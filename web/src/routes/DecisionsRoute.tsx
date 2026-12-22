@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { DecisionRequest } from '../components/DecisionRequest'
+import { DecisionAsker, DecisionAsks, DecisionTask } from '../components/DecisionWords'
 import { useDecision, type Decision } from '../lib/useDecision'
 
 // What waits for the person's decision (docs/adr/0122): questions an agent
@@ -37,8 +38,17 @@ export function DecisionsRoute() {
       <ul className="decisions__list">
         {items?.map((d) => (
           <li key={d.id}>
-            <Link to={`/decisions/${d.id}`}>{d.question}</Link>{' '}
-            <span className="hint">{t('decisionRequest.askedBy', { who: d.asked_by })}</span>
+            <Link to={`/decisions/${d.id}`}>
+              <DecisionAsks d={d} />
+            </Link>{' '}
+            {d.task && (
+              <>
+                <DecisionTask d={d} />{' '}
+              </>
+            )}
+            <span className="hint">
+              <DecisionAsker d={d} />
+            </span>
           </li>
         ))}
       </ul>

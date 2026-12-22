@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Link, useLocation } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { DecisionById, DecisionRequest } from '../components/DecisionRequest'
+import { DecisionAsks } from '../components/DecisionWords'
 import { SessionItem } from '../components/SessionItem'
 import { useInbox } from '../lib/useInbox'
 import { act } from '../lib/annotationsApi'
@@ -145,7 +146,7 @@ function Row({ item: i, now, search }: { item: TodayItem; now: number; search: s
       </Link>
     ) : i.kind === 'confirmation' && i.decision ? (
       <Link to={`/decisions/${i.decision.id}`} className="todayrow__title">
-        {title}
+        <DecisionAsks d={i.decision} />
       </Link>
     ) : i.kind === 'proposal' ? (
       <Link to="/garden/review" className="todayrow__title">

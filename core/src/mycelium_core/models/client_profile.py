@@ -80,7 +80,7 @@ class ClientProfile(OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # is a client relationship, not a per-project trait.
     default_billable: Mapped[bool] = mapped_column(nullable=False, server_default="true")
     # Hourly rate is also a client relationship (billed amount =
-    # duration_seconds / 3600 * hourly_rate; see time_tracking._rate).
+    # duration_seconds / 3600 * hourly_rate; see entry_terms.rate_of).
     hourly_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     # An hour of an agent's work (docs/adr/0083); NULL bills it at
     # ``hourly_rate``.

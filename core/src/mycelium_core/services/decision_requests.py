@@ -43,6 +43,7 @@ from mycelium_core import operations as ops
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.decision_request import (
     AnswerChannel,
     AnsweredVia,
@@ -54,7 +55,20 @@ from mycelium_core.models.decision_request import (
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit, person_acts, person_notify
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services.act_words import Reader, act_label, reader
 from mycelium_core.services.rbac import get_role
+from mycelium_core.services.shown_text import (
+    Said,
+    clean,
+    isolated,
+    neutral,
+    plain,
+    quote,
+    separated,
+)
+from mycelium_core.services.shown_text import (
+    compose as compose_said,
+)
 
 ENTITY = "decision_request"
 
@@ -147,7 +161,9 @@ def _unreadable(code: MessageCode, **params: Any) -> DomainError:
 
 
 def _clean(text_: str | None) -> str:
-    return (text_ or "").strip()
+    """As written, without the characters that act on the text around it: a
+    question is read beside the button that answers it."""
+    return neutral(text_ or "")
 
 
 def _fold(label: str) -> str:
@@ -202,7 +218,7 @@ async def compose(session: AsyncSession, req: RequestIn, *, check_state: bool = 
     seen: set[str] = set()
     keys: set[str] = set()
     for o in req.options:
-        label, consequence = " ".join(o.label.split()), _clean(o.consequence)
+        label, consequence = " ".join(neutral(o.label).split()), _clean(o.consequence)
         if not label or len(label) > LABEL_MAX:
             raise _unreadable(MessageCode.DECISION_LABEL_INVALID, label=label, limit=LABEL_MAX)
         if _NUMBERED.match(label):
@@ -238,7 +254,8 @@ async def compose(session: AsyncSession, req: RequestIn, *, check_state: bool = 
         options.append(option)
     recommendation = _clean(req.recommendation)
     recommended = next(
-        (opt["key"] for opt in options if _fold(opt["label"]) == _fold(req.recommended)), None
+        (opt["key"] for opt in options if _fold(opt["label"]) == _fold(neutral(req.recommended))),
+        None,
     )
     if recommended is None or not recommendation:
         raise _unreadable(MessageCode.DECISION_RECOMMENDATION_MISSING)
@@ -675,7 +692,7 @@ def _option_line(row: DecisionRequest, o: dict[str, Any], lang: str) -> str:
     """One option as a message reads it. An escalation's option that carries
     no act says so: "remove the dependency", picked on 2026-12-19, recorded a
     decision and left the dependency there (task fe7fa7e7)."""
-    line = f"- {o['label']}: {o['consequence']}"
+    line = f"- {isolated(o['label'])}: {isolated(o['consequence'])}"
     if row.subject != DecisionSubject.escalation.value or o["kind"] == OptionKind.act.value:
         return line
     return f"{line} {render(MessageCode.DECISION_OPT_RECORDS, lang)}"
@@ -690,7 +707,12 @@ def as_message(row: DecisionRequest, lang: str) -> list[str]:
         row.context,
         row.question,
         *(_option_line(row, o, lang) for o in row.options),
-        render(MessageCode.DECISION_RECOMMENDED, lang, label=recommended, why=row.recommendation),
+        render(
+            MessageCode.DECISION_RECOMMENDED,
+            lang,
+            label=isolated(recommended),
+            why=isolated(row.recommendation),
+        ),
         url(row.id, row.org_id),
     ]
 
@@ -699,6 +721,105 @@ def url(request_id: uuid.UUID, org_id: uuid.UUID) -> str:
     """The page where the person reads and answers it, in its workspace."""
     base = get_settings().frontend_base_url.rstrip("/")
     return f"{base}/decisions/{request_id}?workspace={org_id}"
+
+
+#: Most objects an act's question names; past them it says how many are left.
+#: Ten titles read in a line of a list; ``tasks.decide`` takes up to 200.
+ACT_OBJECTS_SHOWN = 10
+
+
+async def act_about(
+    session: AsyncSession,
+    operation: str,
+    params: dict[str, Any],
+    who: Reader,
+    *,
+    figures: bool = False,
+) -> tuple[list[Said], list[Said]]:
+    """What an act would touch, and what else it settles, as its question and
+    its row in the list say it: read by the server from the arguments it will
+    run with, so two acts that do different things never read alike (three
+    releases of different dependencies read word for word the same on
+    2026-12-21, task 5f5e8241). Past :data:`ACT_OBJECTS_SHOWN` objects it
+    says how many are left and a digest of which, since two long lists may
+    share their first names. Either is empty where there is nothing to
+    say. ``figures``: with the rates, for the row the person reads and never
+    for the question, which is stored."""
+    named = await person_acts.objects(session, operation, params, who)
+    shown, rest = separated(named[:ACT_OBJECTS_SHOWN], ", "), named[ACT_OBJECTS_SHOWN:]
+    if rest:
+        shown = compose_said(
+            MessageCode.DECISION_ACT_OBJECTS_MORE,
+            who.lang,
+            objects=shown,
+            more=len(rest),
+            digest=hashlib.sha256("\n".join(plain(r) for r in rest).encode()).hexdigest()[:8],
+        )
+    if len(named) > 1:
+        shown = compose_said(
+            MessageCode.DECISION_ACT_OBJECTS, who.lang, count=len(named), objects=shown
+        )
+    return shown, separated(
+        await person_acts.details(session, operation, params, who, figures=figures), "; "
+    )
+
+
+async def _act_question(
+    session: AsyncSession, op: ops.Operation, params: dict[str, Any], who: Reader
+) -> str:
+    """The question of a proposed act: the act first, in the server's words,
+    then what it touches and settles, whose texts somebody else wrote."""
+    label = act_label(op.id, params, who.lang)
+    objects, details = await act_about(session, op.id, params, who)
+    if objects:
+        rest = [Said("; "), *details] if details else []
+        said = compose_said(
+            MessageCode.DECISION_ACT_QUESTION_ON,
+            who.lang,
+            summary=label,
+            objects=objects,
+            details=rest,
+        )
+    elif details:
+        said = compose_said(
+            MessageCode.DECISION_ACT_QUESTION_WITH, who.lang, summary=label, details=details
+        )
+    else:
+        said = compose_said(MessageCode.DECISION_ACT_QUESTION, who.lang, summary=label)
+    return plain(said)
+
+
+async def asked_by(session: AsyncSession, row: DecisionRequest, lang: str) -> list[Said]:
+    """Who asked, by identity and token."""
+    return await person_acts.proposer(
+        session,
+        kind=row.created_by_kind,
+        subject=row.created_by_subject,
+        identity_id=row.created_by_identity_id,
+        lang=lang,
+    )
+
+
+async def worker_label(session: AsyncSession, row: DecisionRequest) -> str | None:
+    if row.worker_id is None:
+        return None
+    label = (
+        await session.execute(select(AgentWorker.label).where(AgentWorker.id == row.worker_id))
+    ).scalar_one_or_none()
+    return clean(label or "") or None
+
+
+async def act_message(session: AsyncSession, row: DecisionRequest, lang: str) -> list[str]:
+    """What a message about a proposed act says before its own words: the
+    act, and who asked for it, the working session included."""
+    who = await asked_by(session, row, lang)
+    if row.worker_id is None:
+        asked = compose_said(MessageCode.DECISION_ACT_ASKED, lang, who=who)
+    else:
+        label, short = await worker_label(session, row), Said(f"({str(row.worker_id)[:8]})")
+        named = [*quote(label), Said(" "), short] if label else [short]
+        asked = compose_said(MessageCode.DECISION_ACT_ASKED_SESSION, lang, who=who, session=named)
+    return [row.question, plain(asked)]
 
 
 #: The kind of the message that tells a person an act waits for them.
@@ -719,8 +840,10 @@ async def propose_act(
     their own session. It expires (migration 0097), and the person is told
     on every channel that reaches them."""
     op = ops.get(operation)
-    lang = await person_notify.language_of(session, actor_id)
+    who = await reader(session, actor_id)
+    lang = who.lang
     confirm = render(MessageCode.DECISION_OPT_CONFIRM, lang)
+    args = params.model_dump(mode="json")
     row = await create(
         session,
         org_id=org_id,
@@ -728,13 +851,18 @@ async def propose_act(
         person_id=actor_id,
         subject=DecisionSubject.act,
         request=RequestIn(
-            context=render(MessageCode.DECISION_ACT_CONTEXT, lang, description=op.doc),
-            question=render(MessageCode.DECISION_ACT_QUESTION, lang, summary=op.summary),
+            context=render(
+                MessageCode.DECISION_ACT_CONTEXT,
+                lang,
+                # Its paragraphs, without the line breaks of the source file.
+                description="\n\n".join(" ".join(p.split()) for p in op.doc.split("\n\n")),
+            ),
+            question=await _act_question(session, op, args, who),
             options=[
                 OptionIn(
                     label=confirm,
                     consequence=render(MessageCode.DECISION_OPT_CONFIRM_THEN, lang),
-                    act=ActIn(operation=op.id, params=params.model_dump(mode="json")),
+                    act=ActIn(operation=op.id, params=args),
                 ),
                 OptionIn(
                     label=render(MessageCode.DECISION_OPT_DECLINE, lang),
@@ -750,8 +878,16 @@ async def propose_act(
         org_id=org_id,
         person_id=actor_id,
         kind=NOTIFICATION_KIND_ACT,
-        title=render(MessageCode.CONFIRM_TITLE, lang, summary=op.summary),
-        body=render(MessageCode.CONFIRM_BODY, lang, url=url(row.id, org_id)),
+        title=render(MessageCode.CONFIRM_TITLE, lang, summary=act_label(op.id, args, lang)),
+        # The question names the objects. In the body and not the title,
+        # which holds 300 characters: ten long titles do not fit there, and
+        # the proposal was refused by the database (task 5f5e8241).
+        body="\n".join(
+            [
+                *await act_message(session, row, lang),
+                render(MessageCode.CONFIRM_BODY, lang, url=url(row.id, org_id)),
+            ]
+        ),
         dedupe_key=f"confirm:{row.id}",
     )
     return row

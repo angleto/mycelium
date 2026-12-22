@@ -12,9 +12,9 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.decision_request import DecisionRequest
@@ -426,6 +426,11 @@ class DeadlinesIn(BaseModel):
         le=svc.MAX_OVERDUE_HOURS,
         description="Hours before the owner is told the decision is late; more than at_risk_hours.",
     )
+
+    @model_validator(mode="after")
+    def _in_order(self) -> Self:
+        svc.check_deadlines(self.at_risk_hours, self.overdue_hours)
+        return self
 
 
 class DeadlinesOut(BaseModel):

@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Any
+from typing import Any, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from mycelium_core.errors import DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.services import time_tracking as svc
+from mycelium_core.services.entry_terms import check_interval
 
 TIME = "time"
 
@@ -129,6 +132,25 @@ class EntryUpdateIn(BaseModel):
         description="Omitted, kept; given, set (duration recomputed).",
         json_schema_extra=null(NullMeans.keeps),
     )
+
+    @field_validator("started_at", "ended_at")
+    @classmethod
+    def _zoned(cls, value: dt.datetime | None) -> dt.datetime | None:
+        """A time with no zone is UTC, as the person is shown it; the driver
+        would read it in the zone of the machine it runs on."""
+        return value.replace(tzinfo=dt.UTC) if value is not None and value.tzinfo is None else value
+
+    @model_validator(mode="after")
+    def _agrees(self) -> Self:
+        """Refuse arguments that contradict each other, so that nobody is
+        asked to confirm both: with a note to link and the order to unlink,
+        the entry was left with none and the person read "linked" and
+        "unlinked" (task 5f5e8241)."""
+        if self.clear_note_id and self.note_id is not None:
+            raise DomainError(MessageCode.TIME_ENTRY_NOTE_CONTRADICTION)
+        if self.started_at is not None:
+            check_interval(self.started_at, self.ended_at)
+        return self
 
 
 class EntryVersionOut(BaseModel):

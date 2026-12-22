@@ -206,12 +206,17 @@ async def test_a_model_proposes_and_the_person_confirms() -> None:
         shown = (await _show(p, prop["decision_id"])).json()
         assert shown["status"] == "open"
         assert shown["subject"] == "act"
-        assert shown["asked_by"].startswith("agent token 'stdio-")
+        assert shown["asked_by"].startswith("agent token \u201cstdio-")
         act = _option(shown, "act")
         assert act["act"]["operation"] == "tasks.set_budget"
         by_name = _fields(shown)
         assert by_name["task_id"]["objects"] == [
-            {"id": task["id"], "label": "the budgeted one", "wait": None}
+            {
+                "id": task["id"],
+                "label": "the budgeted one",
+                "said": [{"text": "the budgeted one", "theirs": True}],
+                "wait": None,
+            }
         ]
         assert by_name["tokens"]["value"] == "1000"
         listed = (await c.get("/decisions", headers=p.h())).json()
@@ -345,8 +350,8 @@ async def test_a_workflows_states_are_named_and_compared_one_by_one() -> None:
         value = _fields(shown)["states"]["value"]
         assert ids["first"] not in value and ids["last"] not in value, value
         items = value.split("; ")
-        assert any("id: first," in i and "name: last" in i for i in items), value
-        assert any("id: last," in i and "name: first" in i for i in items), value
+        assert any("now “first”" in i and i.startswith("“last” (") for i in items), value
+        assert any("now “last”" in i and i.startswith("“first” (") for i in items), value
         # A change to the state alone, past the triggers, as another
         # writer's would land: its version moves, its workflow's does not.
         _as_superuser(
@@ -466,7 +471,7 @@ async def test_an_agent_token_does_not_confirm() -> None:
             prop = await TOOLS["set_task_budget"](token="", org_id="", task_id=task["id"], tokens=5)
         assert prop["status"] == "pending"
         shown = (await _show(p, prop["decision_id"])).json()
-        assert "agent token 'cli'" in shown["asked_by"]
+        assert "agent token \u201ccli\u201d" in shown["asked_by"]
         for kind in ("act", "answer"):
             r = await c.post(
                 "/decisions/answer",

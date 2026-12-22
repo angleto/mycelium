@@ -75,6 +75,7 @@ from mycelium_core.services import workflow as wf
 from mycelium_core.services.decision_requests import OptionIn, RequestIn
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import require_role
+from mycelium_core.services.shown_text import IN_TITLE, quoted
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
@@ -402,7 +403,7 @@ async def tell_opened(session: AsyncSession, esc: TaskEscalation) -> int:
         org_id=esc.org_id,
         person_id=task.owner_id,
         kind=NOTIFICATION_KIND_ESCALATION,
-        title=render(MessageCode.ESCALATION_TITLE, lang, title=task.title),
+        title=render(MessageCode.ESCALATION_TITLE, lang, title=quoted(task.title, IN_TITLE)),
         body="\n".join(lines),
         dedupe_key=f"escalation:{esc.id}",
         task_id=esc.task_id,
@@ -1159,6 +1160,13 @@ MAX_AT_RISK_HOURS = 720
 MAX_OVERDUE_HOURS = 2160
 
 
+def check_deadlines(at_risk_hours: int, overdue_hours: int) -> None:
+    if not 1 <= at_risk_hours <= MAX_AT_RISK_HOURS:
+        raise _invalid("at_risk_hours_out_of_range")
+    if not at_risk_hours < overdue_hours <= MAX_OVERDUE_HOURS:
+        raise _invalid("overdue_hours_out_of_range")
+
+
 async def set_deadlines(
     session: AsyncSession,
     *,
@@ -1175,10 +1183,7 @@ async def set_deadlines(
 
     await require_role(session, org_id, actor_id, Role.admin)
     await _require_person(session)
-    if not 1 <= at_risk_hours <= MAX_AT_RISK_HOURS:
-        raise _invalid("at_risk_hours_out_of_range")
-    if not at_risk_hours < overdue_hours <= MAX_OVERDUE_HOURS:
-        raise _invalid("overdue_hours_out_of_range")
+    check_deadlines(at_risk_hours, overdue_hours)
     definition = (
         await session.execute(
             select(WorkflowDefinition).where(

@@ -149,6 +149,9 @@ class MessageCode(enum.StrEnum):
     TIMER_WORKER_NOT_A_PERSONS = "time.worker_not_a_persons"
     TIME_ENTRY_NOT_FOUND = "time_entry.not_found"
     TIME_ENTRY_INVALID = "time_entry.invalid"
+    TIME_ENTRY_NOTE_CONTRADICTION = "time_entry.note_contradiction"
+    GARDEN_PROPOSAL_VERSION_MISSING = "garden.proposal.version_missing"
+    GARDEN_PROPOSAL_LINK_KIND_MISSING = "garden.proposal.link_kind_missing"
     BUDGET_NOT_FOUND = "budget.not_found"
     EMAIL_ACCOUNT_NOT_FOUND = "email.account_not_found"
     EMAIL_ACCOUNT_DUPLICATE = "email.account_duplicate"
@@ -644,7 +647,191 @@ class MessageCode(enum.StrEnum):
     DECISION_RECOMMENDED = "decision.text.recommended"
     DECISION_REC_BUDGET = "decision.text.recommendation.budget"
     DECISION_ACT_CONTEXT = "decision.text.act.context"
+    # The label of each act a person can be asked to run: ``act.`` and the
+    # operation's id, read by ``person_acts.act_label``. One per act in every
+    # locale, checked against the registry (core/tests/test_act_labels.py).
+    ACT_TASKS_SET_BUDGET = "act.tasks.set_budget"
+    ACT_TASKS_SET_ESCALATION_THRESHOLD = "act.tasks.set_escalation_threshold"
+    ACT_TASKS_SET_ESCALATION_DEADLINES = "act.tasks.set_escalation_deadlines"
+    ACT_TASKS_REVOKE_DECISION = "act.tasks.revoke_decision"
+    ACT_TASKS_RELEASE_DEPENDENCY_HOLD = "act.tasks.release_dependency_hold"
+    ACT_GARDEN_REVIEW_APPROVE = "act.garden.review.approve"
+    ACT_GARDEN_REVIEW_REJECT = "act.garden.review.reject"
+    ACT_GARDEN_REVIEW_REMOVE = "act.garden.review.remove"
+    ACT_GARDEN_DELEGATION_REVERT = "act.garden.delegation.revert"
+    ACT_GARDEN_REFERENCES_CHOOSE = "act.garden.references.choose"
+    ACT_GARDEN_LINK_PROPOSALS_SHOWN = "act.garden.link_proposals.shown"
+    ACT_GARDEN_LINK_PROPOSALS_ACCEPT = "act.garden.link_proposals.accept"
+    ACT_GARDEN_LINK_PROPOSALS_REJECT = "act.garden.link_proposals.reject"
+    ACT_KG_REVIEW_APPROVE = "act.kg.review.approve"
+    ACT_KG_REVIEW_REJECT = "act.kg.review.reject"
+    ACT_NOTES_GDPR_ERASE = "act.notes.gdpr_erase"
+    ACT_GARDEN_PROPOSALS_REOPEN = "act.garden.proposals.reopen"
+    ACT_ANNOTATIONS_SUGGESTION_ACCEPT = "act.annotations.suggestion.accept"
+    ACT_ANNOTATIONS_SUGGESTION_REJECT = "act.annotations.suggestion.reject"
+    ACT_TIME_ENTRY_UPDATE = "act.time.entry.update"
+    ACT_TIME_ENTRY_DELETE = "act.time.entry.delete"
+    ACT_WORKFLOWS_CREATE = "act.workflows.create"
+    ACT_WORKFLOWS_UPDATE = "act.workflows.update"
+    ACT_WORKFLOWS_DELETE = "act.workflows.delete"
+    ACT_WORKFLOWS_SET_DEFAULT = "act.workflows.set_default"
+    ACT_WORKFLOWS_SET_PROJECT = "act.workflows.set_project"
+    ACT_DECISIONS_PENDING = "act.decisions.pending"
+    ACT_DECISIONS_SHOW = "act.decisions.show"
+    ACT_DECISIONS_ANSWER = "act.decisions.answer"
+    # An argument of such an act as the person reads it (``act_words``): its
+    # name under ``act_arg.``, each value of a closed set, and what leaving it
+    # out does, under ``act_value.``, by field, or by operation and field where
+    # one field means two things. Complete against the registry in every
+    # locale (core/tests/test_act_labels.py).
+    ACT_TASKS_DECIDE_WONTFIX = "act.tasks.decide.wontfix"
+    ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX = "act.tasks.decide_and_close.wontfix"
+    ACT_SESSIONS_MUTE_TRUE = "act.sessions.mute.true"
+    ACT_SESSIONS_MUTE_FALSE = "act.sessions.mute.false"
+    ACT_SESSIONS_SET_ALERTS_ALL = "act.sessions.set_alerts.all"
+    ACT_SESSIONS_SET_ALERTS_BLOCKED = "act.sessions.set_alerts.blocked"
+    ACT_SESSIONS_SET_ALERTS_NONE = "act.sessions.set_alerts.none"
+    ACT_GARDEN_PROPOSALS_DECIDE_ACCEPT = "act.garden.proposals.decide.accept"
+    ACT_GARDEN_PROPOSALS_DECIDE_DECLINE = "act.garden.proposals.decide.decline"
+    ACT_ARG_TASK_ID = "act_arg.task_id"
+    ACT_ARG_TASK_IDS = "act_arg.task_ids"
+    ACT_ARG_TOKENS = "act_arg.tokens"
+    ACT_ARG_CREDITS = "act_arg.credits"
+    ACT_ARG_SECONDS = "act_arg.seconds"
+    ACT_ARG_TOKENS_OWNER = "act_arg.tokens.owner"
+    ACT_ARG_CREDITS_OWNER = "act_arg.credits.owner"
+    ACT_ARG_SECONDS_OWNER = "act_arg.seconds.owner"
+    ACT_VALUE_OWNER_UNNAMED = "act_value.owner.unnamed"
+    ACT_ARG_WORKFLOW_ID = "act_arg.workflow_id"
+    ACT_ARG_FAILURES = "act_arg.failures"
+    ACT_ARG_AT_RISK_HOURS = "act_arg.at_risk_hours"
+    ACT_ARG_OVERDUE_HOURS = "act_arg.overdue_hours"
+    ACT_ARG_REASON = "act_arg.reason"
+    ACT_ARG_DECISION_ID = "act_arg.decision_id"
+    ACT_ARG_DEPENDENCY_ID = "act_arg.dependency_id"
+    ACT_ARG_NOTE_ID = "act_arg.note_id"
+    ACT_ARG_EXPECTED_VERSION = "act_arg.expected_version"
+    ACT_ARG_REFERENCE_ID = "act_arg.reference_id"
+    ACT_ARG_TARGET_KIND = "act_arg.target_kind"
+    ACT_ARG_TARGET_ID = "act_arg.target_id"
+    ACT_ARG_PROPOSAL_IDS = "act_arg.proposal_ids"
+    ACT_ARG_PROPOSAL_ID = "act_arg.proposal_id"
+    ACT_ARG_SURFACE = "act_arg.surface"
+    ACT_ARG_EDGE_ID = "act_arg.edge_id"
+    ACT_ARG_ID = "act_arg.id"
+    ACT_ARG_VERDICT = "act_arg.verdict"
+    ACT_ARG_LINK_KIND = "act_arg.link_kind"
+    ACT_ARG_SESSION_ID = "act_arg.session_id"
+    ACT_ARG_MUTED = "act_arg.muted"
+    ACT_ARG_LEVEL = "act_arg.level"
+    ACT_ARG_ANNOTATION_ID = "act_arg.annotation_id"
+    ACT_ARG_ENTRY_ID = "act_arg.entry_id"
+    ACT_ARG_MEMO = "act_arg.memo"
+    ACT_ARG_BILLABLE = "act_arg.billable"
+    ACT_ARG_CLEAR_NOTE_ID = "act_arg.clear_note_id"
+    ACT_ARG_STARTED_AT = "act_arg.started_at"
+    ACT_ARG_ENDED_AT = "act_arg.ended_at"
+    ACT_ARG_NAME = "act_arg.name"
+    ACT_ARG_STATES = "act_arg.states"
+    ACT_ARG_TRANSITIONS = "act_arg.transitions"
+    ACT_ARG_DESCRIPTION = "act_arg.description"
+    ACT_ARG_PROJECT_TAG_ID = "act_arg.project_tag_id"
+    ACT_ARG_LIMIT = "act_arg.limit"
+    ACT_ARG_DIGEST = "act_arg.digest"
+    ACT_ARG_KEY = "act_arg.key"
+    ACT_ARG_LABEL = "act_arg.label"
+    ACT_ARG_OTHER = "act_arg.other"
+    ACT_ARG_PARAMS = "act_arg.params"
+    ACT_ARG_TASKS_DECIDE_KIND = "act_arg.tasks.decide.kind"
+    ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND = "act_arg.tasks.decide_and_close.kind"
+    ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES = "act_arg.tasks.decide_and_close.closes"
+    ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND = "act_arg.garden.link_proposals.accept.kind"
+    ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND = "act_arg.garden.proposals.decide.kind"
+    ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND = "act_arg.garden.proposals.reopen.kind"
+    ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID = "act_arg.time.entry.update.note_id"
+    ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID = "act_arg.time.entry.update.task_id"
+    ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID = "act_arg.workflows.set_project.workflow_id"
+    ACT_VALUE_TOKENS_NONE = "act_value.tokens.none"
+    ACT_VALUE_CREDITS_NONE = "act_value.credits.none"
+    ACT_VALUE_SECONDS_NONE = "act_value.seconds.none"
+    ACT_VALUE_DESCRIPTION_NONE = "act_value.description.none"
+    ACT_VALUE_WORKFLOWS_SET_PROJECT_WORKFLOW_ID_NONE = (
+        "act_value.workflows.set_project.workflow_id.none"
+    )
+    ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX = "act_value.tasks.decide.kind.wontfix"
+    ACT_VALUE_TASKS_DECIDE_AND_CLOSE_KIND_WONTFIX = "act_value.tasks.decide_and_close.kind.wontfix"
+    ACT_VALUE_TASKS_DECIDE_AND_CLOSE_CLOSES_ITEM = "act_value.tasks.decide_and_close.closes.item"
+    ACT_VALUE_TARGET_KIND_NOTE = "act_value.target_kind.note"
+    ACT_VALUE_TARGET_KIND_TASK = "act_value.target_kind.task"
+    ACT_VALUE_VERDICT_ACCEPT = "act_value.verdict.accept"
+    ACT_VALUE_VERDICT_DECLINE = "act_value.verdict.decline"
+    ACT_VALUE_MUTED_TRUE = "act_value.muted.true"
+    ACT_VALUE_MUTED_FALSE = "act_value.muted.false"
+    ACT_VALUE_LEVEL_ALL = "act_value.level.all"
+    ACT_VALUE_LEVEL_BLOCKED = "act_value.level.blocked"
+    ACT_VALUE_LEVEL_NONE = "act_value.level.none"
+    ACT_VALUE_BILLABLE_TRUE = "act_value.billable.true"
+    ACT_VALUE_BILLABLE_FALSE = "act_value.billable.false"
+    ACT_VALUE_BILLABLE_FOLLOWS = "act_value.billable.follows"
+    ACT_VALUE_BILLABLE_FOLLOWS_TRUE = "act_value.billable.follows_true"
+    ACT_VALUE_BILLABLE_FOLLOWS_FALSE = "act_value.billable.follows_false"
+    ACT_VALUE_BILLABLE_PRICED_ANEW = "act_value.billable.priced_anew"
+    ACT_EFFECT_RATE = "act_effect.rate"
+    ACT_EFFECT_COUNTED_TIME = "act_effect.counted_time"
+    ACT_EFFECT_WAS = "act_effect.was"
+    ACT_EFFECT_WAS_RUNNING = "act_effect.was_running"
+    ACT_EFFECT_NO_RATE = "act_effect.no_rate"
+    ACT_VALUE_CLEAR_NOTE_ID_TRUE = "act_value.clear_note_id.true"
+    ACT_VALUE_CLEAR_NOTE_ID_FALSE = "act_value.clear_note_id.false"
+    ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS = (
+        "act_value.garden.proposals.decide.kind.synthesis"
+    )
+    ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_LINK = "act_value.garden.proposals.decide.kind.link"
+    ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_FACT = "act_value.garden.proposals.decide.kind.fact"
+    ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_SYNTHESIS = (
+        "act_value.garden.proposals.reopen.kind.synthesis"
+    )
+    ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_LINK = "act_value.garden.proposals.reopen.kind.link"
+    ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_FACT = "act_value.garden.proposals.reopen.kind.fact"
+    ACT_VALUE_EMPTY = "act_value.empty"
+    ACT_STATE_POSITION = "act_state.position"
+    ACT_STATE_WAS = "act_state.was"
+    ACT_LINK_HYPHA_OF = "act_link.hypha_of"
+    ACT_LINK_RELATED = "act_link.related"
+    ACT_LINK_SUPERSEDES = "act_link.supersedes"
+    ACT_LINK_CONTRADICTS = "act_link.contradicts"
+    ACT_LINK_GONE = "act_link.gone"
+    ACT_VALUE_ON_THE_PAGE = "act_value.on_the_page"
+    ACT_STATES_REMOVED = "act_state.removed"
+    ACT_STATE_NEW = "act_state.new"
+    ACT_STATE_DESCRIBED = "act_state.described"
+    ACT_STATE_NOT_DESCRIBED = "act_state.not_described"
+    ACT_STATE_IS_INITIAL_TRUE = "act_state.is_initial.true"
+    ACT_STATE_IS_INITIAL_FALSE = "act_state.is_initial.false"
+    ACT_STATE_IS_TERMINAL_TRUE = "act_state.is_terminal.true"
+    ACT_STATE_IS_TERMINAL_FALSE = "act_state.is_terminal.false"
+    ACT_STATE_IS_HIDDEN_TRUE = "act_state.is_hidden.true"
+    ACT_STATE_IS_HIDDEN_FALSE = "act_state.is_hidden.false"
+    ACT_STATE_CLOSES_WORK_TRUE = "act_state.closes_work.true"
+    ACT_STATE_CLOSES_WORK_FALSE = "act_state.closes_work.false"
+    ACT_STATE_CHECKS_WORK_TRUE = "act_state.checks_work.true"
+    ACT_STATE_CHECKS_WORK_FALSE = "act_state.checks_work.false"
+    ACT_STATE_AWAITS_START_TRUE = "act_state.awaits_start.true"
+    ACT_STATE_AWAITS_START_FALSE = "act_state.awaits_start.false"
+    ACT_STATE_CLOSE_EVIDENCE_CHECK = "act_state.close_evidence.check"
+    ACT_STATE_CLOSE_EVIDENCE_DUPLICATE_OF = "act_state.close_evidence.duplicate_of"
+    ACT_STATE_CLOSE_EVIDENCE_PERSON_DECISION = "act_state.close_evidence.person_decision"
+    DECISION_ACT_DETAIL = "decision.text.act.detail"
+    DECISION_ACT_QUESTION_WITH = "decision.text.act.question_with"
+    DECISION_ACT_ASKED = "decision.text.act.asked"
+    DECISION_ACT_ASKED_SESSION = "decision.text.act.asked_session"
+    DECISION_BY_ASSISTANT = "decision.text.by.assistant"
+    DECISION_BY_AGENT = "decision.text.by.agent"
+    DECISION_BY_UNNAMED_AGENT = "decision.text.by.unnamed_agent"
     DECISION_ACT_QUESTION = "decision.text.act.question"
+    DECISION_ACT_QUESTION_ON = "decision.text.act.question_on"
+    DECISION_ACT_OBJECTS = "decision.text.act.objects"
+    DECISION_ACT_OBJECTS_MORE = "decision.text.act.objects_more"
     DECISION_OPT_CONFIRM = "decision.text.option.confirm"
     DECISION_OPT_CONFIRM_THEN = "decision.text.option.confirm.then"
     DECISION_OPT_DECLINE = "decision.text.option.decline"
@@ -974,6 +1161,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "A person's timer belongs to no worker: leave worker_id out"
         ),
         MessageCode.TIME_ENTRY_NOT_FOUND: "Time entry not found",
+        MessageCode.GARDEN_PROPOSAL_LINK_KIND_MISSING: (
+            "Accepting a proposed link takes the kind of the link"
+        ),
+        MessageCode.GARDEN_PROPOSAL_VERSION_MISSING: (
+            "A generated note is decided on the version that was read: pass expected_version"
+        ),
+        MessageCode.TIME_ENTRY_NOTE_CONTRADICTION: ("Link a work note or unlink it, not both"),
         MessageCode.TIME_ENTRY_INVALID: ("Invalid time entry: provide a positive interval"),
         MessageCode.BUDGET_NOT_FOUND: "Budget not found",
         MessageCode.EMAIL_ACCOUNT_NOT_FOUND: "Email account not found",
@@ -2319,7 +2513,191 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "An agent proposed this act over MCP; nothing happens unless you confirm it. "
             "{description}"
         ),
+        MessageCode.ACT_TASKS_SET_BUDGET: "Set a task's budget",
+        MessageCode.ACT_TASKS_SET_ESCALATION_THRESHOLD: (
+            "Set how many send-backs bring a task back to a person"
+        ),
+        MessageCode.ACT_TASKS_SET_ESCALATION_DEADLINES: (
+            "Set when a waiting decision is reported at risk and late"
+        ),
+        MessageCode.ACT_TASKS_REVOKE_DECISION: "Withdraw a decision about tasks",
+        MessageCode.ACT_TASKS_RELEASE_DEPENDENCY_HOLD: (
+            "End the dependency, so the second task no longer waits for the first"
+        ),
+        MessageCode.ACT_GARDEN_REVIEW_APPROVE: "Approve a generated note",
+        MessageCode.ACT_GARDEN_REVIEW_REJECT: "Decline a generated note",
+        MessageCode.ACT_GARDEN_REVIEW_REMOVE: "Delete a declined note for good",
+        MessageCode.ACT_GARDEN_DELEGATION_REVERT: "Take back a decision an assistant took",
+        MessageCode.ACT_GARDEN_REFERENCES_CHOOSE: "Choose what an ambiguous code refers to",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_SHOWN: "Record that link proposals were shown to you",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_ACCEPT: "Accept a proposed link",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_REJECT: "Reject a proposed link",
+        MessageCode.ACT_KG_REVIEW_APPROVE: "Approve a proposed fact",
+        MessageCode.ACT_KG_REVIEW_REJECT: "Reject a proposed fact",
+        MessageCode.ACT_NOTES_GDPR_ERASE: "Erase a note for good, under the GDPR",
+        MessageCode.ACT_GARDEN_PROPOSALS_REOPEN: "Reopen a decided proposal",
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_ACCEPT: "Accept a suggested change to a text",
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_REJECT: "Reject a suggested change to a text",
+        MessageCode.ACT_TIME_ENTRY_UPDATE: "Correct a time entry",
+        MessageCode.ACT_TIME_ENTRY_DELETE: "Delete a time entry",
+        MessageCode.ACT_WORKFLOWS_CREATE: "Create a workflow",
+        MessageCode.ACT_WORKFLOWS_UPDATE: "Change a workflow",
+        MessageCode.ACT_WORKFLOWS_DELETE: "Delete a workflow",
+        MessageCode.ACT_WORKFLOWS_SET_DEFAULT: "Make a workflow the default",
+        MessageCode.ACT_WORKFLOWS_SET_PROJECT: "Change a project's workflow",
+        MessageCode.ACT_DECISIONS_PENDING: "Read what waits for your decision",
+        MessageCode.ACT_DECISIONS_SHOW: "Read a request that asks you",
+        MessageCode.ACT_DECISIONS_ANSWER: "Answer a request that asks you",
+        MessageCode.ACT_TASKS_DECIDE_WONTFIX: "Decide that the work will not be done",
+        MessageCode.ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX: (
+            "Decide that the work will not be done, and close the tasks"
+        ),
+        MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silence a session: it stops alerting you",
+        MessageCode.ACT_SESSIONS_MUTE_FALSE: ("Lift a session's silence: it can alert you again"),
+        MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: "Be alerted by every session that waits for you",
+        MessageCode.ACT_SESSIONS_SET_ALERTS_BLOCKED: (
+            "Be alerted only by sessions that cannot go on without you"
+        ),
+        MessageCode.ACT_SESSIONS_SET_ALERTS_NONE: "Be alerted by no session",
+        MessageCode.ACT_GARDEN_PROPOSALS_DECIDE_ACCEPT: "Accept a proposal",
+        MessageCode.ACT_GARDEN_PROPOSALS_DECIDE_DECLINE: "Decline a proposal",
+        MessageCode.ACT_ARG_TASK_ID: "Task",
+        MessageCode.ACT_ARG_TASK_IDS: "Tasks",
+        MessageCode.ACT_ARG_TOKENS: "Model tokens before it comes back to you",
+        MessageCode.ACT_ARG_CREDITS: "Credits before it comes back to you",
+        MessageCode.ACT_ARG_SECONDS: "Seconds of work before it comes back to you",
+        MessageCode.ACT_ARG_TOKENS_OWNER: "Model tokens before it goes back to {owner}",
+        MessageCode.ACT_ARG_CREDITS_OWNER: "Credits before it goes back to {owner}",
+        MessageCode.ACT_ARG_SECONDS_OWNER: "Seconds of work before it goes back to {owner}",
+        MessageCode.ACT_VALUE_OWNER_UNNAMED: "whoever owns it",
+        MessageCode.ACT_ARG_WORKFLOW_ID: "Workflow",
+        MessageCode.ACT_ARG_FAILURES: "Send-backs that bring a task back to a person",
+        MessageCode.ACT_ARG_AT_RISK_HOURS: "Hours before it is reported at risk",
+        MessageCode.ACT_ARG_OVERDUE_HOURS: "Hours before it is reported late",
+        MessageCode.ACT_ARG_REASON: "Reason",
+        MessageCode.ACT_ARG_DECISION_ID: "Decision",
+        MessageCode.ACT_ARG_DEPENDENCY_ID: "Dependency",
+        MessageCode.ACT_ARG_NOTE_ID: "Note",
+        MessageCode.ACT_ARG_EXPECTED_VERSION: "Version it was read at",
+        MessageCode.ACT_ARG_REFERENCE_ID: "Code",
+        MessageCode.ACT_ARG_TARGET_KIND: "The code names",
+        MessageCode.ACT_ARG_TARGET_ID: "It refers to",
+        MessageCode.ACT_ARG_PROPOSAL_IDS: "Proposals",
+        MessageCode.ACT_ARG_PROPOSAL_ID: "Proposal",
+        MessageCode.ACT_ARG_SURFACE: "Shown in",
+        MessageCode.ACT_ARG_EDGE_ID: "Fact",
+        MessageCode.ACT_ARG_ID: "Proposal",
+        MessageCode.ACT_ARG_VERDICT: "Your answer",
+        MessageCode.ACT_ARG_LINK_KIND: "Link",
+        MessageCode.ACT_ARG_SESSION_ID: "Session",
+        MessageCode.ACT_ARG_MUTED: "Its alerts",
+        MessageCode.ACT_ARG_LEVEL: "Sessions that alert you",
+        MessageCode.ACT_ARG_ANNOTATION_ID: "Suggestion",
+        MessageCode.ACT_ARG_ENTRY_ID: "Time entry",
+        MessageCode.ACT_ARG_MEMO: "Memo",
+        MessageCode.ACT_ARG_BILLABLE: "Billing",
+        MessageCode.ACT_ARG_CLEAR_NOTE_ID: "Its work note",
+        MessageCode.ACT_ARG_STARTED_AT: "Start",
+        MessageCode.ACT_ARG_ENDED_AT: "End",
+        MessageCode.ACT_ARG_NAME: "Name",
+        MessageCode.ACT_ARG_STATES: "States",
+        MessageCode.ACT_ARG_TRANSITIONS: "Transitions",
+        MessageCode.ACT_ARG_DESCRIPTION: "Description",
+        MessageCode.ACT_ARG_PROJECT_TAG_ID: "Project",
+        MessageCode.ACT_ARG_LIMIT: "How many at most",
+        MessageCode.ACT_ARG_DIGEST: "Digest of the text read",
+        MessageCode.ACT_ARG_KEY: "Option",
+        MessageCode.ACT_ARG_LABEL: "Option's label",
+        MessageCode.ACT_ARG_OTHER: "Answer in words",
+        MessageCode.ACT_ARG_PARAMS: "Arguments of the act",
+        MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decision",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND: "Decision",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES: "Closes",
+        MessageCode.ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND: "Link",
+        MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "What is proposed",
+        MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: "What was proposed",
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID: "Its work note",
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: (
+            "Moved, and priced at that task's rate, to"
+        ),
+        MessageCode.ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID: "Its workflow",
+        MessageCode.ACT_VALUE_TOKENS_NONE: "no limit",
+        MessageCode.ACT_VALUE_CREDITS_NONE: "no limit",
+        MessageCode.ACT_VALUE_SECONDS_NONE: "no limit",
+        MessageCode.ACT_VALUE_DESCRIPTION_NONE: "none",
+        MessageCode.ACT_VALUE_WORKFLOWS_SET_PROJECT_WORKFLOW_ID_NONE: "the workspace's default one",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX: "the work will not be done",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_KIND_WONTFIX: "the work will not be done",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_CLOSES_ITEM: "{task_id} in {state_id}",
+        MessageCode.ACT_VALUE_TARGET_KIND_NOTE: "a note",
+        MessageCode.ACT_VALUE_TARGET_KIND_TASK: "a task",
+        MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accepted",
+        MessageCode.ACT_VALUE_VERDICT_DECLINE: "declined",
+        MessageCode.ACT_VALUE_MUTED_TRUE: "silenced",
+        MessageCode.ACT_VALUE_MUTED_FALSE: ("no longer silenced"),
+        MessageCode.ACT_VALUE_LEVEL_ALL: "every one that waits for you",
+        MessageCode.ACT_VALUE_LEVEL_BLOCKED: "only those that cannot go on without you",
+        MessageCode.ACT_VALUE_LEVEL_NONE: "none",
+        MessageCode.ACT_VALUE_BILLABLE_TRUE: "to be billed",
+        MessageCode.ACT_VALUE_BILLABLE_FALSE: "not to be billed",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS: "as for that task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_TRUE: "to be billed, as for that task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_FALSE: "not to be billed, as for that task",
+        MessageCode.ACT_VALUE_BILLABLE_PRICED_ANEW: "to be billed, at the rate its task has now",
+        MessageCode.ACT_EFFECT_RATE: "Hourly rate",
+        MessageCode.ACT_EFFECT_COUNTED_TIME: "Time counted",
+        MessageCode.ACT_EFFECT_WAS: "{after} (it was {before})",
+        MessageCode.ACT_EFFECT_WAS_RUNNING: "{after} and running (it was {before})",
+        MessageCode.ACT_EFFECT_NO_RATE: "none",
+        MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "unlinked",
+        MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "left as it is",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS: "a generated note",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_LINK: "a link between notes",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_FACT: "a fact",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_SYNTHESIS: "a generated note",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_LINK: "a link between notes",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_FACT: "a fact",
+        MessageCode.ACT_VALUE_EMPTY: "empty",
+        MessageCode.ACT_STATE_POSITION: "position {n}",
+        MessageCode.ACT_STATE_WAS: "now {name}",
+        MessageCode.ACT_LINK_HYPHA_OF: "{child} becomes a hypha of {parent}",
+        MessageCode.ACT_LINK_RELATED: "{parent} and {child} become related",
+        MessageCode.ACT_LINK_SUPERSEDES: "{parent} supersedes {child}",
+        MessageCode.ACT_LINK_CONTRADICTS: "{parent} contradicts {child}",
+        MessageCode.ACT_LINK_GONE: "of a proposal that is not there",
+        MessageCode.ACT_VALUE_ON_THE_PAGE: "on the request's page",
+        MessageCode.ACT_STATES_REMOVED: "removed: {names}",
+        MessageCode.ACT_STATE_NEW: "new",
+        MessageCode.ACT_STATE_DESCRIBED: "described as {text}",
+        MessageCode.ACT_STATE_NOT_DESCRIBED: "no description",
+        MessageCode.ACT_STATE_IS_INITIAL_TRUE: "work starts here",
+        MessageCode.ACT_STATE_IS_INITIAL_FALSE: "work does not start here",
+        MessageCode.ACT_STATE_IS_TERMINAL_TRUE: "final",
+        MessageCode.ACT_STATE_IS_TERMINAL_FALSE: "not final",
+        MessageCode.ACT_STATE_IS_HIDDEN_TRUE: "hidden",
+        MessageCode.ACT_STATE_IS_HIDDEN_FALSE: "not hidden",
+        MessageCode.ACT_STATE_CLOSES_WORK_TRUE: "closes the work",
+        MessageCode.ACT_STATE_CLOSES_WORK_FALSE: "does not close the work",
+        MessageCode.ACT_STATE_CHECKS_WORK_TRUE: "checks the work",
+        MessageCode.ACT_STATE_CHECKS_WORK_FALSE: "does not check the work",
+        MessageCode.ACT_STATE_AWAITS_START_TRUE: "work here has not started",
+        MessageCode.ACT_STATE_AWAITS_START_FALSE: "work here has started",
+        MessageCode.ACT_STATE_CLOSE_EVIDENCE_CHECK: "closing it takes a check",
+        MessageCode.ACT_STATE_CLOSE_EVIDENCE_DUPLICATE_OF: "closing it takes the duplicated task",
+        MessageCode.ACT_STATE_CLOSE_EVIDENCE_PERSON_DECISION: (
+            "closing it takes a person's decision"
+        ),
+        MessageCode.DECISION_ACT_DETAIL: "{label}: {value}",
+        MessageCode.DECISION_ACT_QUESTION_WITH: "Run this act: {summary}? {details}",
+        MessageCode.DECISION_ACT_ASKED: "Asked by {who}",
+        MessageCode.DECISION_ACT_ASKED_SESSION: "Asked by {who}, session {session}",
+        MessageCode.DECISION_BY_ASSISTANT: "assistant @{handle}",
+        MessageCode.DECISION_BY_AGENT: "agent token {name}",
+        MessageCode.DECISION_BY_UNNAMED_AGENT: "an agent token",
         MessageCode.DECISION_ACT_QUESTION: "Run this act: {summary}?",
+        MessageCode.DECISION_ACT_QUESTION_ON: "Run this act: {summary}? On {objects}{details}",
+        MessageCode.DECISION_ACT_OBJECTS: "{count} objects: {objects}",
+        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, and {more} more (list {digest})",
         MessageCode.DECISION_OPT_RECORDS: (
             "(Your answer goes to the agents; by itself it changes nothing.)"
         ),
@@ -2970,7 +3348,207 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Un agente ha proposto questo atto via MCP; non succede niente se non lo "
             "confermi. {description}"
         ),
+        MessageCode.ACT_TASKS_SET_BUDGET: "Fissare il budget di un task",
+        MessageCode.ACT_TASKS_SET_ESCALATION_THRESHOLD: (
+            "Fissare dopo quanti rinvii un task torna a una persona"
+        ),
+        MessageCode.ACT_TASKS_SET_ESCALATION_DEADLINES: (
+            "Fissare quando una decisione in attesa è segnalata a rischio e in ritardo"
+        ),
+        MessageCode.ACT_TASKS_REVOKE_DECISION: "Ritirare una decisione su dei task",
+        MessageCode.ACT_TASKS_RELEASE_DEPENDENCY_HOLD: (
+            "Togliere la dipendenza, così il secondo task non aspetta più il primo"
+        ),
+        MessageCode.ACT_GARDEN_REVIEW_APPROVE: "Approvare una nota generata",
+        MessageCode.ACT_GARDEN_REVIEW_REJECT: "Rifiutare una nota generata",
+        MessageCode.ACT_GARDEN_REVIEW_REMOVE: "Eliminare per sempre una nota rifiutata",
+        MessageCode.ACT_GARDEN_DELEGATION_REVERT: "Annullare una decisione presa da un assistente",
+        MessageCode.ACT_GARDEN_REFERENCES_CHOOSE: "Scegliere a cosa si riferisce un codice ambiguo",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_SHOWN: (
+            "Registrare che ti sono state mostrate delle proposte di collegamento"
+        ),
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_ACCEPT: "Accettare un collegamento proposto",
+        MessageCode.ACT_GARDEN_LINK_PROPOSALS_REJECT: "Rifiutare un collegamento proposto",
+        MessageCode.ACT_KG_REVIEW_APPROVE: "Approvare un fatto proposto",
+        MessageCode.ACT_KG_REVIEW_REJECT: "Rifiutare un fatto proposto",
+        MessageCode.ACT_NOTES_GDPR_ERASE: "Cancellare per sempre una nota, secondo il GDPR",
+        MessageCode.ACT_GARDEN_PROPOSALS_REOPEN: "Riaprire una proposta già decisa",
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_ACCEPT: (
+            "Accettare una modifica suggerita a un testo"
+        ),
+        MessageCode.ACT_ANNOTATIONS_SUGGESTION_REJECT: (
+            "Rifiutare una modifica suggerita a un testo"
+        ),
+        MessageCode.ACT_TIME_ENTRY_UPDATE: "Correggere una registrazione di tempo",
+        MessageCode.ACT_TIME_ENTRY_DELETE: "Eliminare una registrazione di tempo",
+        MessageCode.ACT_WORKFLOWS_CREATE: "Creare un workflow",
+        MessageCode.ACT_WORKFLOWS_UPDATE: "Modificare un workflow",
+        MessageCode.ACT_WORKFLOWS_DELETE: "Eliminare un workflow",
+        MessageCode.ACT_WORKFLOWS_SET_DEFAULT: "Rendere predefinito un workflow",
+        MessageCode.ACT_WORKFLOWS_SET_PROJECT: "Cambiare il workflow di un progetto",
+        MessageCode.ACT_DECISIONS_PENDING: "Leggere cosa aspetta la tua decisione",
+        MessageCode.ACT_DECISIONS_SHOW: "Leggere una richiesta rivolta a te",
+        MessageCode.ACT_DECISIONS_ANSWER: "Rispondere a una richiesta rivolta a te",
+        MessageCode.ACT_TASKS_DECIDE_WONTFIX: "Decidere che il lavoro non sarà fatto",
+        MessageCode.ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX: (
+            "Decidere che il lavoro non sarà fatto, e chiudere i task"
+        ),
+        MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silenziare una sessione: smette di avvisarti",
+        MessageCode.ACT_SESSIONS_MUTE_FALSE: (
+            "Togliere il silenzio a una sessione: può di nuovo avvisarti"
+        ),
+        MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: (
+            "Ricevere l'avviso di ogni sessione che ti aspetta"
+        ),
+        MessageCode.ACT_SESSIONS_SET_ALERTS_BLOCKED: (
+            "Ricevere l'avviso solo delle sessioni che senza di te non vanno avanti"
+        ),
+        MessageCode.ACT_SESSIONS_SET_ALERTS_NONE: "Non ricevere l'avviso di nessuna sessione",
+        MessageCode.ACT_GARDEN_PROPOSALS_DECIDE_ACCEPT: "Accettare una proposta",
+        MessageCode.ACT_GARDEN_PROPOSALS_DECIDE_DECLINE: "Rifiutare una proposta",
+        MessageCode.ACT_ARG_TASK_ID: "Task",
+        MessageCode.ACT_ARG_TASK_IDS: "Task",
+        MessageCode.ACT_ARG_TOKENS: "Token di modello prima che torni a te",
+        MessageCode.ACT_ARG_CREDITS: "Crediti prima che torni a te",
+        MessageCode.ACT_ARG_SECONDS: "Secondi di lavoro prima che torni a te",
+        MessageCode.ACT_ARG_TOKENS_OWNER: "Token di modello prima che torni a {owner}",
+        MessageCode.ACT_ARG_CREDITS_OWNER: "Crediti prima che torni a {owner}",
+        MessageCode.ACT_ARG_SECONDS_OWNER: "Secondi di lavoro prima che torni a {owner}",
+        MessageCode.ACT_VALUE_OWNER_UNNAMED: "chi lo possiede",
+        MessageCode.ACT_ARG_WORKFLOW_ID: "Workflow",
+        MessageCode.ACT_ARG_FAILURES: "Rimandi che riportano un task a una persona",
+        MessageCode.ACT_ARG_AT_RISK_HOURS: "Ore prima che sia segnalata a rischio",
+        MessageCode.ACT_ARG_OVERDUE_HOURS: "Ore prima che sia segnalata in ritardo",
+        MessageCode.ACT_ARG_REASON: "Motivo",
+        MessageCode.ACT_ARG_DECISION_ID: "Decisione",
+        MessageCode.ACT_ARG_DEPENDENCY_ID: "Dipendenza",
+        MessageCode.ACT_ARG_NOTE_ID: "Nota",
+        MessageCode.ACT_ARG_EXPECTED_VERSION: "Versione letta",
+        MessageCode.ACT_ARG_REFERENCE_ID: "Codice",
+        MessageCode.ACT_ARG_TARGET_KIND: "Il codice indica",
+        MessageCode.ACT_ARG_TARGET_ID: "Si riferisce a",
+        MessageCode.ACT_ARG_PROPOSAL_IDS: "Proposte",
+        MessageCode.ACT_ARG_PROPOSAL_ID: "Proposta",
+        MessageCode.ACT_ARG_SURFACE: "Mostrate in",
+        MessageCode.ACT_ARG_EDGE_ID: "Fatto",
+        MessageCode.ACT_ARG_ID: "Proposta",
+        MessageCode.ACT_ARG_VERDICT: "La tua risposta",
+        MessageCode.ACT_ARG_LINK_KIND: "Collegamento",
+        MessageCode.ACT_ARG_SESSION_ID: "Sessione",
+        MessageCode.ACT_ARG_MUTED: "I suoi avvisi",
+        MessageCode.ACT_ARG_LEVEL: "Sessioni che ti avvisano",
+        MessageCode.ACT_ARG_ANNOTATION_ID: "Suggerimento",
+        MessageCode.ACT_ARG_ENTRY_ID: "Voce di tempo",
+        MessageCode.ACT_ARG_MEMO: "Promemoria",
+        MessageCode.ACT_ARG_BILLABLE: "Fatturazione",
+        MessageCode.ACT_ARG_CLEAR_NOTE_ID: "La sua nota di lavoro",
+        MessageCode.ACT_ARG_STARTED_AT: "Inizio",
+        MessageCode.ACT_ARG_ENDED_AT: "Fine",
+        MessageCode.ACT_ARG_NAME: "Nome",
+        MessageCode.ACT_ARG_STATES: "Stati",
+        MessageCode.ACT_ARG_TRANSITIONS: "Transizioni",
+        MessageCode.ACT_ARG_DESCRIPTION: "Descrizione",
+        MessageCode.ACT_ARG_PROJECT_TAG_ID: "Progetto",
+        MessageCode.ACT_ARG_LIMIT: "Quante al massimo",
+        MessageCode.ACT_ARG_DIGEST: "Impronta del testo letto",
+        MessageCode.ACT_ARG_KEY: "Opzione",
+        MessageCode.ACT_ARG_LABEL: "Etichetta dell'opzione",
+        MessageCode.ACT_ARG_OTHER: "Risposta a parole",
+        MessageCode.ACT_ARG_PARAMS: "Argomenti dell'atto",
+        MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decisione",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND: "Decisione",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES: "Chiude",
+        MessageCode.ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND: "Collegamento",
+        MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "Che cosa è proposto",
+        MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: ("Che cosa era proposto"),
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_NOTE_ID: "La sua nota di lavoro",
+        MessageCode.ACT_ARG_TIME_ENTRY_UPDATE_TASK_ID: (
+            "Spostata, e valutata alla tariffa di quel task, su"
+        ),
+        MessageCode.ACT_ARG_WORKFLOWS_SET_PROJECT_WORKFLOW_ID: "Il suo workflow",
+        MessageCode.ACT_VALUE_TOKENS_NONE: "nessun limite",
+        MessageCode.ACT_VALUE_CREDITS_NONE: "nessun limite",
+        MessageCode.ACT_VALUE_SECONDS_NONE: "nessun limite",
+        MessageCode.ACT_VALUE_DESCRIPTION_NONE: "nessuna",
+        MessageCode.ACT_VALUE_WORKFLOWS_SET_PROJECT_WORKFLOW_ID_NONE: (
+            "quello predefinito del workspace"
+        ),
+        MessageCode.ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX: "il lavoro non sarà fatto",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_KIND_WONTFIX: "il lavoro non sarà fatto",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_CLOSES_ITEM: "{task_id} in {state_id}",
+        MessageCode.ACT_VALUE_TARGET_KIND_NOTE: "una nota",
+        MessageCode.ACT_VALUE_TARGET_KIND_TASK: "un task",
+        MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accettata",
+        MessageCode.ACT_VALUE_VERDICT_DECLINE: "rifiutata",
+        MessageCode.ACT_VALUE_MUTED_TRUE: "silenziati",
+        MessageCode.ACT_VALUE_MUTED_FALSE: ("non più silenziati"),
+        MessageCode.ACT_VALUE_LEVEL_ALL: "tutte quelle che ti aspettano",
+        MessageCode.ACT_VALUE_LEVEL_BLOCKED: "solo quelle che senza di te non vanno avanti",
+        MessageCode.ACT_VALUE_LEVEL_NONE: "nessuna",
+        MessageCode.ACT_VALUE_BILLABLE_TRUE: "da fatturare",
+        MessageCode.ACT_VALUE_BILLABLE_FALSE: ("da non fatturare"),
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS: "come per quel task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_TRUE: "da fatturare, come per quel task",
+        MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_FALSE: "da non fatturare, come per quel task",
+        MessageCode.ACT_VALUE_BILLABLE_PRICED_ANEW: (
+            "da fatturare, alla tariffa che il suo task ha ora"
+        ),
+        MessageCode.ACT_EFFECT_RATE: "Tariffa oraria",
+        MessageCode.ACT_EFFECT_COUNTED_TIME: "Tempo contato",
+        MessageCode.ACT_EFFECT_WAS: "{after} (era {before})",
+        MessageCode.ACT_EFFECT_WAS_RUNNING: "{after} e in corso (era {before})",
+        MessageCode.ACT_EFFECT_NO_RATE: ("nessuna"),
+        MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "scollegata",
+        MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "lasciata com'è",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_SYNTHESIS: "una nota generata",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_LINK: "un collegamento fra note",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_DECIDE_KIND_FACT: "un fatto",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_SYNTHESIS: "una nota generata",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_LINK: "un collegamento fra note",
+        MessageCode.ACT_VALUE_GARDEN_PROPOSALS_REOPEN_KIND_FACT: "un fatto",
+        MessageCode.ACT_VALUE_EMPTY: "vuoto",
+        MessageCode.ACT_STATE_POSITION: "posizione {n}",
+        MessageCode.ACT_STATE_WAS: "ora {name}",
+        MessageCode.ACT_LINK_HYPHA_OF: "{child} diventa un'ifa di {parent}",
+        MessageCode.ACT_LINK_RELATED: "{parent} e {child} diventano correlate",
+        MessageCode.ACT_LINK_SUPERSEDES: "{parent} sostituisce {child}",
+        MessageCode.ACT_LINK_CONTRADICTS: "{parent} contraddice {child}",
+        MessageCode.ACT_LINK_GONE: "di una proposta che non c'è",
+        MessageCode.ACT_VALUE_ON_THE_PAGE: "nella pagina della richiesta",
+        MessageCode.ACT_STATES_REMOVED: "tolti: {names}",
+        MessageCode.ACT_STATE_NEW: "nuovo",
+        MessageCode.ACT_STATE_DESCRIBED: "descritto come {text}",
+        MessageCode.ACT_STATE_NOT_DESCRIBED: "senza descrizione",
+        MessageCode.ACT_STATE_IS_INITIAL_TRUE: "il lavoro comincia qui",
+        MessageCode.ACT_STATE_IS_INITIAL_FALSE: "il lavoro non comincia qui",
+        MessageCode.ACT_STATE_IS_TERMINAL_TRUE: "finale",
+        MessageCode.ACT_STATE_IS_TERMINAL_FALSE: "non finale",
+        MessageCode.ACT_STATE_IS_HIDDEN_TRUE: "nascosto",
+        MessageCode.ACT_STATE_IS_HIDDEN_FALSE: "non nascosto",
+        MessageCode.ACT_STATE_CLOSES_WORK_TRUE: "chiude il lavoro",
+        MessageCode.ACT_STATE_CLOSES_WORK_FALSE: "non chiude il lavoro",
+        MessageCode.ACT_STATE_CHECKS_WORK_TRUE: "verifica il lavoro",
+        MessageCode.ACT_STATE_CHECKS_WORK_FALSE: "non verifica il lavoro",
+        MessageCode.ACT_STATE_AWAITS_START_TRUE: "qui il lavoro non è iniziato",
+        MessageCode.ACT_STATE_AWAITS_START_FALSE: "qui il lavoro è iniziato",
+        MessageCode.ACT_STATE_CLOSE_EVIDENCE_CHECK: "per chiuderlo serve una verifica",
+        MessageCode.ACT_STATE_CLOSE_EVIDENCE_DUPLICATE_OF: "per chiuderlo serve il task duplicato",
+        MessageCode.ACT_STATE_CLOSE_EVIDENCE_PERSON_DECISION: (
+            "per chiuderlo serve la decisione di una persona"
+        ),
+        MessageCode.DECISION_ACT_DETAIL: "{label}: {value}",
+        MessageCode.DECISION_ACT_QUESTION_WITH: "Eseguire questo atto: {summary}? {details}",
+        MessageCode.DECISION_ACT_ASKED: "Chiesto da {who}",
+        MessageCode.DECISION_ACT_ASKED_SESSION: "Chiesto da {who}, sessione {session}",
+        MessageCode.DECISION_BY_ASSISTANT: "assistente @{handle}",
+        MessageCode.DECISION_BY_AGENT: "token di agente {name}",
+        MessageCode.DECISION_BY_UNNAMED_AGENT: "un token di agente",
         MessageCode.DECISION_ACT_QUESTION: "Eseguire questo atto: {summary}?",
+        MessageCode.DECISION_ACT_QUESTION_ON: (
+            "Eseguire questo atto: {summary}? Su {objects}{details}"
+        ),
+        MessageCode.DECISION_ACT_OBJECTS: "{count} oggetti: {objects}",
+        MessageCode.DECISION_ACT_OBJECTS_MORE: "{objects}, e altri {more} (elenco {digest})",
         MessageCode.DECISION_OPT_RECORDS: (
             "(La risposta arriva agli agenti; da sola non cambia niente.)"
         ),
