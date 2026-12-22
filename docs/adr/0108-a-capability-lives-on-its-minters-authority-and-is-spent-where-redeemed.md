@@ -190,11 +190,15 @@ streaming route (ADR-0087) and the text downloads checked the answer.
 - An agent credential's authority is read at the mint and at the use. A use
   already in its transaction when the authority lapses completes: a
   streamed upload claimed before a deactivation lands after it.
-- A source restarts at the wall clock of the write that restarts it
-  (`clock_timestamp()`), not at the start of its transaction: a
+- Every instant the decision reads is the wall clock (`clock_timestamp()`),
+  not the start of the transaction: a source restarts at the write that
+  restarts it, and an expiry, of a grant or of its minter's token, is passed
+  when the clock passes it. Dated by the start of the transaction, a
   reactivation or a narrowing that began before a mint and wrote after it
-  was dated before the grant, and the grant outlived it (found by the
-  capability theory, 2026-12-21). A grant is dated at the start of its own
+  was dated before the grant, and the grant outlived it; and a spend or a
+  mint whose transaction began before an expiry and ran after it was
+  accepted (both found by the capability theory and its check,
+  2026-12-21). A grant is dated at the start of its own
   transaction, so a mint whose transaction started before a restart and that
   runs after it is dated before the restart, and is refused by its own
   check: a long transaction can be refused a mint it would have been granted
@@ -209,9 +213,6 @@ streaming route (ADR-0087) and the text downloads checked the answer.
   no route would have minted, or publish another actor in its session
   before minting, so this holds against every path of the server and not
   against such a caller.
-- An agent token's expiry pushed out after it passed is read on the wall
-  clock, so an expiry that passes inside the extending transaction counts
-  as a lapse, and dated by the same clock.
 - A grant minted before migration 0112 by an agent token deleted before it,
   whose mint record in the audit log does not name that token as its actor
   subject, is read as a person's grant. It lives at most an hour after the

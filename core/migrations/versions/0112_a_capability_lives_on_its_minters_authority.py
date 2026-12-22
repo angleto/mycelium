@@ -29,8 +29,14 @@ What this migration makes true, in the database and nowhere else:
     scope key: a grant minted under the wider scope does not outlive the
     narrowing. A CHECK ties NULL to the flag, so the two cannot disagree
     (an agent token's expiry is a matter of the clock, so it is read at the
-    use and not tied). Backfilled with ``created_at``, which is when every
-    live row became live as far as the database can tell.
+    use and not tied). Every expiry, of a grant and of its minter's token,
+    and every restart is read on the wall clock (``clock_timestamp()``), not
+    at the start of the transaction (``now()``): a transaction that began
+    before an expiry and read after it saw an expired minter or grant as
+    live, and one that began before a mint and restarted a source after it
+    dated the restart before the grant (found by the capability theory,
+    task fe7a2393, on 2026-12-21). Backfilled with ``created_at``, which is
+    when every live row became live as far as the database can tell.
 
 ``agent_token_authority_since(token)``
     The one place that decides whether an agent credential authorises
@@ -246,7 +252,7 @@ BEGIN
   IF v_found IS NOT TRUE
      OR v_revoked IS NOT NULL
      OR v_token_since IS NULL
-     OR (v_expires IS NOT NULL AND v_expires <= now())
+     OR (v_expires IS NOT NULL AND v_expires <= clock_timestamp())
      OR v_user_since IS NULL
      OR (v_bound AND v_assistant_since IS NULL) THEN
     RETURN NULL;
@@ -294,7 +300,7 @@ BEGIN
   IF c.id IS NULL
      OR c.consumed_at IS NOT NULL
      OR c.revoked_at IS NOT NULL
-     OR c.expires_at <= now() THEN
+     OR c.expires_at <= clock_timestamp() THEN
     RETURN false;
   END IF;
   -- Live NOW is not enough: live since the mint, so an authority that

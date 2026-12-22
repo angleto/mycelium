@@ -1109,6 +1109,9 @@ level security; a grant's expiry brought forward, which no service does; a
 revocation that finds the row held waits, and is not a step until the
 transaction ends. An effect already spent when its minter lapses commits
 (ADR-0108, Limits): the theorems place the minter's life at the spend and
-not at the commit. Instants are whole and every step has its own; the
-expiry the code compares with `now()`, the start of the transaction, is
-compared here with the instant of the step.
+not at the commit. Instants are whole and every step has its own; the code
+reads each, a restart and an expiry alike, on the wall clock of the
+statement (`clock_timestamp()`). It compared expiries with `now()`, the start
+of the transaction, until the check of this slice found a spend and a mint
+accepted after the expiry they began before (2026-12-21,
+`test_verify_fe7a2393_r1_attacks.py`).
