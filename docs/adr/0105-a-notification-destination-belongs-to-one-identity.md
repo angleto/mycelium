@@ -37,7 +37,7 @@ only "who may register" stops the theft.
    redeems a code becomes the person's chat. The request names no person:
    a subscription is the caller's, extra keys are refused.
 2. **A device belongs to one person, in every workspace.**
-   `push_endpoint_owners` (migration 0112) keys an endpoint to one user; a
+   `push_endpoint_owners` (migration 0115) keys an endpoint to one user; a
    foreign key from `push_subscriptions(endpoint, user_id)` makes the
    database refuse a second person's subscription in any workspace, which a
    query under one workspace's row-level security could not see. The service
@@ -120,7 +120,7 @@ only "who may register" stops the theft.
 - A browser that a previous person subscribed is re-subscribed for the next
   person, which ends the previous person's subscription on that browser; the
   server prunes it at the next send (410).
-- Existing rows: migration 0112 gives every row its key, without
+- Existing rows: migration 0115 gives every row its key, without
   rewriting the URL, and deletes the rows whose URL has none (non-https
   among them, and any URL not in the shape of a known push service). Where two rows of a workspace share a key, the earliest
   registered is kept. Then, for a key held by two people, the rows of all

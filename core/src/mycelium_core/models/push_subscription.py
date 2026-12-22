@@ -11,7 +11,7 @@ An endpoint belongs to one person, in every workspace at once
 workspace's row-level security, so no query of one workspace can see that
 another person registered the same endpoint in another: the rule is kept by
 the database instead, by a foreign key from the pair (endpoint, user) to the
-one owner of the endpoint (migration 0112). Within a workspace the endpoint
+one owner of the endpoint (migration 0115). Within a workspace the endpoint
 is unique, so one person and one row; and the application may update only a
 subscription's keys, never whose it is or where it points.
 """
