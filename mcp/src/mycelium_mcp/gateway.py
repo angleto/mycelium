@@ -612,6 +612,9 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # Problem reports with Mycelium (docs/adr/0130): registry-bound, domain
     # from the declaration.
     ("reports", ()),
+    # Machines that start agents, orders and stops (docs/adr/0121):
+    # registry-bound, domain from the declaration.
+    ("agents", ()),
     # Navigation/relations must come next: link/relation/resolve tools
     # also contain "note"/"task" in their names, so they would otherwise
     # be swallowed by the notes/tasks rules below.

@@ -228,6 +228,10 @@ show no composer.
 Messages are deleted 30 days after their session closes, by the idle sweep
 that already closes stale sessions, and with the session if it is erased.
 
+*Since 2026-12-22 (ADR-0121, amendment, decision 8):* a request to end a
+session an orchestrator drives is neither abandoned nor deleted while its
+machine is off. The idle sweep closes the row; the agent may be alive.
+
 ## Phases
 
 - **A.** Table, migration, service, the four operations on the registry,

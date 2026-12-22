@@ -146,6 +146,17 @@ _NAMES: dict[str, _Name] = {
             "FROM body_reference_source s WHERE s.id = t.source_id)",
         )
     ),
+    "agent_machines": _Name((_cut("t.name"),)),
+    # Never its instruction: this name is read wherever the act is.
+    "agent_orders": _Name(
+        (
+            _title_of("tasks", "t.task_id"),
+            "t.project",
+            "(SELECT x.name FROM agent_machines x WHERE x.id = t.machine_id)",
+            "t.service",
+        ),
+        cites=("t.task_id", "NULL", "NULL", "NULL"),
+    ),
     "agent_sessions": _Name(
         (_cut("t.title"), "coalesce(t.agent_name, t.agent)", "t.project", "t.machine")
     ),

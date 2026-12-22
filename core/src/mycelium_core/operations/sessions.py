@@ -899,7 +899,10 @@ class SessionMessageOutcomeIn(BaseModel):
     message_id: uuid.UUID
     delivered: bool = Field(description="Written into the session without an error.")
     failure: str | None = Field(
-        default=None, max_length=300, description="Why it could not be written, when it was not."
+        default=None,
+        max_length=300,
+        description="Why it could not be written, when it was not. From an orchestrator: "
+        "service_failed, session_gone or still_running, and no words.",
     )
 
 
