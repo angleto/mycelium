@@ -11,12 +11,13 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_order import MAX_INSTRUCTION_CHARS, OrderReason, PermissionMode
+from mycelium_core.models.agent_session_message import DrivenFailure
 from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.services import agent_orders as svc
 from mycelium_core.services.session_messages import Status
@@ -84,7 +85,10 @@ class StopOut(BaseModel):
         "end it, so end it where it runs."
     )
     status_since: dt.datetime | None
-    failure: str | None
+    failure: DrivenFailure | None = Field(
+        description="Why, when an orchestrator says so. What a terminal's relay said is with "
+        "the session's messages."
+    )
 
 
 def _machine(m: svc.MachineView) -> AgentMachineOut:
@@ -142,12 +146,10 @@ class MachineRegisterIn(BaseModel):
     # would go on sending them, and nobody would know.
     model_config = ConfigDict(extra="forbid")
 
-    name: Annotated[str, AfterValidator(svc.printable)] = Field(
-        min_length=1,
-        max_length=128,
+    name: svc.PlainName = Field(
         description="The machine's label, the one its sessions are opened with.",
     )
-    projects: list[svc.ProjectName] = Field(
+    projects: list[svc.PlainName] = Field(
         max_length=200, description="The projects it may work in: names, never paths."
     )
     seats: int = Field(ge=1, le=64)
@@ -286,7 +288,8 @@ class OrderReportIn(BaseModel):
 )
 async def order_report(ctx: OpCtx, p: OrderReportIn) -> AgentOrderOut:
     """Say what became of an order this machine took. The first answer
-    counts, however late it comes."""
+    counts, however late it comes. Answered as not found, the person removed
+    the machine meanwhile: end the session it started."""
     return _order(
         await svc.report(
             ctx.session,

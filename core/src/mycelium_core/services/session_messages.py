@@ -35,6 +35,7 @@ from mycelium_core.models.agent_session import AgentSession, SessionReporter
 from mycelium_core.models.agent_session_message import (
     MAX_BODY_CHARS,
     AgentSessionMessage,
+    DrivenFailure,
     MessageKind,
     MessageState,
 )
@@ -382,13 +383,15 @@ async def record_outcome(
     2026-12-08): a text written into the session is the prompt of its next
     turn, and the row shows it as such; a close carried out closes the
     session and frees what its agents held, on the authority of the person
-    who asked for it."""
+    who asked for it.
+
+    From an orchestrator ``failure`` is a :class:`DrivenFailure`."""
     token_id = (await caller_svc.current(session)).token_id
     if token_id is None:
         raise ForbiddenError(MessageCode.SESSION_NEEDS_CREDENTIAL)
-    msg = (
+    found = (
         await session.execute(
-            select(AgentSessionMessage)
+            select(AgentSessionMessage, AgentSession.reported_by)
             .join(AgentSession, AgentSession.id == AgentSessionMessage.session_id)
             .where(
                 AgentSessionMessage.id == message_id,
@@ -398,9 +401,16 @@ async def record_outcome(
             )
             .with_for_update(of=AgentSessionMessage)
         )
-    ).scalar_one_or_none()
-    if msg is None:
+    ).one_or_none()
+    if found is None:
         raise NotFoundError(MessageCode.SESSION_MESSAGE_NOT_FOUND)
+    msg, reported_by = found
+    if (
+        reported_by == SessionReporter.ORCHESTRATOR.value
+        and failure is not None
+        and failure not in set(DrivenFailure)
+    ):
+        raise UnprocessableError(MessageCode.SESSION_MESSAGE_FAILURE_WORDS)
     at = _now()
     if msg.state == MessageState.CLAIMED.value:
         claimed_at = msg.state_since
@@ -450,12 +460,20 @@ async def purge_closed(session: AsyncSession, *, now: dt.datetime | None = None)
         delete(AgentSessionMessage)
         .where(
             AgentSessionMessage.session_id.in_(old_sessions),
-            # A stop still waiting for a machine that was off for a month. It
-            # carries no words, and dropping it would leave its agent running.
+            # A stop an orchestrator has not said the outcome of, handed out
+            # or not, however long its machine is off. It carries no words,
+            # and dropping it would leave its agent running.
             not_(
                 and_(
                     AgentSessionMessage.kind == MessageKind.CLOSE.value,
-                    AgentSessionMessage.state == MessageState.QUEUED.value,
+                    AgentSessionMessage.state.in_(
+                        [MessageState.QUEUED.value, MessageState.CLAIMED.value]
+                    ),
+                    AgentSessionMessage.session_id.in_(
+                        select(AgentSession.id).where(
+                            AgentSession.reported_by == SessionReporter.ORCHESTRATOR.value
+                        )
+                    ),
                 )
             ),
         )

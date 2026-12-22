@@ -8473,7 +8473,8 @@ export interface paths {
         /**
          * Report Agent Order
          * @description Say what became of an order this machine took. The first answer
-         *     counts, however late it comes.
+         *     counts, however late it comes. Answered as not found, the person removed
+         *     the machine meanwhile: end the session it started.
          */
         post: operations["report_agent_order_agents_orders_report_post"];
         delete?: never;
@@ -13881,6 +13882,14 @@ export interface components {
              */
             job_id: string;
         };
+        /**
+         * DrivenFailure
+         * @description Why an orchestrator could not carry out a message. A value and not
+         *     words: a program's words name folders, which stay on their machine
+         *     (docs/adr/0121, amendment of 2026-12-22, decision 4).
+         * @enum {string}
+         */
+        DrivenFailure: "service_failed" | "session_gone" | "still_running";
         /**
          * EditSessionSealIn
          * @description Body of ``POST /{tasks|notes}/{id}/edit-session/seal``.
@@ -20408,8 +20417,8 @@ export interface components {
         /**
          * PermissionMode
          * @description What an agent may do without asking, ours and not a service's: each
-         *     driver maps it to its own. Declared from the tightest to the loosest, and
-         *     :meth:`within` reads that order.
+         *     driver maps it to its own. Declared from the tightest to the loosest: a
+         *     machine's ceiling allows the ones up to it.
          * @enum {string}
          */
         PermissionMode: "read_only" | "ask" | "edit" | "never_ask";
@@ -22219,7 +22228,7 @@ export interface components {
             delivered: boolean;
             /**
              * Failure
-             * @description Why it could not be written, when it was not.
+             * @description Why it could not be written, when it was not. From an orchestrator: service_failed, session_gone or still_running, and no words.
              */
             failure?: string | null;
         };
@@ -23042,8 +23051,8 @@ export interface components {
             status: ("queued" | "claimed" | "uncertain" | "delivered" | "failed" | "not_delivered") | null;
             /** Status Since */
             status_since: string | null;
-            /** Failure */
-            failure: string | null;
+            /** @description Why, when an orchestrator says so. What a terminal's relay said is with the session's messages. */
+            failure: components["schemas"]["DrivenFailure"] | null;
         };
         /** StoppedOut */
         StoppedOut: {

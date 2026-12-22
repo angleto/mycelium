@@ -222,3 +222,48 @@ async def test_over_mcp_an_order_is_a_proposal_and_no_answer_carries_the_instruc
         assert len(rows) == 2
         words = f"/agents/orders/{rows[0]['id']}/instruction"
         assert (await c.get(words, headers=owner)).json()["instruction"] == f"{WORDS} again"
+
+
+async def test_a_stop_carried_out_frees_the_tasks_held_there_and_no_others() -> None:
+    async with _client() as c:
+        owner, host, machine = await _machine(c)
+        agent, _ = await _token(c, owner, "cli")
+        held: dict[str, str] = {}
+        for name in ("lab", "lab", "laptop"):
+            opened = await c.post(
+                "/sessions/open",
+                headers=host,
+                json={
+                    "agent": "claude_code",
+                    "host_ref": uuid.uuid4().hex,
+                    "machine": name,
+                    "reported_by": "orchestrator",
+                },
+            )
+            key = opened.json()["join_key"]
+            worker = await c.post("/tasks/workers", headers=agent, json={"join_key": key})
+            task = await c.post("/tasks", headers=owner, json={"title": name})
+            r = await c.post(
+                f"/tasks/{task.json()['id']}/leases",
+                headers=agent,
+                json={"worker_id": worker.json()["id"]},
+            )
+            assert r.status_code == 200, r.text
+            held[task.json()["id"]] = name
+
+        async def leased() -> set[str]:
+            return {x["task_id"] for x in (await c.get("/tasks/leases", headers=owner)).json()}
+
+        await c.post("/agents/machines/stop", headers=owner, json={"machine_id": machine})
+        assert await leased() == set(held), "freed before anything ended"
+        poll = {"machine_id": machine, "free_seats": 1}
+        for stop in (await c.post("/agents/machines/poll", headers=host, json=poll)).json()[
+            "stops"
+        ]:
+            r = await c.post(
+                "/sessions/messages/outcome",
+                headers=host,
+                json={"message_id": stop["message_id"], "delivered": True},
+            )
+            assert r.status_code == 200, r.text
+        assert await leased() == {t for t, name in held.items() if name == "laptop"}

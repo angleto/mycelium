@@ -74,10 +74,12 @@ from mycelium_core.models.agent_session import (
     SERVICE_KEY_PATTERN,
     AgentSession,
     HostCapability,
+    SessionCloseReason,
     SessionReporter,
 )
 from mycelium_core.models.agent_session_message import (
     AgentSessionMessage,
+    DrivenFailure,
     MessageKind,
     MessageState,
 )
@@ -118,37 +120,44 @@ class OrderStatus(enum.StrEnum):
 # ---------------------------------------------------------------------------
 
 
-def printable(value: str) -> str:
+def _printable(value: str) -> str:
     if not value.isprintable() or value != value.strip():
         raise ValueError("printable characters only, with no space around them")
     return value
 
 
 def _no_folder(value: str) -> str:
-    # A model may be "provider/model": only what begins like a path is one.
-    if re.match(r"[/~\\.]|[A-Za-z]:[\\/]", value):
+    """No slash of either kind: a name with one is refused whether or not it
+    is a folder, since ``x/home/ada`` cannot be told from one."""
+    if re.search(r"[/\\]|^([~.$%]|[A-Za-z]:)", value):
         raise ValueError("a name, not the path of a folder")
     return value
 
 
-def _one_name(value: str) -> str:
-    if "/" in value or "\\" in value:
-        raise ValueError("a project's name, not the path of its folder")
+def _model_name(value: str) -> str:
+    """``model`` or ``provider/model``. A service whose own ids are longer
+    (``accounts/x/models/y``) has its driver register a short name for each:
+    a third part reads the same as a folder."""
+    parts = value.split("/")
+    if len(parts) > 2 or parts[0].endswith(":"):
+        raise ValueError("a model, or provider/model")
+    for part in parts:
+        _no_folder(part or ".")
     return value
 
 
-ProjectName = Annotated[
+#: What a machine, a project or a service is called.
+PlainName = Annotated[
     str,
     Field(min_length=1, max_length=128),
-    AfterValidator(printable),
+    AfterValidator(_printable),
     AfterValidator(_no_folder),
-    AfterValidator(_one_name),
 ]
 ModelName = Annotated[
     str,
     Field(min_length=1, max_length=128),
-    AfterValidator(printable),
-    AfterValidator(_no_folder),
+    AfterValidator(_printable),
+    AfterValidator(_model_name),
 ]
 
 
@@ -158,9 +167,7 @@ class AgentService(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: str = Field(pattern=SERVICE_KEY_PATTERN)
-    name: Annotated[str, AfterValidator(printable)] = Field(
-        min_length=1, max_length=MAX_SERVICE_NAME_CHARS
-    )
+    name: PlainName = Field(max_length=MAX_SERVICE_NAME_CHARS)
     models: list[ModelName] = Field(
         default_factory=list,
         max_length=64,
@@ -247,7 +254,9 @@ class StopView:
     #: None: nothing on its machine can end it, so nothing was asked.
     status: messages_svc.Status | None
     status_since: dt.datetime | None
-    failure: str | None
+    #: An orchestrator's. A relay's own words are on the session's messages,
+    #: which only the person reads: they may name a folder.
+    failure: DrivenFailure | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -744,7 +753,11 @@ async def stop(
 
     A session is asked through whoever delivers to it: the orchestrator that
     drives it, or its own relay. One with neither is answered as such: the
-    person ends it where it runs."""
+    person ends it where it runs.
+
+    A driven session the idle sweep closed is asked too: its machine was
+    silent for days, which says nothing of its agent. Until a stop has been
+    carried out, and for as long as a closed session is kept."""
     await messages_svc.require_person(session, org_id, actor_id)
     mine = [AgentSession.org_id == org_id, AgentSession.opened_by_user_id == actor_id]
     theirs = [
@@ -773,12 +786,25 @@ async def stop(
     for order in orders:
         _take_back(order, at)
     await session.flush()
+    maybe_alive = and_(
+        AgentSession.closed_reason == SessionCloseReason.IDLE.value,
+        AgentSession.reported_by == SessionReporter.ORCHESTRATOR.value,
+        AgentSession.closed_at > at - messages_svc.RETAIN_AFTER_CLOSE,
+        ~select(AgentSessionMessage.id)
+        .where(
+            AgentSessionMessage.session_id == AgentSession.id,
+            AgentSessionMessage.kind == MessageKind.CLOSE.value,
+            AgentSessionMessage.state == MessageState.DELIVERED.value,
+            AgentSessionMessage.state_since > AgentSession.closed_at,
+        )
+        .exists(),
+    )
     # The lock ``session_messages`` takes to write one (see ``_own_target``).
     targets = (
         (
             await session.execute(
                 select(AgentSession)
-                .where(*mine, AgentSession.closed_at.is_(None))
+                .where(*mine, or_(AgentSession.closed_at.is_(None), maybe_alive))
                 .order_by(AgentSession.id)
                 .with_for_update(key_share=True)
             )
@@ -820,7 +846,9 @@ def _stop_view(s: AgentSession, m: messages_svc.MessageView | None) -> StopView:
         machine=s.machine,
         status=None if m is None else m.status,
         status_since=None if m is None else m.status_since,
-        failure=None if m is None else m.failure,
+        failure=DrivenFailure(m.failure)
+        if m is not None and m.failure in set(DrivenFailure)
+        else None,
     )
 
 
@@ -965,7 +993,7 @@ __all__ = [
     "OrderStatus",
     "OrderView",
     "PendingStop",
-    "ProjectName",
+    "PlainName",
     "StopView",
     "Stopped",
     "Wanted",
@@ -975,7 +1003,6 @@ __all__ = [
     "machines",
     "orders",
     "poll",
-    "printable",
     "purge",
     "register",
     "report",

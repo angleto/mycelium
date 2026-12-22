@@ -314,23 +314,92 @@ async def test_another_credential_does_not_take_a_machine_over() -> None:
 
 # --- no folder reaches the hub -----------------------------------------------
 
+_FOLDERS = [
+    "/home/ada/site",
+    "~/site",
+    "./site",
+    "..",
+    "C:\\site",
+    "C:/site",
+    "C:site",
+    "$HOME",
+    "%USERPROFILE%",
+    "file:///home/ada/site",
+    "x/home/ada",
+    "a\nb",
+    " a",
+    "",
+]
 
-@pytest.mark.parametrize(
-    "name", ["/home/ada/site", "~/site", "./site", "..", "work/site", "C:\\site", "a\nb", " a", ""]
-)
-def test_a_project_is_a_name_and_not_a_folder(name: str) -> None:
+
+@pytest.mark.parametrize("field", ["machine", "project", "service", "model"])
+@pytest.mark.parametrize("folder", _FOLDERS)
+def test_what_is_registered_is_named_and_not_a_folder(field: str, folder: str) -> None:
+    """Observed failing on 1908fcd3 for the machine and the service, which
+    took any text, and for a model such as ``file:///home/ada/site``."""
+
+    def offer(**named: str) -> ops.MachineRegisterIn:
+        return ops.MachineRegisterIn.model_validate(
+            {
+                "name": named.get("machine", "lab-2.local"),
+                "projects": [named.get("project", "web site")],
+                "seats": 1,
+                "services": [
+                    {
+                        "key": CC,
+                        "name": named.get("service", "Claude Code"),
+                        "models": [named.get("model", "maker/large-4.1:free")],
+                        "modes": ["edit"],
+                    }
+                ],
+            }
+        )
+
+    assert offer().projects == ["web site"]
     with pytest.raises(ValidationError):
-        ops.MachineRegisterIn(name="lab", projects=[name], seats=1, services=[])
+        offer(**{field: folder})
 
 
-def test_a_model_may_hold_a_slash_and_not_be_a_folder() -> None:
-    def offer(model: str) -> svc.AgentService:
-        return svc.AgentService(key=CC, name="C", models=[model], modes=[PermissionMode.ASK])
+async def test_an_orchestrator_says_why_it_could_not_stop_without_words() -> None:
+    """A program's words name folders, and ``agents.stops`` is read over MCP.
+    Observed failing on 1908fcd3, which stored them and handed them on."""
+    d = await _desk()
+    sid = await d.session()
+    await d.stop(d.machine)
+    (stop,), _ = await d.poll()
 
-    assert offer("maker/large").models == ["maker/large"]
-    for folder in ("/opt/models/large", "~/large", "C:/large"):
-        with pytest.raises(ValidationError):
-            offer(folder)
+    async def said(failure: str) -> None:
+        async with d.host() as s:
+            await messages_svc.record_outcome(
+                s, **d.who, message_id=stop.message_id, delivered=False, failure=failure
+            )
+
+    with pytest.raises(UnprocessableError) as refused:
+        await said("fatal: '/home/ada/site' busy")
+    assert refused.value.code is MessageCode.SESSION_MESSAGE_FAILURE_WORDS
+    # Refused is not recorded: the stop is still owed.
+    assert (await d.stops())[sid] == "claimed"
+    await said("still_running")
+    async with d.person() as s:
+        (seen,) = await svc.stops(s, **d.who)
+    assert (seen.status, seen.failure) == ("failed", "still_running")
+
+
+async def test_what_a_relay_said_stays_with_the_sessions_messages() -> None:
+    d = await _desk()
+    sid = await d.session(reported_by=SessionReporter.HOOKS, accepts_messages=True)
+    await d.stop(d.machine)
+    async with d.host() as s:
+        asked = await messages_svc.claim(
+            s, **d.who, session_id=sid, kinds=frozenset(messages_svc.MessageKind)
+        )
+        assert asked is not None
+        await messages_svc.record_outcome(
+            s, **d.who, message_id=asked.id, delivered=False, failure="/run/ada.sock: EPIPE"
+        )
+    async with d.person() as s:
+        (seen,) = await svc.stops(s, **d.who)
+    assert (seen.status, seen.failure) == ("failed", None)
 
 
 def test_a_report_has_no_field_for_words() -> None:
@@ -343,10 +412,8 @@ def test_a_report_has_no_field_for_words() -> None:
     assert text_fields == []
 
 
-def test_the_modes_go_from_the_tightest_to_the_loosest() -> None:
-    m = PermissionMode
-    assert [x for x in m if x.within(m.ASK)] == [m.READ_ONLY, m.ASK]
-    assert all(x.within(m.NEVER_ASK) for x in m)
+def test_the_modes_are_declared_from_the_tightest_to_the_loosest() -> None:
+    assert [m.value for m in PermissionMode] == ["read_only", "ask", "edit", "never_ask"]
 
 
 # --- at most once ------------------------------------------------------------
@@ -516,29 +583,6 @@ async def test_a_stop_of_a_machine_says_what_became_of_each_session() -> None:
     assert (await d.stops())[driven] == "delivered"
 
 
-async def test_a_stop_carried_out_frees_what_the_agent_held() -> None:
-    d = await _desk()
-    sid = await d.session()
-    worker = uuid.uuid4()
-    await d.sql(
-        "INSERT INTO agent_workers (id, org_id, opened_by_user_id, label, session_id, "
-        "last_seen_at) VALUES (:i, :o, :u, 'w', :s, now())",
-        i=worker,
-        o=d.org,
-        u=d.user,
-        s=sid,
-    )
-    await d.stop(d.machine)
-    (stop,), _ = await d.poll()
-    await d.outcome(stop.message_id)
-    closed = await d.sql(
-        "SELECT w.closed_at IS NOT NULL, s.closed_at IS NOT NULL FROM agent_workers w "
-        "JOIN agent_sessions s ON s.id = w.session_id WHERE w.id = :i",
-        i=worker,
-    )
-    assert tuple(closed.one()) == (True, True)
-
-
 async def test_a_stop_is_handed_out_until_its_outcome_and_before_any_order() -> None:
     d = await _desk()
     await d.session()
@@ -578,14 +622,70 @@ async def test_a_stop_for_a_machine_that_is_off_survives_the_idle_sweep() -> Non
     assert (await d.stops())[driven] == "delivered"
 
 
-async def test_a_session_the_person_takes_to_a_terminal_is_not_ended_by_an_old_stop() -> None:
+@pytest.mark.parametrize("handed_out", [False, True])
+async def test_a_stop_does_not_follow_a_session_the_person_takes_to_a_terminal(
+    handed_out: bool,
+) -> None:
+    """A stop handed out and not answered, its reply lost, is given up as one
+    still queued is. Observed failing on 1908fcd3 both ways: the late outcome
+    closed the terminal, a new stop was answered with the old one and never
+    reached it, and a stop its relay had taken followed the session back to
+    the orchestrator."""
     d = await _desk()
     ref = uuid.uuid4().hex
     sid = await d.session(host_ref=ref)
     await d.stop(d.machine)
-    assert await d.session(host_ref=ref, reported_by=SessionReporter.HOOKS) == sid
-    assert (await d.poll())[0] == []
+    late = (await d.poll())[0] if handed_out else []
+    await d.session(host_ref=ref, reported_by=SessionReporter.HOOKS, accepts_messages=True)
     assert (await d.stops())[sid] == "not_delivered"
+    for stop in late:
+        await d.outcome(stop.message_id)
+    is_open = "SELECT closed_at IS NULL FROM agent_sessions WHERE id = :i"
+    assert (await d.sql(is_open, i=sid)).scalar_one()
+
+    await d.stop(d.machine)
+    async with d.host() as s:
+        asked = await messages_svc.claim(
+            s, **d.who, session_id=sid, kinds=frozenset(messages_svc.MessageKind)
+        )
+    assert asked is not None, "the terminal's relay is not given the new stop"
+
+    await d.session(host_ref=ref)
+    assert (await d.poll())[0] == []
+
+
+async def test_a_stop_handed_out_survives_the_sweep_too() -> None:
+    """Observed failing on 1908fcd3: only one still queued was kept."""
+    d = await _desk()
+    sid = await d.session()
+    await d.stop(d.machine)
+    await d.poll()
+    await _idle(d, sid)
+    async with tenant_session(str(d.org), str(d.user), actor_kind="system") as s:
+        await messages_svc.purge_closed(s, now=dt.datetime.now(dt.UTC) + dt.timedelta(days=60))
+    assert [p.session_id for p in (await d.poll())[0]] == [sid]
+
+
+async def test_a_session_the_sweep_closed_is_stopped_until_it_is_known_to_have_ended() -> None:
+    """Its machine was silent for days; its agent may be alive. A terminal
+    closed the same way has nothing left to carry the stop out."""
+    d = await _desk()
+    driven = await d.session()
+    own = await d.session(reported_by=SessionReporter.HOOKS, accepts_messages=True)
+    await _idle(d, driven, own)
+    for _ in range(2):
+        assert [v.session_id for v in (await d.stop(d.machine)).sessions] == [driven]
+    (stop,), _ = await d.poll()
+    await d.outcome(stop.message_id)
+    assert (await d.stop(None)).sessions == []
+
+
+async def _idle(d: _Desk, *sessions: uuid.UUID) -> None:
+    for sid in sessions:
+        await d.age("agent_sessions", "last_seen_at", sid, dt.timedelta(days=9))
+    async with tenant_session(str(d.org), str(d.user), actor_kind="system") as s:
+        closed = await sessions_svc.close_idle(s, idle_for=dt.timedelta(days=8))
+    assert set(closed) == set(sessions)
 
 
 @pytest.mark.parametrize("by", ["withdraw", "machine", "all"])

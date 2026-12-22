@@ -508,6 +508,7 @@ class MessageCode(enum.StrEnum):
     AGENT_ORDER_OVER = "agents.order_over"
     AGENT_ORDER_NOT_TAKEN = "agents.order_not_taken"
     AGENT_ORDER_REPORT_INVALID = "agents.order_report_invalid"
+    SESSION_MESSAGE_FAILURE_WORDS = "session.message_failure_words"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
     SESSION_RESET_PROJECT = "session.reset_project"
     SESSION_SUCCESSION_INVALID = "session.succession_invalid"
@@ -2224,6 +2225,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "A started order names a session this machine drives; a refused or failed one "
             "names a reason of its kind"
         ),
+        MessageCode.SESSION_MESSAGE_FAILURE_WORDS: (
+            "An orchestrator says why with one of: service_failed, session_gone, still_running"
+        ),
         MessageCode.SESSION_MESSAGE_NOT_FOUND: (
             "No message with this id for a session this credential opened"
         ),
@@ -3666,6 +3670,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Non viene eseguito niente, e la proposta non si può più confermare."
         ),
         MessageCode.DECISION_REC_ACT: "Lo raccomanda l'agente che l'ha proposto.",
+        MessageCode.SESSION_MESSAGE_FAILURE_WORDS: (
+            "Un orchestratore dice il motivo con uno fra: "
+            "service_failed, session_gone, still_running"
+        ),
         MessageCode.AGENT_MACHINE_NOT_FOUND: "Nessuna tua macchina con questo id",
         MessageCode.AGENT_MACHINE_SERVICE_TWICE: (
             "Una macchina dichiara ogni servizio una volta sola"

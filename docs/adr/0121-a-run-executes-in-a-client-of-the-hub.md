@@ -668,10 +668,12 @@ calls them, the pages and the CLI commands are tasks of their own.
 - **A machine** is registered whole, at each start, by a credential and a
   name: projects by name, seats, and per service its models, permission modes
   and capabilities. The same name under another credential is another
-  machine, so no other token of the person is handed its orders. A path is
-  refused where a name is asked, and so is a field nobody declared.
-- **Why an order did not start** is a value of a closed list. A program's own
-  words name folders.
+  machine, so no other token of the person is handed its orders. A name holds
+  no slash, of a machine, a project or a service, and a model at most one
+  (`provider/model`): a driver registers a short name for a longer id, which
+  cannot be told from a folder. A field nobody declared is refused.
+- **Why an order did not start, or a session did not end,** is a value of a
+  closed list. A program's own words name folders.
 - **Expired and uncertain are read off the clock**, not stored: no sweep has
   to run for an order to stop being startable. A machine is heard for 60 s,
   an order waits 5 minutes, and one taken is uncertain after 2; the measures
@@ -685,8 +687,10 @@ calls them, the pages and the CLI commands are tasks of their own.
   one and an optional machine, a machine left out would stop everything.
 - **A stop is a `close` of ADR-0079.** For a session the orchestrator drives
   it outlives the idle sweep and the deletion of messages, and is dropped
-  when the person takes the session to a terminal: it would end the terminal.
-  A session with neither relay nor orchestrator is listed as one nothing can
+  when the person takes the session to a terminal, handed out or not: it
+  would end the terminal. One the idle sweep closed is stopped too, for the
+  30 days its row's messages are kept, until a stop is carried out. A
+  session with neither relay nor orchestrator is listed as one nothing can
   end.
 - **An instruction is deleted** with its order, 30 days after its session
   closed, or after the order's last change if it had none. **Not covered:** an
@@ -694,4 +698,5 @@ calls them, the pages and the CLI commands are tasks of their own.
   which ADR-0122 neither rewrites nor deletes and only that person reads. The
   proposal's row, which a model can read back, leaves the instruction out.
 - **Not covered:** a machine that signs in again is a new one, and a stop
-  waiting for the old one is never handed out.
+  waiting for the old one is never handed out. A machine its person removes
+  while it starts an order is answered not found, and ends that session.

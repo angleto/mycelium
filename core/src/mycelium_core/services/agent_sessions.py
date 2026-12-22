@@ -298,7 +298,7 @@ async def open_session(
         # Taken from the orchestrator to a terminal, or back: what was asked
         # of the other is not for this one. A stop left from before would end
         # the terminal the person has just opened.
-        await _abandon_queued(session, [row.id], at)
+        await _abandon_queued(session, [row.id], at, taken_over=True)
     row.reported_by = reported_by.value
     row.accepts_messages = accepts_messages
     row.person_prompts_reported = person_prompts_reported
@@ -469,6 +469,7 @@ async def _abandon_queued(
     at: dt.datetime,
     *,
     keep_stops_of_driven: bool = False,
+    taken_over: bool = False,
 ) -> None:
     """Every message still queued for these sessions will never be sent.
 
@@ -482,13 +483,26 @@ async def _abandon_queued(
     ``keep_stops_of_driven`` is the idle sweep's: silence is all it knows, and
     the agent of a session an orchestrator drives outlives its orchestrator
     (docs/adr/0121, amendment of 2026-12-22, decision 8). A stop waiting for
-    it is handed out when the machine is back."""
+    it is handed out when the machine is back.
+
+    ``taken_over``: who reports the session changed. A stop already handed
+    out is given up too, since it is handed out again until it has an
+    outcome: left ``claimed``, it ended the terminal the person had moved
+    the session to, and stood in the way of a new one."""
     if not session_ids:
         return
     abandoned = [
         AgentSessionMessage.session_id.in_(session_ids),
         AgentSessionMessage.state == MessageState.QUEUED.value,
     ]
+    if taken_over:
+        abandoned[1] = or_(
+            AgentSessionMessage.state == MessageState.QUEUED.value,
+            and_(
+                AgentSessionMessage.kind == MessageKind.CLOSE.value,
+                AgentSessionMessage.state == MessageState.CLAIMED.value,
+            ),
+        )
     if keep_stops_of_driven:
         driven = select(AgentSession.id).where(
             AgentSession.id.in_(session_ids),

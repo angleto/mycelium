@@ -46,17 +46,13 @@ MAX_INSTRUCTION_CHARS = MAX_BODY_CHARS
 
 class PermissionMode(enum.StrEnum):
     """What an agent may do without asking, ours and not a service's: each
-    driver maps it to its own. Declared from the tightest to the loosest, and
-    :meth:`within` reads that order."""
+    driver maps it to its own. Declared from the tightest to the loosest: a
+    machine's ceiling allows the ones up to it."""
 
     READ_ONLY = "read_only"
     ASK = "ask"
     EDIT = "edit"
     NEVER_ASK = "never_ask"
-
-    def within(self, ceiling: PermissionMode) -> bool:
-        order = list(PermissionMode)
-        return order.index(self) <= order.index(ceiling)
 
 
 class OrderState(enum.StrEnum):
