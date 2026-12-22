@@ -524,7 +524,11 @@ the parameter's description with "yes" after it.
   label for each of its values (`act.sessions.mute.true` and `.false`).
 - **The objects are named by the server**, from the operation's declared
   targets, and always with their short id. Past ten the question says how
-  many are left, with a digest of which.
+  many are left, with a digest of which. Where the targets sit inside the
+  items of one argument, as the tasks a decision closes each with the state
+  it closes in, every item is one sentence naming all of its objects
+  (`act_words.ITEMS_SAID`), so two items that differ in one object never read
+  alike.
 - **Every other argument is in the row**, by a name and in words that say
   what will be (`act_arg.*`, `act_value.*`): a level, a budget, a threshold, a
   time in the person's time zone, and what a removed value leaves. Not said
