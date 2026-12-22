@@ -411,7 +411,7 @@ export const en = {
     edge: { FS: 'end', SS: 'start', FF: 'dates', SF: 'dates' },
     legend:
       'On an arrow: “end”, the task it points at waits for the other to finish; “start”, it waits for it to start; “dates”, it only affects the planned dates.',
-    reason: 'Why: {{reason}}',
+    reason: 'Why: “{{reason}}”.',
     noReason: 'Why: not recorded.',
     set: {
       person: 'Set by {{who}} on {{when}}.',
@@ -634,11 +634,15 @@ export const en = {
     intro:
       'Questions an agent or the system asked you, and acts a model proposed over MCP. Nothing runs until you answer here; an act you pick runs as yours.',
     none: 'Nothing waits for your decision.',
-    unset: 'removed (the label says what that means)',
     back: '← Decisions',
     missing: 'This request does not exist here, or it is not addressed to you.',
     notYours: 'This question is addressed to someone else: only they answer it.',
-    askedBy: 'Asked by {{who}}',
+    askedBy: 'Asked by',
+    askedBySession: ', session',
+    aboutTask: 'Task:',
+    runAct: 'Run this act:',
+    question: 'Question:',
+    quoted: '“{{text}}”',
     expires: 'expires {{when}}',
     options: 'Your answer',
     recommended: 'Recommended',

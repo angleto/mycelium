@@ -140,7 +140,7 @@ describe('the waits ended on a task', () => {
     await show(<Page onChanged={() => {}} />)
     const rows = [...host.querySelectorAll('[data-testid=ended-waits] li')].map((r) => r.textContent)
     expect(rows[0]).toContain('«second» aspettava che finisse «first 1».')
-    expect(rows[0]).toContain('Perché: it reads what that writes')
+    expect(rows[0]).toContain('Perché: «it reads what that writes».')
     expect(rows[0]).toContain('Messa da ada')
     expect(rows[0]).toContain('Tolta da bob')
     expect(rows[1]).toContain('«second» aspettava che iniziasse «first 2».')

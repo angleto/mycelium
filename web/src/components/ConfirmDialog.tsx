@@ -32,7 +32,7 @@ export function ConfirmDialog({
 }: {
   title: string
   /** The one-sentence statement of what is about to happen. */
-  intro: string
+  intro: ReactNode
   /** Optional detail: what exactly is destroyed, a warning list, etc. */
   children?: ReactNode
   confirmLabel: string

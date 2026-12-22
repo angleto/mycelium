@@ -348,7 +348,7 @@ async def test_the_message_names_the_session_and_links_to_it(
         )
     await _pass_at(monkeypatch, p, dt.timedelta(minutes=1))
     (note,) = await _alerts(p)
-    assert note.title == "mycelium · mulo is waiting for you"
+    assert note.title == "“mycelium · mulo” is waiting for you"
     assert ref not in note.title and sid not in note.title
     assert note.body.startswith("It finished and waits for your next instruction.")
     assert "Shall I also move the lexer?" in note.body

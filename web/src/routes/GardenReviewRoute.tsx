@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { CopyIdButton } from '../components/CopyIdButton'
-import type { components } from '../shared'
+import type { components, NoteLinkKind } from '../shared'
 
 // The garden's proposals, in one place (ADR-0075).
 //
@@ -60,7 +60,7 @@ export function GardenReviewRoute() {
   const [agents, setAgents] = useState<AgentDecision[]>([])
   const [nodes, setNodes] = useState<CandidateNode[]>([])
   const [edges, setEdges] = useState<CandidateEdge[]>([])
-  const [linkKind, setLinkKind] = useState<Record<string, string>>({})
+  const [linkKind, setLinkKind] = useState<Record<string, NoteLinkKind>>({})
   const [done, setDone] = useState<Record<string, Done>>({})
   const [loading, setLoading] = useState(true)
   const [err, setErr] = useState('')
@@ -342,7 +342,7 @@ export function GardenReviewRoute() {
             <span className="sr-only">{t('proposals.linkKind')}</span>
             <select
               value={linkKind[p.id] ?? p.link_kinds?.[0] ?? 'related'}
-              onChange={(e) => setLinkKind((m) => ({ ...m, [p.id]: e.target.value }))}
+              onChange={(e) => setLinkKind((m) => ({ ...m, [p.id]: e.target.value as NoteLinkKind }))}
             >
               {(p.link_kinds ?? []).map((k) => (
                 <option key={k} value={k}>

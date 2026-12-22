@@ -63,7 +63,6 @@ from dataclasses import dataclass
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core import operations as ops
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_session import AgentSession, Attention, BlockedOn
 from mycelium_core.models.agent_session_exchange import (
@@ -79,7 +78,9 @@ from mycelium_core.models.task import Task
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import decision_requests, person_notify
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.act_words import act_label
 from mycelium_core.services.escalations import NOTIFICATION_KIND_ESCALATION
+from mycelium_core.services.shown_text import IN_TITLE, quoted
 from mycelium_core.session_excerpt import excerpt
 
 #: How long a session blocked on a permission or a question waits before
@@ -153,7 +154,7 @@ async def tell_due_escalations(session: AsyncSession, *, org_id: uuid.UUID) -> i
             org_id=org_id,
             person_id=owner_id,
             kind=NOTIFICATION_KIND_DEADLINE,
-            title=render(code, lang, hours=hours, title=title),
+            title=render(code, lang, hours=hours, title=quoted(title, IN_TITLE)),
             body=person_notify.task_url(esc.task_id, org_id),
             dedupe_key=f"escalation:{esc.id}:{threshold}",
             task_id=esc.task_id,
@@ -194,13 +195,20 @@ async def tell_confirmations_at_risk(session: AsyncSession, *, org_id: uuid.UUID
             person_id=row.person_id,
             kind=NOTIFICATION_KIND_DEADLINE,
             title=render(
-                MessageCode.CONFIRM_AT_RISK_TITLE, lang, summary=ops.get(act["operation"]).summary
-            ),
-            body=render(
-                MessageCode.CONFIRM_AT_RISK_BODY,
+                MessageCode.CONFIRM_AT_RISK_TITLE,
                 lang,
-                minutes=minutes,
-                url=decision_requests.url(row.id, org_id),
+                summary=act_label(act["operation"], act["params"], lang),
+            ),
+            body="\n".join(
+                [
+                    *await decision_requests.act_message(session, row, lang),
+                    render(
+                        MessageCode.CONFIRM_AT_RISK_BODY,
+                        lang,
+                        minutes=minutes,
+                        url=decision_requests.url(row.id, org_id),
+                    ),
+                ]
             ),
             dedupe_key=f"confirm:{row.id}:at_risk",
         )
@@ -308,7 +316,11 @@ async def tell_waiting_sessions(session: AsyncSession, *, org_id: uuid.UUID) -> 
             org_id=org_id,
             person_id=row.opened_by_user_id,
             kind=NOTIFICATION_KIND_SESSION,
-            title=render(MessageCode.SESSION_WAITING_TITLE, lang, name=_session_name(row)),
+            title=render(
+                MessageCode.SESSION_WAITING_TITLE,
+                lang,
+                name=quoted(_session_name(row), IN_TITLE),
+            ),
             body="\n\n".join(body),
             dedupe_key=f"session:{row.id}:{since.isoformat()}:{told}",
         )
