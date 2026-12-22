@@ -95,6 +95,20 @@ class _World:
         row = self.add("tasks", title=title, state_id=self.state, owner_id=self.user)
         return self.filed("task_tags", "task_id", row)
 
+    def project(self) -> uuid.UUID:
+        """With its profile, which every project has: an act on one without
+        is refused when it is proposed (task 7b159e99)."""
+        row = self.add("tags", kind="project", name="Atlas" + self.unseen())
+        self.conn.execute(
+            text(
+                "INSERT INTO project_profile (tag_id, org_id, client_tag_id) "
+                "SELECT :r, :o, t.id FROM task_tags x JOIN tags t ON t.id = x.tag_id "
+                "WHERE x.task_id = :seed AND t.kind = 'client'"
+            ),
+            {"r": row, "o": self.org, "seed": self.seed},
+        )
+        return row
+
     def note(self, title: str = "Field notes") -> uuid.UUID:
         return self.filed("note_tags", "note_id", self.add("notes", kind="text", title=title))
 
@@ -186,7 +200,7 @@ _MAKERS: dict[str, tuple[Callable[[_World], uuid.UUID], tuple[str, ...]]] = {
         lambda w: w.add("workflow_defs", name="Review" + w.unseen()),
         ("Review",),
     ),
-    "tags": (lambda w: w.add("tags", kind="project", name="Atlas" + w.unseen()), ("Atlas",)),
+    "tags": (lambda w: w.project(), ("Atlas",)),
     "comments": (
         lambda w: w.add(
             "comments",
@@ -397,12 +411,22 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
     seed = await _titled(o, "Seed")
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
     with engine.begin() as conn:
-        link = str(_MAKERS["link_proposal"][0](_World(conn, o, seed)))
+        world = _World(conn, o, seed)
+        link = str(_MAKERS["link_proposal"][0](world))
+        # An edit of a workflow that is not there is not proposed.
+        workflow = str(_MAKERS["workflow_defs"][0](world))
     engine.dispose()
     show = ops.get("decisions.show")
     asked: list[tuple[str, str, list[uuid.UUID]]] = []
     for op in _proposable():
-        ids = _given(op, {f: str(uuid.uuid4()) for f, _, _ in _cases(op) if _required(op, f)})
+        ids = _given(
+            op,
+            {
+                f: workflow if table == "workflow_defs" else str(uuid.uuid4())
+                for f, table, _ in _cases(op)
+                if _required(op, f)
+            },
+        )
         many = {f: [v] for f, v in ids.items() if f.endswith("_ids")}
         base = {**ids, **many, **_ARGUMENTS.get(op.id, {})}
         touched = {t.field for t in op.targets} | {t.by for t in op.targets}

@@ -348,7 +348,12 @@ class _Case:
         assert option["act"]["summary"] in shown["question"]
         done = await self.person(
             "decisions.answer",
-            {"decision_id": asked, "digest": shown["digest"], "key": option["key"]},
+            {
+                "decision_id": asked,
+                "digest": shown["digest"],
+                "key": option["key"],
+                "terms": option["act"]["terms"],
+            },
         )
         assert done["status"] == "answered", done
         op = ops.get(self.op_id)

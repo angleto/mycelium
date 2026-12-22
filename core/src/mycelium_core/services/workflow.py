@@ -419,6 +419,13 @@ class _Stated(Protocol):
     def awaits_start(self) -> bool | None: ...
 
 
+class _StatedEdit(_Stated, Protocol):
+    """A state of an edit: one the workflow has, by its id, or a new one."""
+
+    @property
+    def id(self) -> uuid.UUID | None: ...
+
+
 def settle(spec: _Stated, current: WorkflowState | None = None) -> dict[str, Any]:
     """Every column ``spec`` leaves the state with, what it left out
     included. What is written, and what a person asked to confirm the edit
@@ -452,8 +459,9 @@ def check_shape(
     current: Mapping[uuid.UUID, WorkflowState] | None = None,
 ) -> None:
     """Refuse states and transitions that are no workflow together: one
-    initial state, transitions between the states given, each state one that
-    can be written, and from every one a way to an end.
+    initial state, no name or transition given twice, transitions between
+    the states given, each state one that can be written, and from every one
+    a way to an end.
 
     The dead end last: a malformed state is reported as such, not as the
     dead end it may also cause. ``current``: the states the workflow has,
@@ -461,8 +469,11 @@ def check_shape(
     that has an id and leaves out whether it closes the work is not judged:
     what it keeps decides."""
     names = {s.name for s in states}
-    if sum(1 for s in states if s.is_initial) != 1 or any(
-        end not in names for pair in transitions for end in pair
+    if (
+        sum(1 for s in states if s.is_initial) != 1
+        or len(names) != len(states)
+        or len({tuple(pair) for pair in transitions}) != len(transitions)
+        or any(end not in names for pair in transitions for end in pair)
     ):
         raise DomainError(MessageCode.WORKFLOW_INVALID)
     for s in states:
@@ -498,6 +509,38 @@ def _assert_every_state_finishes(
         raise DomainError(MessageCode.WORKFLOW_DEAD_END, states=", ".join(stuck))
 
 
+async def _name_taken(
+    session: AsyncSession, name: str, *, other_than: uuid.UUID | None = None
+) -> bool:
+    stmt = select(WorkflowDefinition.id).where(WorkflowDefinition.name == name)
+    if other_than is not None:
+        stmt = stmt.where(WorkflowDefinition.id != other_than)
+    return (await session.execute(stmt.limit(1))).first() is not None
+
+
+# ``admit_*``: what refuses each write whoever asks for it, read from the
+# arguments and the workflow as it is now. The write asks it, and so does the
+# proposal of the write, before a person is asked to confirm it
+# (``Operation.admit``): one function, so the two cannot disagree (task
+# 7b159e99). That the caller is a model is not among them: a model proposes
+# what the person then writes.
+
+
+async def admit_create(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    name: str,
+    states: Sequence[_Stated],
+    transitions: Sequence[tuple[str, str]],
+) -> None:
+    await require_role(session, org_id, actor_id, Role.admin)
+    check_shape(states, transitions)
+    if await _name_taken(session, name):
+        raise DomainError(MessageCode.DOMAIN_ERROR)
+
+
 async def create_workflow(
     session: AsyncSession,
     *,
@@ -508,9 +551,15 @@ async def create_workflow(
     transitions: list[tuple[str, str]],
     description: str | None = None,
 ) -> WorkflowDefinition:
-    await require_role(session, org_id, actor_id, Role.admin)
     await _require_not_a_model(session)
-    check_shape(states, transitions)
+    await admit_create(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        name=name,
+        states=states,
+        transitions=transitions,
+    )
     wf = WorkflowDefinition(
         org_id=org_id,
         name=name,
@@ -565,6 +614,13 @@ class StateEdit:
     awaits_start: bool | None = None  # None: see ``_awaits_start``
 
 
+async def admit_set_default(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, workflow_id: uuid.UUID
+) -> WorkflowDefinition:
+    await require_role(session, org_id, actor_id, Role.admin)
+    return await get_workflow(session, workflow_id)
+
+
 async def set_default_workflow(
     session: AsyncSession,
     *,
@@ -574,15 +630,8 @@ async def set_default_workflow(
 ) -> None:
     """Exactly one default. Promoting another keeps the >=1 invariant
     and is the supported way to retire the previous default."""
-    await require_role(session, org_id, actor_id, Role.admin)
     await _require_not_a_model(session)
-    wf = (
-        await session.execute(
-            select(WorkflowDefinition).where(WorkflowDefinition.id == workflow_id)
-        )
-    ).scalar_one_or_none()
-    if wf is None:
-        raise DomainError(MessageCode.WORKFLOW_NOT_FOUND)
+    wf = await admit_set_default(session, org_id=org_id, actor_id=actor_id, workflow_id=workflow_id)
     await session.execute(
         update(WorkflowDefinition)
         .where(WorkflowDefinition.is_default.is_(True))
@@ -607,25 +656,11 @@ async def set_default_workflow(
     )
 
 
-async def delete_workflow(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    workflow_id: uuid.UUID,
+async def admit_delete(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, workflow_id: uuid.UUID
 ) -> None:
-    """Refused for the default (pick another default first: keeps the
-    >=1 invariant) and for a workflow whose states still hold tasks.
-    Project overrides pointing here fall back to the default."""
     await require_role(session, org_id, actor_id, Role.admin)
-    await _require_not_a_model(session)
-    wf = (
-        await session.execute(
-            select(WorkflowDefinition).where(WorkflowDefinition.id == workflow_id)
-        )
-    ).scalar_one_or_none()
-    if wf is None:
-        raise DomainError(MessageCode.WORKFLOW_NOT_FOUND)
+    wf = await get_workflow(session, workflow_id)
     if wf.is_default:
         raise DomainError(MessageCode.WORKFLOW_IN_USE)
     in_use = (
@@ -638,6 +673,20 @@ async def delete_workflow(
     ).scalar_one()
     if in_use:
         raise DomainError(MessageCode.WORKFLOW_IN_USE)
+
+
+async def delete_workflow(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+) -> None:
+    """Refused for the default (pick another default first: keeps the
+    >=1 invariant) and for a workflow whose states still hold tasks.
+    Project overrides pointing here fall back to the default."""
+    await _require_not_a_model(session)
+    await admit_delete(session, org_id=org_id, actor_id=actor_id, workflow_id=workflow_id)
     await session.execute(
         update(ProjectProfile)
         .where(ProjectProfile.workflow_id == workflow_id)
@@ -659,6 +708,32 @@ async def delete_workflow(
     )
 
 
+async def admit_update(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    workflow_id: uuid.UUID,
+    name: str,
+    states: Sequence[_StatedEdit],
+    transitions: Sequence[tuple[str, str]],
+) -> tuple[WorkflowDefinition, dict[uuid.UUID, WorkflowState]]:
+    """Answers the workflow and the states it has, by id."""
+    await require_role(session, org_id, actor_id, Role.admin)
+    wf = await get_workflow(session, workflow_id)
+    existing = {s.id: s for s in await get_states(session, workflow_id)}
+    check_shape(states, transitions, existing)
+    # A state is dropped only when no task is in it.
+    dropped = existing.keys() - {s.id for s in states}
+    if dropped:
+        used = await session.execute(select(Task.id).where(Task.state_id.in_(dropped)).limit(1))
+        if used.first() is not None:
+            raise DomainError(MessageCode.WORKFLOW_IN_USE)
+    if await _name_taken(session, name, other_than=workflow_id):
+        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    return wf, existing
+
+
 async def update_workflow(
     session: AsyncSession,
     *,
@@ -673,29 +748,17 @@ async def update_workflow(
     """Rename + reconcile states (match by id; new ones inserted; ones
     dropped only if no task uses them) + replace transitions. Exactly
     one initial state."""
-    await require_role(session, org_id, actor_id, Role.admin)
     await _require_not_a_model(session)
-    wf = (
-        await session.execute(
-            select(WorkflowDefinition).where(WorkflowDefinition.id == workflow_id)
-        )
-    ).scalar_one_or_none()
-    if wf is None:
-        raise DomainError(MessageCode.WORKFLOW_NOT_FOUND)
-    existing = {s.id: s for s in await get_states(session, workflow_id)}
-    check_shape(states, transitions, existing)
+    wf, existing = await admit_update(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        workflow_id=workflow_id,
+        name=name,
+        states=states,
+        transitions=transitions,
+    )
     keep_ids = {s.id for s in states if s.id is not None}
-    # Drop removed states only when no task references them.
-    for sid in existing:
-        if sid in keep_ids:
-            continue
-        used = (
-            await session.execute(
-                select(func.count()).select_from(Task).where(Task.state_id == sid)
-            )
-        ).scalar_one()
-        if used:
-            raise DomainError(MessageCode.WORKFLOW_IN_USE)
     # Transitions reference states; rebuild them after states settle.
     await session.execute(
         delete(WorkflowTransition).where(WorkflowTransition.workflow_id == workflow_id)
@@ -706,6 +769,13 @@ async def update_workflow(
     by_name: dict[str, uuid.UUID] = {}
     try:
         async with session.begin_nested():
+            # A name one state leaves to another (a swap) is free before the
+            # other takes it: names are unique at every statement.
+            held = {existing[i].name: i for i in keep_ids & existing.keys()}
+            if any(held.get(s.name, s.id) != s.id for s in states):
+                for sid in held.values():
+                    existing[sid].name = str(sid)
+                await session.flush()
             for spec in states:
                 if spec.id is not None and spec.id in existing:
                     st = existing[spec.id]
@@ -742,6 +812,25 @@ async def update_workflow(
     )
 
 
+async def admit_set_project(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    project_tag_id: uuid.UUID,
+    workflow_id: uuid.UUID | None,
+    expected_version: int,
+) -> None:
+    await require_role(session, org_id, actor_id, Role.admin)
+    if workflow_id is not None:
+        await get_workflow(session, workflow_id)
+    version = await session.scalar(
+        select(ProjectProfile.version).where(ProjectProfile.tag_id == project_tag_id)
+    )
+    if version != expected_version:
+        raise ConflictError(MessageCode.CONFLICT_STALE_VERSION)
+
+
 async def set_project_workflow(
     session: AsyncSession,
     *,
@@ -751,16 +840,15 @@ async def set_project_workflow(
     workflow_id: uuid.UUID | None,
     expected_version: int,
 ) -> int:
-    await require_role(session, org_id, actor_id, Role.admin)
     await _require_not_a_model(session)
-    if workflow_id is not None:
-        exists = (
-            await session.execute(
-                select(WorkflowDefinition.id).where(WorkflowDefinition.id == workflow_id)
-            )
-        ).scalar_one_or_none()
-        if exists is None:
-            raise DomainError(MessageCode.WORKFLOW_NOT_FOUND)
+    await admit_set_project(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        project_tag_id=project_tag_id,
+        workflow_id=workflow_id,
+        expected_version=expected_version,
+    )
     result = await session.execute(
         update(ProjectProfile)
         .where(

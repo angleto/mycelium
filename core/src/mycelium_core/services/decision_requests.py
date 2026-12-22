@@ -194,9 +194,17 @@ def digest_of(
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-async def compose(session: AsyncSession, req: RequestIn, *, check_state: bool = True) -> Composed:
+async def compose(
+    session: AsyncSession,
+    req: RequestIn,
+    *,
+    org_id: uuid.UUID,
+    person_id: uuid.UUID,
+    check_state: bool = True,
+) -> Composed:
     """The request as written, or the refusal naming what a person would
-    miss. Each refusal has its own code.
+    miss. Each refusal has its own code. An act ``person_id`` could not run
+    is refused with the act's own (``person_acts.write_down``).
 
     ``check_state`` False writes an act down without the state of what it
     touches, for the acts the server itself offers on an escalation
@@ -245,6 +253,8 @@ async def compose(session: AsyncSession, req: RequestIn, *, check_state: bool = 
             option.update(
                 await person_acts.write_down(
                     session,
+                    org_id=org_id,
+                    person_id=person_id,
                     operation=o.act.operation,
                     params=o.act.params,
                     editable=o.act.editable,
@@ -293,7 +303,7 @@ async def create(
 ) -> DecisionRequest:
     """Write the request down for ``person_id``. Who asked and when, the
     database writes."""
-    c = await compose(session, request, check_state=check_state)
+    c = await compose(session, request, org_id=org_id, person_id=person_id, check_state=check_state)
     row = DecisionRequest(
         org_id=org_id,
         person_id=person_id,
@@ -394,7 +404,7 @@ async def revise(
         raise ForbiddenError(MessageCode.DECISION_NOT_YOURS_TO_REVISE)
     if await status(session, row) != "open":
         raise ConflictError(MessageCode.DECISION_CLOSED, state=await status(session, row))
-    c = await compose(session, request)
+    c = await compose(session, request, org_id=org_id, person_id=row.person_id)
     row.context, row.question, row.options = c.context, c.question, c.options
     row.recommended_key, row.recommendation = c.recommended_key, c.recommendation
     row.admits_other, row.digest = c.admits_other, c.digest
@@ -479,10 +489,11 @@ async def answer(
     label: str | None = None,
     other: str | None = None,
     params: dict[str, Any] | None = None,
+    terms: dict[str, str] | None = None,
 ) -> DecisionRequest:
     """The person's answer: one option, by its key or its label, or their own
     words where the request admits them. Picking an act runs it, as theirs,
-    with the editable arguments they gave."""
+    with the editable arguments they gave and on the ``terms`` they read."""
     caller = await caller_svc.current(session)
     if not caller.is_person:
         raise ForbiddenError(MessageCode.DECISION_PERSON_ONLY)
@@ -522,7 +533,7 @@ async def answer(
             text("SELECT set_config(:k, :v, true)"), {"k": _ANSWERING, "v": str(row.id)}
         )
         ran, result = await person_acts.run(
-            session, org_id=org_id, actor_id=actor_id, act=picked, edited=params
+            session, org_id=org_id, actor_id=actor_id, act=picked, edited=params, read=terms
         )
         await session.execute(text("SELECT set_config(:k, '', true)"), {"k": _ANSWERING})
     row.state = DecisionState.answered.value

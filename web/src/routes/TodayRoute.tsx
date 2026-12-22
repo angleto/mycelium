@@ -282,7 +282,11 @@ function Actions({
           An escalation's question is addressed to one person: to anyone
           else the request reads as absent, and the row offers no answer. */}
       {i.kind === 'confirmation' && i.decision && has('confirm') && (
-        <DecisionRequest decision={i.decision} onAnswered={() => void refreshToday()} />
+        <DecisionRequest
+          decision={i.decision}
+          onAnswered={() => void refreshToday()}
+          onReread={() => void refreshToday()}
+        />
       )}
       {i.kind === 'escalation' && i.escalation && has('decide') && (
         <DecisionById id={i.escalation.decision_id} onAnswered={() => void refreshToday()} />

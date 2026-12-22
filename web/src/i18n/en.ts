@@ -677,6 +677,7 @@ export const en = {
       closed: 'This request was withdrawn: it takes no answer.',
       argumentsChanged: 'The act is not the one that was proposed any more. Read it again.',
       targetChanged: 'Something this act touches changed after it was proposed, so it is not the act you were shown. Ask for a new request.',
+      termsChanged: 'Nothing was done: this act no longer does what you read. {{changes}}. Here is what it does now: read it and answer again.',
       personOnly: 'Only a person answers this, from their own session.',
       otherNotAdmitted: 'This request takes only one of its options, not an answer in your own words.',
       otherInvalid: 'An answer in your own words is text, up to {{limit}} characters.',
