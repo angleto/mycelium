@@ -101,6 +101,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.notification import Notification
+from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_handoff import TaskHandoff
 from mycelium_core.models.telegram import TelegramAssistantJob
@@ -182,6 +183,7 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("note_turns", "note_id", Reach.CASCADE),
     ("notes", "revises_note_id", Reach.REFERENCE),
     ("proposal_check", "note_id", Reach.CASCADE),
+    ("reference_migration_ledger", "note_part_id", Reach.CASCADE),
     ("task_checklist_items", "note_id", Reach.CASCADE),
     ("time_entries", "note_id", Reach.REFERENCE),
     ("work_handoff_bases", "part_id", Reach.CASCADE),
@@ -500,7 +502,8 @@ async def _erase_task_writes(
     A task stays, because a workflow, its dependencies, its time entries and
     other tasks refer to it, but as a tombstone: no title and no description,
     none of its revisions, which photographed them, none of the
-    notifications that quote it, and no handoff message quoting it. A task
+    notifications that quote it, no handoff message quoting it, and no row
+    of the ``@`` migration's ledger, which copied its description. A task
     the model created and one it rewrote are treated alike, and so is a task
     a person edited since: as for a note, nothing tells whether a later edit
     removed what the model wrote, so all of its text goes (docs/adr/0106)."""
@@ -544,6 +547,14 @@ async def _erase_task_writes(
             update(TaskHandoff)
             .where(TaskHandoff.predecessor_task_id.in_(task_ids))
             .values(message="")
+            .execution_options(synchronize_session=False)
+        )
+        # The ledger of the ``@`` migration copies the description it
+        # rewrote, and the anchors it moved; its row goes with a body that
+        # goes (migration 0122), and the tombstone is a body that stays.
+        await session.execute(
+            delete(ReferenceMigrationLedger)
+            .where(ReferenceMigrationLedger.task_id.in_(task_ids))
             .execution_options(synchronize_session=False)
         )
 
