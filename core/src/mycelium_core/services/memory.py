@@ -8,7 +8,7 @@ oversampled per branch, fused with k=60 and a stable tiebreak. Writing
 an embedding is a metered cost operation (ADR-0019). The cold tier is
 always queryable; the tier is a latency hint, never retention. GDPR
 erasure cascades by provenance. Consolidation never merges
-across workspaces or projects (ADR-0007).
+across workspaces or projects (``consolidate`` refuses it).
 """
 
 from __future__ import annotations
@@ -2289,7 +2289,7 @@ async def consolidate(
 ) -> MemoryBlob:
     """Deterministically merge same-(org, project) blobs into one
     concept, preserving every source's provenance. Never crosses
-    org/project (ADR-0007). LLM summarization is an optional later
+    org/project: blobs of different projects are refused. LLM summarization is an optional later
     refinement; v1 concatenates deterministically."""
     await require_role(session, org_id, actor_id, Role.member)
     members = list(

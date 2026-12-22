@@ -1054,7 +1054,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TAG_STRUCTURAL_REQUIRED: (
             "The client and project tags cannot be detached: attach another "
             "project to move this item instead (only a note may drop its "
-            "project, which makes it personal again)"
+            "project, which files it in no project)"
         ),
         MessageCode.PROJECT_CLIENT_REQUIRED: (
             "Every project belongs to a client: provide client_tag_id"

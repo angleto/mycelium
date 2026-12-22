@@ -148,9 +148,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - `note_tags(note_id, tag_id)` (one relation per kind, like
   `task_tags`; migration 0016 dropped `notes.project_id`, so the
   junction is the only truth). A note carries exactly one `client` row
-  and AT MOST one `project` row: no project = the personal retrieval
-  perimeter (`memory_blobs.project_id` NULL), a first-class state and
-  not a missing field. ADR-0050.
+  and AT MOST one `project` row: no project = the no-project search
+  filter (`memory_blobs.project_id` NULL), a first-class state and not
+  a missing field. It does not restrict who reads the note: every
+  member of the workspace does (ADR-0101). ADR-0050.
 - `note_turns(note_id, ord, role[user|llm], content)` (conversation
   kind)
 - `note_tasks(note_id, task_id)` (action item -> Task, the email->task

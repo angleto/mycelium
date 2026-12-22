@@ -5340,8 +5340,9 @@ async def set_email_default_tags(
     time, rather than on some later synced message. The project decides
     the client, so a client that is not that project's client is
     rejected too, and a project alone is enough. A client with no
-    project is legal (mailbox bound to a client, notes stay personal
-    until moved); anything else in the set is a free-form facet."""
+    project is legal (mailbox bound to a client, its notes filed in no
+    project until moved; every member of the workspace reads them either
+    way); anything else in the set is a free-form facet."""
     async with _tenant(token, org_id) as (s, org, user):
         version = await email_svc.set_default_tags(
             s,
@@ -6791,13 +6792,15 @@ async def create_note(
 ) -> dict[str, Any]:
     """Capture a note (voice|text|conversation). Unmetered.
     ``project_id`` is a PROJECT tag id (anything else is rejected): the
-    note is filed under it and takes that project's client. Omit it for
-    a personal note -- no project, default client, a first-class
-    retrieval perimeter (docs/adr/0021), not a defect; share it later
-    with ``move_note_to_project``. ``index_scope`` is ``org`` (default)
-    or ``none``, which keeps every part of the note out of the automatic
-    search index -- not out of ``get_note``, and not out of the ``q=``
-    filter of ``list_notes``.
+    note is filed under it and takes that project's client. Omit it to
+    file the note in no project -- default client, a legal state
+    (docs/adr/0021), not a defect; file it later with
+    ``move_note_to_project``. A project files the note and filters
+    searches; it does not restrict who reads it: every member of the
+    workspace, guests included, reads the note with or without one.
+    ``index_scope`` is ``org`` (default) or ``none``, which keeps every
+    part of the note out of the automatic search index -- not out of
+    ``get_note``, and not out of the ``q=`` filter of ``list_notes``.
 
     Returns the note with the OUTLINE of its parts, not their bodies:
     you just sent the text, and handing it back would bill the same
@@ -7568,11 +7571,12 @@ async def add_note_tag(token: str, org_id: str, note_id: str, tag_id: str) -> di
     The note's client and project are NOT facets: they are structural
     and single-valued (exactly one client, at most one project --
     docs/adr/0003, docs/adr/0021), so use ``move_note_to_project`` to
-    share the note into a project (it drags the client along),
-    ``clear_note_project`` to un-share it and ``set_note_client`` to
-    change the client. Passing one of those tags here still performs
-    the structural operation, but the named tools say what they do and
-    validate the tag's kind."""
+    file the note in a project (it drags the client along),
+    ``clear_note_project`` to file it in no project and
+    ``set_note_client`` to change the client. Neither changes who reads
+    the note: every member of the workspace does. Passing one of those
+    tags here still performs the structural operation, but the named
+    tools say what they do and validate the tag's kind."""
     async with _tenant(token, org_id) as (s, org, user):
         await notes_svc.attach_tag(
             s,
@@ -7588,8 +7592,8 @@ async def add_note_tag(token: str, org_id: str, note_id: str, tag_id: str) -> di
 async def remove_note_tag(token: str, org_id: str, note_id: str, tag_id: str) -> dict[str, Any]:
     """Detach a free-form tag from a note. The client cannot be detached
     (tag.structural_required) -- a note always has one; use
-    ``set_note_client`` to change it. Dropping the PROJECT is the
-    un-share path and has its own tool, ``clear_note_project``."""
+    ``set_note_client`` to change it. Dropping the PROJECT files the
+    note in no project and has its own tool, ``clear_note_project``."""
     async with _tenant(token, org_id) as (s, org, user):
         await notes_svc.detach_tag(
             s,
@@ -7605,13 +7609,15 @@ async def remove_note_tag(token: str, org_id: str, note_id: str, tag_id: str) ->
 async def move_note_to_project(
     token: str, org_id: str, note_id: str, project_tag_id: str
 ) -> dict[str, Any]:
-    """Move a note into a project (share it). A note has at most one
+    """File a note in a project. A note has at most one
     project and exactly one client, so the new project REPLACES the
     previous one and the note's client is snapped to that project's
     client in the same transaction -- moving a note across clients is
-    this one call, not an error. The note's indexed memory is re-scoped
-    to the project perimeter at once, so peers retrieve it immediately
-    without any content edit. ``clear_note_project`` is the reverse."""
+    this one call, not an error. The note's indexed memory is re-filed
+    under the project at once, so a search filtered on that project
+    finds it with no content edit. Who reads the note does not change:
+    every member of the workspace, guests included, reads it in any
+    project or none. ``clear_note_project`` is the reverse."""
     async with _tenant(token, org_id) as (s, org, user):
         project = await _tag_of_kind(s, org, project_tag_id, TagKind.project)
         # ``notes.attach_tag`` is the gated door (RBAC + note existence)
@@ -7652,12 +7658,14 @@ async def set_note_client(
 
 @mcp.tool()
 async def clear_note_project(token: str, org_id: str, note_id: str) -> dict[str, Any]:
-    """Un-share a note: drop its project, KEEP its client. A projectless
-    note is a first-class personal perimeter (docs/adr/0021), not a
-    defect: its indexed memory goes back to personal scope at once, so
-    peers stop retrieving it under the project. No-op on a note that
-    has no project. There is no task counterpart -- a task always has a
-    project."""
+    """File a note in no project: drop its project, KEEP its client. A
+    projectless note is a legal state (docs/adr/0021), not a defect: its
+    indexed memory is re-filed under no project at once, so a search
+    filtered on the old project stops finding it, and a search naming no
+    project, or the no-project filter, finds it. It is not private:
+    every member of the workspace, guests included, still reads it. No-op
+    on a note that has no project. There is no task counterpart -- a task
+    always has a project."""
     async with _tenant(token, org_id) as (s, org, user):
         note = uuid.UUID(note_id)
         # The project is single-valued, so it is not a caller argument:
@@ -7670,7 +7678,7 @@ async def clear_note_project(token: str, org_id: str, note_id: str) -> dict[str,
             return {"note_id": note_id, "project_tag_id": None, "cleared": False}
         # ``notes.detach_tag`` routes a project tag to
         # ``tag_assignment.clear_project``, which keeps the client and
-        # re-scopes the blobs to the personal (NULL project) perimeter.
+        # re-files the blobs under no project (``project_id`` NULL).
         await notes_svc.detach_tag(
             s,
             org_id=org,

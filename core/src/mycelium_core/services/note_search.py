@@ -741,7 +741,7 @@ async def _refresh_pointers_note(
     re-point the whole set + re-scope every chunk's project, no re-embed.
 
     The structural tags move with the scalar (:func:`sync_note_blob_tags`):
-    a part merged out of a project into a personal note kept the project's
+    a part merged out of a project into a projectless note kept the project's
     tag and so stayed a member of it (ADR-0114), and one merged into a note
     of another project was refused by the database at commit, its scalar
     against its old tag (migration 0081). Observed failing before this by
@@ -808,7 +808,7 @@ async def rescope_note_blobs(
     a part blob is indexed with the note's tags, and a project filter admits
     a NULL-perimeter blob that carries the project's tag (ADR-0114), so a
     note taken out of its project, if it kept the tag, went back to the
-    personal perimeter and stayed a member of the project it had left
+    NULL perimeter and stayed a member of the project it had left
     (``test_f6b_notes.test_unsharing_a_note_keeps_its_client_and_rescopes``,
     observed failing on the ADR-0114 branch before this).
 

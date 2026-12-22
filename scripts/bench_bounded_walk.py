@@ -86,7 +86,7 @@ async def _build_org(n_notes: int, rng: random.Random) -> tuple[uuid.UUID, uuid.
         # project (docs/adr/0003 + 0021); the note-side constraint checks
         # it at COMMIT, so writing note_tags directly means supplying the
         # structural pair here. The workspace default client with NO
-        # project is the personal perimeter, a first-class state, and it
+        # project is a note filed in no project, a first-class state, and it
         # is invisible to what this bench measures: both walks expand
         # co-tag edges over kind='generic' only (graph_local.py,
         # graph.py), so the client tag never becomes an org-sized hub.

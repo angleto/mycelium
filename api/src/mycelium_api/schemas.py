@@ -2586,9 +2586,9 @@ class NoteCreateIn(BaseModel):
     # precedence question, so it is refused instead of arbitrated.
     project_tag_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
-    # A note is at-most-one-project: no project is a first-class
-    # personal perimeter (docs/adr/0021), and this is the only way to
-    # say WHICH client that perimeter belongs to -- omitted, the note
+    # A note is at-most-one-project: no project is a first-class state
+    # (docs/adr/0021), and this is the only way to say WHICH client a
+    # projectless note is filed under -- omitted, the note
     # lands on the workspace default client. A client that contradicts
     # the project is refused (TAG_CLIENT_PROJECT_MISMATCH).
     client_tag_id: uuid.UUID | None = None
@@ -2948,9 +2948,9 @@ class NotePatchIn(BaseModel):
     # Structural re-tagging, single-valued (docs/adr/0003). Same
     # model_fields_set semantics as ``task_id``: omitting the key
     # changes nothing. Stating ``project_tag_id`` is a MOVE (the client
-    # follows the project); an explicit null CLEARS the project -- the
-    # un-share path, which sends the note's blobs back to the personal
-    # perimeter (docs/adr/0021) and is legal only because a note is
+    # follows the project); an explicit null CLEARS the project -- it
+    # files the note in no project and re-files its blobs under no
+    # project (docs/adr/0021), and is legal only because a note is
     # at-most-one-project. ``client_tag_id`` re-points the client and is
     # refused when it contradicts the attached project; an explicit null
     # there is refused too (a note always has exactly one client).

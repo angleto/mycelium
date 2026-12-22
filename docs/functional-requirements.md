@@ -349,10 +349,11 @@ with ADR-0004). Three archetypes:
   first) of the tasks/items with `monetary_cost` that maximizes value
   within the amount, with an explanation.
 
-Verifiable determinism (same input, same output). Isolation: operates
-on the tasks accessible to the user within an org (even multi-project);
-not a memory-isolation violation (ADR-0007), which governs RAG/email
-content. See [ADR-0013](adr/0013-planning-advisory-layer.md).
+Verifiable determinism (same input, same output). Scope: operates on
+the tasks accessible to the user within an org, across its projects:
+the workspace is the reading boundary and a project only files and
+filters the work ([ADR-0101](adr/0101-a-workspace-can-be-marked-personal.md)).
+See [ADR-0013](adr/0013-planning-advisory-layer.md).
 
 ## FR-14 Personal domain and budget
 

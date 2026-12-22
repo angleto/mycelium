@@ -824,7 +824,7 @@ class UnifiedHit:
     title: str | None
     snippet: str | None
     score: float
-    # Which boundary this hit was retrieved under: 'org' (whole workspace)
+    # Which filter this hit was retrieved under: 'org' (whole workspace)
     # or 'project' (the caller's project). The task branch is org-wide by
     # default even when project_id is set -- so an agent that passes
     # project_id can SEE that its task hits are NOT project-scoped, instead

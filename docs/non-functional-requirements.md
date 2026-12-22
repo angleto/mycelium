@@ -20,8 +20,10 @@
   auth mails also bounded per address and failed password logins slowed per
   address, never locked (`services/auth_throttle`, ADR-0128);
   append-only audit log of sensitive actions (invoice send, email
-  send, workflow change, SdI channel change, cross-project memory
-  access).
+  send, workflow change, SdI channel change). Reading memory across
+  projects is not one: the workspace is the reading boundary
+  (ADR-0101), and a project only files and filters what its members
+  read.
 
 ## Privacy and GDPR
 

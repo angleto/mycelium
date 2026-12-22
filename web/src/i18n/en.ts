@@ -1601,7 +1601,7 @@ export const en = {
     ingestNewProject: 'Project',
     ingestNoProject: 'no project',
     ingestNewProjectHint:
-      'Where an item lands when it names no project. Without one, a note stays personal and a task goes to General.',
+      'Where an item lands when it names no project. Without one, a note is filed in no project and a task goes to General; every workspace member reads both.',
     ingestRevokeHint:
       'The connection appears under the connector in Settings → Connections, where you can revoke it at any time.',
     ingestPickConnector: 'Choose a connector, or name a new one.',
@@ -3548,7 +3548,7 @@ export const en = {
     kind: { note: 'notes', task: 'tasks' },
     defaultProject: 'Project',
     defaultProjectHint:
-      'Where an item lands when it names no project. Without one, a note stays personal and a task goes to General.',
+      'Where an item lands when it names no project. Without one, a note is filed in no project and a task goes to General; every workspace member reads both.',
     tags: {
       default_tag_ids: 'Tags on every item',
       unplaced_tag_ids: 'Tags added when the item names no project',

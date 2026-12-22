@@ -1595,7 +1595,7 @@ export const it: Catalog = {
     ingestNewProject: 'Progetto',
     ingestNoProject: 'nessun progetto',
     ingestNewProjectHint:
-      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta personale e un task va in General.',
+      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta senza progetto e un task va in General; ogni membro del workspace li legge.',
     ingestRevokeHint:
       'Il collegamento compare sotto il connettore in Impostazioni → Connessioni, dove puoi revocarlo quando vuoi.',
     ingestPickConnector: 'Scegli un connettore, oppure dai un nome a uno nuovo.',
@@ -3536,7 +3536,7 @@ export const it: Catalog = {
     kind: { note: 'note', task: 'task' },
     defaultProject: 'Progetto',
     defaultProjectHint:
-      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta personale e un task va in General.',
+      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta senza progetto e un task va in General; ogni membro del workspace li legge.',
     tags: {
       default_tag_ids: 'Tag su ogni elemento',
       unplaced_tag_ids: 'Tag aggiunti quando l’elemento non indica un progetto',

@@ -33,8 +33,10 @@ Conceptual entities. The physical schema is in
   relevant tag, but `client` and `project` are **structural** kinds:
   the junction is cardinality-constrained, not free many-to-many. A
   task carries exactly one client and exactly one project; a note
-  exactly one client and at most one project (no project = the
-  personal retrieval perimeter, ADR-0007/ADR-0021); the client is
+  exactly one client and at most one project (no project = a legal
+  state that the no-project search filter selects, ADR-0021, not a
+  private one: every member of the workspace reads the note, ADR-0101);
+  the client is
   always the attached project's own client. Attaching a project of a
   different client MOVES the entity; a client contradicting the
   attached project is rejected. `generic` and `memory_channel` stay
@@ -108,9 +110,9 @@ Conceptual entities. The physical schema is in
 - **PlanningQuery (advisory capability, not a persistent entity)**: a
   service-layer capability = feasibility filter + ranking + constrained
   selection (priority knapsack) over tasks accessible to the user
-  within an org. LLM/MCP as the natural-language frontend. Does not
-  violate memory isolation (ADR-0007), which governs RAG/email content,
-  not the user's task list.
+  within an org, across its projects. LLM/MCP as the natural-language
+  frontend. The workspace is the reading boundary (ADR-0101): a project
+  files and filters the work, it does not restrict who reads it.
 - **Notification / NotificationPref**: a message on a channel
   (Telegram/email/web push) and per-user, per-channel preferences. A
   preference is written only by its person, and its destination is read

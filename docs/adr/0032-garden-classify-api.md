@@ -11,6 +11,13 @@ Informs / informed by: ADR-0030 (bge-m3), ADR-0033 (anti-monoculture),
 ADR-0034 (humus), ADR-0036 (event bus), ADR-0037 (online learning),
 ADR-0039 (fungal decomposition / humus producer)
 
+Note (2026-12-22): the (org, project) isolation of ADR-0007 that this
+record uses as current was never built, and ADR-0007 is superseded by
+[ADR-0101](0101-a-workspace-can-be-marked-personal.md). The reading
+boundary is the workspace: a project files and filters work, and every
+member of the workspace, guests included, reads it. The text below is
+kept as decided.
+
 ## Context
 
 `garden_classify` is the keystone of Fase 3. It is the single
