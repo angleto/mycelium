@@ -38,7 +38,7 @@ vi.mock('../lib/prefixLookup', () => ({
     ],
   })),
 }))
-vi.mock('../lib/recents', () => ({ getRecents: () => [], pushRecent: vi.fn() }))
+vi.mock('../lib/recents', () => ({ resolveRecents: async () => [], pushRecent: vi.fn() }))
 vi.mock('../lib/open', () => ({ openEntity: vi.fn(), targetOfPath: () => null }))
 
 import { CommandPalette } from './CommandPalette'

@@ -103,10 +103,13 @@ the erasure of its source once the distillation was purged; the edit of a part
 deleted for good kept its words in the activity log; and the generators' hold
 compiled to `FOR NO KEY UPDATE`, which blocks a person's edit. The correction
 of 22 December starts from a list of every place and every act (point 12), and
-the list found two more: restoring the revision a merge wrote failed, because
-the revision photographed the moved parts at the place they had left; and,
+the list found three more: restoring the revision a merge wrote failed,
+because the revision photographed the moved parts at the place they had left;
 after the line took 2.6's email changes, a tombstoned email message could be
-made into a note again.
+made into a note again; and a browser's list of recent items, in the web app
+and in the extension, and the extension's pinned item kept the title of what
+was opened on the device, where no erasure reaches, so they now keep a kind
+and an id and ask the API for the title each time they are shown.
 
 ## Decision
 
@@ -520,7 +523,7 @@ The acts that are not a column, and the places that are not a row:
 | split a note into two | impossible: no act of the product splits a note; a part goes to another note only by a merge, which is a column |
 | import notes | impossible: the product imports workflows, not notes; a note arrives by a connector or an email, which are rows above |
 | a cache of note text in the server's memory or in Redis | impossible: none is kept; Redis is configured and holds nothing of a note |
-| a browser's list of recent items (`localStorage`, `chrome.storage.local`) | not covered: the titles of up to eight notes per workspace stay on the devices that opened them (Limits) |
+| a browser's list of recent items (`localStorage` in the web app, `chrome.storage.local` in the extension) and the extension's pinned item: a stored row is a kind and an id, the title is asked of `GET /lookup` each time the list is shown, and an item it no longer answers for leaves the list and the store | `web/src/shared/recents.test.ts::resolveRecent`, `web/src/lib/recents.test.ts::drops an item the API no longer answers for from the list and from the store`, `::asks again each time it is shown, so an item erased since the last showing leaves the list`, `::rewrites the rows an earlier build stored with their titles, in every workspace, when it loads`, `::stores what was opened as a kind and an id, with no title`, `extension/tests/recents.test.ts::drops an item the API no longer answers for from the list and from the store`, `::rewrites what an earlier build stored with titles, in every workspace, before answering`, `::stores an opened item as a kind and an id, with no title`, `::keeps the pin as a kind and an id, shows it under its current title, and drops it once gone` |
 
 ## Consequences
 
@@ -730,11 +733,11 @@ What this does not reach, measured or by construction:
   migration rebuilds the first from the revisions alone. A part merged back
   into a note that held it before keeps that note's first photograph, so the
   migration reads that note as an earlier holder only;
-- the titles of the notes a browser opened, in its list of recent items
-  (`localStorage` in the web app, `chrome.storage.local` in the extension):
-  up to eight per workspace, on the devices of whoever opened the note, which
-  the server does not reach. Found by the list of places of 22 December and
-  not corrected in this round (point 12);
+- the titles an earlier build stored in a browser's list of recent items,
+  on a browser that has not loaded the web app since: the web app rewrites
+  them when it loads, the extension when its worker starts, and a browser
+  that does neither keeps them. A list already on screen when the note is
+  erased keeps its row until it is shown again;
 - a row of the activity log that holds a part's words, written before this
   revision, for a part deleted for good whose note no revision photographed
   and no log row names as its note.
