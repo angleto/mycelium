@@ -172,11 +172,13 @@ class Operation:
     #: For an act reserved to a person: the objects it touches, recorded
     #: when a model proposes it and compared when the person confirms it.
     targets: tuple[Target, ...] = ()
-    #: For an act reserved to a person: the refusal the act gives before it
-    #: reads anything, asked of the proposer before a proposal is written.
-    #: The act asks it again when it runs, as the person who confirms. A
-    #: proposal nobody could confirm promises a capability the surface does
-    #: not have (task 6568cd4d meeting ADR-0109 on the integration of 2.6).
+    #: For an act reserved to a person: what refuses the act as things are
+    #: now, asked before a request to run it is written, whichever way it is
+    #: asked (``person_acts.write_down``), for the person who would confirm.
+    #: The act asks it again when it runs. A proposal nobody could confirm
+    #: promises a capability the surface does not have (task 6568cd4d meeting
+    #: ADR-0109 on the integration of 2.6). What it does not cover: a refusal
+    #: that comes to hold after the proposal, which the run gives.
     admit: Callable[[OpCtx, Any], Awaitable[None]] | None = None
 
     @property

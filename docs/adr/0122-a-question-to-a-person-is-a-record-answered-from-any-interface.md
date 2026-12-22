@@ -7,7 +7,9 @@ channel the model cannot reach, one gesture per interface; decisions 2, 6
 and 7 are replaced and 5 is amended. Amended again 2026-12-15 (task
 564847f4, below): questions and confirmations are one record, an option may
 be an act, and decision 9 is replaced. Amended 2026-12-21 (task 5f5e8241,
-below): a request says what it is about and which session asked. Amends
+below): a request says what it is about and which session asked. Amended
+2026-12-22 (task 7b159e99, below): the terms an act states are confirmed with
+it, and an act that would be refused is not proposed. Amends
 [ADR-0104](0104-a-task-returns-to-a-person-as-a-decision.md) (the proposal
 and the resolution of an escalation stop being free text) and
 [ADR-0079](0079-a-person-writes-to-a-session-through-its-inbox.md) (a message
@@ -636,8 +638,66 @@ arguments that run.
 - An act the service refuses because of the stored state (an entry already
   invoiced, a start moved past the stored end) can still be asked: the state
   may change before the answer, and the refusal then comes when it runs.
+  *Narrowed by the amendment of 2026-12-22 below: not the acts on a
+  workflow.*
 - Two texts that share their first 80 characters differ on the request's page
   and not in the row.
 - Nothing is backfilled. An act proposed before this change keeps its
   question, which a trigger forbids rewriting, and expires within 30 minutes;
   the session behind an older request was never recorded.
+
+## Amendment (2026-12-22, task 7b159e99): the terms an act states are confirmed with it, and an act that would be refused is not proposed
+
+**Context.** The fifth check of task 5f5e8241 found two cases where the
+person confirmed something other than what ran:
+
+- the row of a time correction states the client's rate. The rate changed
+  while the page was open, and the entry was billed at the new one. The
+  comparison made when an act runs covers the objects it touches, and a
+  client is not one of them;
+- an edit of a workflow that the service would refuse was offered like any
+  other, and the refusal came after the person confirmed it.
+
+**Decision.**
+
+- **An act carries its terms.** What it settles from things it does not
+  touch, a client's rate and whether the entry is billed, travels with the
+  act by name (`terms`), in values that read the same in every language. The
+  answer sends them back as read. If one is no longer so the answer is
+  refused (`decision.terms_changed`), says each that changed, now and as
+  read, and nothing is written. The request stays open: the page and its row
+  in Oggi read again and show the current terms.
+- **Terms not sent back are refused**, so a client that does not show them
+  cannot confirm them.
+- **The client's terms are held** from the comparison to the end of the
+  transaction: a rate changed in between waits for the act.
+- **A rate is told only to who may read it** (ADR-0109), in the terms and in
+  the refusal. Anyone else confirms whether the entry is billed.
+- **What refuses an act on a workflow is one function**
+  (`services/workflow.py`, `admit_*`), asked by the act and before the
+  request is written, for the person who would confirm.
+- **Every request asks it** (`Operation.admit`, from
+  `person_acts.write_down`): an act offered by an escalation's option was not
+  asked, only one proposed by a tool.
+- **An edit in which two states swap names is written.** It is valid, and it
+  was refused halfway by the uniqueness of the name.
+
+**Alternatives rejected.** Putting the terms in the request's digest: the
+digest names a stored text, the refusal could not say what changed, and a
+digest of a rate lets someone who may not read it test guesses. Declaring the
+client a target: its state would refuse the act for any change of the client,
+its address included, and the request could then never be answered. Running
+the act and rolling it back when it is proposed: it would refuse everything
+the act refuses, but the act is reserved to a person, and its effects outside
+the transaction would not roll back.
+
+**Limits.**
+
+- A workflow that changes after the proposal still refuses the act when it
+  runs: a task moved into a state the edit drops, for one.
+- Which client a task's project has is compared, not held: a change of it in
+  the instant between the comparison and the write is not seen.
+- The rate the entry had, which the row states beside the new one, is not
+  compared: it is what the act replaces, not what it bills.
+- Where the person may edit an argument that prices the act, the terms are
+  those of the arguments as proposed.

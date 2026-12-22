@@ -58,8 +58,6 @@ async def _propose(
     open_ctx: OpenCtx, token: str, org_id: str, op: ops.Operation, arguments: Any
 ) -> Any:
     async with open_ctx(token, org_id) as ctx:
-        if op.admit is not None:
-            await op.admit(ctx, arguments)
         row = await decisions_svc.propose_act(
             ctx.session,
             org_id=ctx.org_id,

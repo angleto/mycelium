@@ -676,6 +676,7 @@ export const it: Catalog = {
       closed: 'Questa richiesta è stata ritirata: non accetta risposte.',
       argumentsChanged: "L'atto non è più quello proposto. Rileggilo.",
       targetChanged: "Qualcosa che questo atto tocca è cambiato dopo la proposta, quindi non è l'atto che ti è stato mostrato. Chiedi una nuova richiesta.",
+      termsChanged: "Non è stato fatto nulla: questo atto non fa più quello che hai letto. {{changes}}. Ecco che cosa fa ora: leggilo e rispondi di nuovo.",
       personOnly: 'Risponde solo una persona, dalla propria sessione.',
       otherNotAdmitted: 'Questa richiesta accetta solo una delle sue opzioni, non una risposta con parole tue.',
       otherInvalid: 'Una risposta con parole tue è un testo, fino a {{limit}} caratteri.',
