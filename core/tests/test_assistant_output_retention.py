@@ -166,7 +166,8 @@ async def _purge(org: uuid.UUID, user: uuid.UUID) -> None:
 
 
 async def _unlink(org: uuid.UUID, user: uuid.UUID) -> None:
-    async with tenant_session(str(org), str(user)) as s:
+    """The person unlinks their chat: an act reserved to a person."""
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         assert await telegram_link.unlink(s, user_id=user)
 
 
