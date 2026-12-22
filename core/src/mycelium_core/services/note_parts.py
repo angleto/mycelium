@@ -1375,6 +1375,13 @@ async def merge_notes(
         # index to the target note (the resync refreshes note_id + project
         # without re-embedding when the body is unchanged).
         note_search.mark_note_part_dirty(session, sp.id)
+    # The UPDATE above bypasses the session, whose copies of the moved parts
+    # still say where they were: the revisions below would photograph them at
+    # their old place, and restoring the target's revision put two parts at
+    # one ``ord`` and failed at commit (seen by the erasure matrix of
+    # docs/adr/0106, 22 December 2026). Read again when next used.
+    for sp in source_parts:
+        session.expire(sp)
     # The moved parts' annotations now belong to the target note: their blobs
     # take its project and tags (docs/adr/0120). Lazy import, as for the
     # other indexes this module tells.
