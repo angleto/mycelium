@@ -71,8 +71,8 @@ class LLMConfigurationOut(BaseModel):
     # What its calls reach: "local" when the choice cannot run (switched off,
     # or no key of its own and none of the platform's).
     provider: str
-    # The model they reach; for local, the open model the server runs, or
-    # None when it runs none (calls that need one do not run).
+    # The model they reach; None for local, since the server runs no model
+    # of its own (calls that need one do not run).
     model: str | None
     # Who pays: local (no tokens billed), our_key (the platform's key,
     # billed in credits) or byok (the workspace's own key).

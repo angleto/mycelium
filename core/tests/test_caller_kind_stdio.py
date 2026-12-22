@@ -85,6 +85,7 @@ PERSON_ACTS = frozenset(
         "set_project_workflow",
         "gdpr_erase_note",
         "task_decide",
+        "task_decide_and_close",
         "task_revoke_decision",
         "set_task_budget",
         "set_escalation_threshold",

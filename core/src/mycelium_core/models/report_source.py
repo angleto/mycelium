@@ -106,10 +106,14 @@ class ReportSourceToken(Base):
 
 class ReportFeedEntry(Base):
     """One row per report a source filed; ``seq`` moves on each change the
-    source can read. Kept by the triggers of migration 0110."""
+    source can read. Kept by the triggers of migrations 0110 and 0113: a change
+    leaves it null, and the commit numbers it, so nobody else reads a null."""
 
     __tablename__ = "report_feed"
-    __table_args__ = (Index("ix_report_feed_source_seq", "source_id", "seq"),)
+    __table_args__ = (
+        Index("ix_report_feed_source_seq", "source_id", "seq"),
+        Index("ix_report_feed_unnumbered", "source_id", postgresql_where=text("seq IS NULL")),
+    )
 
     report_id: Mapped[uuid.UUID] = mapped_column(
         PG_UUID(as_uuid=True),
@@ -121,4 +125,4 @@ class ReportFeedEntry(Base):
         ForeignKey("report_sources.id", ondelete="CASCADE"),
         nullable=False,
     )
-    seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

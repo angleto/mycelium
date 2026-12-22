@@ -28,7 +28,7 @@ Measured on 2.4 at f30f20f4:
 | why | an agent token's subject is its owner (`security.py`), so `start_timer` writes the person's `user_id`; `parallel` defaults to false on MCP, REST, CLI and service, and the serial timer is found by `user_id` alone |
 | who did the work, on an entry | nothing: no worker, session, run or token column; `executor_kind` is copied from the task, not the caller |
 | how reports aggregate | a sum of `duration_seconds`, rounded per entry; no union of intervals anywhere |
-| where the rate lives | only on the client (`ClientProfile.hourly_rate`, via `time_tracking._rate`), snapshotted on the entry |
+| where the rate lives | only on the client (`ClientProfile.hourly_rate`, via `entry_terms.rate_of`), snapshotted on the entry |
 | invoices | read no time entries today |
 | a forgotten timer | nothing closes it; today the next serial start does, by accident |
 | `start_timer` over MCP | takes no `worker_id`, unlike the tools that move tasks |

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 
 import { fmtDateTime } from '../lib/tz'
 import type { components } from '../shared'
+import { Worded } from './Said'
 import type { EndedWait } from './useEndWait'
 
 // A wait between two tasks, said and ended the same way wherever it is met:
@@ -13,25 +14,52 @@ type Wait = components['schemas']['Wait']
 type Hold = components['schemas']['Hold']
 type Why = Pick<Wait, 'type' | 'reason' | 'set_by' | 'set_by_agent' | 'set_at' | 'put_back'>
 
+function ByWhom({
+  who,
+  unknown,
+  say,
+}: {
+  who: string | null | undefined
+  unknown: string
+  say: (marks: { who: string }) => string
+}) {
+  return who ? <Worded say={say} theirs={{ who }} /> : <span>{unknown}</span>
+}
+
 /** Why the wait is there, or that nobody recorded it; who set it and when;
  *  and who put it back, when somebody had ended it. */
 export function WaitWhy({ wait }: { wait: Why }) {
   const { t } = useTranslation()
   const when = fmtDateTime(wait.set_at)
-  const set = !wait.set_by
-    ? t('waits.set.unknown', { when })
-    : t(wait.set_by_agent ? 'waits.set.agent' : 'waits.set.person', { who: wait.set_by, when })
   const back = wait.put_back
   return (
     <span className="wait__why">
-      <span>{wait.reason ? t('waits.reason', { reason: wait.reason }) : t('waits.noReason')}</span>{' '}
+      {wait.reason ? (
+        <Worded say={(m) => t('waits.reason', m)} theirs={{ reason: wait.reason }} />
+      ) : (
+        <span>{t('waits.noReason')}</span>
+      )}{' '}
       <span className="muted">
-        {set}
-        {back &&
-          ` ${t(
-            !back.by ? 'waits.back.unknown' : back.by_agent ? 'waits.back.agent' : 'waits.back.person',
-            { who: back.by, when: fmtDateTime(back.at) },
-          )}`}
+        <ByWhom
+          who={wait.set_by}
+          unknown={t('waits.set.unknown', { when })}
+          say={(m) => t(wait.set_by_agent ? 'waits.set.agent' : 'waits.set.person', { ...m, when })}
+        />
+        {back && (
+          <>
+            {' '}
+            <ByWhom
+              who={back.by}
+              unknown={t('waits.back.unknown', { when: fmtDateTime(back.at) })}
+              say={(m) =>
+                t(back.by_agent ? 'waits.back.agent' : 'waits.back.person', {
+                  ...m,
+                  when: fmtDateTime(back.at),
+                })
+              }
+            />
+          </>
+        )}
       </span>
     </span>
   )
@@ -58,7 +86,10 @@ export function WaitNotice({
                 <div className="waitnotice__text">
                   <strong>
                     {t(`waits.held.${h.type}`)}{' '}
-                    <Link to={`/tasks/${h.task_id}`}>{h.title}</Link> ({h.state})
+                    <Link to={`/tasks/${h.task_id}`}>
+                      <bdi>{h.title}</bdi>
+                    </Link>{' '}
+                    (<bdi>{h.state}</bdi>)
                   </strong>
                   <WaitWhy wait={h} />
                 </div>

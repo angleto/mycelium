@@ -16,15 +16,27 @@ See migration ``0006_entity_revision`` for the table contract.
 from __future__ import annotations
 
 import datetime
+import enum
 import uuid
 from typing import Any
 
 from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.models.base import Base, OrgScopedMixin, UUIDPKMixin
+
+
+class RevisionLabelAuthor(enum.StrEnum):
+    """Who wrote a revision's label: the class of the caller that set it
+    (``services.caller``). ``model`` covers an agent and a person's words
+    turned into calls by a model (Telegram, stdio)."""
+
+    person = "person"
+    model = "model"
+    system = "system"
 
 
 class EntityRevision(UUIDPKMixin, OrgScopedMixin, Base):
@@ -75,12 +87,34 @@ class EntityRevision(UUIDPKMixin, OrgScopedMixin, Base):
         ForeignKey("entity_revision.id", ondelete="SET NULL"),
         nullable=True,
     )
-    # Free-text label users can attach to a revision for a "speaking
-    # name" in the history timeline. Populated asynchronously by the
-    # worker via the open-model LLM; the user can edit it manually or
-    # trigger a regenerate. NULL means "no label yet"; the SPA falls
-    # back to the changed_fields list. Decoupled from the snapshot:
-    # the immutability trigger has a column allow-list (migration
-    # 0010) so summary is the one column that can change on a sealed
-    # row.
+    # Free-text "speaking name" of a revision in the history timeline,
+    # set or cleared by the PATCH on a task, note or annotation revision
+    # (edited inline in the web timeline) or by a system migration that says
+    # what it changed (``migrate_references``). NULL means "no label"; the
+    # timeline then shows the changed_fields list. The server no longer
+    # writes one through a model: the worker job that did was removed (task
+    # 160c6565, docs/adr/0116 point 3). The column stayed because people
+    # write it and the API and the web timeline read it.
+    # Sealed rows: the immutability trigger
+    # (``trg_entity_revision_no_update_sealed``) compares a fixed list of
+    # columns, and neither this one nor ``summary_author`` is in it, so a
+    # label can be set after the fact.
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Who wrote ``summary``, NULL exactly when it is NULL (CHECK in the
+    # migration that adds it). Set by ``entity_revisions.set_summary`` from the class of the
+    # session's caller, never from an argument. LIMIT: every label that
+    # existed when that migration ran is ``model``, except the two fixed
+    # texts of ``migrate_references`` (``system``): until then the column
+    # did not exist and the labeller and a person wrote the same field, so a
+    # person's label written before it reads as generated (14,646 of 14,650
+    # production revisions had a label on 2026-12-21, almost all the
+    # labeller's: comment 858c5c07 on task 160c6565).
+    summary_author: Mapped[RevisionLabelAuthor | None] = mapped_column(
+        SAEnum(
+            RevisionLabelAuthor,
+            name="revision_label_author",
+            native_enum=True,
+            create_type=False,
+        ),
+        nullable=True,
+    )

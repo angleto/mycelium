@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
-import { getSession, switchWorkspace } from '../auth/session'
 import { DecisionRequest } from '../components/DecisionRequest'
+import { DecisionAsker, DecisionAsks, DecisionTask } from '../components/DecisionWords'
 import { useDecision, type Decision } from '../lib/useDecision'
 
 // What waits for the person's decision (docs/adr/0122): questions an agent
@@ -38,8 +38,17 @@ export function DecisionsRoute() {
       <ul className="decisions__list">
         {items?.map((d) => (
           <li key={d.id}>
-            <Link to={`/decisions/${d.id}`}>{d.question}</Link>{' '}
-            <span className="hint">{t('decisionRequest.askedBy', { who: d.asked_by })}</span>
+            <Link to={`/decisions/${d.id}`}>
+              <DecisionAsks d={d} />
+            </Link>{' '}
+            {d.task && (
+              <>
+                <DecisionTask d={d} />{' '}
+              </>
+            )}
+            <span className="hint">
+              <DecisionAsker d={d} />
+            </span>
           </li>
         ))}
       </ul>
@@ -58,18 +67,8 @@ export function ConfirmationLink() {
 
 export function DecisionRoute() {
   const { id = '' } = useParams<{ id: string }>()
-  const [search] = useSearchParams()
   const { t } = useTranslation()
-
-  // The link names the workspace the request was asked in: open it there.
-  const workspace = search.get('workspace')
-  const current = getSession()?.workspaceId
-  const elsewhere = !!workspace && !!current && workspace !== current
-  useEffect(() => {
-    if (elsewhere && workspace) switchWorkspace(workspace)
-  }, [elsewhere, workspace])
-
-  const read = useDecision(elsewhere ? null : id)
+  const read = useDecision(id)
 
   return (
     <section className="card card--wide decision">

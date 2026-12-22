@@ -30,6 +30,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.services import person_acts
+from mycelium_core.services.act_words import Reader
 
 _PASSWORD = "pw-strong-123"
 
@@ -226,7 +227,7 @@ async def _described(operation: str, params: dict[str, Any]) -> dict[str, dict[s
     async with _client() as c:
         p = await _signup(c)
     async with tenant_session(p["workspace_id"], p["user_id"], actor_kind="human_api") as s:
-        fields = await person_acts.describe(s, operation, params)
+        fields = await person_acts.describe(s, operation, params, Reader("en"))
     return {f.name: {"value": f.value, "objects": f.objects, "unset": f.unset} for f in fields}
 
 
@@ -283,7 +284,7 @@ async def test_nested_falsy_values_are_shown() -> None:
         },
     )
     value = shown["states"]["value"] or ""
-    for part in ("ord: 0", "is_terminal: no", "is_hidden: no", "closes_work: no"):
+    for part in ("position 0", "not final", "not hidden", "does not close the work"):
         assert part in value, value
 
 
@@ -314,7 +315,7 @@ async def test_a_null_that_removes_a_limit_is_shown_and_one_that_keeps_a_value_i
             "ended_at": None,
         },
     )
-    assert entry["memo"]["value"] == "new memo", entry
+    assert entry["memo"]["value"] == "“new memo”", entry
     for kept in ("billable", "task_id", "note_id", "started_at", "ended_at"):
         assert kept not in entry, sorted(entry)
 

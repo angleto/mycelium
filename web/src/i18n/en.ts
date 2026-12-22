@@ -411,7 +411,7 @@ export const en = {
     edge: { FS: 'end', SS: 'start', FF: 'dates', SF: 'dates' },
     legend:
       'On an arrow: “end”, the task it points at waits for the other to finish; “start”, it waits for it to start; “dates”, it only affects the planned dates.',
-    reason: 'Why: {{reason}}',
+    reason: 'Why: “{{reason}}”.',
     noReason: 'Why: not recorded.',
     set: {
       person: 'Set by {{who}} on {{when}}.',
@@ -634,11 +634,15 @@ export const en = {
     intro:
       'Questions an agent or the system asked you, and acts a model proposed over MCP. Nothing runs until you answer here; an act you pick runs as yours.',
     none: 'Nothing waits for your decision.',
-    unset: 'removed (the label says what that means)',
     back: '← Decisions',
     missing: 'This request does not exist here, or it is not addressed to you.',
     notYours: 'This question is addressed to someone else: only they answer it.',
-    askedBy: 'Asked by {{who}}',
+    askedBy: 'Asked by',
+    askedBySession: ', session',
+    aboutTask: 'Task:',
+    runAct: 'Run this act:',
+    question: 'Question:',
+    quoted: '“{{text}}”',
     expires: 'expires {{when}}',
     options: 'Your answer',
     recommended: 'Recommended',
@@ -921,6 +925,22 @@ export const en = {
     hint: 'Your decision, recorded as yours, about the round each task is in now: an agent checking one of these tasks in that round may then close it as not to be done, citing it. Reopening the task retires it, and you may revoke it. No agent can record or revoke one.',
     revoke: 'Revoke',
     revoked: 'revoked {{when}}',
+  },
+  taskMove: {
+    evidenceFor: 'What closing as {{state}} asks for',
+    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not archived, not itself closed as a duplicate or as not to be done.',
+    duplicateSearch: 'Find the original task',
+    closeAsDuplicate: 'Close as {{state}} of this task',
+    closeCiting: 'Close as {{state}} citing this decision',
+    decideReason: 'Or decide it now: why it is not to be done',
+    decideAndClose: 'Decide and close as {{state}}',
+    bulkMixed: 'No state is reachable from where every selected task is.',
+    bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
+    bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'The move did not reach the server, or its answer did not come back: the task shows the state it is in.',
+    rereadFailed: 'The task could not be read again: the state shown may be out of date.',
+    listRereadFailed: 'The tasks could not be read again: what is shown may be out of date.',
+    graphFailed: 'The workflow could not be read: no move is offered until the page is reloaded.',
   },
   verifierPicker: {
     label: 'Verifier',
@@ -1264,11 +1284,11 @@ export const en = {
   llmp: {
     title: 'AI model provider',
     intro:
-      'The generative model the server uses to maintain memory: distillation, patterns, seasons, knowledge-graph extraction. It is not used by search. Choose the bundled local model, or a hosted provider on the platform key or your own (BYOK). A new key is validated before it is saved, and is never shown again.',
+      'The generative model the server uses: the Telegram assistant, conversation notes, distillation, patterns, seasons, knowledge-graph extraction. It is not used by search. The server runs no model of its own: choose a hosted provider on the platform key or your own (BYOK), or none, and then nothing is generated and the assistant says so. A new key is validated before it is saved, and is never shown again.',
     current: 'Active now: {{name}}',
     modelDefault: 'default model',
     provider: 'Provider',
-    provider_local: 'Local (bundled)',
+    provider_local: 'None: no model',
     provider_openai: 'OpenAI',
     provider_anthropic: 'Anthropic',
     provider_scaleway: 'Scaleway (EU)',
@@ -1972,6 +1992,9 @@ export const en = {
     restoredFrom: 'restore',
     labelPh: 'Label this revision…',
     labelEdit: 'Click to edit the label',
+    generated: 'generated',
+    generatedTitle:
+      'Written by a model, not by a person. A label written before authors were recorded reads as generated even when a person wrote it.',
     noDiff: 'No differences against the current state.',
     confirmRestore:
       'Revert this entity to the snapshot of this revision? A new restore entry will be added to the history.',
@@ -3896,7 +3919,11 @@ export const en = {
     httpStatus: 'HTTP',
     receivedAt: 'Received',
   },
-  error: { generic: 'Something went wrong.', network: 'Network error.' },
+  error: {
+    generic: 'Something went wrong.',
+    network: 'Network error.',
+    unworded: 'The server answered HTTP {{status}} without saying why.',
+  },
 }
 
 export type Catalog = typeof en

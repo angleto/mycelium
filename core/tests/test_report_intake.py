@@ -112,11 +112,16 @@ class Installation:
         return out
 
     async def write(
-        self, report_id: uuid.UUID, body: str = "", action: str | None = None
+        self,
+        report_id: uuid.UUID,
+        body: str = "",
+        action: str | None = None,
+        key: str | None = None,
     ) -> wire.ReportSnapshot:
         out = await self.call(
             wire.Endpoint.messages,
             {
+                "idempotency_key": key or str(uuid.uuid4()),
                 "report_id": str(report_id),
                 "body": body,
                 "action": action,
@@ -350,10 +355,10 @@ async def test_a_report_from_a_source_becomes_a_task_with_the_reporter_as_declar
     w, inst = await _world_and_installation()
     snap = await inst.file("Saving loses the last line", key="k1")
     assert snap.phase == "received"
-    again = await inst.file("something else", key="k1")
+    again = await inst.file("Saving loses the last line", key="k1")
     assert again.report_id == snap.report_id
     task = await w.task_of(snap.report_id)
-    assert task.title == "Saving loses the last line"
+    assert task.title == "Reported: Saving loses the last line"
     description = task.description or ""
     assert "`Elsewhere`" in description and "`Ada Lovelace`" in description
     assert "`ada`" in description and "as that installation declares them" in description
@@ -489,7 +494,7 @@ async def test_a_change_committed_late_is_not_behind_the_cursor() -> None:
     the source reading in between: both reach it.
 
     Observed failing on 2026-12-21 with ``report_feed_touch`` taking its
-    number without the source's lock: the first change never arrived."""
+    number where the change is written: the first change never arrived."""
     w, inst = await _world_and_installation()
     first = await inst.file("first")
     second = await inst.file("second")
@@ -526,6 +531,41 @@ async def test_a_change_committed_late_is_not_behind_the_cursor() -> None:
     assert got == {first.report_id, second.report_id}
 
 
+async def test_a_change_waits_for_the_number_of_the_one_before_it() -> None:
+    """A transaction that has its number and has not committed holds the next
+    of the same source, or a cursor could read past it. ``SET CONSTRAINTS``
+    keeps open the instant between the two, which a commit closes at once.
+
+    Observed failing on 2026-12-21 with the lock taken out of
+    ``report_feed_number``: the second change committed first."""
+    w, inst = await _world_and_installation()
+    first = await inst.file("first")
+    second = await inst.file("second")
+    start = (await inst.changes()).cursor
+
+    async def answer(report_id: uuid.UUID, numbered: asyncio.Event | None = None) -> None:
+        task_id = (await w.task_of(report_id)).id
+        async with w.operator() as s:
+            await reports_svc.answer(
+                s, org_id=w.op_org, actor_id=w.op_user, task_id=task_id,
+                body="a", asks_answer=False,
+            )  # fmt: skip
+            if numbered is not None:
+                await s.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+                numbered.set()
+                await asyncio.sleep(1.5)
+
+    numbered = asyncio.Event()
+    slow = asyncio.create_task(answer(first.report_id, numbered))
+    await numbered.wait()
+    quick = asyncio.create_task(answer(second.report_id))
+    await asyncio.wait({quick}, timeout=0.7)
+    assert not quick.done()
+    await asyncio.gather(slow, quick)
+    got = [r.report_id for r in (await inst.changes(start)).reports]
+    assert got == [first.report_id, second.report_id]
+
+
 async def test_a_source_reads_and_writes_only_the_reports_it_filed() -> None:
     """Observed failing on 2026-12-21 with the source clause of
     ``p_user_reports_read`` widened to any report filed by any source while
@@ -554,9 +594,13 @@ async def test_a_source_reads_and_writes_only_the_reports_it_filed() -> None:
 async def test_the_daily_limit_of_a_source_is_charged_in_bytes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _w, inst = await _world_and_installation()
-    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 60)
-    await inst.file("a" * 40)
+    w, inst = await _world_and_installation()
+    snap = await inst.file("a" * 40)
+    async with w.operator() as s:
+        one = (
+            await s.execute(select(UserReport.stored_bytes).where(UserReport.id == snap.report_id))
+        ).scalar_one()
+    monkeypatch.setattr(get_settings(), "report_source_bytes_per_day", 2 * one - 10)
     with pytest.raises(QuotaExceededError) as exc:
         await inst.file("b" * 40)
     assert exc.value.code == MessageCode.REPORT_BYTES_EXCEEDED

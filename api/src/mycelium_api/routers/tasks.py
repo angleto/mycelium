@@ -95,7 +95,6 @@ from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import attachments as att_svc
-from mycelium_core.services import capability_tokens as capability_tokens_svc
 from mycelium_core.services import coordination as coord_svc
 from mycelium_core.services import entity_revisions as rev_svc
 from mycelium_core.services import note_links as note_links_svc
@@ -154,6 +153,9 @@ bind_route(
 )
 # A person's decision about tasks (migration 0063, docs/adr/0102).
 bind_route(router, "POST", "/decisions", "tasks.decide", name="task_decide")
+bind_route(
+    router, "POST", "/decisions/close", "tasks.decide_and_close", name="task_decide_and_close"
+)
 bind_route(router, "GET", "/decisions", "tasks.decisions", name="task_decisions")
 bind_route(
     router, "POST", "/decisions/revoke", "tasks.revoke_decision", name="task_revoke_decision"
@@ -1322,8 +1324,6 @@ async def replace_task_description_stream(
         channel=channel,
         edit_session_id=edit_session_id,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return VersionOut(id=task_id, version=v)
 
 
@@ -1356,8 +1356,6 @@ async def patch_task_description(
         channel=channel,
         edit_session_id=edit_session_id,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return VersionOut(id=task_id, version=v)
 
 
@@ -1687,8 +1685,6 @@ async def upload_task_attachment(
         mime_type=file.content_type,
         data=data,
     )
-    if ctx.capability_token_id is not None:
-        await capability_tokens_svc.consume(ctx.session, token_id=ctx.capability_token_id)
     return att_out(att)
 
 
@@ -2112,6 +2108,7 @@ def _revision_out(rev: Any, seq: int | None = None, *, grant: EconomicGrant | No
         sealed_at=rev.sealed_at,
         restored_from=rev.restored_from,
         summary=rev.summary,
+        summary_author=rev.summary_author,
     )
 
 
@@ -2175,8 +2172,8 @@ async def update_task_revision_summary(
 ) -> RevisionOut:
     """Set / clear the ``summary`` label on a revision. The summary is
     metadata decoupled from the snapshot: it can change on sealed
-    rows (the immutability trigger has a column allow-list since
-    migration 0010). No optimistic-lock guard: a stale write merely
+    rows (the immutability trigger compares a list of columns the
+    label is not in). No optimistic-lock guard: a stale write merely
     overwrites the previous label."""
     await svc.get_task(ctx.session, org_id=ctx.org_id, task_id=task_id, include_deleted=True)
     rev = await rev_svc.set_summary(

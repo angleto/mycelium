@@ -341,6 +341,13 @@ class DebateStrategy:
         if len(personas) < 2:
             raise ValueError("DebateStrategy needs at least two personas")
 
+        # The process-wide seam, not the workspace's provider (``resolve_llm``):
+        # no surface reaches a strategy. ``start_adjudication`` has one caller,
+        # ``note_conflict.detect_and_open_conflict``, and that has none outside
+        # the tests (grep over api, mcp, worker and cli, 2026-12-20, task
+        # 160c6565), so in production this spends nothing and answers no one.
+        # Wiring adjudication to a surface is where it moves to the workspace's
+        # metered provider.
         llm = get_llm()
         embedder = get_embedder()
         state = _LoopState()

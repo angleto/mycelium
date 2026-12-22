@@ -16,6 +16,7 @@ import { QuestionText } from './DecisionRequest'
 import { TaskKanban } from './TaskKanban'
 import { type EndedWait, useEndWait } from './useEndWait'
 import { WaitBadge, WaitNotice } from './Waits'
+import type { TaskMoves } from '../lib/taskMoves'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -130,7 +131,7 @@ describe('a wait, where it is met', () => {
     )
     const rows = [...host.querySelectorAll('.waitnotice__row')].map((r) => r.textContent ?? '')
     expect(rows[0]).toContain('Non può iniziare: aspetta che finisca first 1 (in_progress)')
-    expect(rows[0]).toContain('Perché: it reads what that writes')
+    expect(rows[0]).toContain('Perché: «it reads what that writes».')
     expect(rows[0]).toContain('Messa da ada')
     expect(rows[1]).toContain('Non può iniziare: aspetta che inizi first 2')
     expect(rows[1]).toContain('motivo non registrato')
@@ -143,6 +144,11 @@ describe('a wait, where it is met', () => {
     await click(button('Non aspettare più')[0])
     const dialog = document.querySelector('[role=dialog]')!
     expect(dialog.textContent).toContain('«second» aspetta che finisca «first 1».')
+    // Each title is an element of its own, so none can turn the sentence.
+    expect([...dialog.querySelectorAll('bdi')].slice(0, 2).map((b) => b.textContent)).toEqual([
+      'second',
+      'first 1',
+    ])
     expect(dialog.textContent).toContain('«second» potrà iniziare subito.')
     expect(calls).toEqual([])
 
@@ -252,8 +258,14 @@ describe('the board', () => {
       <TaskKanban
         tasks={[task('held', [hold(1)]), task('free', [])]}
         states={[state]}
-        allowed={new Map()}
-        onChangeState={() => {}}
+        graph={{ ready: true, stateById: new Map([[state.id, state]]), nextOf: () => [] }}
+        moves={{
+          get: () => ({}) as ReturnType<TaskMoves['get']>,
+          choose: () => {},
+          submit: async () => true,
+          decideAndClose: async () => true,
+          cancel: () => {},
+        }}
       />,
     )
     const badges = [...host.querySelectorAll('.waitbadge')]

@@ -78,6 +78,8 @@ const asked = {
   status: 'open',
   answer: null,
   asked_by: 'the system',
+  asker: [{ text: 'the system', theirs: false }],
+  about: [],
   created_at: '2026-12-07T10:00:00Z',
   revised_at: null,
   expires_at: null,

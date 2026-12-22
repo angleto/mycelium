@@ -9,16 +9,15 @@ sweeps are driven by aging the rows, not by waiting.
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import os
 import uuid
-from pathlib import Path
 from typing import Any
 
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import text
+from tests_helpers import step_schema
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError, UnprocessableError
@@ -565,15 +564,6 @@ async def test_an_agent_never_seen_after_its_start_counted_nothing() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _alembic(step: str, revision: str) -> None:
-    from alembic import command
-    from alembic.config import Config
-
-    getattr(command, step)(
-        Config(str(Path(__file__).resolve().parents[1] / "alembic.ini")), revision
-    )
-
-
 @pytest.mark.usefixtures("own_migrated_database")
 async def test_the_rollback_keeps_what_the_agents_timed() -> None:
     """The schema before ADR-0083 holds neither an agent's timer running beside
@@ -597,7 +587,7 @@ async def test_the_rollback_keeps_what_the_agents_timed() -> None:
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0042")
+        await step_schema("downgrade", "0042")
         with engine.connect() as conn:
             rows = dict(
                 conn.execute(
@@ -608,6 +598,6 @@ async def test_the_rollback_keeps_what_the_agents_timed() -> None:
                 ).all()
             )
     finally:
-        await asyncio.to_thread(_alembic, "upgrade", "head")
+        await step_schema("upgrade", "head")
         engine.dispose()
     assert rows == {mine.id: True, beside.id: False, still.id: False}

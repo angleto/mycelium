@@ -111,7 +111,12 @@ Conceptual entities. The physical schema is in
   not the user's task list.
 - **Notification / NotificationPref**: a message on a channel
   (Telegram/email/web push) and per-user, per-channel preferences. A
-  preference is written only by its person, and its destination is derived
-  from an identity they proved (ADR-0082).
+  preference is written only by its person, and its destination is read
+  when a notification is sent, from an identity they proved (ADR-0082,
+  ADR-0105).
+- **PushSubscription / PushEndpointOwner**: a browser device of a person in
+  a workspace, registered only by that person from the web app, on a listed
+  push service; an endpoint belongs to one person across every workspace
+  (ADR-0105).
 - **Comment / Attachment / ActivityLog**: collaboration and audit
   (append-only log).

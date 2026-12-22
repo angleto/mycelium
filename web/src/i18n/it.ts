@@ -410,7 +410,7 @@ export const it: Catalog = {
     edge: { FS: 'fine', SS: 'inizio', FF: 'date', SF: 'date' },
     legend:
       'Su una freccia: «fine», il task a cui punta aspetta che l’altro finisca; «inizio», aspetta che l’altro inizi; «date», conta solo per le date pianificate.',
-    reason: 'Perché: {{reason}}',
+    reason: 'Perché: «{{reason}}».',
     noReason: 'Perché: motivo non registrato.',
     set: {
       person: 'Messa da {{who}} il {{when}}.',
@@ -633,11 +633,15 @@ export const it: Catalog = {
     intro:
       'Domande che un agente o il sistema ti ha posto, e atti che un modello ha proposto via MCP. Non viene eseguito niente finché non rispondi qui; un atto che scegli viene eseguito come tuo.',
     none: 'Niente aspetta la tua decisione.',
-    unset: 'tolto (l’etichetta dice cosa significa)',
     back: '← Decisioni',
     missing: 'Questa richiesta non esiste qui, oppure non è rivolta a te.',
     notYours: 'Questa domanda è rivolta a un\'altra persona: risponde solo lei.',
-    askedBy: 'Chiesto da {{who}}',
+    askedBy: 'Chiesto da',
+    askedBySession: ', sessione',
+    aboutTask: 'Task:',
+    runAct: 'Eseguire questo atto:',
+    question: 'Domanda:',
+    quoted: '“{{text}}”',
     expires: 'scade {{when}}',
     options: 'La tua risposta',
     recommended: 'Consigliata',
@@ -920,6 +924,22 @@ export const it: Catalog = {
     hint: "La tua decisione, registrata come tua, sul giro in cui ciascun task è ora: un agente che verifica uno di questi task in quel giro può poi chiuderlo come da non fare, citandola. Riaprire il task la ritira, e puoi revocarla. Nessun agente può registrarne o revocarne una.",
     revoke: 'Revoca',
     revoked: 'revocata {{when}}',
+  },
+  taskMove: {
+    evidenceFor: 'Cosa chiede la chiusura come {{state}}',
+    duplicateHint: 'Scegli il task di cui questo è un duplicato: è lì che vive il lavoro, quindi è un task aperto, non archiviato, non chiuso a sua volta come duplicato o come da non fare.',
+    duplicateSearch: 'Cerca il task originale',
+    closeAsDuplicate: 'Chiudi come {{state}} di questo task',
+    closeCiting: 'Chiudi come {{state}} citando questa decisione',
+    decideReason: 'Oppure decidi ora: perché non va fatto',
+    decideAndClose: 'Decidi e chiudi come {{state}}',
+    bulkMixed: 'Nessuno stato è raggiungibile da dove sono tutti i task selezionati.',
+    bulkDuplicate: '{{state}} nomina l\'originale di ciascun task: spostali uno alla volta.',
+    bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'La mossa non ha raggiunto il server, o la sua risposta non è tornata: il task mostra lo stato in cui è.',
+    rereadFailed: 'Non è stato possibile rileggere il task: lo stato mostrato potrebbe non essere aggiornato.',
+    listRereadFailed: 'Non è stato possibile rileggere i task: ciò che è mostrato potrebbe non essere aggiornato.',
+    graphFailed: 'Non è stato possibile leggere il workflow: nessuna mossa è proposta finché la pagina non viene ricaricata.',
   },
   verifierPicker: {
     label: 'Verificatore',
@@ -1262,11 +1282,11 @@ export const it: Catalog = {
   llmp: {
     title: 'Provider del modello AI',
     intro:
-      'Il modello generativo che il server usa per manutenere la memoria: distillazione, pattern, season, estrazione del grafo di conoscenza. Non è usato dalla ricerca. Scegli il modello locale integrato, oppure un provider hosted sulla chiave della piattaforma o sulla tua (BYOK). Una nuova chiave viene validata prima del salvataggio e non viene più mostrata.',
+      'Il modello generativo che il server usa: l\'assistente Telegram, le note conversazione, distillazione, pattern, season, estrazione del grafo di conoscenza. Non è usato dalla ricerca. Il server non ha un modello suo: scegli un provider hosted sulla chiave della piattaforma o sulla tua (BYOK), oppure nessuno, e allora non si genera nulla e l\'assistente lo dice. Una nuova chiave viene validata prima del salvataggio e non viene più mostrata.',
     current: 'Attivo ora: {{name}}',
     modelDefault: 'modello di default',
     provider: 'Provider',
-    provider_local: 'Locale (integrato)',
+    provider_local: 'Nessuno: nessun modello',
     provider_openai: 'OpenAI',
     provider_anthropic: 'Anthropic',
     provider_scaleway: 'Scaleway (EU)',
@@ -1967,6 +1987,9 @@ export const it: Catalog = {
     restoredFrom: 'ripristino',
     labelPh: 'Etichetta questa revisione…',
     labelEdit: 'Clic per modificare l\'etichetta',
+    generated: 'generata',
+    generatedTitle:
+      'Scritta da un modello, non da una persona. Un\'etichetta scritta prima che si registrasse l\'autore risulta generata anche se l\'ha scritta una persona.',
     noDiff: 'Nessuna differenza rispetto allo stato attuale.',
     confirmRestore:
       "Ripristinare questa entita allo snapshot di questa revisione? Sara aggiunta una nuova voce 'restore' in cronologia.",
@@ -3884,5 +3907,9 @@ export const it: Catalog = {
     httpStatus: 'HTTP',
     receivedAt: 'Ricevuta',
   },
-  error: { generic: 'Si e verificato un errore.', network: 'Errore di rete.' },
+  error: {
+    generic: 'Si e verificato un errore.',
+    network: 'Errore di rete.',
+    unworded: 'Il server ha risposto HTTP {{status}} senza dire perché.',
+  },
 }

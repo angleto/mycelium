@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -28,6 +27,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from tests_helpers import step_schema
 
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError
 from mycelium_core.i18n import MessageCode
@@ -601,15 +601,6 @@ async def test_an_act_proposed_runs_when_the_person_confirms_it(_embedder: None)
 # ----- the migration, down and up again with rows in it ------------------------
 
 
-def _alembic(step: str, revision: str) -> None:
-    from alembic import command
-    from alembic.config import Config
-
-    getattr(command, step)(
-        Config(str(Path(__file__).resolve().parents[1] / "alembic.ini")), revision
-    )
-
-
 @pytest.mark.usefixtures("own_migrated_database")
 async def test_the_migration_steps_down_and_up_keeping_questions_and_answers(
     _embedder: None,
@@ -640,7 +631,7 @@ async def test_the_migration_steps_down_and_up_keeping_questions_and_answers(
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0096")
+        await step_schema("downgrade", "0096")
         with engine.connect() as conn:
             below = {
                 t: (p, r)
@@ -659,7 +650,7 @@ async def test_the_migration_steps_down_and_up_keeping_questions_and_answers(
                 ),
                 {"i": act.id},
             ).one()
-        await asyncio.to_thread(_alembic, "upgrade", "head")
+        await step_schema("upgrade", "head")
         with engine.connect() as conn:
             above = {
                 t: (state, via, answer)

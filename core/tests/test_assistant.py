@@ -11,18 +11,25 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
+from decimal import Decimal
 
 import pytest
+import respx
 from _fake_embedder import FakeEmbedder
-from sqlalchemy import delete, select
+from httpx import Response
+from sqlalchemy import delete, select, update
 
 from mycelium_core.ai_providers import LLMResult, set_llm_override
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
+from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.billing import CostBasis, UsageRecord
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
+from mycelium_core.models.user import User
 from mycelium_core.services import assistant as svc
+from mycelium_core.services import billing, llm_resolver
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
@@ -477,3 +484,118 @@ async def test_enqueue_is_idempotent_by_update_id() -> None:
             .all()
         )
         assert len(jobs) == 1
+
+
+# --- the workspace's own model (task 160c6565) ------------------------------
+#
+# The turn used to call the process-wide ``get_llm()`` and so never reached the
+# provider the workspace chose; in production that was an in-cluster model that
+# did not exist, and every turn answered "unavailable". Observed on 2026-12-20
+# against 756b56d7 (assistant.py unchanged, catalogue entry present): all four
+# tests below failed, the first two with the "unavailable" apology instead of
+# the cause, the last two because no request reached the workspace's provider.
+
+_OPENAI_URL = "https://api.openai.com/v1/chat/completions"
+
+
+async def _set_language(user: uuid.UUID, language: str) -> None:
+    async with admin_session() as s:
+        await s.execute(update(User).where(User.id == user).values(language=language))
+
+
+async def _choose_openai(org: uuid.UUID, user: uuid.UUID) -> None:
+    async with tenant_session(str(org), str(user)) as s:
+        await llm_resolver.set_org_llm_provider(
+            s,
+            org_id=org,
+            actor_id=user,
+            provider="openai",
+            model="gpt-4o-mini",
+            api_key="sk-the-workspace-own",
+            validate_key=False,
+        )
+
+
+def _openai_answer(text: str) -> Response:
+    return Response(
+        200,
+        json={
+            "choices": [{"message": {"content": text}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 20},
+        },
+    )
+
+
+@pytest.mark.parametrize("language", ["it", "en"])
+async def test_a_workspace_without_a_model_is_told_so_in_its_language(language: str) -> None:
+    org, user = await _signup()
+    await _set_language(user, language)
+    reply = await svc.run_turn(org_id=org, user_id=user, text="ciao", turn_key=uuid.uuid4().hex)
+    assert reply == render(MessageCode.TELEGRAM_ASSISTANT_NO_PROVIDER, language)
+    assert reply != render(MessageCode.TELEGRAM_ASSISTANT_UNAVAILABLE, language)
+
+
+@respx.mock
+async def test_the_turn_reaches_the_workspace_provider_and_is_metered_on_its_basis() -> None:
+    org, user = await _signup()
+    await _choose_openai(org, user)
+    async with tenant_session(str(org), str(user)) as s:
+        await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(100))
+    route = respx.post(_OPENAI_URL).mock(
+        return_value=_openai_answer('{"tool": "finish", "args": {"output": "From your model."}}')
+    )
+    turn = uuid.uuid4().hex
+    reply = await svc.run_turn(org_id=org, user_id=user, text="hi", turn_key=turn)
+    assert reply == "From your model."
+    assert route.call_count == 1
+    assert route.calls[0].request.headers["Authorization"] == "Bearer sk-the-workspace-own"
+    async with tenant_session(str(org), str(user)) as s:
+        rec = (
+            await s.execute(
+                select(UsageRecord).where(UsageRecord.operation_id == f"tg-assistant:{turn}:0")
+            )
+        ).scalar_one()
+    assert rec.basis is CostBasis.byok
+    assert rec.op == "assistant_step"
+    # The byok factor (0.0001 credits per token) on the 50 tokens the provider reported.
+    assert rec.credits == Decimal("0.0050")
+
+
+@respx.mock
+async def test_a_workspace_out_of_credits_is_told_the_cause() -> None:
+    org, user = await _signup()
+    await _set_language(user, "it")
+    await _choose_openai(org, user)
+    respx.post(_OPENAI_URL).mock(
+        return_value=_openai_answer('{"tool": "finish", "args": {"output": "unpaid"}}')
+    )
+    reply = await svc.run_turn(org_id=org, user_id=user, text="hi", turn_key=uuid.uuid4().hex)
+    assert reply == render(MessageCode.INSUFFICIENT_CREDITS, "it")
+
+
+async def test_the_turn_stops_at_its_credit_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Not a guard of the routing above (the budget held before it too): it
+    # keeps the per-turn cap reading the spend from the metering seam.
+    org, user = await _signup()
+    async with tenant_session(str(org), str(user)) as s:
+        await billing.upsert_rate_card(
+            s,
+            org_id=org,
+            actor_id=user,
+            model_id=_ScriptLLM.model_id,
+            provider="local",
+            values={"credits_per_input": Decimal(1), "credits_per_output": Decimal(1)},
+        )
+        await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(100))
+    capped = svc.get_settings().model_copy(
+        update={"assistant_credit_budget": 3.0, "assistant_max_steps": 8}
+    )
+    monkeypatch.setattr(svc, "get_settings", lambda: capped)
+    # Each step costs 2 credits (1 token in, 1 out): after two steps the
+    # spend (4) passes the budget (3) and the third step never runs.
+    llm = _ScriptLLM(['{"tool": "list_tasks", "args": {}}'])
+    reply = await svc.run_turn(
+        org_id=org, user_id=user, text="loop", turn_key=uuid.uuid4().hex, provider=llm
+    )
+    assert reply == render(MessageCode.TELEGRAM_ASSISTANT_BUDGET, "en")
+    assert llm._i == 2
