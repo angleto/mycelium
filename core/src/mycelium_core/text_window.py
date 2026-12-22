@@ -31,6 +31,12 @@ rather than a slice at every call site:
   since, it is refused as a stale read with the current version, so two
   revisions are never spliced into one reading.
 
+The same budget bounds a list: :func:`page` ends a page of rows before the
+first that would take it past the budget, each row weighed as the answer
+writes it (:func:`wire_size`), so a list read pages by what its rows cost
+rather than by how many there are, and every list read that does so calls
+it rather than weighing rows itself.
+
 What it does not do. It cuts on characters, not on grapheme clusters, so a
 combining sequence that straddles the budget lands on two windows; joining
 them restores it. It measures the text, not the answer around it: the key a
@@ -44,12 +50,14 @@ cursor and a reader following it would never end.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from mycelium_core.concurrency import raise_stale_version
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.operations import paging
 from mycelium_core.operations.paging import decode_cursor, encode_cursor
 from mycelium_core.services.text_patch import body_sha256
 
@@ -98,6 +106,65 @@ def wire_bytes(text: str) -> int:
     """What ``text`` costs on the wire: the bytes of its JSON encoding as the
     gateway writes it (``ensure_ascii=False``), without the two quotes."""
     return len(json.dumps(text, ensure_ascii=False).encode("utf-8", "surrogatepass")) - 2
+
+
+def wire_size(value: Any) -> int:
+    """What ``value`` costs on the wire, whole: compact JSON, raw UTF-8, as
+    the gateway writes an answer."""
+    return len(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode(
+            "utf-8", "surrogatepass"
+        )
+    )
+
+
+#: What a page keeps beside its rows for the envelope it travels in: the
+#: keys ``items``, ``next_cursor`` and ``truncated`` and a keyset cursor of
+#: a timestamp and an id (about 100 bytes, measured on ``encode_cursor``).
+_PAGE_ENVELOPE_BYTES = 256
+
+
+def page[Row](
+    rows: Sequence[Row],
+    *,
+    as_written: Callable[[Row], Any],
+    key: Callable[[Row], list[Any]],
+    limit: int = 0,
+    beside: int = 0,
+) -> tuple[list[Row], str | None, bool]:
+    """A page of ``rows`` (already in keyset order, fetched as ``limit``+1
+    when a limit is given) that fits the read budget, as ``(items,
+    next_cursor, truncated)`` with the cursor of ``paging.page``.
+
+    Rows cost what they cost: each is charged :func:`wire_size` of
+    ``as_written(row)``, the row as the answer writes it, and the page ends
+    before the first row that would take the page past
+    ``READ_BUDGET_BYTES`` less ``beside`` (what the answer carries besides
+    its rows) and the page's own envelope. ``limit`` still bounds the count
+    when the caller asks for fewer. A page holds one row at least: a row
+    larger than the budget is a page of its own, and the read budget windows
+    its texts as it windows any answer's.
+
+    Counting rows was the rule before, and rows of one list were measured
+    from 400 bytes to 1,600: 250 tasks titled in four-byte characters made
+    one ``work_digest`` answer of 399,782 bytes. What this does not cover:
+    the cost is the row as written before an MCP answer drops its empty
+    fields, so a page can be smaller than the budget allows, never larger;
+    and a row whose position in the order moves between two calls (new
+    activity in the window) can be read twice or not at all, as with any
+    keyset."""
+    items, _, _ = paging.page(list(rows), limit, key)
+    room = READ_BUDGET_BYTES - beside - _PAGE_ENVELOPE_BYTES
+    spent = 0
+    for n, row in enumerate(items):
+        # the comma between two rows
+        spent += wire_size(as_written(row)) + 1
+        if spent > room and n > 0:
+            items = items[:n]
+            break
+    truncated = len(items) < len(rows)
+    next_cursor = encode_cursor(key(items[-1])) if (truncated and items) else None
+    return items, next_cursor, truncated
 
 
 def window(whole: str, *, start: int = 0, budget: int = READ_BUDGET_BYTES) -> Window:
@@ -281,8 +348,10 @@ __all__ = [
     "Window",
     "address",
     "cursor",
+    "page",
     "resume",
     "shares",
     "window",
     "wire_bytes",
+    "wire_size",
 ]

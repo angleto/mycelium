@@ -24,15 +24,17 @@ note, and the last one read back.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import uuid
 from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from mycelium_core import text_window
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.contract import AssertionKind, ContractSection
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -167,6 +169,10 @@ class WorkDigestIn(BaseModel):
     project_tag_id: uuid.UUID | None = Field(
         default=None, description="Only the tasks of this project (its project tag)."
     )
+    cursor: str | None = Field(
+        default=None,
+        description="The next_cursor of the previous page, with the same window and scope.",
+    )
 
     @model_validator(mode="after")
     def _window(self) -> Self:
@@ -213,6 +219,14 @@ class TaskDigestOut(BaseModel):
     seconds: int
     billable_seconds: int
     events: list[DigestEventOut]
+    events_from: int = Field(
+        default=0,
+        description="Where in the task's events this page's begin: past 0 the page "
+        "continues the task the previous page began, and leaves its description out.",
+    )
+    events_total: int = Field(
+        default=0, description="The task's events in the window, over every page."
+    )
 
 
 class WorkDigestOut(BaseModel):
@@ -221,9 +235,13 @@ class WorkDigestOut(BaseModel):
     client_tag_id: uuid.UUID | None = None
     project_tag_id: uuid.UUID | None = None
     withheld: list[str]
-    seconds: int
-    billable_seconds: int
+    seconds: int = Field(description="The whole window's, over every page.")
+    billable_seconds: int = Field(description="The whole window's, over every page.")
     tasks: list[TaskDigestOut]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as cursor for the next tasks; null on the last page."
+    )
+    truncated: bool = False
 
 
 @operation(
@@ -252,10 +270,16 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     credential may not read (tasks, comments, time) are named in
     ``withheld``. To write the report, compose from this and cite each task.
 
-    Over MCP the descriptions and the event texts share one budget of
-    24,000 bytes, in the order listed: a text cut to fit says
-    ``<field>_truncated`` and its whole ``<field>_bytes``, and read_text
-    with its ``<field>_cursor`` reads on."""
+    The answer comes in pages of at most 24,000 bytes, as many tasks as
+    fit: pass ``next_cursor`` back as ``cursor`` for the next, until it is
+    null. The hours are the whole window's on every page. A task whose
+    events do not fit one page goes on over the next: ``events_total`` says
+    how many it has, and the page that continues it says ``events_from``
+    and leaves out the description it already gave. Every event is on
+    exactly one page. One event larger than a page is a page of its own, and
+    over MCP the texts are cut to fit: a text cut says ``<field>_truncated``
+    and its whole ``<field>_bytes``, and read_text with its
+    ``<field>_cursor`` reads on."""
     readable = frozenset(s for s in digest_svc.Section if ctx.may(s.value))
     d = await digest_svc.digest(
         ctx.session,
@@ -267,7 +291,89 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         project_tag_id=p.project_tag_id,
         readable=readable,
     )
-    return WorkDigestOut.model_validate(d, from_attributes=True)
+    units = _digest_units(d.tasks, p.cursor)
+    out = WorkDigestOut.model_validate(dataclasses.replace(d, tasks=[]), from_attributes=True)
+    beside = text_window.wire_size(out.model_dump(mode="json"))
+    if units and units[0][1] > 0:
+        # The page resumes inside a task: its head again, without what the
+        # page that began it gave.
+        beside += text_window.wire_size(_digest_head(units[0][0], resumed=True))
+    items, out.next_cursor, out.truncated = text_window.page(
+        units,
+        as_written=lambda u: _digest_unit(*u),
+        key=lambda u: [u[0].last_event_at, u[0].task_id, u[1]],
+        beside=beside,
+    )
+    out.tasks = _digest_rows(items)
+    return out
+
+
+def _digest_units(
+    tasks: list[digest_svc.TaskDigest], cursor: str | None
+) -> list[tuple[digest_svc.TaskDigest, int]]:
+    """The digest as the units it is paged by, each event of each task in
+    the digest's order, from after ``cursor``.
+
+    The unit is the event, not the task: a task with 250 comments in the
+    window was measured at 80,134 bytes as one row, past any page, and
+    what made it so long was its events' ids and times, which no text cut
+    shortens."""
+    units = [(t, i) for t in tasks for i in range(len(t.events))]
+    if not cursor:
+        return units
+    try:
+        at_raw, id_raw, index = paging.decode_cursor(cursor)
+        at, task_id = dt.datetime.fromisoformat(at_raw), str(uuid.UUID(id_raw))
+        if not isinstance(index, int) or isinstance(index, bool):
+            raise TypeError(index)
+    except (ValueError, TypeError) as exc:
+        raise paging.invalid("tasks.work_digest", "cursor: not one this read issued") from exc
+    # Tasks most recent activity first, a task's events in order.
+    return [
+        (t, i)
+        for t, i in units
+        if (k := (t.last_event_at, str(t.task_id))) < (at, task_id)
+        or (k == (at, task_id) and i > index)
+    ]
+
+
+def _digest_head(task: digest_svc.TaskDigest, *, resumed: bool) -> dict[str, object]:
+    """A task as a page writes it, without its events."""
+    head = TaskDigestOut.model_validate(
+        dataclasses.replace(task, events=[]), from_attributes=True
+    ).model_dump(mode="json")
+    if resumed:
+        head["description"] = None
+    return head
+
+
+def _digest_unit(task: digest_svc.TaskDigest, index: int) -> object:
+    """What one unit adds to a page: its event, and the task's head with
+    the first event."""
+    event = DigestEventOut.model_validate(task.events[index], from_attributes=True)
+    if index:
+        return event.model_dump(mode="json")
+    return [_digest_head(task, resumed=False), event.model_dump(mode="json")]
+
+
+def _digest_rows(units: list[tuple[digest_svc.TaskDigest, int]]) -> list[TaskDigestOut]:
+    """The units of a page back into tasks, each with the events this page
+    carries of it."""
+    rows: list[TaskDigestOut] = []
+    for task, index in units:
+        if rows and rows[-1].task_id == task.task_id:
+            rows[-1].events.append(
+                DigestEventOut.model_validate(task.events[index], from_attributes=True)
+            )
+            continue
+        row = TaskDigestOut.model_validate(
+            dataclasses.replace(task, events=[task.events[index]]), from_attributes=True
+        )
+        row.events_from, row.events_total = index, len(task.events)
+        if index:
+            row.description = None
+        rows.append(row)
+    return rows
 
 
 class ContractTaskIn(BaseModel):

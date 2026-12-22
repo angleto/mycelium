@@ -276,7 +276,11 @@ first non-author check measured what that missed, through the gateway:
 hand-written tool returning a description whole at 220,062 bytes with every
 budget test green. It also counted UTF-8 where the wire carries JSON: 120,000
 bytes of U+0001 went out whole at 720,018, and a 30 kB coloured log whole at
-39 kB. This text is the corrected decision.
+39 kB. The review of the correction measured what a budget on strings alone
+leaves: `work_digest` over 250 tasks titled in four-byte characters answered
+399,782 bytes, every title under the size that is ever cut, because the list
+was not paged at all, and the lists that are paged count rows that cost
+anything from 400 bytes to 1,600. This text is the corrected decision.
 
 **Decision.** The budget belongs to the answer, not to the tool, and sees
 every string in it. The registry every tool is added to renders each answer
@@ -353,6 +357,30 @@ least; added to a brief with the whole budget, it answered 45 kB), a problem
 report read by position, a page of recalled memories, and `garden_review_read`,
 which shares its window among the proposal, the original and the sources.
 
+A list in a task's texts is paged by what its rows cost, not by how many
+there are: `work_digest` and `list_turns` end a page before the first row
+that would take it past the budget, each row measured as the answer writes
+it, and say `next_cursor` (a keyset on the list's order, so every row is on
+exactly one page and none is cut mid-list) and `truncated`. A row larger than
+the budget is a page of its own, and the render windows its texts as it
+windows any answer's. The rule is one function, `text_window.page`, which
+every list read calls with how it writes a row; no tool weighs rows of its
+own. The digest's unit is the event, not the task: a task with 250 comments
+in the window answered 79,972 bytes as one row, of ids and times no text cut
+shortens, so a task whose events do not fit goes on over the next page,
+which says `events_from` and leaves out the description already given, and
+`events_total` says how many there are. Its hours stay the whole window's,
+on every page.
+
+So the guard has a second half. After spending, the render measures the
+whole answer on the wire, and one longer than the budget and an envelope of
+8,000 bytes (what the budget does not charge: keys, ids, numbers, the
+markers of the texts it cut) is logged as a warning naming the tool and its
+size, and fails the test in which it happened, like a cut with no cursor. A
+tool that returns a list bounded by a count, or by nothing, fails the first
+test that feeds it enough rows, whatever it is called and however it was
+written.
+
 **Alternatives rejected.** Re-running the tool to serve the next window,
 with the tool's arguments in the cursor: generic, and wrong for the tools
 that matter most here, since re-running `task_pull` takes another task.
@@ -367,23 +395,35 @@ Charging every string in one pass in answer order: a title after a full
 window would be the string cut, with no way on, while the text before it had
 one.
 
-**Limits.** The budget is on the strings, not on the rows around them: a
-list of many short rows is as long as its rows, which is paging's business.
-A plain string no longer than a title (1,200 bytes, a 300-character title in
-four-byte characters) is charged and never cut, so such a list comes back
-with its titles; keys are not charged. A composed part is bounded by its own
-budget, not by this one: the checks attached to a garden proposal are capped
-where they are written (a 2,000-character summary, 50 findings) but their
-number is not. An element of a list has nowhere beside it to say it was cut:
-the object holding the list says it under the list's key, and it has no
-cursor. The texts that have no cursor yet are cut, declared and logged
-rather than sent whole: a memory blob read whole, client, project,
-workflow, state and invoice-line descriptions, and the texts of the tools
-outside the task's (email bodies among them). The guard is behavioural: it
-catches a text with no way on only where some test sends a long one through
-the tool. One test does
-that for every tool that only reads, over a workspace where every text is
-long (`core/tests/test_read_budget_every_string.py`), and lists the cuts
-still without a cursor, so the list can only shrink; a read tool whose
-arguments that workspace does not supply, and every tool that writes, is
-covered only by the tests that call it.
+**Limits.** A plain string no longer than a title (1,200 bytes, a
+300-character title in four-byte characters) is charged and never cut, and
+keys are not charged: what bounds a list of them is its paging, and only the
+lists above page by bytes. The read tools that a workspace of 250 tasks, 250
+notes and 250 comments on one task still makes answer past the budget and
+its envelope, measured on 2026-12-22 and declared in the test that measures
+them (`core/tests/test_read_budget_every_string.py`, which fails when one is
+added or removed): `graph` 312,912 bytes (the dependency graph, unpaged),
+`list_comments` 169,501 (a task's comments, unpaged), `list_tasks` 84,630
+and `list_notes` 75,778 (50 rows at their default limit). They are the
+follow-up's, with the lists that workspace does not fill (time entries,
+memories, projects and the rest), which the gate catches only where a test
+fills them. A start context is bounded by its own budget in estimated
+tokens, not by this one. A composed part is bounded by its own budget, not
+by this one: the checks attached to a garden proposal are capped where they
+are written (a 2,000-character summary, 50 findings) but their number is
+not. An element of a list has nowhere beside it to say it was cut: the
+object holding the list says it under the list's key, and it has no cursor.
+The texts that have no cursor yet are cut, declared and logged rather than
+sent whole: a memory blob read whole, client, project, workflow, state and
+invoice-line descriptions, and the texts of the tools outside the task's
+(email bodies among them). The guard is behavioural: it catches a text with
+no way on, or a list with no bound in bytes, only where some test sends a
+long text or enough rows through the tool. One test does that for every tool
+that only reads, over a workspace where every text is long, and another over
+a workspace of many rows (both in `core/tests/test_read_budget_every_string.py`),
+and they list what is still without a cursor or a bound, so the lists can
+only shrink; a read tool whose arguments those workspaces do not supply, and
+every tool that writes, is covered only by the tests that call it. A page
+is a keyset on the list's order, so a row whose place in it moves between
+two calls (new activity in the digest's window) can be read twice or not at
+all.

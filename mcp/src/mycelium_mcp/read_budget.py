@@ -41,17 +41,25 @@ by path instead (:class:`Mark`). A string with no cursor that does not fit
 is still cut and declared, but the rest of it is lost for that read, so the
 render logs a warning naming the tool and where the text stood, and the
 tests fail on it (the root conftest's ``_no_text_cut_without_a_cursor``).
+Then the render measures the whole answer on the wire, and one past the
+budget and :data:`ANSWER_ENVELOPE_BYTES` is logged the same way, with its
+size, and fails the test too: no cut of a text makes an answer that long,
+a list does, so a list must be paged by the bytes of its rows
+(``text_window.page``, the one place that rule lives).
 
 The order is the answer's, in two passes: first the strings nothing else
 reads on, then the :class:`Long` texts, which take what is left. A text
 that can be read on loses least by being cut, and before this order a
 title after a full window would have been the one cut.
 
-What it does not cover. A list of many short rows is as long as its rows,
-which is paging's business: a plain string no longer than a title
-(``_SHORT_BYTES``) is charged and never cut, and a cut never makes an answer
-longer, since a text no longer than what would be left of it with its
-markers goes whole. Keys are not charged, being names the code chose. A
+What it does not cover. It does not page: a plain string no longer than a
+title (``_SHORT_BYTES``) is charged and never cut, and a cut never makes an
+answer longer, since a text no longer than what would be left of it with its
+markers goes whole, so a list of many short rows is bounded only by its own
+paging. The render says when that was not enough, after the fact: the lists
+still paged by a count or not at all are listed in ADR-0064's limits, with
+what the walk over a workspace of many rows measured. Keys are not charged,
+being names the code chose. A
 :class:`Composed` part is bounded by the budget it was composed in, not by
 this one. An element of a list has nowhere beside it to say it was cut:
 the object holding the list says it under the list's key, with no cursor.
@@ -64,7 +72,6 @@ from __future__ import annotations
 import enum
 import functools
 import inspect
-import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -77,6 +84,11 @@ from mycelium_core.services.text_patch import body_sha256
 
 #: The ceiling of one answer's texts, and of any budget a caller asks for.
 READ_BUDGET_BYTES = text_window.READ_BUDGET_BYTES
+
+#: What a whole answer may carry past ``READ_BUDGET_BYTES`` before the render
+#: calls it unbounded: what the budget does not charge (keys, ids, numbers,
+#: the markers of the texts it cut) around texts that spent all of it.
+ANSWER_ENVELOPE_BYTES = 8_000
 
 
 class TextKind(enum.StrEnum):
@@ -210,23 +222,14 @@ _SHORT_BYTES = 1_200
 _log = logging.getLogger("mycelium.mcp.read_budget")
 
 
-def _wire(value: Any) -> int:
-    """Bytes of ``value`` as the gateway writes it: compact JSON, raw UTF-8."""
-    return len(
-        json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode(
-            "utf-8", "surrogatepass"
-        )
-    )
-
-
 def _members(members: dict[str, Any]) -> int:
     """What the members of an object cost on the wire, without its braces."""
-    return _wire(members) - 2
+    return text_window.wire_size(members) - 2
 
 
 def _composed_bytes(node: Any) -> int:
     if isinstance(node, Composed):
-        return _wire(node)
+        return text_window.wire_size(node)
     if isinstance(node, dict):
         return sum(_composed_bytes(v) for v in node.values())
     if isinstance(node, list | tuple):
@@ -265,7 +268,7 @@ class _Budget:
         start = text.start if isinstance(text, Long) else 0
         cap = text.cap if isinstance(text, Long) else None
         whole = {key: str(text)}
-        if not is_long and _wire(str(text)) - 2 <= _SHORT_BYTES:
+        if not is_long and text_window.wire_size(str(text)) - 2 <= _SHORT_BYTES:
             self.left -= _members(whole)
             return whole
         budget = self.left if cap is None else min(self.left, cap)
@@ -417,7 +420,12 @@ def render(result: Any, *, tool: str | None = None) -> Any:
     """``result`` with every string in it spent from one shared budget and
     every cut declared (:meth:`_Budget.spend`). A text cut with no cursor to
     read the rest is logged as a warning naming ``tool`` and where the text
-    stood: that text is lost for this read, which no real text should be."""
+    stood: that text is lost for this read, which no real text should be.
+    Then the whole answer is measured on the wire, and one past
+    ``READ_BUDGET_BYTES`` and :data:`ANSWER_ENVELOPE_BYTES` is logged as a
+    warning naming ``tool`` and its size: what made it so long is not a
+    text the budget could cut but a list paged by count (or not at all), or
+    a composed part past its own budget."""
     budget = _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result)))
     out = budget.spend(result)
     if budget.uncursored:
@@ -426,6 +434,14 @@ def render(result: Any, *, tool: str | None = None) -> Any:
             tool,
             ", ".join(budget.uncursored),
             extra={"read_budget_tool": tool, "read_budget_uncursored": tuple(budget.uncursored)},
+        )
+    size = text_window.wire_size(out)
+    if size > READ_BUDGET_BYTES + ANSWER_ENVELOPE_BYTES:
+        _log.warning(
+            "read budget: %s answered %d bytes, past the budget and its envelope",
+            tool,
+            size,
+            extra={"read_budget_tool": tool, "read_budget_over": size},
         )
     return out
 

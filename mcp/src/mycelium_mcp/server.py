@@ -7862,9 +7862,11 @@ async def list_turns(
     token: str, org_id: str, note_id: str, limit: int | None = None, cursor: str | None = None
 ) -> dict[str, Any]:
     """List the turns of a conversation note, in order. Returns the paginated
-    envelope ``{items, next_cursor, truncated}``: pass ``limit`` to page a long
-    transcript, then ``next_cursor`` back as ``cursor`` (keyset, no
-    dupes/gaps)."""
+    envelope ``{items, next_cursor, truncated}``: a page holds the turns that
+    fit 24,000 bytes, and ``limit`` fewer if you ask; pass ``next_cursor``
+    back as ``cursor`` (keyset, no dupes/gaps) until it is null. A turn
+    larger than a page is a page of its own, its content cut with a
+    ``content_cursor`` for read_text."""
     after: tuple[int, uuid.UUID] | None = None
     if cursor:
         co, ci = _decode_cursor(cursor)
@@ -7877,8 +7879,8 @@ async def list_turns(
             limit=(limit + 1) if limit else None,
             after=after,
         )
-        items, next_cursor, truncated = _page_envelope(
-            rows, limit or 0, key=lambda t: [t.ord, t.id]
+        items, next_cursor, truncated = text_window.page(
+            rows, as_written=_turn, key=lambda t: [t.ord, t.id], limit=limit or 0
         )
         return {
             "items": [_turn(t) for t in items],

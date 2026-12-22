@@ -15,9 +15,15 @@ the cut when nothing reads the rest; a hand-written tool is held to the
 budget without declaring anything; a handoff's, an escalation's and a
 decision's texts are each read on from a cursor, exactly, and a cursor read
 after the text changed is stale; and a walk of every read tool over a
-workspace of long texts. Each test says what it observed on 51fff008: the
-module was run with ``core/src`` and ``mcp/src`` as they are there and the
-tests and conftest of this revision, and every test of it failed.
+workspace of long texts. Each of those says what it observed on 51fff008:
+the module was run with ``core/src`` and ``mcp/src`` as they are there and
+the tests and conftest of this revision, and every test of it failed.
+
+Its review found the lists: a budget on strings leaves a list of many
+title-sized rows as long as its rows. So the digest and a transcript page by
+the bytes of their rows, every row read exactly once, and a walk over a
+workspace of many rows lists the read tools still past the budget. Those
+tests say what they observed on d7a7bb0a, run the same way.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ from test_task_read_budget import (  # type: ignore[import-not-found]
     _call,
     _contract,
     _read_on,
+    _window_days,
 )
 
 from mycelium_core import text_window
@@ -559,3 +566,225 @@ async def test_every_read_tool_holds_a_workspace_of_long_texts_to_the_budget(
     seen = {(tool or "", where) for tool, where in uncursored_cuts}
     assert seen <= set(_NO_CURSOR_YET), sorted(seen - set(_NO_CURSOR_YET))
     assert set(_NO_CURSOR_YET) <= seen, sorted(set(_NO_CURSOR_YET) - seen)
+
+
+# --------------------------------------------------------------------------
+# A list pages by the bytes of its rows
+# --------------------------------------------------------------------------
+
+
+def _long_title(i: int) -> str:
+    """A title as long as the column holds, in four-byte characters: about
+    1,165 bytes on the wire, under what the render ever cuts."""
+    return f"{i} " + _MUSHROOM * 290
+
+
+async def _many_tasks(n: int) -> dict[str, str]:
+    """``n`` tasks with long titles, made in one transaction: through the
+    gateway, one call each, 250 took two minutes. By whole id."""
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_mcp.server import _PRINCIPAL
+
+    user, org, _token = _PRINCIPAL.get()
+    made = {}
+    async with tenant_session(str(org), str(user)) as s:
+        for i in range(n):
+            task = await tasks_svc.create_task(
+                s, org_id=org, actor_id=user, title=_long_title(i), description="x"
+            )
+            made[str(task.id)] = _long_title(i)
+    return made
+
+
+async def test_work_digest_pages_many_long_rows_by_their_bytes() -> None:
+    """250 tasks with long titles: every page within the budget, and every
+    task read exactly once across the pages, title whole.
+
+    On d7a7bb0a (its ``core/src`` and ``mcp/src``, these tests) the first
+    page was all 250 rows, 395,532 bytes on the wire, since a title under
+    ``_SHORT_BYTES`` is never cut and the digest was not paged at all."""
+    async with _agent():
+        made = {k[:8]: v for k, v in (await _many_tasks(250)).items()}
+        seen: list[str] = []
+        cursor = None
+        pages = 0
+        while True:
+            args = _window_days() | ({"cursor": cursor} if cursor else {})
+            got = await _call("work_digest", **args)
+            pages += 1
+            assert _wire_size(got) <= BUDGET + _ENVELOPE, (pages, _wire_size(got))
+            for row in got["tasks"]:
+                assert row["title"] == made[row["task_id"]]
+                seen.append(row["task_id"])
+            cursor = got.get("next_cursor")
+            assert bool(cursor) == bool(got.get("truncated"))
+            if cursor is None:
+                break
+        assert sorted(seen) == sorted(made), "every task once, none lost"
+        assert len(seen) == len(set(seen))
+        assert pages > 1
+
+
+async def test_work_digest_goes_on_over_pages_inside_a_task_of_many_events() -> None:
+    """One task with 250 comments in the window: a row past any page that
+    no text cut shortens, being its events' ids and times. Its events go on
+    over pages, each exactly once and in time order (comments made in one
+    transaction share a time, so their order among themselves is the
+    digest's, not the making's), the description on the first page only.
+
+    On d7a7bb0a (its ``core/src`` and ``mcp/src``, these tests) the one
+    page carried the task with all 250 events, 79,972 bytes on the wire."""
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_mcp.server import _PRINCIPAL
+
+    async with _agent():
+        user, org, _token = _PRINCIPAL.get()
+        (task_id,) = await _many_tasks(1)
+        async with tenant_session(str(org), str(user)) as s:
+            bodies = [
+                (
+                    await tasks_svc.add_comment(
+                        s,
+                        org_id=org,
+                        actor_id=user,
+                        task_id=uuid.UUID(task_id),
+                        body=_long_title(i),
+                    )
+                ).body
+                for i in range(250)
+            ]
+        events: list[dict[str, Any]] = []
+        descriptions = 0
+        cursor = None
+        while True:
+            got = await _call(
+                "work_digest", **_window_days(), **({"cursor": cursor} if cursor else {})
+            )
+            assert _wire_size(got) <= BUDGET + _ENVELOPE, _wire_size(got)
+            (row,) = got["tasks"]
+            assert row.get("events_from", 0) == len(events)
+            assert row["events_total"] == 251, "created, and 250 comments"
+            descriptions += "description" in row
+            events += row["events"]
+            cursor = got.get("next_cursor")
+            if cursor is None:
+                break
+        assert descriptions == 1
+        comments = [e for e in events if e["kind"] == "comment"]
+        assert len({e["comment_id"] for e in comments}) == len(comments) == 250
+        assert sorted(e["text"] for e in comments) == sorted(bodies)
+        assert [e["at"] for e in events] == sorted(e["at"] for e in events)
+
+
+async def test_list_turns_pages_a_transcript_by_the_bytes_of_its_turns() -> None:
+    """A conversation of 250 turns as long as a title, listed without a
+    limit: every page within the budget, every turn read exactly once and
+    in order.
+
+    On d7a7bb0a (its ``core/src`` and ``mcp/src``, these tests) the one
+    page carried all 250 turns, their contents cut to share one budget and
+    the answer 68,830 bytes on the wire."""
+    from mycelium_core.models.note import NoteKind, NoteTurn, TurnRole
+    from mycelium_core.services import notes as notes_svc
+    from mycelium_mcp.server import _PRINCIPAL
+
+    async with _agent():
+        user, org, _token = _PRINCIPAL.get()
+        async with tenant_session(str(org), str(user)) as s:
+            note = await notes_svc.create_note(
+                s, org_id=org, actor_id=user, kind=NoteKind.conversation, title="lunga"
+            )
+            for i in range(250):
+                s.add(
+                    NoteTurn(
+                        org_id=org,
+                        note_id=note.id,
+                        role=TurnRole.user,
+                        content=_long_title(i),
+                        ord=i,
+                    )
+                )
+        read: list[str] = []
+        cursor = None
+        pages = 0
+        while True:
+            got = await _call(
+                "list_turns", note_id=str(note.id), **({"cursor": cursor} if cursor else {})
+            )
+            pages += 1
+            assert _wire_size(got) <= BUDGET + _ENVELOPE, _wire_size(got)
+            read += [t["content"] for t in got["items"]]
+            cursor = got.get("next_cursor")
+            if cursor is None:
+                break
+        assert read == [_long_title(i) for i in range(250)]
+        assert pages > 1
+
+
+#: The read tools that a workspace of many rows makes answer past the read
+#: budget and its envelope, because they page their rows by a count (or not
+#: at all): outside the scope of the task that pages ``work_digest`` and
+#: ``list_turns`` by bytes, listed in ADR-0064's limits, each with the size
+#: the walk below measured.
+_UNBOUNDED_YET = {
+    "graph",  # 312,912 bytes: the dependency graph of 250 tasks, no paging
+    "list_comments",  # 169,501: 250 comments of one task, no paging
+    "list_tasks",  # 84,630: 50 rows at its default limit
+    "list_notes",  # 75,778: 50 rows at its default limit
+}
+
+
+async def _many_rows(org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID, n: int) -> None:
+    """``n`` notes with long titles, and ``n`` comments of a title's size on
+    ``task_id``, made in one transaction."""
+    from mycelium_core.models.note import NoteKind
+    from mycelium_core.services import notes as notes_svc
+    from mycelium_core.services import tasks as tasks_svc
+
+    async with tenant_session(str(org), str(user)) as s:
+        for i in range(n):
+            await notes_svc.create_note(
+                s, org_id=org, actor_id=user, kind=NoteKind.text, title=_long_title(i), text="x"
+            )
+            await tasks_svc.add_comment(
+                s, org_id=org, actor_id=user, task_id=task_id, body=_long_title(i)
+            )
+
+
+@pytest.mark.over_budget
+async def test_every_read_tool_holds_a_workspace_of_many_rows_to_the_budget(
+    over_budget_answers: list[tuple[str | None, int]],
+) -> None:
+    """Each tool that only reads, called on a workspace of 250 tasks, 250
+    notes and 250 comments on one task, each as long as a title is: the
+    render measures every whole answer, and the tools it finds past the
+    budget and its envelope are the ones declared, no more and no fewer.
+
+    On d7a7bb0a nothing measured a whole answer, so nothing was found; the
+    digest alone answered 395,532 bytes (the test above)."""
+    from mycelium_mcp.server import _PRINCIPAL, mcp
+
+    async with _agent():
+        user, org, _token = _PRINCIPAL.get()
+        made = await _many_tasks(250)
+        first = next(iter(made))
+        await _many_rows(org, user, uuid.UUID(first), 250)
+        seed: dict[str, Any] = {"task_id": first[:8], "q": "1", **_window_days()}
+        over_budget_answers.clear()
+        walked = set()
+        for name in _read_tools():
+            tool = mcp._tool_manager.get_tool(name)
+            assert tool is not None
+            required = set(tool.parameters.get("required", [])) - {"token", "org_id"}
+            if not required <= set(seed):
+                continue
+            got = await execute_tool(name=name, arguments={k: seed[k] for k in required})
+            if not (isinstance(got, dict) and "error" in got):
+                walked.add(name)
+    over: dict[str, int] = {}
+    for tool, size in over_budget_answers:
+        over[tool or ""] = max(size, over.get(tool or "", 0))
+    print(f"walked {len(walked)} read tools; past the budget: {sorted(over.items())}")
+    assert {"work_digest", "list_tasks", "list_notes", "list_comments"} <= walked
+    assert set(over) <= _UNBOUNDED_YET, sorted(over.items())
+    assert _UNBOUNDED_YET <= set(over), sorted(_UNBOUNDED_YET - set(over))

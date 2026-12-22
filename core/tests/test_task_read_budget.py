@@ -391,37 +391,61 @@ async def test_task_pull_delivers_the_brief_in_windows() -> None:
 
 
 async def test_work_digest_holds_a_huge_task_to_the_budget_and_loses_nothing() -> None:
+    """A task with a 124 kB description and three comments as long: past
+    one page, so it goes on over pages, each within the budget, and its
+    description and every comment read on whole."""
     body = _lines(124_000)
     async with _agent():
         task = await _task(body)
         comments = [_lines(124_000, f"commento {i}") for i in range(3)]
         for c in comments:
             await _call("add_comment", task_id=task["id"], body=c)
-        got = await _call("work_digest", **_window_days())
-        assert _size(got) <= BUDGET + _ENVELOPE, _size(got)
-        (row,) = got["tasks"]
-        assert await _read_on(row.get("description", ""), row.get("description_cursor")) == body
-        texts = [e for e in row["events"] if e["kind"] == "comment"]
+        events: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            got = await _call(
+                "work_digest", **_window_days(), **({"cursor": cursor} if cursor else {})
+            )
+            assert _size(got) <= BUDGET + _ENVELOPE, _size(got)
+            (row,) = got["tasks"]
+            if not row.get("events_from"):
+                desc = await _read_on(row.get("description", ""), row.get("description_cursor"))
+                assert desc == body
+            events += row["events"]
+            cursor = got.get("next_cursor")
+            if cursor is None:
+                break
+        texts = [e for e in events if e["kind"] == "comment"]
         read = [await _read_on(e.get("text", ""), e.get("text_cursor")) for e in texts]
         assert read == comments
 
 
 async def test_work_digest_holds_many_short_descriptions_to_one_budget() -> None:
     """Twelve descriptions of 3 kB each: none over the budget alone, 36 kB
-    together."""
+    together. They come on pages within the budget, every task on exactly
+    one, its description whole: rows that fit a page are not cut to share
+    one answer, they are paged by what they cost. On d7a7bb0a the one page
+    carried all twelve, the later descriptions cut to share it."""
     async with _agent():
         bodies = {}
         for i in range(12):
             body = _lines(3_000, f"compito {i}")
             bodies[(await _task(body, title=f"compito {i}"))["id"]] = body
-        got = await _call("work_digest", **_window_days())
-        rows = got["tasks"]
-        assert len(rows) == 12
-        assert sum(len(r.get("description", "").encode()) for r in rows) <= BUDGET
-        assert any(r.get("description_truncated") for r in rows)
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            got = await _call(
+                "work_digest", **_window_days(), **({"cursor": cursor} if cursor else {})
+            )
+            assert _size(got) <= BUDGET + _ENVELOPE, _size(got)
+            rows += got["tasks"]
+            cursor = got.get("next_cursor")
+            if cursor is None:
+                break
+        assert sorted(r["task_id"] for r in rows) == sorted(bodies)
         for r in rows:
-            whole = await _read_on(r.get("description", ""), r.get("description_cursor"))
-            assert whole == bodies[r["task_id"]]
+            assert "description_truncated" not in r
+            assert r["description"] == bodies[r["task_id"]]
 
 
 async def test_list_comments_shares_the_budget_and_each_comment_reads_on() -> None:
