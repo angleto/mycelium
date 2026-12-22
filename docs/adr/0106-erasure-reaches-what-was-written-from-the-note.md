@@ -6,8 +6,10 @@ after the review of the third, which left the assistant's tasks and comments
 out; corrected again on 2026-12-21, when a verification found that the origin
 of a text was held where a later ordinary act overwrote or deleted it, and on
 2026-12-22, from a complete list of the places that keep a note's text and of
-the acts that move it (the matrix, point 12); task ef7d062d, project mycelium,
-branch 2.6; migration 0120).
+the acts that move it (the matrix, point 12), and again the same day, when a
+check found two places that list missed and the list became the schema's
+(point 12); task ef7d062d, project mycelium, branch 2.6; migrations 0120,
+0122 and 0123).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -110,6 +112,18 @@ made into a note again; and a browser's list of recent items, in the web app
 and in the extension, and the extension's pinned item kept the title of what
 was opened on the device, where no erasure reaches, so they now keep a kind
 and an id and ask the API for the title each time they are shown.
+
+The check of that correction (revision 575de057) found two places the list
+did not hold, each keeping an erased note's words: the ledger of the `@`
+migration of references, which copies every body it rewrote under an id the
+database did not follow, so a body that went left its text there; and the
+quote an unlinked mention stored as its evidence, which, the note merged into
+a host, sat on a proposal between two notes that both stay, readable by every
+member. It observed a third: a browser still holding its recent items under
+the key of the build before the rename kept their titles until the second
+load, because the web app rewrote the titled rows before it moved that key.
+Every round had been complete up to the list somebody wrote by hand; the list
+is now compared with the schema (point 12).
 
 ## Decision
 
@@ -525,6 +539,42 @@ The acts that are not a column, and the places that are not a row:
 | a cache of note text in the server's memory or in Redis | impossible: none is kept; Redis is configured and holds nothing of a note |
 | a browser's list of recent items (`localStorage` in the web app, `chrome.storage.local` in the extension) and the extension's pinned item: a stored row is a kind and an id, the title is asked of `GET /lookup` each time the list is shown, and an item it no longer answers for leaves the list and the store | `web/src/shared/recents.test.ts::resolveRecent`, `web/src/lib/recents.test.ts::drops an item the API no longer answers for from the list and from the store`, `::asks again each time it is shown, so an item erased since the last showing leaves the list`, `::rewrites the rows an earlier build stored with their titles, in every workspace, when it loads`, `::stores what was opened as a kind and an id, with no title`, `extension/tests/recents.test.ts::drops an item the API no longer answers for from the list and from the store`, `::rewrites what an earlier build stored with titles, in every workspace, before answering`, `::stores an opened item as a kind and an id, with no title`, `::keeps the pin as a kind and an id, shows it under its current title, and drops it once gone` |
 
+**The list is the schema's.** `services/note_erasure_places.py` declares
+every table with a column that can hold text (text, character, JSON, bytes, a
+search vector, an embedding, or an array of them) and every `uuid` column
+with no foreign key, each as `CASCADE` (a chain of foreign keys that delete
+on delete leads to it from `notes`), `ERASED` (the erasure deletes or empties
+it, and the entry names the test that sees it go), `NOTHING` (no writer of
+Mycelium puts a note's text there, and the entry says what the columns hold)
+or `LIMIT` (named in the Limits below), with why.
+`core/tests/test_note_erasure_places.py` reads the live schema and fails on
+a table or column present and undeclared, declared and absent, or declared
+twice (read from the declaration, which is a sequence of entries, not a
+mapping); on a `CASCADE` the catalogue's foreign keys do not deliver; on an
+`ERASED` whose test does not exist; on a `LIMIT` the Limits do not name. A
+table added next year fails the suite until somebody says what an erasure
+does with it. What the test cannot check is whether an entry's `why` is
+true: that is the reader's, as it is the reviewer's of any other line.
+
+The two places the list had missed are rows now, each fixed where the text
+was copied. The ledger names its body by one of four foreign keys (a part, a
+task, a comment or a suggestion, a checklist item), exactly one set, that
+delete its row with the body (migration 0122), so every way a body leaves the
+database takes the copy with it; a task that becomes a tombstone stays, and
+the erasure deletes its rows. The ledger keeps the body because taking the
+rewrite back needs it, and a checklist item and the text a suggestion
+proposes have no history of their own. An unlinked mention keeps the part it
+read, not its words; the queue reads the passage around the target's title
+from that part each time it is shown, so the quote goes when the part goes,
+by any path (migration 0123 empties the quotes stored before).
+
+| place or act | test |
+|---|---|
+| the ledger of the `@` migration of references, for the source's part, a distillation's part, a task that becomes a tombstone, and a task deleted for good | `test_verify_ef7d062d_r5_attacks.py::test_the_reference_migration_ledger_keeps_no_words_of_an_erased_note[<case>]`, `test_reference_ledger_lifetime.py::test_the_ledger_rows_of_a_task_that_becomes_a_tombstone_go`, `::test_a_ledger_row_goes_with_a_task_deleted_for_good` |
+| the evidence of an unlinked mention quoting a part merged into a host, and quotes stored before migration 0123 | `test_verify_ef7d062d_r5_attacks.py::test_a_mention_proposal_quoting_a_merged_part_keeps_no_words_of_it`, `test_link_proposals.py::test_an_unlinked_mention_stores_the_part_and_none_of_its_words`, `::test_the_migration_forgets_the_quotes_a_mention_proposal_stored` |
+| a browser whose recent items are still under the key of the build before the rename | `web/src/lib/recents.test.ts::rewrites the titled rows a browser still holds under the name before the rename, when it loads` |
+| every table that can hold text, and every reference with no foreign key | `test_note_erasure_places.py` |
+
 ## Consequences
 
 - The eval scenario `erasure_propagation` has the person erase as the
@@ -584,6 +634,12 @@ The acts that are not a column, and the places that are not a row:
   them in its log as a warning, per workspace. They are found again with
   `SELECT id FROM notes n WHERE origin_model_id IS NOT NULL AND NOT EXISTS
   (SELECT 1 FROM note_derivation d WHERE d.derived_note_id = n.id)`.
+- A part moved to the bin leaves `note_part`, and its row in the ledger of
+  the `@` migration goes with it: restored, the part's rewrite is refused as
+  never written by the migration. Migration 0122 deletes the ledger rows
+  whose body was already gone, which no undo could use; migration 0123
+  empties the quotes the mention proposer had stored. Neither downgrade
+  brings them back.
 - The downgrade of migration 0120 is lossy by design: the code before it has
   no place for what the revision records. The records go with their tables;
   the upgrade rebuilds `note_derivation` only from `hypha_of` links and
@@ -671,14 +727,29 @@ What this does not reach, measured or by construction:
 - a task a person promoted from the note, and text a person copied by hand
   into another note, task or comment. Both are the person's own acts, written
   under their name; no row records that their words came from the note, and
-  the erasure does not judge what a person chose to keep;
+  the erasure does not judge what a person chose to keep. So are the words a
+  person's comment quotes to anchor on the description of a task that
+  becomes a tombstone (`comments`): the person chose them, and the comment
+  stays theirs;
 - text a model read in one request and wrote in a later one, after the
   erasure committed: an external agent that reads a note over MCP or REST and
   writes a note, a revision or a memory in a later call. The server never sees
   that model's context: nothing in the later request says what the earlier
   one read, and it is the same case as a person copying by hand. The
   writers whose model runs inside Mycelium read and write in one request and
-  record it (point 10);
+  record it (point 10). The tables that exist to carry such an agent's words
+  are named here: an outside agent session's title, messages and exchanges
+  (`agent_sessions`, `agent_session_messages`, `agent_session_exchanges`), a
+  request for a person's decision (`decision_requests`), an escalation's
+  detail (`task_escalations`), the reason of a decision taken under a
+  workspace's delegation (`delegated_decision`), the evidence an outside link
+  proposer sends (`link_proposal`), and a report and its messages
+  (`user_reports`, `user_report_messages`);
+- `adjudications` and `adjudication_steps`:
+  `note_conflict.detect_and_open_conflict` writes the first 500 characters of
+  a note's body there, and no path of the product calls it. Whoever wires it
+  adds the tables to the erasure and changes their entries in
+  `note_erasure_places`;
 - the title of a person's work note on a task that becomes a tombstone: the
   work note is born with the task's title (`notes.create_note_for_task`),
   and it is the person's note, with their text, its own revisions and log

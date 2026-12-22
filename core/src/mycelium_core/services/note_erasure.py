@@ -141,10 +141,10 @@ class Reach(enum.Enum):
 # Every foreign key into ``notes`` and ``note_part``, with what the erasure
 # does about it. ``core/tests/test_note_erasure_derivatives.py`` compares it
 # with the catalogue, so a new reference fails there until somebody says here
-# what an erasure does with it. A polymorphic reference (``blob_sources``'
-# ``source_id``, ``entity_revision``, ``precomputed_suggestions``) has no
-# foreign key and is not in the catalogue to compare: those are written in
-# :func:`gdpr_erase_note` and in docs/adr/0106.
+# what an erasure does with it. A reference with no foreign key
+# (``entity_revision``, ``precomputed_suggestions``...) is not in the catalogue
+# to compare: ``note_erasure_places.UNKEYED`` declares every one of them, and
+# ``note_erasure_places.PLACES`` every table that can hold text.
 REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("attachments", "note_id", Reach.CASCADE),
     ("blob_sources", "part_id", Reach.ERASED),
