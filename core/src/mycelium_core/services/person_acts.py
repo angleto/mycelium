@@ -39,7 +39,7 @@ from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import operations as ops
@@ -47,10 +47,12 @@ from mycelium_core.errors import ConflictError, DomainError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.base import Base
+from mycelium_core.models.task import Task
 from mycelium_core.models.time_entry import TimeEntry
+from mycelium_core.models.user import User
 from mycelium_core.services import act_words, economics, link_ends, workflow
 from mycelium_core.services.act_words import Reader
-from mycelium_core.services.entry_terms import corrected, rate_of
+from mycelium_core.services.entry_terms import corrected, counted, rate_of
 from mycelium_core.services.shown_text import Said, clean, compose, joined, plain, quote, separated
 
 
@@ -440,9 +442,15 @@ async def _terms(
     lang, billable = who.lang, None
     changes: list[tuple[str, str, list[Said]]] = []
 
-    def changed(name: str, label: MessageCode, was: str, now: str) -> None:
-        if was != now:
-            said = render(MessageCode.ACT_EFFECT_WAS, lang, after=now, before=was)
+    def changed(
+        name: str,
+        label: MessageCode,
+        was: str,
+        now: str,
+        how: MessageCode = MessageCode.ACT_EFFECT_WAS,
+    ) -> None:
+        if was != now or how is not MessageCode.ACT_EFFECT_WAS:
+            said = render(how, lang, after=now, before=was)
             changes.append((name, render(label, lang), [Said(said)]))
 
     if "billable" in after:
@@ -473,14 +481,57 @@ async def _terms(
                 money(*stored),
                 money(after["rate_snapshot"], after["currency"]),
             )
-    if after.get("duration_seconds") is not None and entry.duration_seconds is not None:
+    if "accumulated_seconds" in after:
+        # Against what the entry counts now, an open timer's banked and
+        # running segments included: compared with its duration alone, a
+        # paused timer closed at an end went from one hour billed to four
+        # and the row said nothing (verification of 79a2cea3). An entry left
+        # open runs from its start, and is said to be running.
+        at = dt.datetime.now(tz=dt.UTC)
+        was = counted(
+            duration_seconds=entry.duration_seconds,
+            accumulated_seconds=entry.accumulated_seconds,
+            resumed_at=entry.resumed_at,
+            at=at,
+        )
+        will = counted(
+            duration_seconds=after["duration_seconds"],
+            accumulated_seconds=after["accumulated_seconds"],
+            resumed_at=after["resumed_at"],
+            at=at,
+        )
         changed(
             "counted_time",
             MessageCode.ACT_EFFECT_COUNTED_TIME,
-            str(dt.timedelta(seconds=entry.duration_seconds)),
-            str(dt.timedelta(seconds=after["duration_seconds"])),
+            str(dt.timedelta(seconds=was)),
+            str(dt.timedelta(seconds=will)),
+            how=(
+                MessageCode.ACT_EFFECT_WAS
+                if after["ended_at"] is not None
+                else MessageCode.ACT_EFFECT_WAS_RUNNING
+            ),
         )
     return _Terms(billable, changes)
+
+
+async def _owner(
+    session: AsyncSession, op: ops.Operation, params: dict[str, Any], who: Reader
+) -> str | None:
+    """Who the task of the act goes back to, as the reader is told it: none
+    when it is the reader's own (``act_words.RETURNS_TO_OWNER``). A handle
+    is minted in the actors' charset; any other, or none, is said as
+    whoever owns it rather than drawn."""
+    if not any(o == op.id for o, _ in act_words.RETURNS_TO_OWNER):
+        return None
+    task = await session.get(Task, uuid.UUID(str(params["task_id"])))
+    if task is not None and task.owner_id == who.user_id:
+        return None
+    handle = None
+    if task is not None:
+        handle = await session.scalar(select(User.handle).where(User.id == task.owner_id))
+    if handle and re.fullmatch(r"[\w.-]+", handle):
+        return f"@{handle}"
+    return render(MessageCode.ACT_VALUE_OWNER_UNNAMED, who.lang)
 
 
 async def details(
@@ -499,6 +550,7 @@ async def details(
     first = op.targets[0].field if op.targets else None
     others = {t.field: t for t in op.targets[1:] if "." not in t.field}
     terms = await _terms(session, op, params, who, figures=figures)
+    owner = await _owner(session, op, params, who)
     out: list[list[Said]] = []
     for name, fi in op.params.model_fields.items():
         if name == first or name in act_words.BOOKKEEPING or act_words.said_by_label(op.id, name):
@@ -507,7 +559,7 @@ async def details(
         billed = terms.billable if name == "billable" else None
         if given is not None and act_words.says_nothing(op.id, name, params):
             continue
-        label = act_words.argument(op.id, name, who.lang)
+        label = act_words.argument(op.id, name, who.lang, owner=owner)
         if (op.id, name) in act_words.PAGE_ONLY:
             # Said to be left out, as a text cut short says it with an ellipsis.
             said = [Said(render(MessageCode.ACT_VALUE_ON_THE_PAGE, who.lang))]
@@ -601,12 +653,13 @@ async def describe(
     op = ops.get(operation)
     by_field = {t.field: t for t in op.targets}
     terms = await _terms(session, op, params, who, figures=True)
+    owner = await _owner(session, op, params, who)
     out: list[Field] = []
     for name, fi in op.params.model_fields.items():
         value = params.get(name)
         if value is not None and act_words.says_nothing(op.id, name, params):
             continue
-        label = act_words.argument(op.id, name, who.lang)
+        label = act_words.argument(op.id, name, who.lang, owner=owner)
         choices = [
             (
                 act_words.key(v),

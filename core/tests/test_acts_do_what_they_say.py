@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -203,6 +204,13 @@ _IT = {
     "Model tokens before it comes back to you": "Token di modello prima che torni a te",
     "Credits before it comes back to you": "Crediti prima che torni a te",
     "Seconds of work before it comes back to you": "Secondi di lavoro prima che torni a te",
+    "before it comes back to you": "prima che torni a te",
+    "Model tokens before it goes back to {owner}": "Token di modello prima che torni a {owner}",
+    "Credits before it goes back to {owner}": "Crediti prima che torni a {owner}",
+    "Seconds of work before it goes back to {owner}": (
+        "Secondi di lavoro prima che torni a {owner}"
+    ),
+    "{after} and running (it was {before})": "{after} e in corso (era {before})",
     "States": "Stati",
     "Transitions": "Transizioni",
     "Description": "Descrizione",
@@ -279,6 +287,8 @@ class _Case:
     engine: sa.Engine
     lang: str
     given: list[dict[str, Any]] = field(default_factory=list)
+    #: The page's label of each argument, of the last act run.
+    labels: dict[str, str] = field(default_factory=dict)
 
     def make(self, maker: str | Callable[[_World], uuid.UUID], seed: uuid.UUID) -> uuid.UUID:
         run = _MAKERS[maker][0] if isinstance(maker, str) else maker
@@ -340,6 +350,7 @@ class _Case:
         (label,) = [_ACTS[k] for k in ({self.op_id} | by) if k in _ACTS]
         assert option["act"]["summary"] == self.t(label)
         page = {f["name"]: f["value"] for f in option["act"]["fields"]}
+        self.labels = {f["name"]: f["label"] for f in option["act"]["fields"]}
         for name, fi in op.params.model_fields.items():
             given = f"{self.op_id}.{name}"
             if act_words.closed_values(fi.annotation) and name in page and given not in _ELSEWHERE:
@@ -414,6 +425,40 @@ async def _budget(c: _Case, task: uuid.UUID) -> None:
     row, _ = await c.run(task_id=str(task), tokens=None, credits=None, seconds=None)
     assert tuple(c.one(kept, t=task)) == (None, None, None)
     assert row.count(c.t("no limit")) == 3, row
+
+    # A member's task, its budget set by an owner of the workspace: spent, it
+    # goes back to the member (``escalations``), named in the row and on the
+    # page. Seen failing on 79a2cea3, 2026-12-22, in both languages: the row
+    # said "Model tokens before it comes back to you: 2000" to the owner.
+    handle = f"member-{uuid.uuid4().hex[:8]}"
+    member = uuid.uuid4()
+    c.write(
+        "INSERT INTO users (id, email, password_hash, handle) VALUES (:u, :e, 'x', :h)",
+        u=member,
+        e=f"{handle}@example.test",
+        h=handle,
+    )
+    c.write(
+        "INSERT INTO memberships (org_id, user_id, role) VALUES (:o, :u, 'member')",
+        o=c.o.org,
+        u=member,
+    )
+    c.write("UPDATE tasks SET owner_id = :u WHERE id = :t", u=member, t=task)
+    row, page = await c.run(task_id=str(task), tokens=2000, credits="2.5", seconds=90)
+    assert c.one("SELECT owner_id FROM tasks WHERE id = :t", t=task) == member
+    tokens, credits, seconds = c.one(kept, t=task)
+    to = f"@{handle}"
+    c.after(
+        row,
+        c.arg("Model tokens before it goes back to {owner}", f"{tokens}").format(owner=to),
+        c.arg("Credits before it goes back to {owner}", f"{credits:.1f}").format(owner=to),
+        c.arg("Seconds of work before it goes back to {owner}", f"{seconds}").format(owner=to),
+    )
+    assert c.t("before it comes back to you") not in row, row
+    assert page["tokens"] == f"{tokens}", page
+    assert c.labels["seconds"] == c.t("Seconds of work before it goes back to {owner}").format(
+        owner=to
+    )
 
 
 @_effect("tasks.set_escalation_threshold")
@@ -858,6 +903,40 @@ async def _entry(c: _Case, seed: uuid.UUID) -> None:
     said = c.t("{after} (it was {before})").format(after=counted, before="0:40:00")
     c.after(row, c.arg("Time counted", said))
 
+    # A timer paused with an hour counted, closed at an end four hours after
+    # its start: the pauses are billed too. Seen failing on 79a2cea3,
+    # 2026-12-22, in both languages: the row said only the end, and the
+    # entry went from 1:00:00 to 4:00:00.
+    c.write(
+        "UPDATE time_entries SET started_at = '2026-12-01T08:00:00Z', ended_at = NULL, "
+        "duration_seconds = NULL, accumulated_seconds = 3600, resumed_at = NULL WHERE id = :e",
+        e=entry,
+    )
+    row, _ = await correct(ended_at="2026-12-01T12:00:00Z")
+    assert now("duration_seconds") == 4 * 3600
+    said = c.t("{after} (it was {before})").format(after="4:00:00", before="1:00:00")
+    c.after(row, c.arg("Time counted", said))
+
+    # A timer running for half an hour on top of an hour banked, its start
+    # corrected to two hours ago: the banked hour is dropped and it runs from
+    # the new start. Seen failing on 79a2cea3, 2026-12-22, in both
+    # languages: nothing about the time counted.
+    c.write(
+        "UPDATE time_entries SET ended_at = NULL, duration_seconds = NULL, "
+        "accumulated_seconds = 3600, resumed_at = now() - interval '30 minutes' WHERE id = :e",
+        e=entry,
+    )
+    start = dt.datetime.now(dt.UTC).replace(microsecond=0) - dt.timedelta(hours=2)
+    row, _ = await correct(started_at=start.isoformat())
+    assert (now("accumulated_seconds"), now("resumed_at"), now("ended_at")) == (0, start, None)
+    told = row.partition(f"{c.t('Time counted')}: ")[2]
+    running = c.t("{after} and running (it was {before})")
+    # The seconds tick between the proposal and these lines.
+    pattern = (
+        re.escape(running).replace(r"\{after\}", r"2:00:0\d").replace(r"\{before\}", r"1:30:0\d")
+    )
+    assert re.match(pattern, told), row
+
 
 async def test_the_rates_are_the_owners(_embedder: None) -> None:
     """A member asked about an entry of theirs reads that it is priced anew
@@ -888,8 +967,10 @@ async def _delete_entry(c: _Case, seed: uuid.UUID) -> None:
 
 
 async def test_an_entry_says_only_what_its_correction_does(_embedder: None) -> None:
-    """A timer still running has no time counted to compare, and an entry
-    the person may not read is said with no money and no time of its own."""
+    """An entry the person may not read is said with no money and no time
+    of its own. What an open timer counts is compared in ``_entry``: this
+    test said such a timer "has no time counted to compare", which is false
+    once it has been paused (verification of 79a2cea3)."""
     o, other = await _org(), await _org()
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
     try:
@@ -899,19 +980,14 @@ async def test_an_entry_says_only_what_its_correction_does(_embedder: None) -> N
         case.write("UPDATE client_profile SET hourly_rate = 40 WHERE org_id = :o", o=o.org)
         case.write(
             "UPDATE time_entries SET ended_at = NULL, duration_seconds = NULL, "
-            "resumed_at = started_at, rate_snapshot = 100 WHERE id = :e",
+            "accumulated_seconds = 3600, resumed_at = NULL, rate_snapshot = 100 WHERE id = :e",
             e=entry,
         )
-        version = _version(case, "time_entries", entry)
-        row, page = await case.run(
-            entry_id=str(entry), expected_version=version, started_at="2026-12-01T08:00:00Z"
-        )
-        assert "counted_time" not in page and "EUR" not in row
-
         case.write("UPDATE memberships SET role = 'member' WHERE user_id = :u", u=o.user)
         case.write("UPDATE time_entries SET user_id = :u WHERE id = :e", u=other.user, e=entry)
         change = {"billable": True, "ended_at": "2026-12-01T10:00:00Z"}
-        params = {"entry_id": str(entry), "expected_version": version + 1, **change}
+        version = _version(case, "time_entries", entry)
+        params = {"entry_id": str(entry), "expected_version": version, **change}
         asked = str(await _propose(o, "time.entry.update", params))
         shown = await case.person("decisions.show", {"decision_id": asked})
     finally:

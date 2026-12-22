@@ -144,10 +144,25 @@ def link(kind: str, ends: tuple[list[Said], list[Said]] | None, lang: str) -> li
     return compose(code, lang, parent=ends[0], child=ends[1])
 
 
-def argument(op_id: str, field: str, lang: str) -> str:
+#: Arguments whose words say to whom the task goes back: "to you" for the
+#: person whose task it is, and its owner named for anybody else. A budget
+#: spent brings the task back to its owner (``escalations``), and an owner of
+#: the workspace setting one on a member's task read "before it comes back
+#: to you" (verification of 79a2cea3, 2026-12-21).
+RETURNS_TO_OWNER = frozenset(("tasks.set_budget", f) for f in ("tokens", "credits", "seconds"))
+
+
+def argument(op_id: str, field: str, lang: str, *, owner: str | None = None) -> str:
+    """``owner``: who the task goes back to, named, when it is not the
+    reader; for the arguments of :data:`RETURNS_TO_OWNER`."""
     code = _code("act_arg", op_id, field)
     if code is None:
         raise LookupError(f"no words for the argument {field!r} of {op_id!r}")
+    if owner is not None and (op_id, field) in RETURNS_TO_OWNER:
+        theirs = _code("act_arg", op_id, f"{field}.owner")
+        if theirs is None:
+            raise LookupError(f"no words for the owner of {field!r} of {op_id!r}")
+        return render(theirs, lang, owner=owner)
     return render(code, lang)
 
 

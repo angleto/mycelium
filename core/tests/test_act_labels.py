@@ -56,6 +56,8 @@ def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
             if (op.id, name) in act_words.IGNORED or (op.id, name) in act_words.SAID_WITH:
                 continue  # never drawn, each with its reason there
             need("act_arg", op.id, name)
+            if (op.id, name) in act_words.RETURNS_TO_OWNER:
+                need("act_arg", op.id, f"{name}.owner")
             if ops.null_means(fi) is ops.NullMeans.clears:
                 need("act_value", op.id, f"{name}.none")
             for v in act_words.closed_values(fi.annotation):
@@ -71,9 +73,10 @@ def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
         "billable.follows_true",
         "billable.follows_false",
         "billable.priced_anew",
+        "owner.unnamed",
     ):
         need("act_value", "", rest)
-    for rest in ("rate", "counted_time", "was", "no_rate"):
+    for rest in ("rate", "counted_time", "was", "was_running", "no_rate"):
         need("act_effect", "", rest)
     for rest in ("gone", "hypha_of", "related", "supersedes", "contradicts"):
         need("act_link", "", rest)

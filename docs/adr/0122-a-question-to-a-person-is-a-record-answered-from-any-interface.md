@@ -545,11 +545,22 @@ the parameter's description with "yes" after it.
   time entry, or saying again that it is billed, gives it the rate its task
   has now; correcting its interval counts the pauses it had. The row says so,
   from the function that writes the entry (`entry_terms.corrected`), with the
-  time counted before and after. The rates before and after are in the row and
+  time counted before and after (`entry_terms.counted`, which stopping and
+  pausing a timer use too). Before is what the entry counts when the row is
+  read: a closed entry its duration, an open timer the time it banked and
+  the segment running, if any. Compared with the duration alone, a paused
+  timer with one hour counted, closed at an end four hours after its start,
+  read only "End" and billed four hours. A timer left open runs from its
+  start and is said to be running. Of a running timer both figures are those
+  of the moment the text was written, and the question keeps those of the
+  proposal. The rates before and after are in the row and
   on the page for who may read them ([ADR-0100](0100-economic-data-is-the-owners.md)), and never in the
   question, which is stored and sent. A budget is what is spent before the
-  task comes back to the person, not a ceiling: tokens and credits are counted
-  once reported, so the spend can pass it.
+  task goes back to its owner, not a ceiling: tokens and credits are counted
+  once reported, so the spend can pass it. The owner is "you" to the person
+  whose task it is and is named to anybody else ("before it goes back to
+  @handle"), since only an owner of the workspace sets a budget, often on a
+  member's task.
 - **Every act does what its row says, and a test runs it.** For each act of
   the registry a person can be asked to run, a test proposes it, reads the
   row and the page, confirms it and compares what the database then holds

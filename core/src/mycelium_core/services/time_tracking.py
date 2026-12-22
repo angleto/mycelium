@@ -60,6 +60,7 @@ from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.entry_terms import (
     corrected,
+    counted,
     effective_billable,
     rate_of,
     structural_keys,
@@ -343,9 +344,12 @@ async def _stop_entry(
     # ``resumed_at IS NULL`` so its frozen ``accumulated_seconds`` is the
     # final total. The billable figure is the active time, not the
     # wall-clock span ``ended - started_at`` (which now includes pauses).
-    total = entry.accumulated_seconds
-    if entry.resumed_at is not None:
-        total += int((ended - entry.resumed_at).total_seconds())
+    total = counted(
+        duration_seconds=None,
+        accumulated_seconds=entry.accumulated_seconds,
+        resumed_at=entry.resumed_at,
+        at=ended,
+    )
     values: dict[str, Any] = {
         "ended_at": ended,
         "resumed_at": None,
@@ -606,7 +610,12 @@ async def pause_timer(
     if entry.resumed_at is None:
         return entry  # already paused: idempotent
     now = _now()
-    banked = entry.accumulated_seconds + int((now - entry.resumed_at).total_seconds())
+    banked = counted(
+        duration_seconds=None,
+        accumulated_seconds=entry.accumulated_seconds,
+        resumed_at=entry.resumed_at,
+        at=now,
+    )
     await optimistic_update(
         session,
         TimeEntry,

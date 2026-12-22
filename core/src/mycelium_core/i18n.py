@@ -683,6 +683,10 @@ class MessageCode(enum.StrEnum):
     ACT_ARG_TOKENS = "act_arg.tokens"
     ACT_ARG_CREDITS = "act_arg.credits"
     ACT_ARG_SECONDS = "act_arg.seconds"
+    ACT_ARG_TOKENS_OWNER = "act_arg.tokens.owner"
+    ACT_ARG_CREDITS_OWNER = "act_arg.credits.owner"
+    ACT_ARG_SECONDS_OWNER = "act_arg.seconds.owner"
+    ACT_VALUE_OWNER_UNNAMED = "act_value.owner.unnamed"
     ACT_ARG_WORKFLOW_ID = "act_arg.workflow_id"
     ACT_ARG_FAILURES = "act_arg.failures"
     ACT_ARG_AT_RISK_HOURS = "act_arg.at_risk_hours"
@@ -756,6 +760,7 @@ class MessageCode(enum.StrEnum):
     ACT_EFFECT_RATE = "act_effect.rate"
     ACT_EFFECT_COUNTED_TIME = "act_effect.counted_time"
     ACT_EFFECT_WAS = "act_effect.was"
+    ACT_EFFECT_WAS_RUNNING = "act_effect.was_running"
     ACT_EFFECT_NO_RATE = "act_effect.no_rate"
     ACT_VALUE_CLEAR_NOTE_ID_TRUE = "act_value.clear_note_id.true"
     ACT_VALUE_CLEAR_NOTE_ID_FALSE = "act_value.clear_note_id.false"
@@ -2470,6 +2475,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_TOKENS: "Model tokens before it comes back to you",
         MessageCode.ACT_ARG_CREDITS: "Credits before it comes back to you",
         MessageCode.ACT_ARG_SECONDS: "Seconds of work before it comes back to you",
+        MessageCode.ACT_ARG_TOKENS_OWNER: "Model tokens before it goes back to {owner}",
+        MessageCode.ACT_ARG_CREDITS_OWNER: "Credits before it goes back to {owner}",
+        MessageCode.ACT_ARG_SECONDS_OWNER: "Seconds of work before it goes back to {owner}",
+        MessageCode.ACT_VALUE_OWNER_UNNAMED: "whoever owns it",
         MessageCode.ACT_ARG_WORKFLOW_ID: "Workflow",
         MessageCode.ACT_ARG_FAILURES: "Send-backs that bring a task back to a person",
         MessageCode.ACT_ARG_AT_RISK_HOURS: "Hours before it is reported at risk",
@@ -2543,6 +2552,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_EFFECT_RATE: "Hourly rate",
         MessageCode.ACT_EFFECT_COUNTED_TIME: "Time counted",
         MessageCode.ACT_EFFECT_WAS: "{after} (it was {before})",
+        MessageCode.ACT_EFFECT_WAS_RUNNING: "{after} and running (it was {before})",
         MessageCode.ACT_EFFECT_NO_RATE: "none",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "unlinked",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "left as it is",
@@ -3223,6 +3233,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_TOKENS: "Token di modello prima che torni a te",
         MessageCode.ACT_ARG_CREDITS: "Crediti prima che torni a te",
         MessageCode.ACT_ARG_SECONDS: "Secondi di lavoro prima che torni a te",
+        MessageCode.ACT_ARG_TOKENS_OWNER: "Token di modello prima che torni a {owner}",
+        MessageCode.ACT_ARG_CREDITS_OWNER: "Crediti prima che torni a {owner}",
+        MessageCode.ACT_ARG_SECONDS_OWNER: "Secondi di lavoro prima che torni a {owner}",
+        MessageCode.ACT_VALUE_OWNER_UNNAMED: "chi lo possiede",
         MessageCode.ACT_ARG_WORKFLOW_ID: "Workflow",
         MessageCode.ACT_ARG_FAILURES: "Rimandi che riportano un task a una persona",
         MessageCode.ACT_ARG_AT_RISK_HOURS: "Ore prima che sia segnalata a rischio",
@@ -3300,6 +3314,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_EFFECT_RATE: "Tariffa oraria",
         MessageCode.ACT_EFFECT_COUNTED_TIME: "Tempo contato",
         MessageCode.ACT_EFFECT_WAS: "{after} (era {before})",
+        MessageCode.ACT_EFFECT_WAS_RUNNING: "{after} e in corso (era {before})",
         MessageCode.ACT_EFFECT_NO_RATE: ("nessuna"),
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_TRUE: "scollegata",
         MessageCode.ACT_VALUE_CLEAR_NOTE_ID_FALSE: "lasciata com'è",

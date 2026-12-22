@@ -108,6 +108,25 @@ def effective_billable(explicit: bool | None, task: Task, client_default: bool) 
     return client_default
 
 
+def counted(
+    *,
+    duration_seconds: int | None,
+    accumulated_seconds: int,
+    resumed_at: dt.datetime | None,
+    at: dt.datetime,
+) -> int:
+    """The seconds an entry counts at ``at``: a closed entry its duration, an
+    open one what its segments banked plus the one running, if any (none
+    while it is paused). What stopping it at ``at`` bills, and what a
+    correction is compared with: compared with the duration alone, a paused
+    timer closed at an end said nothing and went from one hour billed to
+    four (verification of 79a2cea3, 2026-12-21)."""
+    if duration_seconds is not None:
+        return duration_seconds
+    running = 0 if resumed_at is None else int((at - resumed_at).total_seconds())
+    return accumulated_seconds + running
+
+
 def check_interval(started_at: dt.datetime, ended_at: dt.datetime | None) -> None:
     if ended_at is not None and ended_at <= started_at:
         raise DomainError(MessageCode.TIME_ENTRY_INVALID)
