@@ -360,6 +360,94 @@ async def test_a_workflows_states_are_named_and_compared_one_by_one() -> None:
         assert r.json()["params"]["table"] == "workflow_states", r.json()
 
 
+async def _decided_and_closed(p: _Person) -> tuple[dict[str, Any], dict[str, Any], dict[str, str]]:
+    """A task whose workflow closes it citing a person's decision, and the
+    proposal of a model to decide and close it: the proposal, the task and
+    the workflow's states by name."""
+    owner = p.h(role="owner")
+    r = await p.c.post(
+        "/workflows",
+        headers=owner,
+        json={
+            "name": "decided",
+            "states": [
+                {"name": "open", "ord": 0, "is_initial": True},
+                {
+                    "name": "dropped",
+                    "ord": 1,
+                    "is_terminal": True,
+                    "close_evidence": "person_decision",
+                },
+            ],
+            "transitions": [{"from_state": "open", "to_state": "dropped"}],
+        },
+    )
+    assert r.status_code == 200, r.text
+    wf = r.json()["id"]
+    r = await p.c.post(f"/workflows/{wf}/default", headers=owner)
+    assert r.status_code in (200, 204), r.text
+    states = (await p.c.get(f"/workflows/{wf}/states", headers=p.h())).json()
+    ids = {s["name"]: s["id"] for s in states}
+    task = await _task(p)
+    assert task["state_id"] == ids["open"], task
+    prop = await _model(
+        p,
+        "task_decide_and_close",
+        p.org,
+        kind="wontfix",
+        closes=[
+            {
+                "task_id": task["id"],
+                "expected_version": task["version"],
+                "state_id": ids["dropped"],
+            }
+        ],
+        reason="superseded",
+    )
+    assert prop["status"] == "pending", prop
+    return prop, task, ids
+
+
+async def test_deciding_and_closing_is_shown_by_name_and_done_as_one_act() -> None:
+    """The proposal names the task and the state by what they are called;
+    confirmed, it records the decision and closes the task citing it."""
+    async with _client() as c:
+        p = await _signup(c)
+        prop, task, ids = await _decided_and_closed(p)
+        shown = (await _show(p, prop["decision_id"])).json()
+        value = _fields(shown)["closes"]["value"]
+        assert "the budgeted one" in value and "dropped" in value, value
+        assert task["id"] not in value and ids["dropped"] not in value, value
+        r = await _confirm(p, prop["decision_id"])
+        assert r.status_code == 200, r.text
+        now = (await c.get(f"/tasks/{task['id']}", headers=p.h())).json()
+        assert now["state_id"] == ids["dropped"], now
+        r = await c.get("/tasks/decisions", headers=p.h(), params={"task_id": task["id"]})
+        assert [d["reason"] for d in r.json()["decisions"]] == ["superseded"], r.text
+
+
+async def test_deciding_and_closing_a_task_changed_since_is_refused() -> None:
+    """The task is a target: a change to it after the proposal
+    refuses the confirmation, and nothing is decided."""
+    async with _client() as c:
+        p = await _signup(c)
+        prop, task, ids = await _decided_and_closed(p)
+        shown = (await _show(p, prop["decision_id"])).json()
+        r = await c.patch(
+            f"/tasks/{task['id']}",
+            headers=p.h(),
+            json={"expected_version": task["version"], "title": "renamed since"},
+        )
+        assert r.status_code == 200, r.text
+        r = await _answer(p, prop["decision_id"], shown["digest"], _option(shown, "act")["key"])
+        assert r.status_code == 409, r.text
+        assert r.json()["code"] == MessageCode.DECISION_TARGET_CHANGED
+        now = (await c.get(f"/tasks/{task['id']}", headers=p.h())).json()
+        assert now["state_id"] == ids["open"], now
+        r = await c.get("/tasks/decisions", headers=p.h(), params={"task_id": task["id"]})
+        assert r.json()["decisions"] == [], r.text
+
+
 # ----- who may confirm -------------------------------------------------------
 
 

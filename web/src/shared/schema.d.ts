@@ -1295,6 +1295,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/decisions/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Task Decide And Close
+         * @description A person decides about a set of tasks, with the reason, and closes
+         *     each of them citing that decision, as one act: if any close is refused
+         *     nothing is recorded, neither the decision nor any move, and the refusal
+         *     names the task (task_id) when there were several. A person's act: no
+         *     agent credential reaches it.
+         */
+        post: operations["task_decide_and_close_tasks_decisions_close_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/decisions/revoke": {
         parameters: {
             query?: never;
@@ -12557,6 +12581,35 @@ export interface components {
          * @enum {string}
          */
         CloseEvidence: "check" | "duplicate_of" | "person_decision";
+        /** CloseIn */
+        CloseIn: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Expected Version
+             * @description The task's version you saw.
+             */
+            expected_version: number;
+            /**
+             * State Id
+             * Format: uuid
+             * @description The state of the task's own workflow that closes it citing a person's decision (close_evidence person_decision).
+             */
+            state_id: string;
+        };
+        /** ClosedOut */
+        ClosedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Version */
+            version: number;
+        };
         /** CommandIn */
         CommandIn: {
             /** Text */
@@ -13032,6 +13085,31 @@ export interface components {
             at_risk_hours: number;
             /** Overdue Hours */
             overdue_hours: number;
+        };
+        /** DecideAndCloseIn */
+        DecideAndCloseIn: {
+            /**
+             * Kind
+             * @description wontfix: the tasks are not to be done.
+             * @constant
+             */
+            kind: "wontfix";
+            /** Closes */
+            closes: components["schemas"]["CloseIn"][];
+            /**
+             * Reason
+             * @description Why.
+             */
+            reason: string;
+        };
+        /** DecideAndCloseOut */
+        DecideAndCloseOut: {
+            decision: components["schemas"]["mycelium_core__operations__person_decisions__DecisionOut"];
+            /**
+             * Tasks
+             * @description Each task closed, with its new version.
+             */
+            tasks: components["schemas"]["ClosedOut"][];
         };
         /** DecideIn */
         DecideIn: {
@@ -24790,6 +24868,11 @@ export interface components {
             revoked_at?: string | null;
             /** Task Ids */
             task_ids: string[];
+            /**
+             * Of Current Round
+             * @description Read about one task (task_decisions): whether it was taken in the round the task is in now. Only such a decision, not revoked, closes the task.
+             */
+            of_current_round?: boolean | null;
         };
         /** AnswerIn */
         mycelium_core__operations__reports__AnswerIn: {
@@ -27329,6 +27412,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["mycelium_core__operations__person_decisions__DecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_decide_and_close_tasks_decisions_close_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideAndCloseIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecideAndCloseOut"];
                 };
             };
             /** @description Validation Error */

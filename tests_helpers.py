@@ -35,6 +35,22 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE, acting_as
 
+#: What ``tasks.set_state`` adds to every refusal of a move it names: the
+#: move refused and where the task may go instead (task 774fed68).
+MOVE_PARAMS = frozenset(
+    {"from_state", "from_state_id", "to_state", "to_state_id", "allowed", "allowed_ids"}
+)
+
+
+def refusal_params(params: dict[str, Any]) -> dict[str, Any]:
+    """A refusal's own parameters, once it is asserted that it names the
+    move it refuses: a pin on the reason stays exact, and a refusal that
+    stopped naming the move fails here."""
+    if not params.keys() >= MOVE_PARAMS:
+        raise AssertionError(f"the refusal does not name its move: {params}")
+    return {k: v for k, v in params.items() if k not in MOVE_PARAMS}
+
+
 # A fully-capable NON-DANGER assistant (every read + every write) for tests that
 # need a writable agent. Deliberately DECOUPLED from the product DEFAULT_SCOPES,
 # which is reads-only since the taxonomy review (task c19f2f63): tests want a
