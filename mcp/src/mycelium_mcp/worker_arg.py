@@ -36,13 +36,13 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Annotated, Any, cast
 
-from mcp.server.fastmcp import FastMCP
 from mcp.types import AnyFunction, Icon, ToolAnnotations
 from pydantic import Field
 
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_mcp import tool_scopes
+from mycelium_mcp.arg_shape import ClosedArgsFastMCP
 from mycelium_mcp.step_key_arg import with_step_key
 
 WORKER_ARG = "worker_id"
@@ -167,7 +167,7 @@ def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
-class Registry(FastMCP):
+class Registry(ClosedArgsFastMCP):
     """The tool registry, whose write tools take ``worker_id`` and an
     executor's step key (``step_key_arg``).
 

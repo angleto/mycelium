@@ -310,7 +310,8 @@ def registry_instructions(permits: Callable[[str], bool]) -> str:
 _INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
 
 # Its write tools take ``worker_id``, accepted there once for every tool
-# (``worker_arg``, docs/adr/0115).
+# (``worker_arg``, docs/adr/0115), and every tool refuses by name a key it does
+# not publish (``arg_shape``, task 675955a7).
 mcp: Registry = Registry("mycelium", instructions=_INSTRUCTIONS)
 
 
