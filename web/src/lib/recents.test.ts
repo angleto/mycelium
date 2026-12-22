@@ -110,6 +110,23 @@ describe('the SPA recents store', () => {
     ])
   })
 
+  it('rewrites the titled rows a browser still holds under the name before the rename, when it loads', async () => {
+    // ``lib/legacyStorage`` moves ``flow.*`` keys to ``mycelium.*``, and
+    // main.tsx calls it after every import has run, this module included.
+    // Observed failing on 575de057: the titles stayed until the next load.
+    localStorage.setItem(
+      `flow.recents.v1:${WS}`,
+      JSON.stringify([{ kind: 'note', id: id(1), title: 'Erased title', route: `/notes/${id(1)}` }]),
+    )
+    await load()
+    const stored = everythingStored()
+    expect(stored).not.toContain('Erased title')
+    expect(stored).not.toContain('recents.v1')
+    expect(JSON.parse(localStorage.getItem(`mycelium.recents.v2:${WS}`) ?? '[]')).toEqual([
+      { kind: 'note', id: id(1) },
+    ])
+  })
+
   it('stores what was opened as a kind and an id, with no title', async () => {
     const { pushRecent } = await load()
     pushRecent({ kind: 'note', id: id(1), title: 'A title', route: '/notes/x' } as never)

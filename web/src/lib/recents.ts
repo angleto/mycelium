@@ -23,6 +23,7 @@ import {
   withoutRecents,
 } from '../shared'
 import { getSession } from '../auth/session'
+import { migrateLegacyStorageKeys } from './legacyStorage'
 import { lookupPrefix } from './prefixLookup'
 
 export type { RecentRef }
@@ -70,6 +71,11 @@ function rewriteTitledRows(): void {
   }
 }
 
+// The keys of the build before the rename are moved first: main.tsx moves
+// them too, but only once every import, this module included, has run, so
+// a ``flow.recents.v1`` row would keep its title until the next load. The
+// move is idempotent and never overwrites a key already moved.
+migrateLegacyStorageKeys()
 try {
   rewriteTitledRows()
 } catch {
