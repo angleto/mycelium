@@ -9,6 +9,7 @@ import {
 
 import { lastWorkspaceId } from '../auth/session'
 import { useSession } from '../auth/useSession'
+import { carriesAny } from './focusScope'
 
 // Focus mode: narrow the project-scoped views (Notes, Tasks) to one
 // CLIENT (all its projects) and, optionally, to a single project
@@ -16,7 +17,8 @@ import { useSession } from '../auth/useSession'
 //
 // The sidebar owns the client→projects data, so it pushes the
 // selected client's project-tag ids via setClientProjectIds; consumers
-// only read `focusIds` (the effective project-tag-id allow-list) and
+// read `inFocus` (the membership rule of lib/focusScope.ts applied to
+// the focus), or `scopeTagIds` to hand the same scope to the server, and
 // `active`.
 //
 // TENANCY. A focus is a property of the ACTIVE WORKSPACE, not of the
@@ -113,12 +115,15 @@ type FocusCtx = {
   // sidebar, which owns the project list.
   clientName: string
   projectName: string
-  focusIds: string[]
-  // Tag ids for a HARD scope query (advisory what-now): a project focus is
-  // just that project's tag; a client focus is the client tag PLUS its
-  // project tags, so it scopes even before the project list loads and also
-  // catches tasks tagged with the client but no project.
+  // The tags an item must carry one of to be in the focus (see carriesAny):
+  // a project focus is that project's tag; a client focus is the client tag
+  // PLUS its project tags, so it scopes even before the project list loads
+  // and also catches items tagged with the client but no project. Empty
+  // when no focus is active.
   scopeTagIds: string[]
+  // Whether an item with these tags is shown under the focus: always when
+  // no focus is active.
+  inFocus: (tags: readonly { id: string }[] | null | undefined) => boolean
   active: boolean
   setClient: (id: string, name: string) => void
   setProject: (id: string) => void
@@ -137,8 +142,8 @@ const Ctx = createContext<FocusCtx>({
   projectId: '',
   clientName: '',
   projectName: '',
-  focusIds: [],
   scopeTagIds: [],
+  inFocus: () => true,
   active: false,
   setClient: () => {},
   setProject: () => {},
@@ -191,26 +196,19 @@ function FocusState({ wsId, children }: { wsId: string; children: ReactNode }) {
     [write],
   )
   const clear = useCallback(() => write(EMPTY), [write])
-
   const value = useMemo<FocusCtx>(() => {
-    const focusIds = projectId
-      ? [projectId]
-      : clientId
-        ? clientProjectIds
-        : []
-    const scopeTagIds = projectId
-      ? [projectId]
-      : clientId
-        ? [clientId, ...clientProjectIds]
-        : []
+    const active = !!clientId || !!projectId
+    const scopeTagIds = projectId ? [projectId] : clientId ? [clientId, ...clientProjectIds] : []
+    const inFocus = (tags: readonly { id: string }[] | null | undefined) =>
+      !active || carriesAny(tags, scopeTagIds)
     return {
       clientId,
       projectId,
       clientName,
       projectName,
-      focusIds,
       scopeTagIds,
-      active: !!clientId || !!projectId,
+      inFocus,
+      active,
       setClient,
       setProject,
       setFocus,

@@ -169,7 +169,7 @@ export function TasksRoute() {
   const session = useSession()
   const activeId = session?.workspaceId
   const {
-    focusIds,
+    inFocus,
     active: focusActive,
     clientId: focusClientId,
     projectId: focusProjectId,
@@ -1007,13 +1007,9 @@ export function TasksRoute() {
         return tasks.filter((t) => pred(t) || (structured(t) && serverIds.has(t.id)))
       })()
     : tasks
-  // Focus (sidebar): client (all its projects) or one project. Only
-  // tasks tagged with a focused project show — additive to the filter.
-  const focused = focusActive
-    ? matched.filter((tk) =>
-        (tk.tags ?? []).some((g) => focusIds.includes(g.id)),
-      )
-    : matched
+  // Focus (sidebar): a client or one project, by the one membership rule
+  // (lib/focusScope.ts), additive to the filter.
+  const focused = focusActive ? matched.filter((tk) => inFocus(tk.tags)) : matched
   // Date lens (scope + date focus). Two orthogonal axes:
   //   - scope (Today/Week/Month) narrows DATED tasks to the window;
   //   - dateFocus on/off decides whether UNDATED tasks are hidden.
