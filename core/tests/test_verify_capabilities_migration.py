@@ -124,7 +124,7 @@ async def test_down_and_up_with_rows() -> None:
             since = dict(
                 conn.execute(
                     text(
-                        "SELECT id::text, authority_since = created_at FROM ai_assistants "
+                        "SELECT id::text, authority_since > created_at FROM ai_assistants "
                         "WHERE id IN (:a, :b)"
                     ),
                     {"a": live_a, "b": dead_a},
@@ -145,9 +145,12 @@ async def test_down_and_up_with_rows() -> None:
                     "'authenticate_capability_token') ORDER BY 1"
                 )
             ).all()
-        # Grants made before the deploy by a live authority survive it; the
-        # one whose assistant was already off does not.
-        assert new == {"person": 1, "live": 1, "dead": 0}
+        # No grant made before the migration survives it, not even one whose
+        # authority is live: whether that authority lapsed before the
+        # migration no row records, so it starts at the migration's instant
+        # (third check of task 70138d5e; the backfill from created_at kept
+        # "person" and "live" at 1).
+        assert new == {"person": 0, "live": 0, "dead": 0}
         assert since == {str(live_a): True, str(dead_a): None}
         assert tuple(flags) == (2, 3)
         assert dict(acl) == {

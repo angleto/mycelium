@@ -1094,6 +1094,13 @@ decided.
 - Every request that has an effect under a single-use grant spends it.
   Every such route takes its session from `_capability_or_bearer`; nothing
   in the model finds a route that does not.
+- The runs start with no grant. The database starts every source's
+  authority at the instant of the migration that introduced it, so every
+  grant that existed before it is refused, as one that never existed would
+  be: what no trigger recorded before the migration (a lapse and a return)
+  cannot revive it. Starting the authority at the source's `created_at`
+  instead revived such grants for all four sources; the third check of task
+  70138d5e reproduced it, in `test_verify_cap_r3_lapse_before_the_deploy.py`.
 
 Preconditions the proofs were seen to need, each taken out of the model on
 2026-12-21: without a free row at the spend, `KSPEND` no longer keeps the

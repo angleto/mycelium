@@ -65,7 +65,10 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    unrevoked, an expiry pushed out after it had passed), when a membership,
    an assistant or a token moves to another person or workspace, when an
    assistant loses a scope key, and when a token's scope, assistant or
-   tenancy changes.
+   tenancy changes. The migration starts every live source at its own
+   instant, not at `created_at`: no row records whether a source lapsed
+   before it, so every grant minted before the migration is refused after
+   it (the reasoning of decision 4, applied to the history no trigger saw).
 3. **One function decides whether an agent credential authorises
    anything.** `agent_token_authority_since`: unrevoked, unexpired, its
    person active, its assistant (if bound) active, and since when all of
@@ -86,9 +89,9 @@ streaming route (ADR-0087) and the text downloads checked the answer.
 6. **A deleted minter is a dead minter.** `capability_tokens.minted_by_agent`
    records that an agent credential minted the grant; the id beside it can
    be emptied, the fact cannot. A CHECK says an id implies the flag. The
-   migration fills the flag from the id, and, for a grant whose minter was
-   deleted before it (the id already emptied), from the mint's audit
-   record, whose actor subject is the minting agent token.
+   migration fills the flag from the id; a grant whose minter was deleted
+   before it reads as a person's and is refused as every grant minted
+   before the migration is (decision 2).
 7. **The mint needs the authority live, in its own transaction.** A
    trigger before every insert into `capability_tokens` refuses a row for
    which `capability_usable` does not hold, after taking FOR SHARE on the
@@ -213,9 +216,8 @@ streaming route (ADR-0087) and the text downloads checked the answer.
   no route would have minted, or publish another actor in its session
   before minting, so this holds against every path of the server and not
   against such a caller.
-- A grant minted before migration 0112 by an agent token deleted before it,
-  whose mint record in the audit log does not name that token as its actor
-  subject, is read as a person's grant. It lives at most an hour after the
-  deploy.
+- Every grant minted before migration 0112 is refused after it, whoever
+  minted it: a grant in flight at the deploy (at most an hour old) has to be
+  minted again.
 - A second use refused while the first is in flight is not retried by the
   server: if the first fails, the caller retries with the same token.

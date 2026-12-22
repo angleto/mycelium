@@ -2,13 +2,16 @@
 
 Before that migration, deleting an assistant cascaded to its agent tokens and emptied
 ``capability_tokens.minted_by_agent_token_id`` (SET NULL), so nothing on the
-grant said an agent had made it. Filling ``minted_by_agent`` from that id
-alone read such a grant as a person's, and it stayed valid after the deploy
-(verification of 2026-12-08, observation O3). The mint's audit record still
-names the minting token as its actor subject; the migration reads it.
+grant said an agent had made it, and it read as a person's grant that stayed
+valid after the deploy (verification of 2026-12-08, observation O3). The
+migration starts every source's authority at its own instant, so no grant
+minted before it is accepted after it, whoever minted it: a person's own
+grant is refused too (third check of task 70138d5e, which found the
+backfill from ``created_at`` reviving grants minted before an unrecorded
+lapse).
 
-Observed failing with the backfill from the audit record removed (the agent
-grant authenticated after the upgrade, ``minted_by_agent`` false).
+Observed failing with the backfill from ``created_at`` (both grants
+authenticated after the upgrade, the agent's read as a person's).
 """
 
 from __future__ import annotations
@@ -111,16 +114,6 @@ async def test_a_grant_whose_minter_was_deleted_before_the_migration_is_dead_aft
                 ).scalar_one()
                 for name, raw in (("agent", by_agent), ("person", by_person))
             }
-            flagged = dict(
-                conn.execute(
-                    text(
-                        "SELECT token_hash = :a, minted_by_agent FROM capability_tokens "
-                        "WHERE token_hash IN (:a, :p)"
-                    ),
-                    {"a": _h(by_agent), "p": _h(by_person)},
-                ).all()
-            )
-        assert answers == {"agent": 0, "person": 1}
-        assert flagged == {True: True, False: False}
+        assert answers == {"agent": 0, "person": 0}
     finally:
         engine.dispose()

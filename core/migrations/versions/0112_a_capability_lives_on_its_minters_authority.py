@@ -35,8 +35,15 @@ What this migration makes true, in the database and nowhere else:
     before an expiry and read after it saw an expired minter or grant as
     live, and one that began before a mint and restarted a source after it
     dated the restart before the grant (found by the capability theory,
-    task fe7a2393, on 2026-12-21). Backfilled with ``created_at``, which is
-    when every live row became live as far as the database can tell.
+    task fe7a2393, on 2026-12-21). Backfilled with the instant of this
+    migration, not with ``created_at``: whether a source lapsed before it
+    (deactivated and reactivated, revoked and unrevoked, made guest and
+    back, or anything between a downgrade and this upgrade) no row records,
+    and ``created_at`` would read every such source as live without a break,
+    bringing back the grants minted before the lapse (found by the third
+    check of task 70138d5e). Every grant minted before the migration is
+    therefore refused after it, whoever minted it; a grant lives at most an
+    hour, so a deploy costs at most a new mint of what was in flight.
 
 ``agent_token_authority_since(token)``
     The one place that decides whether an agent credential authorises
@@ -90,9 +97,9 @@ What this migration makes true, in the database and nowhere else:
     reference and is emptied when the token row goes (SET NULL, kept so
     the grant stays on record); this flag is the fact, so a grant whose
     minter is gone is refused instead of read as a person's. A CHECK says
-    an id implies the flag. Backfilled from the id, and for a grant whose
-    minter was deleted before this revision from the mint's audit record
-    (see ``_MINTED_BY_A_DELETED_AGENT``).
+    an id implies the flag. Backfilled from the id; a grant whose minter was
+    deleted before this revision reads as a person's, and is refused all
+    the same, as every grant minted before it is.
 
 ``authenticate_capability_token``
     Returns, besides the principal, whether an agent minted the grant and
@@ -714,36 +721,6 @@ CREATE OR REPLACE FUNCTION public.authenticate_agent_token(
     $fn$;
 """
 
-# Grants an agent credential minted before this revision, whose credential
-# was deleted before it too (an assistant deleted cascades to its tokens):
-# the reference was emptied by SET NULL and nothing on the row says an
-# agent made them, so the flag above would read them as a person's. The
-# mint's audit record still says who: ``capability_tokens.mint`` writes one
-# in the minting session, whose actor subject is the agent token on both
-# doors an agent mints through (``human_api`` on REST, ``mcp_token`` on
-# MCP) and NULL for a person's own session. A subject that is no agent
-# token any more is the deleted minter. Excluded: a subject that is a
-# capability (the redemption door publishes the capability's id as
-# ``mcp_token``; no redemption mints, the exclusion keeps it that way).
-# What it does not catch: a grant with no mint record (the record is
-# append-only, so only one written before the mint was audited), which
-# stays a person's grant and lives at most an hour after the deploy.
-_MINTED_BY_A_DELETED_AGENT = """
-UPDATE capability_tokens c SET minted_by_agent = true
- WHERE c.minted_by_agent_token_id IS NULL
-   AND NOT c.minted_by_agent
-   AND EXISTS (
-     SELECT 1 FROM activity_log l
-      WHERE l.org_id = c.org_id
-        AND l.entity = 'capability_token'
-        AND l.entity_id = c.id
-        AND l.action = 'mint'
-        AND l.actor_kind IN ('human_api', 'mcp_token')
-        AND l.actor_subject_id IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM agent_tokens t WHERE t.id = l.actor_subject_id)
-        AND NOT EXISTS (SELECT 1 FROM capability_tokens k WHERE k.id = l.actor_subject_id))
-"""
-
 # (table, the column the trigger function reads to decide liveness,
 #  the CHECK that ties authority_since to it, trigger function, its body)
 _SOURCES: tuple[tuple[str, str, str, str], ...] = (
@@ -760,7 +737,7 @@ def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     for table, live, fn, body in _SOURCES:
         op.add_column(table, sa.Column("authority_since", sa.DateTime(timezone=True)))
-        op.execute(f"UPDATE {table} SET authority_since = created_at WHERE {live}")
+        op.execute(f"UPDATE {table} SET authority_since = clock_timestamp() WHERE {live}")
         op.create_check_constraint(
             op.f(f"ck_{table}_authority_since_iff_live"),
             table,
@@ -780,7 +757,6 @@ def upgrade() -> None:
         "UPDATE capability_tokens SET minted_by_agent = true "
         "WHERE minted_by_agent_token_id IS NOT NULL"
     )
-    op.execute(_MINTED_BY_A_DELETED_AGENT)
     op.create_check_constraint(
         op.f("ck_capability_tokens_minter_id_implies_agent"),
         "capability_tokens",
