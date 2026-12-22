@@ -4,7 +4,7 @@
 a link is a person's assertion: it can be drawn between notes nobody
 generated, and removed. This row is the fact of the generation. The
 application inserts and reads it, never updates nor deletes it (migration
-0113); it goes with either note. The erasure of a note reads it to reach what
+0120); it goes with either note. The erasure of a note reads it to reach what
 was generated from the note (``services.note_erasure``), and the database
 refuses to commit a note carrying ``origin_model_id`` without one.
 """
@@ -50,7 +50,7 @@ class GenerationSource(OrgScopedMixin, Base):
     assistant wrote, a handoff written into a work note. Exactly one output and one
     source per row; a note written from a note is a :class:`NoteDerivation`.
     Inserted and read by the application, never updated nor deleted
-    (migration 0113); the foreign keys take the row with either side. The
+    (migration 0120); the foreign keys take the row with either side. The
     erasure of a note reads it to reach those outputs."""
 
     __tablename__ = "generation_source"

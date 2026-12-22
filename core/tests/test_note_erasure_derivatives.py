@@ -1009,7 +1009,7 @@ async def test_the_upgrade_records_what_it_can_and_declares_what_it_cannot(
     handler = _Keep(level=logging.INFO)
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0111")
+        await asyncio.to_thread(_alembic, "downgrade", "0119")
         with engine.begin() as c:
             c.execute(
                 text("UPDATE notes SET origin_model_id = 'm' WHERE id IN (:c, :o)"),
@@ -1037,5 +1037,5 @@ async def test_the_upgrade_records_what_it_can_and_declares_what_it_cannot(
         engine.dispose()
     assert rows == [(src, child)]
     warned = [r.getMessage() for r in lines if r.levelno == logging.WARNING]
-    assert any(m.startswith("0113: 1 generated note(s) record no source") for m in warned)
-    assert f"0113: workspace {org}: 1 generated note(s) with no recorded source" in warned
+    assert any(m.startswith("0120: 1 generated note(s) record no source") for m in warned)
+    assert f"0120: workspace {org}: 1 generated note(s) with no recorded source" in warned

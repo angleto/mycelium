@@ -334,7 +334,7 @@ async def test_what_the_backfill_must_tie(
             mig._BACKFILL_WHOLE_NOTES,
         ):
             conn.exec_driver_sql(statement)
-        conn.exec_driver_sql("DROP TABLE lineage_0113")
+        conn.exec_driver_sql("DROP TABLE note_lineage_backfill")
         conn.execute(sa.text(f"ALTER TABLE generation_source ENABLE {trigger}"))
     if case != "a part deleted for good":
         async with _person(org, user) as s:

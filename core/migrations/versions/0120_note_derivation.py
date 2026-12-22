@@ -147,8 +147,8 @@ by the erasure, reads as an empty message, and an upgrade again does not
 make it a tombstone. Nothing erased comes back through the round trip; the
 marker does not either.
 
-Revision ID: 0113
-Revises: 0112
+Revision ID: 0120
+Revises: 0119
 Create Date: 2026-12-07
 """
 
@@ -163,8 +163,8 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
 
-revision: str = "0113"
-down_revision: str | None = "0112"
+revision: str = "0120"
+down_revision: str | None = "0119"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -319,12 +319,12 @@ def upgrade() -> None:
     )
     log = logging.getLogger("alembic.runtime.migration")
     (log.warning if orphans else log.info)(
-        "0113: %d generated note(s) record no source: what they were written from "
+        "0120: %d generated note(s) record no source: what they were written from "
         "was deleted before the derivation was recorded",
         sum(int(n) for _, n in orphans),
     )
     for org_id, n in orphans:
-        log.warning("0113: workspace %s: %d generated note(s) with no recorded source", org_id, n)
+        log.warning("0120: workspace %s: %d generated note(s) with no recorded source", org_id, n)
     op.execute(_GENERATED_HAVE_A_SOURCE)
     op.execute(
         "CREATE CONSTRAINT TRIGGER trg_notes_generated_have_a_source "
@@ -362,7 +362,7 @@ def upgrade() -> None:
     op.execute(_LINEAGE)
     op.execute(_BACKFILL_WHOLE_PARTS)
     op.execute(_BACKFILL_WHOLE_NOTES)
-    op.execute("DROP TABLE lineage_0113")
+    op.execute("DROP TABLE note_lineage_backfill")
     op.execute(_SEALED.format(pointer=_POINTER_OF_A_GONE_REVISION))
     for col in (
         "derived_note_id",
@@ -503,7 +503,7 @@ ON CONFLICT DO NOTHING
 
 # (note, a note its text came from), followed to the origin.
 _LINEAGE = f"""
-CREATE TEMPORARY TABLE lineage_0113 ON COMMIT DROP AS
+CREATE TEMPORARY TABLE note_lineage_backfill ON COMMIT DROP AS
 WITH RECURSIVE step AS (
     SELECT derived_note_id AS note_id, source_note_id FROM {_T}
     UNION
@@ -521,7 +521,7 @@ SELECT note_id, source_note_id FROM whole WHERE note_id <> source_note_id
 _BACKFILL_WHOLE_PARTS = f"""
 INSERT INTO {_G} (org_id, part_id, source_note_id)
 SELECT DISTINCT g.org_id, g.part_id, l.source_note_id
-FROM {_G} g JOIN lineage_0113 l ON l.note_id = g.source_note_id
+FROM {_G} g JOIN note_lineage_backfill l ON l.note_id = g.source_note_id
 WHERE g.part_id IS NOT NULL
 ON CONFLICT DO NOTHING
 """
@@ -529,7 +529,7 @@ ON CONFLICT DO NOTHING
 _BACKFILL_WHOLE_NOTES = f"""
 INSERT INTO {_T} (org_id, source_note_id, derived_note_id)
 SELECT DISTINCT d.org_id, l.source_note_id, d.derived_note_id
-FROM {_T} d JOIN lineage_0113 l ON l.note_id = d.derived_note_id
+FROM {_T} d JOIN note_lineage_backfill l ON l.note_id = d.derived_note_id
 ON CONFLICT DO NOTHING
 """
 
