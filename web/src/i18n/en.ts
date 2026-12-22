@@ -922,6 +922,22 @@ export const en = {
     revoke: 'Revoke',
     revoked: 'revoked {{when}}',
   },
+  taskMove: {
+    evidenceFor: 'What closing as {{state}} asks for',
+    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not archived, not itself closed as a duplicate or as not to be done.',
+    duplicateSearch: 'Find the original task',
+    closeAsDuplicate: 'Close as {{state}} of this task',
+    closeCiting: 'Close as {{state}} citing this decision',
+    decideReason: 'Or decide it now: why it is not to be done',
+    decideAndClose: 'Decide and close as {{state}}',
+    bulkMixed: 'No state is reachable from where every selected task is.',
+    bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
+    bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'The move did not reach the server, or its answer did not come back: the task shows the state it is in.',
+    rereadFailed: 'The task could not be read again: the state shown may be out of date.',
+    listRereadFailed: 'The tasks could not be read again: what is shown may be out of date.',
+    graphFailed: 'The workflow could not be read: no move is offered until the page is reloaded.',
+  },
   verifierPicker: {
     label: 'Verifier',
     hint: 'Who checks the work when it reaches verification. Nobody: an agent that did not do the work checks and closes it. A person: they asked to check it themselves, and no agent closes the task while they are named.',
@@ -3899,7 +3915,11 @@ export const en = {
     httpStatus: 'HTTP',
     receivedAt: 'Received',
   },
-  error: { generic: 'Something went wrong.', network: 'Network error.' },
+  error: {
+    generic: 'Something went wrong.',
+    network: 'Network error.',
+    unworded: 'The server answered HTTP {{status}} without saying why.',
+  },
 }
 
 export type Catalog = typeof en

@@ -1,12 +1,12 @@
-"""Capability-token service: mint / authenticate / consume.
+"""Capability-token service: mint / authenticate / spend / revoke.
 
 See ``models/capability_token.py`` and migration 0038. A capability
 token is an ephemeral, single-use, resource-scoped bearer credential:
 unlike an :class:`~mycelium_core.models.agent_token.AgentToken` it grants
-exactly one ``action`` on one resource and is consumed on first
-successful use. Minted by an already-authenticated principal (a member
-of the org); the raw value is returned once and only its SHA-256 digest
-is stored.
+exactly one ``action`` on one resource, and a single-use one is spent by
+its redemption, in the transaction of the work it guards. Minted by an
+already-authenticated principal (a member of the org); the raw value is
+returned once and only its SHA-256 digest is stored.
 
 Raw format: ``mycelium_cap_<43 url-safe chars>`` -- a discriminator prefix
 the verifier branches on (so a capability token never reaches the JWT /
@@ -25,11 +25,13 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import admin_session, deadline, disarm_needs_worker
-from mycelium_core.models.agent_token import AgentToken
+from mycelium_core.errors import AuthError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.capability_token import CapabilityToken
 from mycelium_core.models.membership import Role
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
+from mycelium_core.services.agent_tokens import assistant_scope_from_column
 from mycelium_core.services.rbac import require_role
 
 # Discriminator prefix. Distinct from ``mycelium_at_`` (agent tokens) so the
@@ -176,6 +178,16 @@ class AuthenticatedCapability:
     action: str
     resource_kind: str
     resource_id: uuid.UUID
+    # Whether an agent credential minted the grant. Its LIVENESS is already
+    # decided by the time this object exists (``capability_usable``, migration
+    # 0117); what is left for the caller is the route, which only the
+    # app-level gate knows, so the minter's scope rides along.
+    minted_by_agent: bool = False
+    # The minter's assistant scope, or None when no assistant stands behind
+    # the grant (a person's, or a bare token's). Same reading as
+    # ``agent_tokens.authenticate``: None is no per-route restriction, a list
+    # restricts, a malformed column is the empty list.
+    minter_scope: list[str] | None = None
 
 
 async def mint(
@@ -214,11 +226,13 @@ async def mint(
     raw = _generate_raw()
     # On the database's clock, because the database is what compares it.
     expires_at = await deadline(session, datetime.timedelta(seconds=ttl_seconds))
-    # Which CREDENTIAL is minting, read from the session rather than passed
-    # by the caller: every mint site already runs inside the tenant session
-    # that published it, so there is nothing to thread through eleven call
-    # sites and nothing a call site can forget to pass.
-    minted_by = await _session_agent_token_id(session)
+    # Which CREDENTIAL is minting, and when, are not set here: the database
+    # writes both (``capability_tokens_born_usable``, migration 0117) from
+    # the actor the session published, because they are the terms the
+    # liveness rule compares and the statement that inserts must not choose
+    # them. A lookup here, under the session's row-level security, could not
+    # see an account-wide credential acting outside its home workspace and
+    # wrote its grant as the person's.
     row = CapabilityToken(
         org_id=org_id,
         user_id=actor_id,
@@ -228,7 +242,6 @@ async def mint(
         resource_kind=resource_kind,
         resource_id=resource_id,
         expires_at=expires_at,
-        minted_by_agent_token_id=minted_by,
     )
     session.add(row)
     await session.flush()
@@ -244,42 +257,22 @@ async def mint(
     return MintResult(token_id=row.id, raw=raw, expires_at=expires_at)
 
 
-async def _session_agent_token_id(session: AsyncSession) -> uuid.UUID | None:
-    """The agent-token row id this session is acting under, or None.
-
-    ``app.current_actor_subject`` carries a capability-token id on the
-    redemption path and an ``agent_runs`` id inside the dispatch runtime,
-    so a value that resolves to no agent token means "not minted by an
-    agent credential" and is recorded as NULL. The join is what makes that
-    a fact rather than a guess.
-    """
-    raw = (
-        await session.execute(text("SELECT current_setting('app.current_actor_subject', true)"))
-    ).scalar()
-    if not raw:
-        return None
-    try:
-        candidate = uuid.UUID(str(raw))
-    except ValueError:
-        return None
-    return (
-        await session.execute(select(AgentToken.id).where(AgentToken.id == candidate))
-    ).scalar_one_or_none()
-
-
 async def authenticate(
     raw: str,
     *,
     session: AsyncSession | None = None,
 ) -> AuthenticatedCapability | None:
     """Resolve a raw capability token to its principal + resource
-    constraint, or ``None`` if unknown / expired / already consumed.
+    constraint, or ``None`` if it is not usable: unknown, expired, consumed,
+    revoked, or the authority that minted it has not been live without a
+    break since the mint (the person active and a member above guest, the
+    minting agent credential unrevoked, unexpired and its assistant active;
+    ``capability_usable``, migration 0117).
 
-    Does NOT consume: the caller stamps ``consumed_at`` via
-    :func:`consume` only after the guarded operation succeeds, so a
-    retried 409 (stale version) does not burn the token. The SECURITY
-    DEFINER ``authenticate_capability_token`` (migration 0038) crosses
-    the tenant boundary for the lookup."""
+    Does NOT spend: a single-use redemption spends with :func:`spend`, in
+    the transaction of the work it guards. The SECURITY DEFINER
+    ``authenticate_capability_token`` crosses the tenant boundary for the
+    lookup."""
     if not is_capability_token(raw):
         return None
     token_hash = _hash(raw)
@@ -295,7 +288,8 @@ async def _call_authenticate_fn(
     result = await session.execute(
         text(
             "SELECT out_token_id, out_user_id, out_org_id, out_action, "
-            "out_resource_kind, out_resource_id "
+            "out_resource_kind, out_resource_id, out_minted_by_agent, "
+            "out_minter_assistant_scope "
             "FROM authenticate_capability_token(:h)"
         ),
         {"h": token_hash},
@@ -310,6 +304,8 @@ async def _call_authenticate_fn(
         action=row[3],
         resource_kind=row[4],
         resource_id=row[5],
+        minted_by_agent=bool(row[6]),
+        minter_scope=assistant_scope_from_column(row[7]),
     )
 
 
@@ -331,14 +327,16 @@ async def arm_worker(session: AsyncSession, *, principal: AuthenticatedCapabilit
     have."""
     row = (
         await session.execute(
-            select(CapabilityToken.worker_id, CapabilityToken.minted_by_agent_token_id).where(
-                CapabilityToken.id == principal.token_id
-            )
+            select(
+                CapabilityToken.worker_id,
+                CapabilityToken.minted_by_agent_token_id,
+                CapabilityToken.minted_by_agent,
+            ).where(CapabilityToken.id == principal.token_id)
         )
     ).one_or_none()
     if row is None:
         return
-    worker_id, minted_by = row
+    worker_id, minted_by, by_agent = row
     if worker_id is not None and minted_by is not None:
         await workers_svc.declare(
             session,
@@ -347,59 +345,52 @@ async def arm_worker(session: AsyncSession, *, principal: AuthenticatedCapabilit
             worker_id=worker_id,
             delegated_by_token_id=minted_by,
         )
-    elif minted_by is None:
+    elif not by_agent:
         await disarm_needs_worker(session)
 
 
-async def consume(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
-    """Stamp ``consumed_at`` iff still unconsumed. Returns True if this
-    call consumed it, False if it was already consumed (lost the race).
-    Runs in the caller's tenant session (RLS-checked on org), in the
-    same transaction as the guarded write, so a rolled-back write
-    rolls back the consumption too."""
-    result = await session.execute(
-        text(
-            "UPDATE capability_tokens SET consumed_at = now(), updated_at = now() "
-            "WHERE id = :id AND consumed_at IS NULL"
-        ),
-        {"id": token_id},
-    )
-    return int(getattr(result, "rowcount", 0) or 0) == 1
+async def spend(session: AsyncSession, *, token_id: uuid.UUID) -> None:
+    """Spend a single-use capability in the caller's transaction, or raise.
 
+    Called by the redemption itself, BEFORE the work, in the transaction the
+    work runs in, so the two commit or roll back together: an error halfway
+    (a stale version, a diff that does not apply, a failed upload) leaves
+    the token unspent for the retry, and no effect can commit without the
+    spend having succeeded. There is no result to discard: a token that
+    could not be spent raises ``capability_token.invalid``, which aborts the
+    request before it does anything. Returning a bool, as ``consume`` did,
+    let the buffered uploads and the text-block writes write first and ignore
+    that the spend had failed, so concurrent uses of one token all landed
+    (task e80237da).
 
-async def claim_before_work(session: AsyncSession, *, token_id: uuid.UUID) -> bool:
-    """Spend a single-use token BEFORE long work, without ever waiting.
+    The database decides it, in one statement: an UPDATE conditioned on the
+    row being usable (``capability_usable``, migration 0117: unconsumed,
+    unrevoked, unexpired, its authority live since the mint) and RETURNING
+    the row it spent. Revocation, expiry and authority are read again here,
+    not only at authentication, because each can change between the two;
+    the predicate takes the ROW, so when a concurrent transaction has just
+    spent it the re-check runs on the version that transaction wrote.
 
-    For a write that takes minutes (a streamed upload), consuming after the
-    write leaves a window as long as the upload in which a second use of the
-    same token streams a duplicate. Claiming first closes it: the UPDATE holds
-    the token's row until the caller's transaction ends, and a rollback (the
-    work failed) leaves the token usable again.
-
-    What :func:`consume` would do with a concurrent second use is wait on that
-    row lock for the whole upload, holding a database connection, and only then
-    find the token spent. Here a row another transaction holds is SKIPPED, so
-    the second use gets False at once: a stolen token replayed in parallel
-    cannot park connections for the length of a slow upload. The price is that
-    a second use arriving while the first is still running is refused even if
-    the first later fails; the caller retries, and the token is still valid.
-
-    Revocation and expiry are checked again here, not only in
-    ``authenticate``, because a revoke can land between the two. A revoke
-    that arrives after the claim finds the token spent and reports so: from
-    then on the upload belongs to the claim.
-
-    Returns True iff this call claimed it."""
-    result = await session.execute(
-        text(
-            "UPDATE capability_tokens SET consumed_at = now(), updated_at = now() "
-            "WHERE id = (SELECT id FROM capability_tokens "
-            "WHERE id = :id AND consumed_at IS NULL AND revoked_at IS NULL "
-            "AND expires_at > now() FOR UPDATE SKIP LOCKED)"
-        ),
-        {"id": token_id},
-    )
-    return int(getattr(result, "rowcount", 0) or 0) == 1
+    A row another transaction holds is SKIPPED rather than waited on, so a
+    second use arriving while the first is still in flight is refused at
+    once: a replay in parallel cannot park a database connection for the
+    length of a slow upload (ADR-0087). The price is that such a second use
+    is refused even if the first later fails; the token is then still
+    valid, and the caller retries."""
+    spent = (
+        await session.execute(
+            text(
+                "UPDATE capability_tokens c SET consumed_at = now(), updated_at = now() "
+                "WHERE c.id = (SELECT id FROM capability_tokens WHERE id = :id "
+                "FOR UPDATE SKIP LOCKED) "
+                "AND capability_usable(c) "
+                "RETURNING c.id"
+            ),
+            {"id": token_id},
+        )
+    ).first()
+    if spent is None:
+        raise AuthError(MessageCode.CAPABILITY_TOKEN_INVALID)
 
 
 async def revoke(
@@ -454,10 +445,10 @@ __all__ = [
     "AuthenticatedCapability",
     "MintResult",
     "authenticate",
-    "consume",
     "is_capability_token",
     "mint",
     "revoke",
+    "spend",
     "text_block_action",
     "text_block_resource_kind",
 ]

@@ -67,7 +67,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import ExecKind, Task
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, billing
+from mycelium_core.services import audit, billing, handoff_form
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import memory as memory_svc
@@ -320,7 +320,7 @@ async def _run_tool(
             org_id=org_id,
             actor_id=actor_id,
             task_id=task.id,
-            handoff=handoff_svc.from_model(args),
+            handoff=handoff_form.from_model(args),
         )
         return f"handoff:{handoff.part_id}"
     if tool == "write_memory":
@@ -657,7 +657,7 @@ async def _drive(
         'Respond with a JSON object {"tool": name, "args": {...}}. '
         f'Allowed tools: {sorted(TOOL_ALLOWLIST)}. Use "finish" with '
         '{"output": "..."} when the work is complete. Before set_task_state into '
-        f"a checking station, write_handoff: {handoff_svc.ARGS_HINT}."
+        f"a checking station, write_handoff: {handoff_form.ARGS_HINT}."
     )
     last_output = ""
 

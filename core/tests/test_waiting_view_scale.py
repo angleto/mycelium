@@ -489,7 +489,7 @@ async def test_the_moves_of_other_workspaces_workers_are_not_read(
     installation has, and the bitmap because it hides, in nodes that name no
     table, the index entries it reads: the list read 1,204 moves for this workspace's 20 in two
     CI runs of 2026-12-21, and 20 in others. Observed failing without the
-    index of migration 0111: every move below read, none kept."""
+    index on the moves by workspace: every move below read, none kept."""
     mine, other = await _org(), await _org()
     _worker_moves_elsewhere(owner, other, 1_200)
     with owner.begin() as c:

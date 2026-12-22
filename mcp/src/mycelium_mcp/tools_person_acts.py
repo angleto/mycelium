@@ -25,6 +25,7 @@ from mycelium_mcp.server import mcp
 _ACTS: tuple[tuple[str, str], ...] = (
     # tasks (docs/adr/0102, docs/adr/0104)
     ("task_decide", "tasks.decide"),
+    ("task_decide_and_close", "tasks.decide_and_close"),
     ("task_revoke_decision", "tasks.revoke_decision"),
     ("set_task_budget", "tasks.set_budget"),
     ("set_escalation_threshold", "tasks.set_escalation_threshold"),

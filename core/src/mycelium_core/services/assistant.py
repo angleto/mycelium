@@ -55,8 +55,8 @@ from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
 from mycelium_core.services import agent_workers as workers_svc
+from mycelium_core.services import handoff_form, person_notify
 from mycelium_core.services import notes as notes_svc
-from mycelium_core.services import person_notify
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_handoff as _handoffs
@@ -121,7 +121,7 @@ _SYSTEM_PROMPT = (
     '    update_task     args: {"id", "title"?/"description"?/"priority"?}\n'
     '    set_task_state  args: {"id", "state" (target state name)}\n'
     '    add_task_comment args: {"id", "body"}\n'
-    f'    write_task_handoff args: {{"id", "handoff": {_handoffs.ARGS_HINT}}};'
+    f'    write_task_handoff args: {{"id", "handoff": {handoff_form.ARGS_HINT}}};'
     " needed before set_task_state into a checking state\n"
     "\n"
     "Workflow: call a tool, read its observation, then either call another"
@@ -445,7 +445,7 @@ async def _run_tool(
                 org_id=org_id,
                 actor_id=actor_id,
                 task_id=task_id,
-                handoff=_handoffs.from_model(args.get("handoff")),
+                handoff=handoff_form.from_model(args.get("handoff")),
             )
         except DomainError as exc:
             return f"error: the handoff was refused: {exc}"

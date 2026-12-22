@@ -129,17 +129,26 @@ export function NotificationsRoute() {
         return
       }
       const reg = await navigator.serviceWorker.ready
-      const sub =
-        (await reg.pushManager.getSubscription()) ??
-        (await reg.pushManager.subscribe({
+      const fresh = () =>
+        reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlB64ToUint8Array(vapidKey),
-        }))
-      const r = await authFetch('/notifications/push/subscribe', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(sub.toJSON()),
-      })
+        })
+      const register = (s: PushSubscription) =>
+        authFetch('/notifications/push/subscribe', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(s.toJSON()),
+        })
+      const sub = (await reg.pushManager.getSubscription()) ?? (await fresh())
+      let r = await register(sub)
+      if (r.status === 409) {
+        // This browser's subscription is registered to another person (who
+        // used this browser before). The server never hands it over; this
+        // browser gets a new subscription of its own instead.
+        await sub.unsubscribe()
+        r = await register(await fresh())
+      }
       if (!r.ok) {
         setErr(t('error.generic'))
         return

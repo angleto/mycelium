@@ -14,6 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mycelium_core.oauth.deployment import validate_public_base_url, validate_trusted_proxies
 from mycelium_core.oauth.redirects import validate_scheme_allowlist
+from mycelium_core.push_endpoints import DEFAULT_PUSH_SERVICE_HOSTS, normalise_hosts
 
 
 class Settings(BaseSettings):
@@ -1048,8 +1049,18 @@ class Settings(BaseSettings):
     vapid_public_key: str = ""
     vapid_private_key: str = ""
     vapid_subject: str = ""
-    # Timeout of one push-service request; ``pywebpush`` sets none by default,
-    # and the send runs in a thread the dispatcher cannot cancel (task ed06b8ef).
+    # The push services a browser subscription may point at, JSON list. An
+    # entry is a host matched exactly or ``.suffix`` for every host under it,
+    # and must name hosts of a service in ``push_endpoints.PUSH_SERVICES``
+    # (which knows the shape of its endpoints); anything else, IP literals
+    # included, is refused at startup. A subscription naming any other
+    # host is refused at registration and pruned at send
+    # (``mycelium_core.push_endpoints``).
+    webpush_push_service_hosts: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_PUSH_SERVICE_HOSTS)
+    )
+    # Timeout of one push-service request, connection included: a service
+    # answers in well under a second, and a stuck one must not hold the pass.
     webpush_timeout_seconds: float = 10.0
 
     # Conversational assistant (ADR-0026). When enabled, a free-text
@@ -1136,6 +1147,13 @@ class Settings(BaseSettings):
         self.oauth_private_use_redirect_schemes = sorted(
             validate_scheme_allowlist(self.oauth_private_use_redirect_schemes)
         )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_push_service_hosts(self) -> Settings:
+        """Refuse to start with a push service entry that could name anything
+        but a push service's host, and store the list normalised."""
+        self.webpush_push_service_hosts = normalise_hosts(self.webpush_push_service_hosts)
         return self
 
     @model_validator(mode="after")

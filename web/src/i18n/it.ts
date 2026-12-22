@@ -921,6 +921,22 @@ export const it: Catalog = {
     revoke: 'Revoca',
     revoked: 'revocata {{when}}',
   },
+  taskMove: {
+    evidenceFor: 'Cosa chiede la chiusura come {{state}}',
+    duplicateHint: 'Scegli il task di cui questo è un duplicato: è lì che vive il lavoro, quindi è un task aperto, non archiviato, non chiuso a sua volta come duplicato o come da non fare.',
+    duplicateSearch: 'Cerca il task originale',
+    closeAsDuplicate: 'Chiudi come {{state}} di questo task',
+    closeCiting: 'Chiudi come {{state}} citando questa decisione',
+    decideReason: 'Oppure decidi ora: perché non va fatto',
+    decideAndClose: 'Decidi e chiudi come {{state}}',
+    bulkMixed: 'Nessuno stato è raggiungibile da dove sono tutti i task selezionati.',
+    bulkDuplicate: '{{state}} nomina l\'originale di ciascun task: spostali uno alla volta.',
+    bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'La mossa non ha raggiunto il server, o la sua risposta non è tornata: il task mostra lo stato in cui è.',
+    rereadFailed: 'Non è stato possibile rileggere il task: lo stato mostrato potrebbe non essere aggiornato.',
+    listRereadFailed: 'Non è stato possibile rileggere i task: ciò che è mostrato potrebbe non essere aggiornato.',
+    graphFailed: 'Non è stato possibile leggere il workflow: nessuna mossa è proposta finché la pagina non viene ricaricata.',
+  },
   verifierPicker: {
     label: 'Verificatore',
     hint: "Chi controlla il lavoro quando arriva in verifica. Nessuno: lo controlla e lo chiude un agente che non ha fatto il lavoro. Una persona: ha chiesto di controllarlo lei, e nessun agente chiude il task finche' e' nominata.",
@@ -3887,5 +3903,9 @@ export const it: Catalog = {
     httpStatus: 'HTTP',
     receivedAt: 'Ricevuta',
   },
-  error: { generic: 'Si e verificato un errore.', network: 'Errore di rete.' },
+  error: {
+    generic: 'Si e verificato un errore.',
+    network: 'Errore di rete.',
+    unworded: 'Il server ha risposto HTTP {{status}} senza dire perché.',
+  },
 }
