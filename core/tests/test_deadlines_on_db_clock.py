@@ -136,27 +136,48 @@ async def test_an_agent_token_expires_on_the_clock_that_checks_it(
     _assert_lifetime(left, datetime.timedelta(days=1))
 
 
+async def _grant_by(org: uuid.UUID, user: uuid.UUID, token_id: uuid.UUID) -> str:
+    """A capability minted the way an agent's request mints one: inside a
+    session that publishes the agent token as the actor subject."""
+    async with tenant_session(
+        str(org), str(user), actor_kind="human_api", actor_subject_id=str(token_id)
+    ) as s:
+        grant = await capability_tokens.mint(
+            s,
+            org_id=org,
+            actor_id=user,
+            action=capability_tokens.ACTION_ATTACHMENT_READ,
+            resource_kind=capability_tokens.RESOURCE_NOTE,
+            resource_id=uuid.uuid4(),
+        )
+    return grant.raw
+
+
 async def test_a_never_expiring_minter_still_lends_its_authority() -> None:
     """``authenticate_agent_token`` reads a NULL expiry as never expiring;
-    ``minter_authority`` read it as expired, so a capability minted by such
-    a credential was refused at redemption although its minter was live."""
+    the minter check that sat in Python read it as expired, so a capability
+    minted by such a credential was refused at redemption although its
+    minter was live. Both now ask ``agent_token_authority_since``."""
     org, user = await _signup()
     async with tenant_session(str(org), str(user)) as s:
         res = await agent_tokens.mint(s, org_id=org, actor_id=user, name="t", ttl_days=None)
         assert res.token.expires_at is None
-        authority = await agent_tokens.minter_authority(s, res.token.id)
-    assert authority is not None
+    raw = await _grant_by(org, user, res.token.id)
+    assert await capability_tokens.authenticate(raw) is not None
 
 
 async def test_an_expired_minter_lends_nothing() -> None:
     org, user = await _signup()
     async with tenant_session(str(org), str(user)) as s:
         res = await agent_tokens.mint(s, org_id=org, actor_id=user, name="t", ttl_days=1)
+    raw = await _grant_by(org, user, res.token.id)
+    assert await capability_tokens.authenticate(raw) is not None
+    async with tenant_session(str(org), str(user)) as s:
         await s.execute(
             text("UPDATE agent_tokens SET expires_at = now() - interval '1 second' WHERE id = :i"),
             {"i": res.token.id},
         )
-        assert await agent_tokens.minter_authority(s, res.token.id) is None
+    assert await capability_tokens.authenticate(raw) is None
 
 
 async def test_a_telegram_link_code_expires_on_the_clock_that_consumes_it(

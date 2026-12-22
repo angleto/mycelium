@@ -1,0 +1,2507 @@
+-- Slice 10 of the core theory of Mycelium (task fe7a2393): capabilities.
+--
+-- A grant (capability_tokens) is one act on one object, minted by a
+-- person's session or by an agent's credential. Three claims: a single-use
+-- grant has at most one effect; a grant is accepted only while its minter
+-- is live; a reserved act done by an agent is covered by a grant a person
+-- minted for that act and that object. The third is a contract for code not
+-- yet written (task cfde7634).
+--
+-- One system holds the authority behind the grants, the grants, and any
+-- number of requests, and its steps interleave in any order. A request reads
+-- its bearer and spends the grant in two steps, because the code does
+-- (deps._capability_or_bearer calls authenticate, then spend) and because
+-- the defect of task e80237da lived between them. Every step takes the clock
+-- one instant on, so two steps never share an instant.
+--
+-- Parameters, universally quantified in every claim: su, the acts whose
+-- grants are single-use; rs, the acts reserved to a person; dl, the acts a
+-- person may delegate; P, whether a source that comes back is dated when
+-- its row is written (T) or at any instant up to then (F), which is what the
+-- code does.
+--
+-- The proofs are in the forms Symbolum accepts (symbolum.pin).
+
+-- What a capability's authority rests on: a person (users), their
+-- membership of a workspace (memberships), an assistant (ai_assistants), a
+-- credential (agent_tokens).
+datatype src = PERSON num | MEMBER num num | ASSIST num | CRED num
+
+-- What a grant is, fixed at the mint: GRANT u o g k x y t, the person it is
+-- attributed to, its workspace, whether an agent's session minted it, the
+-- minting credential, the act and the object it names, the instant of the
+-- mint (created_at).
+datatype grant = GRANT num num bool num num num num
+
+define GUSER : grant -> num
+  GUSER (GRANT u o g k x y t) = u
+end
+
+define GORG : grant -> num
+  GORG (GRANT u o g k x y t) = o
+end
+
+define GAGENT : grant -> bool
+  GAGENT (GRANT u o g k x y t) = g
+end
+
+define GCRED : grant -> num
+  GCRED (GRANT u o g k x y t) = k
+end
+
+define GACT : grant -> num
+  GACT (GRANT u o g k x y t) = x
+end
+
+define GOBJ : grant -> num
+  GOBJ (GRANT u o g k x y t) = y
+end
+
+define GMINT : grant -> num
+  GMINT (GRANT u o g k x y t) = t
+end
+
+-- The authority: which sources are on, since when (authority_since), which
+-- expire and when, and of each credential the person, whether an assistant
+-- is bound, and which.
+datatype auth = AUTH (src -> bool) (src -> num) (src -> bool) (src -> num) (num -> num) (num -> bool) (num -> num)
+
+-- The grants: minted, what each is, whether the minter's id is still on it
+-- (SET NULL empties it), its expiry, revoked, consumed.
+datatype grants = GRANTS (num -> bool) (num -> grant) (num -> bool) (num -> num) (num -> bool) (num -> bool)
+
+-- How far a request has gone: not started; its bearer read and accepted;
+-- its grant spent, in a transaction still open; committed; ended with no
+-- effect.
+datatype phase = IDLE | READ | SPENT | DONE | DROPPED
+
+-- The requests: the phase of each, the grant it presents, whether it
+-- presents one, whether an agent makes it, the act and the object it asks
+-- for; and the effects committed under each grant.
+datatype reqs = REQS (num -> phase) (num -> num) (num -> bool) (num -> bool) (num -> num) (num -> num) (num -> num)
+
+datatype cst = CST num auth grants reqs
+
+define NOW : cst -> num
+  NOW (CST n a g q) = n
+end
+
+define AU : cst -> auth
+  AU (CST n a g q) = a
+end
+
+define GR : cst -> grants
+  GR (CST n a g q) = g
+end
+
+define RQ : cst -> reqs
+  RQ (CST n a g q) = q
+end
+
+define ON : auth -> src -> bool
+  ON (AUTH l s h e tu tb ta) = l
+end
+
+define SINCE : auth -> src -> num
+  SINCE (AUTH l s h e tu tb ta) = s
+end
+
+define HX : auth -> src -> bool
+  HX (AUTH l s h e tu tb ta) = h
+end
+
+define XAT : auth -> src -> num
+  XAT (AUTH l s h e tu tb ta) = e
+end
+
+define TUSER : auth -> num -> num
+  TUSER (AUTH l s h e tu tb ta) = tu
+end
+
+define TBOUND : auth -> num -> bool
+  TBOUND (AUTH l s h e tu tb ta) = tb
+end
+
+define TASSIST : auth -> num -> num
+  TASSIST (AUTH l s h e tu tb ta) = ta
+end
+
+define MINTED : grants -> num -> bool
+  MINTED (GRANTS m g i x r c) = m
+end
+
+define TERMS : grants -> num -> grant
+  TERMS (GRANTS m g i x r c) = g
+end
+
+define HASID : grants -> num -> bool
+  HASID (GRANTS m g i x r c) = i
+end
+
+define CEXP : grants -> num -> num
+  CEXP (GRANTS m g i x r c) = x
+end
+
+define REVOKED : grants -> num -> bool
+  REVOKED (GRANTS m g i x r c) = r
+end
+
+define CONSUMED : grants -> num -> bool
+  CONSUMED (GRANTS m g i x r c) = c
+end
+
+define PH : reqs -> num -> phase
+  PH (REQS p c v a x y e) = p
+end
+
+define RC : reqs -> num -> num
+  RC (REQS p c v a x y e) = c
+end
+
+define VIACAP : reqs -> num -> bool
+  VIACAP (REQS p c v a x y e) = v
+end
+
+define BYAGENT : reqs -> num -> bool
+  BYAGENT (REQS p c v a x y e) = a
+end
+
+define RACT : reqs -> num -> num
+  RACT (REQS p c v a x y e) = x
+end
+
+define ROBJ : reqs -> num -> num
+  ROBJ (REQS p c v a x y e) = y
+end
+
+define EFFECTS : reqs -> num -> num
+  EFFECTS (REQS p c v a x y e) = e
+end
+
+-- A source is live at n: on, and not past its expiry.
+define LIVE := \n:num. \a:auth. \s:src. ON a s /\ (HX a s ==> n < XAT a s)
+
+-- The sources a grant rests on, as the rows stand (member_authority_since,
+-- agent_token_authority_since): the person and their membership; and, when
+-- an agent minted it, the credential, its person, and its assistant if one
+-- is bound.
+define RESTS := \a:auth. \g:grant. \s:src. s = PERSON (GUSER g) \/ s = MEMBER (GORG g) (GUSER g) \/ (GAGENT g /\ (s = CRED (GCRED g) \/ s = PERSON (TUSER a (GCRED g)) \/ (TBOUND a (GCRED g) /\ s = ASSIST (TASSIST a (GCRED g)))))
+
+-- The minter of g is live at n.
+define MINTER_LIVE := \n:num. \a:auth. \g:grant. !s:src. RESTS a g s ==> LIVE n a s
+
+-- ... and has been since the mint, by the instants the rows carry.
+define MINTER_SINCE := \n:num. \a:auth. \g:grant. !s:src. RESTS a g s ==> (LIVE n a s /\ SINCE a s <= GMINT g)
+
+-- capability_usable.
+define USABLE := \z:cst. \c:num. MINTED (GR z) c /\ ~CONSUMED (GR z) c /\ ~REVOKED (GR z) c /\ NOW z < CEXP (GR z) c /\ (GAGENT (TERMS (GR z) c) ==> HASID (GR z) c) /\ MINTER_SINCE (NOW z) (AU z) (TERMS (GR z) c)
+
+theorem USABLE_LIVE : !z c. USABLE z c ==> MINTER_LIVE (NOW z) (AU z) (TERMS (GR z) c)
+proof
+  fix z c
+  rewrite USABLE, MINTER_LIVE, MINTER_SINCE
+  assume h
+  fix s
+  assume hs
+  have h1 : !s:src. RESTS (AU z) (TERMS (GR z) c) s ==> (LIVE (NOW z) (AU z) s /\ SINCE (AU z) s <= GMINT (TERMS (GR z) c)) by auto from h
+  have h2 : RESTS (AU z) (TERMS (GR z) c) s ==> (LIVE (NOW z) (AU z) s /\ SINCE (AU z) s <= GMINT (TERMS (GR z) c)) by exact h1
+  by lra from h2, hs
+qed
+
+-- When a restarted source is dated. P says the instant is read when the row
+-- is written; without P it is any instant up to then, as the start of a
+-- transaction is (now()).
+define STAMP := \P:bool. \n:num. \w:num. (P ==> w = SUC n) /\ w <= SUC n
+
+-- The authority's own changes, on any source s:
+--   AOFF s               goes off: deactivated, made a guest or removed from
+--                        the workspace, revoked.
+--   AON s w              comes back, dated w.
+--   ARESTART s w         is restarted while on, dated w: an assistant loses a
+--                        scope key or changes hands.
+--   AEXPIRY s h e        its expiry becomes e (none, without h); one that had
+--                        passed restarts it at the instant of the write,
+--                        whatever P, since the code reads clock_timestamp()
+--                        there.
+--   AREBIND k u tb ta w  credential k's person, assistant or scope changes,
+--                        which restarts it, dated w.
+datatype aop = AOFF src | AON src num | ARESTART src num | AEXPIRY src bool num | AREBIND num num bool num num
+
+define ASTEP : bool -> num -> aop -> auth -> auth -> bool
+  ASTEP P n (AOFF s) a b = (SINCE b = SINCE a /\ HX b = HX a /\ XAT b = XAT a /\ TUSER b = TUSER a /\ TBOUND b = TBOUND a /\ TASSIST b = TASSIST a /\ ~ON b s /\ (!y:src. ~(y = s) ==> ON b y = ON a y))
+  ASTEP P n (AON s w) a b = (~ON a s /\ STAMP P n w /\ HX b = HX a /\ XAT b = XAT a /\ TUSER b = TUSER a /\ TBOUND b = TBOUND a /\ TASSIST b = TASSIST a /\ ON b s /\ SINCE b s = w /\ (!y:src. ~(y = s) ==> (ON b y = ON a y /\ SINCE b y = SINCE a y)))
+  ASTEP P n (ARESTART s w) a b = (ON a s /\ STAMP P n w /\ ON b = ON a /\ HX b = HX a /\ XAT b = XAT a /\ TUSER b = TUSER a /\ TBOUND b = TBOUND a /\ TASSIST b = TASSIST a /\ SINCE b s = w /\ (!y:src. ~(y = s) ==> SINCE b y = SINCE a y))
+  ASTEP P n (AEXPIRY s h e) a b = (ON b = ON a /\ TUSER b = TUSER a /\ TBOUND b = TBOUND a /\ TASSIST b = TASSIST a /\ HX b s = h /\ XAT b s = e /\ ((HX a s /\ XAT a s <= n) ==> SINCE b s = SUC n) /\ (~(HX a s /\ XAT a s <= n) ==> SINCE b s = SINCE a s) /\ (!y:src. ~(y = s) ==> (HX b y = HX a y /\ XAT b y = XAT a y /\ SINCE b y = SINCE a y)))
+  ASTEP P n (AREBIND k u tb ta w) a b = (STAMP P n w /\ ON b = ON a /\ HX b = HX a /\ XAT b = XAT a /\ TUSER b k = u /\ TBOUND b k = tb /\ TASSIST b k = ta /\ SINCE b (CRED k) = w /\ (!y:src. ~(y = CRED k) ==> SINCE b y = SINCE a y) /\ (!j:num. ~(j = k) ==> (TUSER b j = TUSER a j /\ TBOUND b j = TBOUND a j /\ TASSIST b j = TASSIST a j)))
+end
+
+-- A source found live after a step, since an instant the clock had passed
+-- before it, was live before the step since the same instant.
+theorem ASTEP_NO_REVIVAL : !n o a b s. ASTEP T n o a b ==> LIVE (SUC n) b s ==> SINCE b s <= n ==> (LIVE n a s /\ SINCE a s = SINCE b s)
+proof
+  fix n o a b s
+  induction o using AOP_INDUCT
+  case 1 x:
+    rewrite ASTEP, LIVE
+    assume h hl hs
+    have e1 : SINCE b = SINCE a by auto from h
+    have e2 : HX b = HX a by auto from h
+    have e3 : XAT b = XAT a by auto from h
+    have hn : ~ON b x by auto from h
+    have ho : ON b s by lra from hl
+    have hy : !y:src. ~(y = x) ==> ON b y = ON a y by auto from h
+    have hys : ~(s = x) ==> ON b s = ON a s by exact hy
+    have hd : ~(s = x)
+    proof
+      assume e
+      rewrite e at ho
+      by lra from ho, hn
+    qed
+    have hx : HX b s ==> SUC n < XAT b s by lra from hl
+    rewrite e2, e3 at hx
+    rewrite e1
+    have hx2 : HX a s ==> n < XAT a s
+    proof
+      assume q
+      have q2 : SUC n < XAT a s by lra from hx, q
+      by arith from q2
+    qed
+    have r : SINCE a s = SINCE a s by simp
+    by lra from hys, hd, ho, hx2, r
+  case 2 x w:
+    rewrite ASTEP, LIVE, STAMP
+    assume h hl hs
+    have e2 : HX b = HX a by auto from h
+    have e3 : XAT b = XAT a by auto from h
+    have hw : w = SUC n by auto from h
+    have hsw : SINCE b x = w by auto from h
+    have ho : ON b s by lra from hl
+    have hy : !y:src. ~(y = x) ==> (ON b y = ON a y /\ SINCE b y = SINCE a y) by auto from h
+    have hys : ~(s = x) ==> (ON b s = ON a s /\ SINCE b s = SINCE a s) by exact hy
+    have hd : ~(s = x)
+    proof
+      assume e
+      rewrite e, hsw, hw at hs
+      have bad : ~(SUC n <= n) by arith
+      by lra from hs, bad
+    qed
+    have hx : HX b s ==> SUC n < XAT b s by lra from hl
+    rewrite e2, e3 at hx
+    have hx2 : HX a s ==> n < XAT a s
+    proof
+      assume q
+      have q2 : SUC n < XAT a s by lra from hx, q
+      by arith from q2
+    qed
+    have h9 : ON b s = ON a s /\ SINCE b s = SINCE a s by lra from hys, hd
+    have h8 : SINCE b s = SINCE a s by lra from h9
+    rewrite h8
+    have r : SINCE a s = SINCE a s by simp
+    by lra from h9, ho, hx2, r
+  case 3 x w:
+    rewrite ASTEP, LIVE, STAMP
+    assume h hl hs
+    have e1 : ON b = ON a by auto from h
+    have e2 : HX b = HX a by auto from h
+    have e3 : XAT b = XAT a by auto from h
+    have hw : w = SUC n by auto from h
+    have hsw : SINCE b x = w by auto from h
+    have ho : ON b s by lra from hl
+    rewrite e1 at ho
+    have hy : !y:src. ~(y = x) ==> SINCE b y = SINCE a y by auto from h
+    have hys : ~(s = x) ==> SINCE b s = SINCE a s by exact hy
+    have hd : ~(s = x)
+    proof
+      assume e
+      rewrite e, hsw, hw at hs
+      have bad : ~(SUC n <= n) by arith
+      by lra from hs, bad
+    qed
+    have hx : HX b s ==> SUC n < XAT b s by lra from hl
+    rewrite e2, e3 at hx
+    have hx2 : HX a s ==> n < XAT a s
+    proof
+      assume q
+      have q2 : SUC n < XAT a s by lra from hx, q
+      by arith from q2
+    qed
+    have h8 : SINCE b s = SINCE a s by lra from hys, hd
+    rewrite h8
+    have r : SINCE a s = SINCE a s by simp
+    by lra from ho, hx2, r
+  case 4 x h2 e:
+    rewrite ASTEP, LIVE
+    assume h hl hs
+    have e1 : ON b = ON a by auto from h
+    have ho : ON b s by lra from hl
+    rewrite e1 at ho
+    have hx : HX b s ==> SUC n < XAT b s by lra from hl
+    have hy : !y:src. ~(y = x) ==> (HX b y = HX a y /\ XAT b y = XAT a y /\ SINCE b y = SINCE a y) by auto from h
+    have hys : ~(s = x) ==> (HX b s = HX a s /\ XAT b s = XAT a s /\ SINCE b s = SINCE a s) by exact hy
+    have p1 : (HX a x /\ XAT a x <= n) ==> SINCE b x = SUC n by auto from h
+    have p2 : ~(HX a x /\ XAT a x <= n) ==> SINCE b x = SINCE a x by auto from h
+    cases hc : s = x
+    case pos:
+      rewrite hc at hs
+      rewrite hc at ho
+      rewrite hc
+      have hn : ~(HX a x /\ XAT a x <= n)
+      proof
+        assume q
+        have q2 : SINCE b x = SUC n by lra from p1, q
+        have bad : ~(SINCE b x <= n) by arith from q2
+        by lra from hs, bad
+      qed
+      have h8 : SINCE b x = SINCE a x by lra from p2, hn
+      have hx2 : HX a x ==> n < XAT a x
+      proof
+        assume q
+        have q2 : ~(XAT a x <= n) by lra from hn, q
+        by arith from q2
+      qed
+      rewrite h8
+      have r : SINCE a x = SINCE a x by simp
+      by lra from ho, hx2, r
+    case neg:
+      have h9 : HX b s = HX a s /\ XAT b s = XAT a s /\ SINCE b s = SINCE a s by lra from hys, hc
+      have f1 : HX b s = HX a s by lra from h9
+      have f2 : XAT b s = XAT a s by auto from h9
+      have f3 : SINCE b s = SINCE a s by auto from h9
+      rewrite f1, f2 at hx
+      have hx2 : HX a s ==> n < XAT a s
+      proof
+        assume q
+        have q2 : SUC n < XAT a s by lra from hx, q
+        by arith from q2
+      qed
+      rewrite f3
+      have r : SINCE a s = SINCE a s by simp
+      by lra from ho, hx2, r
+    end
+  case 5 k u tb ta w:
+    rewrite ASTEP, LIVE, STAMP
+    assume h hl hs
+    have e1 : ON b = ON a by auto from h
+    have e2 : HX b = HX a by auto from h
+    have e3 : XAT b = XAT a by auto from h
+    have hw : w = SUC n by auto from h
+    have hsw : SINCE b (CRED k) = w by auto from h
+    have ho : ON b s by lra from hl
+    rewrite e1 at ho
+    have hy : !y:src. ~(y = CRED k) ==> SINCE b y = SINCE a y by auto from h
+    have hys : ~(s = CRED k) ==> SINCE b s = SINCE a s by exact hy
+    have hd : ~(s = CRED k)
+    proof
+      assume e
+      rewrite e, hsw, hw at hs
+      have bad : ~(SUC n <= n) by arith
+      by lra from hs, bad
+    qed
+    have hx : HX b s ==> SUC n < XAT b s by lra from hl
+    rewrite e2, e3 at hx
+    have hx2 : HX a s ==> n < XAT a s
+    proof
+      assume q
+      have q2 : SUC n < XAT a s by lra from hx, q
+      by arith from q2
+    qed
+    have h8 : SINCE b s = SINCE a s by lra from hys, hd
+    rewrite h8
+    have r : SINCE a s = SINCE a s by simp
+    by lra from ho, hx2, r
+  end
+qed
+
+-- What a grant rests on does not move under it unseen: after a step it
+-- rests on the same source, or on one restarted by the step.
+theorem ASTEP_RESTS : !n o a b g s. ASTEP T n o a b ==> RESTS a g s ==> (RESTS b g s \/ (?z:src. RESTS b g z /\ SINCE b z = SUC n))
+proof
+  fix n o a b g s
+  induction o using AOP_INDUCT
+  case 1 x:
+    rewrite ASTEP
+    assume h
+    have e1 : TUSER b = TUSER a by auto from h
+    have e2 : TBOUND b = TBOUND a by auto from h
+    have e3 : TASSIST b = TASSIST a by auto from h
+    rewrite RESTS, e1, e2, e3
+    assume q
+    left
+    by exact q
+  case 2 x w:
+    rewrite ASTEP
+    assume h
+    have e1 : TUSER b = TUSER a by auto from h
+    have e2 : TBOUND b = TBOUND a by auto from h
+    have e3 : TASSIST b = TASSIST a by auto from h
+    rewrite RESTS, e1, e2, e3
+    assume q
+    left
+    by exact q
+  case 3 x w:
+    rewrite ASTEP
+    assume h
+    have e1 : TUSER b = TUSER a by auto from h
+    have e2 : TBOUND b = TBOUND a by auto from h
+    have e3 : TASSIST b = TASSIST a by auto from h
+    rewrite RESTS, e1, e2, e3
+    assume q
+    left
+    by exact q
+  case 4 x h2 e:
+    rewrite ASTEP
+    assume h
+    have e1 : TUSER b = TUSER a by auto from h
+    have e2 : TBOUND b = TBOUND a by auto from h
+    have e3 : TASSIST b = TASSIST a by auto from h
+    rewrite RESTS, e1, e2, e3
+    assume q
+    left
+    by exact q
+  case 5 k u tb ta w:
+    rewrite ASTEP, STAMP
+    assume h q
+    have hw : w = SUC n by auto from h
+    have hsw : SINCE b (CRED k) = w by auto from h
+    have hj : !j:num. ~(j = k) ==> (TUSER b j = TUSER a j /\ TBOUND b j = TBOUND a j /\ TASSIST b j = TASSIST a j) by auto from h
+    cases hc : GAGENT g /\ GCRED g = k
+    case pos:
+      have hk : GCRED g = k by lra from hc
+      have hg : GAGENT g by lra from hc
+      right
+      witness CRED k
+      split
+      case left:
+        rewrite RESTS, hk
+        have r : CRED k = CRED k by simp
+        by lra from hg, r
+      case right:
+        rewrite hsw, hw
+      end
+    case neg:
+      left
+      cases ha : GAGENT g
+      case pos:
+        have hk : ~(GCRED g = k) by lra from hc, ha
+        have hjj : ~(GCRED g = k) ==> (TUSER b (GCRED g) = TUSER a (GCRED g) /\ TBOUND b (GCRED g) = TBOUND a (GCRED g) /\ TASSIST b (GCRED g) = TASSIST a (GCRED g)) by exact hj
+        have hjk : TUSER b (GCRED g) = TUSER a (GCRED g) /\ TBOUND b (GCRED g) = TBOUND a (GCRED g) /\ TASSIST b (GCRED g) = TASSIST a (GCRED g) by lra from hjj, hk
+        rewrite RESTS, hjk
+        rewrite RESTS at q
+        by exact q
+      case neg:
+        rewrite RESTS
+        rewrite RESTS at q
+        by lra from q, ha
+      end
+    end
+  end
+qed
+
+-- The operations. Every step takes the clock one instant on.
+--   KTICK                       time passes.
+--   KAUTH o                     the authority changes.
+--   KDELETE k                   credential k is deleted: off, and its id
+--                               emptied on the grants it minted.
+--   KMINT c u o g k x y t e     grant c is minted by a transaction that began
+--                               at t, for the act x on the object y, expiring
+--                               at e; g says an agent's session minted it,
+--                               with credential k. It must be usable once
+--                               written.
+--   KREVOKE c                   grant c is revoked, once no open spend holds
+--                               its row.
+--   KREDEEM r c x y             request r is accepted with grant c, asking
+--                               for x on y: usable, for that act and object,
+--                               single-use, and for a reserved act minted by
+--                               a person and delegable. It counts as an
+--                               agent's: whoever holds the bearer.
+--   KSPEND r                    r spends its grant, read again, on a row no
+--                               open transaction holds.
+--   KCOMMIT r                   the spend and one effect commit.
+--   KABORT r                    r ends with no effect.
+--   KSERVE c x y                a multi-use read is served.
+--   KDIRECT r g x y             an act is done with no grant, by an agent
+--                               when g; a reserved one only by a person.
+datatype kop = KTICK | KAUTH aop | KDELETE num | KMINT num num num bool num num num num num | KREVOKE num | KREDEEM num num num num | KSPEND num | KCOMMIT num | KABORT num | KSERVE num num num | KDIRECT num bool num num
+
+datatype kops = KNIL | KCONS kop kops
+
+-- Only the phase of request r moved, to p.
+define PHASE_ONLY := \a:reqs. \b:reqs. \r:num. \p:phase. PH b r = p /\ (!q:num. ~(q = r) ==> PH b q = PH a q) /\ RC b = RC a /\ VIACAP b = VIACAP a /\ BYAGENT b = BYAGENT a /\ RACT b = RACT a /\ ROBJ b = ROBJ a
+
+-- Request r is written: its phase p, its grant c when v, made by an agent
+-- when g, asking for the act x on the object y. Nothing else moves.
+define ASKS := \a:reqs. \b:reqs. \r:num. \p:phase. \c:num. \v:bool. \g:bool. \x:num. \y:num. PH b r = p /\ RC b r = c /\ (VIACAP b r <=> v) /\ (BYAGENT b r <=> g) /\ RACT b r = x /\ ROBJ b r = y /\ EFFECTS b = EFFECTS a /\ (!q:num. ~(q = r) ==> (PH b q = PH a q /\ RC b q = RC a q /\ (VIACAP b q <=> VIACAP a q) /\ (BYAGENT b q <=> BYAGENT a q) /\ RACT b q = RACT a q /\ ROBJ b q = ROBJ a q))
+
+-- No open transaction holds the row of grant c.
+define ROWFREE := \q:reqs. \c:num. !r:num. PH q r = SPENT ==> ~(RC q r = c)
+
+define KSTEP : bool -> (num -> bool) -> (num -> bool) -> (num -> bool) -> kop -> cst -> cst -> bool
+  KSTEP P su rs dl KTICK a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ GR b = GR a /\ RQ b = RQ a)
+  KSTEP P su rs dl (KAUTH o) a b = (NOW b = SUC (NOW a) /\ ASTEP P (NOW a) o (AU a) (AU b) /\ GR b = GR a /\ RQ b = RQ a)
+  KSTEP P su rs dl (KDELETE k) a b = (NOW b = SUC (NOW a) /\ ASTEP P (NOW a) (AOFF (CRED k)) (AU a) (AU b) /\ RQ b = RQ a /\ MINTED (GR b) = MINTED (GR a) /\ TERMS (GR b) = TERMS (GR a) /\ CEXP (GR b) = CEXP (GR a) /\ REVOKED (GR b) = REVOKED (GR a) /\ CONSUMED (GR b) = CONSUMED (GR a) /\ (!c:num. HASID (GR b) c <=> (HASID (GR a) c /\ ~(GCRED (TERMS (GR a) c) = k))))
+  KSTEP P su rs dl (KMINT c u o g k x y t e) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ RQ b = RQ a /\ ~MINTED (GR a) c /\ t <= NOW a /\ TERMS (GR b) c = GRANT u o g k x y t /\ CEXP (GR b) c = e /\ USABLE b c /\ (!d:num. ~(d = c) ==> ((MINTED (GR b) d <=> MINTED (GR a) d) /\ TERMS (GR b) d = TERMS (GR a) d /\ (HASID (GR b) d <=> HASID (GR a) d) /\ CEXP (GR b) d = CEXP (GR a) d /\ (REVOKED (GR b) d <=> REVOKED (GR a) d) /\ (CONSUMED (GR b) d <=> CONSUMED (GR a) d))))
+  KSTEP P su rs dl (KREVOKE c) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ RQ b = RQ a /\ ROWFREE (RQ a) c /\ MINTED (GR b) = MINTED (GR a) /\ TERMS (GR b) = TERMS (GR a) /\ HASID (GR b) = HASID (GR a) /\ CEXP (GR b) = CEXP (GR a) /\ CONSUMED (GR b) = CONSUMED (GR a) /\ REVOKED (GR b) c /\ (!d:num. ~(d = c) ==> (REVOKED (GR b) d <=> REVOKED (GR a) d)))
+  KSTEP P su rs dl (KREDEEM r c x y) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ GR b = GR a /\ PH (RQ a) r = IDLE /\ USABLE a c /\ GACT (TERMS (GR a) c) = x /\ GOBJ (TERMS (GR a) c) = y /\ su x /\ (rs x ==> (~GAGENT (TERMS (GR a) c) /\ dl x)) /\ ASKS (RQ a) (RQ b) r READ c T T x y)
+  KSTEP P su rs dl (KSPEND r) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ GR b = GR a /\ PH (RQ a) r = READ /\ USABLE a (RC (RQ a) r) /\ ROWFREE (RQ a) (RC (RQ a) r) /\ PHASE_ONLY (RQ a) (RQ b) r SPENT /\ EFFECTS (RQ b) = EFFECTS (RQ a))
+  KSTEP P su rs dl (KCOMMIT r) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ PH (RQ a) r = SPENT /\ PHASE_ONLY (RQ a) (RQ b) r DONE /\ EFFECTS (RQ b) (RC (RQ a) r) = SUC (EFFECTS (RQ a) (RC (RQ a) r)) /\ (!d:num. ~(d = RC (RQ a) r) ==> EFFECTS (RQ b) d = EFFECTS (RQ a) d) /\ MINTED (GR b) = MINTED (GR a) /\ TERMS (GR b) = TERMS (GR a) /\ HASID (GR b) = HASID (GR a) /\ CEXP (GR b) = CEXP (GR a) /\ REVOKED (GR b) = REVOKED (GR a) /\ CONSUMED (GR b) (RC (RQ a) r) /\ (!d:num. ~(d = RC (RQ a) r) ==> (CONSUMED (GR b) d <=> CONSUMED (GR a) d)))
+  KSTEP P su rs dl (KABORT r) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ GR b = GR a /\ (PH (RQ a) r = READ \/ PH (RQ a) r = SPENT) /\ PHASE_ONLY (RQ a) (RQ b) r DROPPED /\ EFFECTS (RQ b) = EFFECTS (RQ a))
+  KSTEP P su rs dl (KSERVE c x y) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ GR b = GR a /\ RQ b = RQ a /\ USABLE a c /\ GACT (TERMS (GR a) c) = x /\ GOBJ (TERMS (GR a) c) = y /\ ~su x /\ ~rs x)
+  KSTEP P su rs dl (KDIRECT r g x y) a b = (NOW b = SUC (NOW a) /\ AU b = AU a /\ GR b = GR a /\ PH (RQ a) r = IDLE /\ (rs x ==> ~g) /\ ASKS (RQ a) (RQ b) r DONE (RC (RQ a) r) F g x y)
+end
+
+define KRUN : bool -> (num -> bool) -> (num -> bool) -> (num -> bool) -> kops -> cst -> cst -> bool
+  KRUN P su rs dl KNIL a b = (a = b)
+  KRUN P su rs dl (KCONS o os) a b = (?m:cst. KSTEP P su rs dl o a m /\ KRUN P su rs dl os m b)
+end
+
+-- Every step takes one instant, and moves the authority by one of the
+-- authority's own steps or not at all.
+theorem KSTEP_CLOCK : !P su rs dl o a b. KSTEP P su rs dl o a b ==> NOW b = SUC (NOW a)
+proof
+  fix P su rs dl o a b
+  induction o using KOP_INDUCT
+  case 1:
+    rewrite KSTEP
+    by auto
+  case 2 o:
+    rewrite KSTEP
+    by auto
+  case 3 k:
+    rewrite KSTEP
+    by auto
+  case 4 c u o g k x y t e:
+    rewrite KSTEP
+    by auto
+  case 5 c:
+    rewrite KSTEP
+    by auto
+  case 6 r c x y:
+    rewrite KSTEP
+    by auto
+  case 7 r:
+    rewrite KSTEP
+    by auto
+  case 8 r:
+    rewrite KSTEP
+    by auto
+  case 9 r:
+    rewrite KSTEP
+    by auto
+  case 10 c x y:
+    rewrite KSTEP
+    by auto
+  case 11 r g x y:
+    rewrite KSTEP
+    by auto
+  end
+qed
+
+theorem KSTEP_AUTHORITY : !P su rs dl o a b. KSTEP P su rs dl o a b ==> (AU b = AU a \/ (?w:aop. ASTEP P (NOW a) w (AU a) (AU b)))
+proof
+  fix P su rs dl o a b
+  induction o using KOP_INDUCT
+  case 1:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 2 w:
+    rewrite KSTEP
+    assume h
+    right
+    witness w
+    by lra from h
+  case 3 k:
+    rewrite KSTEP
+    assume h
+    right
+    witness AOFF (CRED k)
+    by lra from h
+  case 4 c u o g k x y t e:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 5 c:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 6 r c x y:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 7 r:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 8 r:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 9 r:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 10 c x y:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  case 11 r g x y:
+    rewrite KSTEP
+    assume h
+    left
+    by auto from h
+  end
+qed
+
+-- What a grant is does not change after its mint.
+theorem KSTEP_TERMS : !P su rs dl o a b c. KSTEP P su rs dl o a b ==> MINTED (GR a) c ==> (MINTED (GR b) c /\ TERMS (GR b) c = TERMS (GR a) c)
+proof
+  fix P su rs dl o a b c
+  induction o using KOP_INDUCT
+  case 1:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  case 2 w:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  case 3 k:
+    rewrite KSTEP
+    assume h hm
+    have e1 : MINTED (GR b) = MINTED (GR a) by auto from h
+    have e2 : TERMS (GR b) = TERMS (GR a) by auto from h
+    rewrite e1, e2
+    by simp [hm]
+  case 4 d u o g k x y t e:
+    rewrite KSTEP
+    assume h hm
+    have hn : ~MINTED (GR a) d by auto from h
+    have hd : ~(c = d)
+    proof
+      assume q
+      rewrite q at hm
+      by lra from hm, hn
+    qed
+    have hj : !d2:num. ~(d2 = d) ==> ((MINTED (GR b) d2 <=> MINTED (GR a) d2) /\ TERMS (GR b) d2 = TERMS (GR a) d2 /\ (HASID (GR b) d2 <=> HASID (GR a) d2) /\ CEXP (GR b) d2 = CEXP (GR a) d2 /\ (REVOKED (GR b) d2 <=> REVOKED (GR a) d2) /\ (CONSUMED (GR b) d2 <=> CONSUMED (GR a) d2)) by auto from h
+    have hc : (MINTED (GR b) c <=> MINTED (GR a) c) /\ TERMS (GR b) c = TERMS (GR a) c /\ (HASID (GR b) c <=> HASID (GR a) c) /\ CEXP (GR b) c = CEXP (GR a) c /\ (REVOKED (GR b) c <=> REVOKED (GR a) c) /\ (CONSUMED (GR b) c <=> CONSUMED (GR a) c) by exact hj hd
+    by lra from hc, hm
+  case 5 d:
+    rewrite KSTEP
+    assume h hm
+    have e1 : MINTED (GR b) = MINTED (GR a) by auto from h
+    have e2 : TERMS (GR b) = TERMS (GR a) by auto from h
+    rewrite e1, e2
+    by simp [hm]
+  case 6 r d x y:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  case 7 r:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  case 8 r:
+    rewrite KSTEP
+    assume h hm
+    have e1 : MINTED (GR b) = MINTED (GR a) by auto from h
+    have e2 : TERMS (GR b) = TERMS (GR a) by auto from h
+    rewrite e1, e2
+    by simp [hm]
+  case 9 r:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  case 10 d x y:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  case 11 r g x y:
+    rewrite KSTEP
+    assume h hm
+    have e : GR b = GR a by auto from h
+    rewrite e
+    by simp [hm]
+  end
+qed
+
+-- A minter found live since the mint after a step was so before it.
+theorem MINTER_SINCE_BACK : !su rs dl o a b g. KSTEP T su rs dl o a b ==> GMINT g <= NOW a ==> MINTER_SINCE (NOW b) (AU b) g ==> MINTER_SINCE (NOW a) (AU a) g
+proof
+  fix su rs dl o a b g
+  assume h hg
+  have hn : NOW b = SUC (NOW a) by exact KSTEP_CLOCK h
+  have ha : AU b = AU a \/ (?w:aop. ASTEP T (NOW a) w (AU a) (AU b)) by exact KSTEP_AUTHORITY h
+  rewrite MINTER_SINCE, hn
+  assume hb
+  fix s
+  assume hr
+  cases hc from ha
+  case left:
+    rewrite hc at hb
+    have h1 : RESTS (AU a) g s ==> (LIVE (SUC (NOW a)) (AU a) s /\ SINCE (AU a) s <= GMINT g) by exact hb
+    have h2 : LIVE (SUC (NOW a)) (AU a) s /\ SINCE (AU a) s <= GMINT g by lra from h1, hr
+    rewrite LIVE at h2
+    rewrite LIVE
+    have h3 : HX (AU a) s ==> NOW a < XAT (AU a) s
+    proof
+      assume q
+      have q2 : SUC (NOW a) < XAT (AU a) s by lra from h2, q
+      by arith from q2
+    qed
+    by lra from h2, h3
+  case right:
+    obtain w hw from hc
+    have hm : RESTS (AU b) g s \/ (?z:src. RESTS (AU b) g z /\ SINCE (AU b) z = SUC (NOW a)) by exact ASTEP_RESTS hw hr
+    cases hd from hm
+    case left:
+      have h1 : RESTS (AU b) g s ==> (LIVE (SUC (NOW a)) (AU b) s /\ SINCE (AU b) s <= GMINT g) by exact hb
+      have h2 : LIVE (SUC (NOW a)) (AU b) s by lra from h1, hd
+      have h3 : SINCE (AU b) s <= GMINT g by lra from h1, hd
+      have h4 : SINCE (AU b) s <= NOW a by arith from h3, hg
+      have h5 : LIVE (NOW a) (AU a) s /\ SINCE (AU a) s = SINCE (AU b) s by exact ASTEP_NO_REVIVAL hw h2 h4
+      have h6 : SINCE (AU a) s = SINCE (AU b) s by auto from h5
+      rewrite h6
+      by lra from h5, h3
+    case right:
+      obtain z hz from hd
+      have h1 : RESTS (AU b) g z ==> (LIVE (SUC (NOW a)) (AU b) z /\ SINCE (AU b) z <= GMINT g) by exact hb
+      have h3 : SINCE (AU b) z <= GMINT g by lra from h1, hz
+      have h4 : SINCE (AU b) z = SUC (NOW a) by auto from hz
+      have h5 : ~(SINCE (AU b) z <= GMINT g) by arith from h4, hg
+      by lra from h3, h5
+    end
+  end
+qed
+
+-- The invariant. Of a grant: at most one effect, and a grant with its
+-- effect is consumed; it was minted at an instant the clock has passed; one
+-- not minted has no effect.
+define GRANTOK := \n:num. \g:grants. \q:reqs. \c:num. (EFFECTS q c = 0 \/ (EFFECTS q c = 1 /\ CONSUMED g c)) /\ (MINTED g c ==> GMINT (TERMS g c) <= n) /\ (~MINTED g c ==> EFFECTS q c = 0)
+
+-- Of a request: an open spend is of a grant not consumed; one that presents
+-- a grant presents a minted one, for the act and the object it asks for,
+-- and, when the act is reserved, one a person minted for a delegable act;
+-- a reserved act done with no grant is a person's.
+define REQOK := \rs:num -> bool. \dl:num -> bool. \g:grants. \q:reqs. \r:num. (PH q r = SPENT ==> ~CONSUMED g (RC q r)) /\ ((PH q r = READ \/ PH q r = SPENT) ==> VIACAP q r) /\ (((PH q r = READ \/ PH q r = SPENT \/ PH q r = DONE) /\ VIACAP q r) ==> (MINTED g (RC q r) /\ GACT (TERMS g (RC q r)) = RACT q r /\ GOBJ (TERMS g (RC q r)) = ROBJ q r /\ (rs (RACT q r) ==> (~GAGENT (TERMS g (RC q r)) /\ dl (RACT q r))))) /\ ((PH q r = DONE /\ ~VIACAP q r /\ rs (RACT q r)) ==> ~BYAGENT q r)
+
+-- No two open transactions have spent one grant.
+define ONEOPEN := \q:reqs. !r:num. !s:num. PH q r = SPENT ==> PH q s = SPENT ==> RC q r = RC q s ==> r = s
+
+define KINV := \rs:num -> bool. \dl:num -> bool. \z:cst. (!c:num. GRANTOK (NOW z) (GR z) (RQ z) c) /\ (!r:num. REQOK rs dl (GR z) (RQ z) r) /\ ONEOPEN (RQ z)
+
+theorem PHASES_DIFFER : ~(IDLE = READ) /\ ~(IDLE = SPENT) /\ ~(IDLE = DONE) /\ ~(READ = SPENT) /\ ~(READ = DONE) /\ ~(SPENT = DONE) /\ ~(READ = IDLE) /\ ~(SPENT = IDLE) /\ ~(DONE = IDLE) /\ ~(SPENT = READ) /\ ~(DONE = READ) /\ ~(DONE = SPENT) /\ ~(DROPPED = READ) /\ ~(DROPPED = SPENT) /\ ~(DROPPED = DONE) /\ SPENT = SPENT /\ READ = READ /\ DONE = DONE by simp
+
+-- A step that leaves the requests, what each grant is and which are
+-- consumed as they were keeps the invariant.
+theorem KINV_CARRIES : !rs dl a b. KINV rs dl a ==> NOW b = SUC (NOW a) ==> RQ b = RQ a ==> MINTED (GR b) = MINTED (GR a) ==> TERMS (GR b) = TERMS (GR a) ==> CONSUMED (GR b) = CONSUMED (GR a) ==> KINV rs dl b
+proof
+  fix rs dl a b
+  rewrite KINV
+  assume h hn hq hm ht hc
+  have h1 : !c:num. GRANTOK (NOW a) (GR a) (RQ a) c by auto from h
+  have h2 : !r:num. REQOK rs dl (GR a) (RQ a) r by auto from h
+  have h3 : ONEOPEN (RQ a) by lra from h
+  have g1 : !c:num. GRANTOK (NOW b) (GR b) (RQ b) c
+  proof
+    fix c
+    have k : GRANTOK (NOW a) (GR a) (RQ a) c by exact h1
+    rewrite GRANTOK at k
+    rewrite GRANTOK, hq, hm, ht, hc, hn
+    have k2 : MINTED (GR a) c ==> GMINT (TERMS (GR a) c) <= SUC (NOW a)
+    proof
+      assume m
+      have k3 : GMINT (TERMS (GR a) c) <= NOW a by lra from k, m
+      by arith from k3
+    qed
+    by lra from k, k2
+  qed
+  have g2 : !r:num. REQOK rs dl (GR b) (RQ b) r
+  proof
+    fix r
+    have k : REQOK rs dl (GR a) (RQ a) r by exact h2
+    rewrite REQOK at k
+    rewrite REQOK, hq, hm, ht, hc
+    by exact k
+  qed
+  have g3 : ONEOPEN (RQ b)
+  proof
+    rewrite hq
+    by exact h3
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- The mint.
+theorem KMINT_KEEPS_IT : !P su rs dl c u o g k x y t e a b. KINV rs dl a ==> KSTEP P su rs dl (KMINT c u o g k x y t e) a b ==> KINV rs dl b
+proof
+  fix P su rs dl c u o g k x y t e a b
+  rewrite KINV, KSTEP
+  assume h s
+  have h1 : !c:num. GRANTOK (NOW a) (GR a) (RQ a) c by auto from h
+  have h2 : !r:num. REQOK rs dl (GR a) (RQ a) r by auto from h
+  have h3 : ONEOPEN (RQ a) by lra from h
+  have hn : NOW b = SUC (NOW a) by auto from s
+  have hq : RQ b = RQ a by auto from s
+  have hm : ~MINTED (GR a) c by auto from s
+  have ht : t <= NOW a by auto from s
+  have hg : TERMS (GR b) c = GRANT u o g k x y t by auto from s
+  have hu : USABLE b c by lra from s
+  rewrite USABLE at hu
+  have hj : !d:num. ~(d = c) ==> ((MINTED (GR b) d <=> MINTED (GR a) d) /\ TERMS (GR b) d = TERMS (GR a) d /\ (HASID (GR b) d <=> HASID (GR a) d) /\ CEXP (GR b) d = CEXP (GR a) d /\ (REVOKED (GR b) d <=> REVOKED (GR a) d) /\ (CONSUMED (GR b) d <=> CONSUMED (GR a) d)) by auto from s
+  have g1 : !d:num. GRANTOK (NOW b) (GR b) (RQ b) d
+  proof
+    fix d
+    have k : GRANTOK (NOW a) (GR a) (RQ a) d by exact h1
+    rewrite GRANTOK at k
+    cases hd : d = c
+    case pos:
+      rewrite hd at k
+      rewrite GRANTOK, hd, hq, hg, hn
+      rewrite GMINT
+      have k2 : t <= SUC (NOW a) by arith from ht
+      by lra from k, k2, hu, hm
+    case neg:
+      have kj : (MINTED (GR b) d <=> MINTED (GR a) d) /\ TERMS (GR b) d = TERMS (GR a) d /\ (HASID (GR b) d <=> HASID (GR a) d) /\ CEXP (GR b) d = CEXP (GR a) d /\ (REVOKED (GR b) d <=> REVOKED (GR a) d) /\ (CONSUMED (GR b) d <=> CONSUMED (GR a) d) by exact hj hd
+      have j1 : MINTED (GR b) d <=> MINTED (GR a) d by lra from kj
+      have j2 : TERMS (GR b) d = TERMS (GR a) d by auto from kj
+      have j3 : CONSUMED (GR b) d <=> CONSUMED (GR a) d by lra from kj
+      rewrite GRANTOK, hq, j1, j2, j3, hn
+      have k2 : MINTED (GR a) d ==> GMINT (TERMS (GR a) d) <= SUC (NOW a)
+      proof
+        assume m
+        have k3 : GMINT (TERMS (GR a) d) <= NOW a by lra from k, m
+        by arith from k3
+      qed
+      by lra from k, k2
+    end
+  qed
+  have g2 : !r:num. REQOK rs dl (GR b) (RQ b) r
+  proof
+    fix r
+    have k : REQOK rs dl (GR a) (RQ a) r by exact h2
+    rewrite REQOK at k
+    rewrite REQOK, hq
+    cases hd : RC (RQ a) r = c
+    case pos:
+      rewrite hd at k
+      rewrite hd
+      by lra from k, hm
+    case neg:
+      have kj : (MINTED (GR b) (RC (RQ a) r) <=> MINTED (GR a) (RC (RQ a) r)) /\ TERMS (GR b) (RC (RQ a) r) = TERMS (GR a) (RC (RQ a) r) /\ (HASID (GR b) (RC (RQ a) r) <=> HASID (GR a) (RC (RQ a) r)) /\ CEXP (GR b) (RC (RQ a) r) = CEXP (GR a) (RC (RQ a) r) /\ (REVOKED (GR b) (RC (RQ a) r) <=> REVOKED (GR a) (RC (RQ a) r)) /\ (CONSUMED (GR b) (RC (RQ a) r) <=> CONSUMED (GR a) (RC (RQ a) r)) by exact hj hd
+      have j1 : MINTED (GR b) (RC (RQ a) r) <=> MINTED (GR a) (RC (RQ a) r) by lra from kj
+      have j2 : TERMS (GR b) (RC (RQ a) r) = TERMS (GR a) (RC (RQ a) r) by auto from kj
+      have j3 : CONSUMED (GR b) (RC (RQ a) r) <=> CONSUMED (GR a) (RC (RQ a) r) by lra from kj
+      rewrite j1, j2, j3
+      by exact k
+    end
+  qed
+  have g3 : ONEOPEN (RQ b)
+  proof
+    rewrite hq
+    by exact h3
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- A request written over an idle one, not open, and in order itself.
+theorem KASKS_KEEPS_IT : !rs dl a b r p c v g x y. KINV rs dl a ==> NOW b = SUC (NOW a) ==> GR b = GR a ==> ASKS (RQ a) (RQ b) r p c v g x y ==> ~(p = SPENT) ==> REQOK rs dl (GR b) (RQ b) r ==> KINV rs dl b
+proof
+  fix rs dl a b r p c v g x y
+  rewrite KINV, ASKS
+  assume h hn hg s hp hr
+  have h1 : !c:num. GRANTOK (NOW a) (GR a) (RQ a) c by auto from h
+  have h2 : !r:num. REQOK rs dl (GR a) (RQ a) r by auto from h
+  have h3 : ONEOPEN (RQ a) by lra from h
+  have he : EFFECTS (RQ b) = EFFECTS (RQ a) by auto from s
+  have hph : PH (RQ b) r = p by auto from s
+  have hj : !q:num. ~(q = r) ==> (PH (RQ b) q = PH (RQ a) q /\ RC (RQ b) q = RC (RQ a) q /\ (VIACAP (RQ b) q <=> VIACAP (RQ a) q) /\ (BYAGENT (RQ b) q <=> BYAGENT (RQ a) q) /\ RACT (RQ b) q = RACT (RQ a) q /\ ROBJ (RQ b) q = ROBJ (RQ a) q) by auto from s
+  have g1 : !d:num. GRANTOK (NOW b) (GR b) (RQ b) d
+  proof
+    fix d
+    have k : GRANTOK (NOW a) (GR a) (RQ a) d by exact h1
+    rewrite GRANTOK at k
+    rewrite GRANTOK, he, hg, hn
+    have k2 : MINTED (GR a) d ==> GMINT (TERMS (GR a) d) <= SUC (NOW a)
+    proof
+      assume m
+      have k3 : GMINT (TERMS (GR a) d) <= NOW a by lra from k, m
+      by arith from k3
+    qed
+    by lra from k, k2
+  qed
+  have g2 : !q:num. REQOK rs dl (GR b) (RQ b) q
+  proof
+    fix q
+    cases hd : q = r
+    case pos:
+      rewrite hd
+      by exact hr
+    case neg:
+      have k : REQOK rs dl (GR a) (RQ a) q by exact h2
+      rewrite REQOK at k
+      have kj : PH (RQ b) q = PH (RQ a) q /\ RC (RQ b) q = RC (RQ a) q /\ (VIACAP (RQ b) q <=> VIACAP (RQ a) q) /\ (BYAGENT (RQ b) q <=> BYAGENT (RQ a) q) /\ RACT (RQ b) q = RACT (RQ a) q /\ ROBJ (RQ b) q = ROBJ (RQ a) q by exact hj hd
+      rewrite REQOK, hg, kj
+      by exact k
+    end
+  qed
+  have g3 : ONEOPEN (RQ b)
+  proof
+    rewrite ONEOPEN at h3
+    rewrite ONEOPEN
+    fix i j
+    assume pi pj pe
+    have ni : ~(i = r)
+    proof
+      assume e
+      rewrite e, hph at pi
+      by lra from pi, hp
+    qed
+    have nj : ~(j = r)
+    proof
+      assume e
+      rewrite e, hph at pj
+      by lra from pj, hp
+    qed
+    have ki : PH (RQ b) i = PH (RQ a) i /\ RC (RQ b) i = RC (RQ a) i /\ (VIACAP (RQ b) i <=> VIACAP (RQ a) i) /\ (BYAGENT (RQ b) i <=> BYAGENT (RQ a) i) /\ RACT (RQ b) i = RACT (RQ a) i /\ ROBJ (RQ b) i = ROBJ (RQ a) i by exact hj ni
+    have kj : PH (RQ b) j = PH (RQ a) j /\ RC (RQ b) j = RC (RQ a) j /\ (VIACAP (RQ b) j <=> VIACAP (RQ a) j) /\ (BYAGENT (RQ b) j <=> BYAGENT (RQ a) j) /\ RACT (RQ b) j = RACT (RQ a) j /\ ROBJ (RQ b) j = ROBJ (RQ a) j by exact hj nj
+    rewrite ki at pi
+    rewrite kj at pj
+    rewrite ki, kj at pe
+    by exact h3 pi pj pe
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- The authentication of a grant.
+theorem KREDEEM_KEEPS_IT : !P su rs dl r c x y a b. KINV rs dl a ==> KSTEP P su rs dl (KREDEEM r c x y) a b ==> KINV rs dl b
+proof
+  fix P su rs dl r c x y a b
+  rewrite KSTEP
+  assume h s
+  have hn : NOW b = SUC (NOW a) by auto from s
+  have hg : GR b = GR a by auto from s
+  have ha : ASKS (RQ a) (RQ b) r READ c T T x y by lra from s
+  have hu : USABLE a c by lra from s
+  have hx : GACT (TERMS (GR a) c) = x by auto from s
+  have hy : GOBJ (TERMS (GR a) c) = y by auto from s
+  have hr : rs x ==> (~GAGENT (TERMS (GR a) c) /\ dl x) by lra from s
+  have hp : ~(READ = SPENT) by simp
+  have hq : REQOK rs dl (GR b) (RQ b) r
+  proof
+    rewrite ASKS at ha
+    have e1 : PH (RQ b) r = READ by auto from ha
+    have e2 : RC (RQ b) r = c by auto from ha
+    have e3 : VIACAP (RQ b) r by lra from ha
+    have e4 : RACT (RQ b) r = x by auto from ha
+    have e5 : ROBJ (RQ b) r = y by auto from ha
+    rewrite USABLE at hu
+    rewrite REQOK, e1, e2, e4, e5, hg, hx, hy
+    have rx : x = x by simp
+    have ry : y = y by simp
+    by lra from PHASES_DIFFER, hu, e3, hr, rx, ry
+  qed
+  by exact KASKS_KEEPS_IT h hn hg ha hp hq
+qed
+
+-- An act done directly.
+theorem KDIRECT_KEEPS_IT : !P su rs dl r g x y a b. KINV rs dl a ==> KSTEP P su rs dl (KDIRECT r g x y) a b ==> KINV rs dl b
+proof
+  fix P su rs dl r g x y a b
+  rewrite KSTEP
+  assume h s
+  have hn : NOW b = SUC (NOW a) by auto from s
+  have hg : GR b = GR a by auto from s
+  have ha : ASKS (RQ a) (RQ b) r DONE (RC (RQ a) r) F g x y by lra from s
+  have hr : rs x ==> ~g by lra from s
+  have hp : ~(DONE = SPENT) by simp
+  have hq : REQOK rs dl (GR b) (RQ b) r
+  proof
+    rewrite ASKS at ha
+    have e1 : PH (RQ b) r = DONE by auto from ha
+    have e3 : ~VIACAP (RQ b) r by lra from ha
+    have e4 : RACT (RQ b) r = x by auto from ha
+    have e5 : BYAGENT (RQ b) r <=> g by lra from ha
+    rewrite REQOK, e1, e4, e5
+    by lra from PHASES_DIFFER, e3, hr
+  qed
+  by exact KASKS_KEEPS_IT h hn hg ha hp hq
+qed
+
+-- The spend.
+theorem KSPEND_KEEPS_IT : !P su rs dl r a b. KINV rs dl a ==> KSTEP P su rs dl (KSPEND r) a b ==> KINV rs dl b
+proof
+  fix P su rs dl r a b
+  rewrite KINV, KSTEP
+  assume h s
+  have h1 : !c:num. GRANTOK (NOW a) (GR a) (RQ a) c by auto from h
+  have h2 : !r:num. REQOK rs dl (GR a) (RQ a) r by auto from h
+  have h3 : ONEOPEN (RQ a) by lra from h
+  have hn : NOW b = SUC (NOW a) by auto from s
+  have hg : GR b = GR a by auto from s
+  have hr : PH (RQ a) r = READ by auto from s
+  have hu : USABLE a (RC (RQ a) r) by lra from s
+  have hf : ROWFREE (RQ a) (RC (RQ a) r) by lra from s
+  have hp : PHASE_ONLY (RQ a) (RQ b) r SPENT by lra from s
+  have he : EFFECTS (RQ b) = EFFECTS (RQ a) by auto from s
+  rewrite PHASE_ONLY at hp
+  rewrite USABLE at hu
+  rewrite ROWFREE at hf
+  have p1 : PH (RQ b) r = SPENT by auto from hp
+  have p2 : !q:num. ~(q = r) ==> PH (RQ b) q = PH (RQ a) q by auto from hp
+  have p3 : RC (RQ b) = RC (RQ a) by auto from hp
+  have p4 : VIACAP (RQ b) = VIACAP (RQ a) by auto from hp
+  have p5 : BYAGENT (RQ b) = BYAGENT (RQ a) by auto from hp
+  have p6 : RACT (RQ b) = RACT (RQ a) by auto from hp
+  have p7 : ROBJ (RQ b) = ROBJ (RQ a) by auto from hp
+  have g1 : !d:num. GRANTOK (NOW b) (GR b) (RQ b) d
+  proof
+    fix d
+    have k : GRANTOK (NOW a) (GR a) (RQ a) d by exact h1
+    rewrite GRANTOK at k
+    rewrite GRANTOK, he, hg, hn
+    have k2 : MINTED (GR a) d ==> GMINT (TERMS (GR a) d) <= SUC (NOW a)
+    proof
+      assume m
+      have k3 : GMINT (TERMS (GR a) d) <= NOW a by lra from k, m
+      by arith from k3
+    qed
+    by lra from k, k2
+  qed
+  have g2 : !q:num. REQOK rs dl (GR b) (RQ b) q
+  proof
+    fix q
+    have k : REQOK rs dl (GR a) (RQ a) q by exact h2
+    rewrite REQOK at k
+    rewrite REQOK, hg, p3, p4, p5, p6, p7
+    cases hd : q = r
+    case pos:
+      rewrite hd, hr at k
+      rewrite hd, p1
+      by lra from PHASES_DIFFER, k, hu
+    case neg:
+      have e : PH (RQ b) q = PH (RQ a) q by exact p2 hd
+      rewrite e
+      by exact k
+    end
+  qed
+  have g3 : ONEOPEN (RQ b)
+  proof
+    rewrite ONEOPEN at h3
+    rewrite ONEOPEN, p3
+    fix i j
+    assume pi pj pe
+    cases hi : i = r
+    case pos:
+      cases hj : j = r
+      case pos:
+        rewrite hi, hj
+      case neg:
+        have e : PH (RQ b) j = PH (RQ a) j by exact p2 hj
+        rewrite e at pj
+        have no : ~(RC (RQ a) j = RC (RQ a) r) by exact hf pj
+        rewrite hi at pe
+        have pe2 : RC (RQ a) j = RC (RQ a) r by auto from pe
+        by lra from no, pe2
+      end
+    case neg:
+      have ei : PH (RQ b) i = PH (RQ a) i by exact p2 hi
+      rewrite ei at pi
+      cases hj : j = r
+      case pos:
+        have no : ~(RC (RQ a) i = RC (RQ a) r) by exact hf pi
+        rewrite hj at pe
+        by lra from no, pe
+      case neg:
+        have e : PH (RQ b) j = PH (RQ a) j by exact p2 hj
+        rewrite e at pj
+        by exact h3 pi pj pe
+      end
+    end
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- The commit of the spend with its effect.
+theorem KCOMMIT_KEEPS_IT : !P su rs dl r a b. KINV rs dl a ==> KSTEP P su rs dl (KCOMMIT r) a b ==> KINV rs dl b
+proof
+  fix P su rs dl r a b
+  rewrite KINV, KSTEP
+  assume h s
+  have h1 : !c:num. GRANTOK (NOW a) (GR a) (RQ a) c by auto from h
+  have h2 : !r:num. REQOK rs dl (GR a) (RQ a) r by auto from h
+  have h3 : ONEOPEN (RQ a) by lra from h
+  have hn : NOW b = SUC (NOW a) by auto from s
+  have hr : PH (RQ a) r = SPENT by auto from s
+  have hp : PHASE_ONLY (RQ a) (RQ b) r DONE by lra from s
+  have he : EFFECTS (RQ b) (RC (RQ a) r) = SUC (EFFECTS (RQ a) (RC (RQ a) r)) by auto from s
+  have hed : !d:num. ~(d = RC (RQ a) r) ==> EFFECTS (RQ b) d = EFFECTS (RQ a) d by auto from s
+  have hm : MINTED (GR b) = MINTED (GR a) by auto from s
+  have ht : TERMS (GR b) = TERMS (GR a) by auto from s
+  have hc : CONSUMED (GR b) (RC (RQ a) r) by lra from s
+  have hcd : !d:num. ~(d = RC (RQ a) r) ==> (CONSUMED (GR b) d <=> CONSUMED (GR a) d) by auto from s
+  rewrite PHASE_ONLY at hp
+  have p1 : PH (RQ b) r = DONE by auto from hp
+  have p2 : !q:num. ~(q = r) ==> PH (RQ b) q = PH (RQ a) q by auto from hp
+  have p3 : RC (RQ b) = RC (RQ a) by auto from hp
+  have p4 : VIACAP (RQ b) = VIACAP (RQ a) by auto from hp
+  have p5 : BYAGENT (RQ b) = BYAGENT (RQ a) by auto from hp
+  have p6 : RACT (RQ b) = RACT (RQ a) by auto from hp
+  have p7 : ROBJ (RQ b) = ROBJ (RQ a) by auto from hp
+  have kr : REQOK rs dl (GR a) (RQ a) r by exact h2
+  rewrite REQOK, hr at kr
+  have hnc : ~CONSUMED (GR a) (RC (RQ a) r) by lra from kr, PHASES_DIFFER
+  have hmr : MINTED (GR a) (RC (RQ a) r) by lra from kr, PHASES_DIFFER
+  have g1 : !d:num. GRANTOK (NOW b) (GR b) (RQ b) d
+  proof
+    fix d
+    have k : GRANTOK (NOW a) (GR a) (RQ a) d by exact h1
+    rewrite GRANTOK at k
+    have k2 : MINTED (GR a) d ==> GMINT (TERMS (GR a) d) <= SUC (NOW a)
+    proof
+      assume m
+      have k3 : GMINT (TERMS (GR a) d) <= NOW a by lra from k, m
+      by arith from k3
+    qed
+    rewrite GRANTOK, hn, hm, ht
+    cases hd : d = RC (RQ a) r
+    case pos:
+      rewrite hd at k
+      rewrite hd at k2
+      rewrite hd
+      have z : EFFECTS (RQ a) (RC (RQ a) r) = 0 by lra from k, hnc
+      have one : EFFECTS (RQ b) (RC (RQ a) r) = 1 by arith from he, z
+      by lra from one, hc, hmr, k2
+    case neg:
+      have e : EFFECTS (RQ b) d = EFFECTS (RQ a) d by exact hed hd
+      have c : CONSUMED (GR b) d <=> CONSUMED (GR a) d by exact hcd hd
+      rewrite e, c
+      by lra from k, k2
+    end
+  qed
+  have g2 : !q:num. REQOK rs dl (GR b) (RQ b) q
+  proof
+    fix q
+    have k : REQOK rs dl (GR a) (RQ a) q by exact h2
+    rewrite REQOK at k
+    rewrite REQOK, hm, ht, p3, p4, p5, p6, p7
+    cases hd : q = r
+    case pos:
+      rewrite hd, p1
+      by lra from PHASES_DIFFER, kr
+    case neg:
+      have e : PH (RQ b) q = PH (RQ a) q by exact p2 hd
+      rewrite e
+      have c : PH (RQ a) q = SPENT ==> ~CONSUMED (GR b) (RC (RQ a) q)
+      proof
+        assume o
+        have no : ~(RC (RQ a) q = RC (RQ a) r)
+        proof
+          assume w
+          rewrite ONEOPEN at h3
+          have qr : q = r by exact h3 o hr w
+          by lra from qr, hd
+        qed
+        have c2 : CONSUMED (GR b) (RC (RQ a) q) <=> CONSUMED (GR a) (RC (RQ a) q) by exact hcd no
+        by lra from c2, k, o
+      qed
+      by lra from c, k
+    end
+  qed
+  have g3 : ONEOPEN (RQ b)
+  proof
+    rewrite ONEOPEN at h3
+    rewrite ONEOPEN, p3
+    fix i j
+    assume pi pj pe
+    have ni : ~(i = r)
+    proof
+      assume w
+      rewrite w, p1 at pi
+      by lra from pi, PHASES_DIFFER
+    qed
+    have nj : ~(j = r)
+    proof
+      assume w
+      rewrite w, p1 at pj
+      by lra from pj, PHASES_DIFFER
+    qed
+    have ei : PH (RQ b) i = PH (RQ a) i by exact p2 ni
+    have ej : PH (RQ b) j = PH (RQ a) j by exact p2 nj
+    rewrite ei at pi
+    rewrite ej at pj
+    by exact h3 pi pj pe
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- A request that ends with nothing.
+theorem KABORT_KEEPS_IT : !P su rs dl r a b. KINV rs dl a ==> KSTEP P su rs dl (KABORT r) a b ==> KINV rs dl b
+proof
+  fix P su rs dl r a b
+  rewrite KINV, KSTEP
+  assume h s
+  have h1 : !c:num. GRANTOK (NOW a) (GR a) (RQ a) c by auto from h
+  have h2 : !r:num. REQOK rs dl (GR a) (RQ a) r by auto from h
+  have h3 : ONEOPEN (RQ a) by lra from h
+  have hn : NOW b = SUC (NOW a) by auto from s
+  have hg : GR b = GR a by auto from s
+  have hp : PHASE_ONLY (RQ a) (RQ b) r DROPPED by lra from s
+  have he : EFFECTS (RQ b) = EFFECTS (RQ a) by auto from s
+  rewrite PHASE_ONLY at hp
+  have p1 : PH (RQ b) r = DROPPED by auto from hp
+  have p2 : !q:num. ~(q = r) ==> PH (RQ b) q = PH (RQ a) q by auto from hp
+  have p3 : RC (RQ b) = RC (RQ a) by auto from hp
+  have p4 : VIACAP (RQ b) = VIACAP (RQ a) by auto from hp
+  have p5 : BYAGENT (RQ b) = BYAGENT (RQ a) by auto from hp
+  have p6 : RACT (RQ b) = RACT (RQ a) by auto from hp
+  have p7 : ROBJ (RQ b) = ROBJ (RQ a) by auto from hp
+  have g1 : !d:num. GRANTOK (NOW b) (GR b) (RQ b) d
+  proof
+    fix d
+    have k : GRANTOK (NOW a) (GR a) (RQ a) d by exact h1
+    rewrite GRANTOK at k
+    rewrite GRANTOK, he, hg, hn
+    have k2 : MINTED (GR a) d ==> GMINT (TERMS (GR a) d) <= SUC (NOW a)
+    proof
+      assume m
+      have k3 : GMINT (TERMS (GR a) d) <= NOW a by lra from k, m
+      by arith from k3
+    qed
+    by lra from k, k2
+  qed
+  have g2 : !q:num. REQOK rs dl (GR b) (RQ b) q
+  proof
+    fix q
+    have k : REQOK rs dl (GR a) (RQ a) q by exact h2
+    rewrite REQOK at k
+    rewrite REQOK, hg, p3, p4, p5, p6, p7
+    cases hd : q = r
+    case pos:
+      rewrite hd, p1
+      by lra from PHASES_DIFFER
+    case neg:
+      have e : PH (RQ b) q = PH (RQ a) q by exact p2 hd
+      rewrite e
+      by exact k
+    end
+  qed
+  have g3 : ONEOPEN (RQ b)
+  proof
+    rewrite ONEOPEN at h3
+    rewrite ONEOPEN, p3
+    fix i j
+    assume pi pj pe
+    have ni : ~(i = r)
+    proof
+      assume w
+      rewrite w, p1 at pi
+      by lra from pi, PHASES_DIFFER
+    qed
+    have nj : ~(j = r)
+    proof
+      assume w
+      rewrite w, p1 at pj
+      by lra from pj, PHASES_DIFFER
+    qed
+    have ei : PH (RQ b) i = PH (RQ a) i by exact p2 ni
+    have ej : PH (RQ b) j = PH (RQ a) j by exact p2 nj
+    rewrite ei at pi
+    rewrite ej at pj
+    by exact h3 pi pj pe
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- Each operation keeps the invariant.
+theorem KSTEP_KEEPS : !P su rs dl o a b. KINV rs dl a ==> KSTEP P su rs dl o a b ==> KINV rs dl b
+proof
+  fix P su rs dl o a b
+  induction o using KOP_INDUCT
+  case 1:
+    rewrite KSTEP
+    assume h s
+    have hn : NOW b = SUC (NOW a) by auto from s
+    have hg : GR b = GR a by auto from s
+    have hq : RQ b = RQ a by auto from s
+    have e1 : MINTED (GR b) = MINTED (GR a) by rewrite hg
+    have e2 : TERMS (GR b) = TERMS (GR a) by rewrite hg
+    have e3 : CONSUMED (GR b) = CONSUMED (GR a) by rewrite hg
+    by exact KINV_CARRIES h hn hq e1 e2 e3
+  case 2 w:
+    rewrite KSTEP
+    assume h s
+    have hn : NOW b = SUC (NOW a) by auto from s
+    have hg : GR b = GR a by auto from s
+    have hq : RQ b = RQ a by auto from s
+    have e1 : MINTED (GR b) = MINTED (GR a) by rewrite hg
+    have e2 : TERMS (GR b) = TERMS (GR a) by rewrite hg
+    have e3 : CONSUMED (GR b) = CONSUMED (GR a) by rewrite hg
+    by exact KINV_CARRIES h hn hq e1 e2 e3
+  case 3 k:
+    rewrite KSTEP
+    assume h s
+    have hn : NOW b = SUC (NOW a) by auto from s
+    have hq : RQ b = RQ a by auto from s
+    have e1 : MINTED (GR b) = MINTED (GR a) by auto from s
+    have e2 : TERMS (GR b) = TERMS (GR a) by auto from s
+    have e3 : CONSUMED (GR b) = CONSUMED (GR a) by auto from s
+    by exact KINV_CARRIES h hn hq e1 e2 e3
+  case 4 c u o g k x y t e:
+    by exact KMINT_KEEPS_IT
+  case 5 c:
+    rewrite KSTEP
+    assume h s
+    have hn : NOW b = SUC (NOW a) by auto from s
+    have hq : RQ b = RQ a by auto from s
+    have e1 : MINTED (GR b) = MINTED (GR a) by auto from s
+    have e2 : TERMS (GR b) = TERMS (GR a) by auto from s
+    have e3 : CONSUMED (GR b) = CONSUMED (GR a) by auto from s
+    by exact KINV_CARRIES h hn hq e1 e2 e3
+  case 6 r c x y:
+    by exact KREDEEM_KEEPS_IT
+  case 7 r:
+    by exact KSPEND_KEEPS_IT
+  case 8 r:
+    by exact KCOMMIT_KEEPS_IT
+  case 9 r:
+    by exact KABORT_KEEPS_IT
+  case 10 c x y:
+    rewrite KSTEP
+    assume h s
+    have hn : NOW b = SUC (NOW a) by auto from s
+    have hg : GR b = GR a by auto from s
+    have hq : RQ b = RQ a by auto from s
+    have e1 : MINTED (GR b) = MINTED (GR a) by rewrite hg
+    have e2 : TERMS (GR b) = TERMS (GR a) by rewrite hg
+    have e3 : CONSUMED (GR b) = CONSUMED (GR a) by rewrite hg
+    by exact KINV_CARRIES h hn hq e1 e2 e3
+  case 11 r g x y:
+    by exact KDIRECT_KEEPS_IT
+  end
+qed
+
+theorem KRUN_KEEPS : !P su rs dl os a b. KINV rs dl a ==> KRUN P su rs dl os a b ==> KINV rs dl b
+proof
+  fix P su rs dl os
+  induction os using KOPS_INDUCT
+  case 1:
+    fix a b
+    rewrite KRUN
+    assume h e
+    rewrite <- e
+    by exact h
+  case 2 o os ih:
+    fix a b
+    rewrite KRUN
+    assume h e
+    obtain m hm from e
+    have h1 : KSTEP P su rs dl o a m by lra from hm
+    have h2 : KRUN P su rs dl os m b by lra from hm
+    have h3 : KINV rs dl m by exact KSTEP_KEEPS h h1
+    by exact ih h3 h2
+  end
+qed
+
+-- A workspace with no grant and no request yet, whatever its people,
+-- assistants and credentials are.
+define KSTART := \z:cst. (!c:num. ~MINTED (GR z) c /\ EFFECTS (RQ z) c = 0) /\ (!r:num. PH (RQ z) r = IDLE)
+
+theorem KSTART_OK : !rs dl z. KSTART z ==> KINV rs dl z
+proof
+  fix rs dl z
+  rewrite KSTART, KINV
+  assume h
+  have h1 : !c:num. ~MINTED (GR z) c /\ EFFECTS (RQ z) c = 0 by lra from h
+  have h2 : !r:num. PH (RQ z) r = IDLE by lra from h
+  have g1 : !c:num. GRANTOK (NOW z) (GR z) (RQ z) c
+  proof
+    fix c
+    have k : ~MINTED (GR z) c /\ EFFECTS (RQ z) c = 0 by exact h1
+    rewrite GRANTOK
+    by lra from k
+  qed
+  have g2 : !r:num. REQOK rs dl (GR z) (RQ z) r
+  proof
+    fix r
+    have k : PH (RQ z) r = IDLE by exact h2
+    rewrite REQOK, k
+    by lra from PHASES_DIFFER
+  qed
+  have g3 : ONEOPEN (RQ z)
+  proof
+    rewrite ONEOPEN
+    fix i j
+    have k : PH (RQ z) i = IDLE by exact h2
+    rewrite k
+    by lra from PHASES_DIFFER
+  qed
+  by lra from g1, g2, g3
+qed
+
+-- Claim 1. Whatever requests ran, interleaved in any order with each other
+-- and with every change of the authorities, a grant was spent for at most
+-- one effect.
+theorem SPENT_ONCE : !P su rs dl os a b c. KSTART a ==> KRUN P su rs dl os a b ==> EFFECTS (RQ b) c <= 1
+proof
+  fix P su rs dl os a b c
+  assume h r
+  have h1 : KINV rs dl a by exact KSTART_OK h
+  have h2 : KINV rs dl b by exact KRUN_KEEPS h1 r
+  rewrite KINV at h2
+  have h3 : !d:num. GRANTOK (NOW b) (GR b) (RQ b) d by auto from h2
+  have h4 : GRANTOK (NOW b) (GR b) (RQ b) c by exact h3
+  rewrite GRANTOK at h4
+  have h5 : EFFECTS (RQ b) c = 0 \/ EFFECTS (RQ b) c = 1 by lra from h4
+  cases h6 from h5
+  case left:
+    rewrite h6
+    by arith
+  case right:
+    rewrite h6
+    by arith
+  end
+qed
+
+-- Of two requests that authenticated with one grant, the second to reach
+-- the spend is refused, whether the first is still open or committed.
+theorem SECOND_SPEND_REFUSED : !P su rs dl a b r s. ~(r = s) ==> RC (RQ a) r = RC (RQ a) s ==> (PH (RQ a) r = SPENT \/ CONSUMED (GR a) (RC (RQ a) r)) ==> ~KSTEP P su rs dl (KSPEND s) a b
+proof
+  fix P su rs dl a b r s
+  rewrite KSTEP, ROWFREE, USABLE
+  assume hd he hp
+  assume h
+  have hf : !q:num. PH (RQ a) q = SPENT ==> ~(RC (RQ a) q = RC (RQ a) s) by auto from h
+  have hr : PH (RQ a) r = SPENT ==> ~(RC (RQ a) r = RC (RQ a) s) by exact hf
+  have hc : ~CONSUMED (GR a) (RC (RQ a) s) by lra from h
+  rewrite he at hp
+  by lra from hr, hc, hp, he
+qed
+
+-- The protocol before task e80237da: the route writes, then runs the
+-- conditional update of the grant and discards whether it matched a row. A
+-- request that authenticated commits its effect whatever became of the
+-- grant since.
+define DISCARDS := \r:num. \a:cst. \b:cst. NOW b = SUC (NOW a) /\ AU b = AU a /\ PH (RQ a) r = READ /\ PHASE_ONLY (RQ a) (RQ b) r DONE /\ EFFECTS (RQ b) (RC (RQ a) r) = SUC (EFFECTS (RQ a) (RC (RQ a) r)) /\ (!d:num. ~(d = RC (RQ a) r) ==> EFFECTS (RQ b) d = EFFECTS (RQ a) d) /\ CONSUMED (GR b) (RC (RQ a) r)
+
+theorem ASKS_ENABLED : !q r p c v g x y. ?k:reqs. ASKS q k r p c v g x y
+proof
+  fix q r p c v g x y
+  witness REQS (\j:num. COND (j = r) p (PH q j)) (\j:num. COND (j = r) c (RC q j)) (\j:num. COND (j = r) v (VIACAP q j)) (\j:num. COND (j = r) g (BYAGENT q j)) (\j:num. COND (j = r) x (RACT q j)) (\j:num. COND (j = r) y (ROBJ q j)) (EFFECTS q)
+  rewrite ASKS
+  have h : !j:num. ~(j = r) ==> (COND (j = r) p (PH q j) = PH q j /\ COND (j = r) c (RC q j) = RC q j /\ (COND (j = r) v (VIACAP q j) <=> VIACAP q j) /\ (COND (j = r) g (BYAGENT q j) <=> BYAGENT q j) /\ COND (j = r) x (RACT q j) = RACT q j /\ COND (j = r) y (ROBJ q j) = ROBJ q j)
+  proof
+    fix j
+    assume n
+    simp [n]
+  qed
+  by simp then auto from h
+qed
+
+theorem DISCARDS_ENABLED : !r a. PH (RQ a) r = READ ==> (?b:cst. DISCARDS r a b)
+proof
+  fix r a
+  assume h
+  witness CST (SUC (NOW a)) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = RC (RQ a) r)) (REQS (\j:num. COND (j = r) DONE (PH (RQ a) j)) (RC (RQ a)) (VIACAP (RQ a)) (BYAGENT (RQ a)) (RACT (RQ a)) (ROBJ (RQ a)) (\d:num. COND (d = RC (RQ a) r) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d)))
+  rewrite DISCARDS, PHASE_ONLY
+  have h1 : !j:num. ~(j = r) ==> COND (j = r) DONE (PH (RQ a) j) = PH (RQ a) j
+  proof
+    fix j
+    assume n
+    simp [n]
+  qed
+  have h2 : !d:num. ~(d = RC (RQ a) r) ==> COND (d = RC (RQ a) r) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d) = EFFECTS (RQ a) d
+  proof
+    fix d
+    assume n
+    simp [n]
+  qed
+  by simp [h] then auto from h1, h2
+qed
+
+-- A grant usable now and one instant on, two requests that authenticate
+-- with it before either writes: under the protocol that discards the
+-- result both effects are committed.
+theorem DISCARDED_SPEND_LANDS_TWICE : !P su rs dl a c r s. USABLE a c ==> USABLE (CST (SUC (NOW a)) (AU a) (GR a) (RQ a)) c ==> EFFECTS (RQ a) c = 0 ==> ~(r = s) ==> PH (RQ a) r = IDLE ==> PH (RQ a) s = IDLE ==> su (GACT (TERMS (GR a) c)) ==> ~rs (GACT (TERMS (GR a) c)) ==> (?m1:cst. ?m2:cst. ?m3:cst. ?b:cst. KSTEP P su rs dl (KREDEEM r c (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c))) a m1 /\ KSTEP P su rs dl (KREDEEM s c (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c))) m1 m2 /\ DISCARDS r m2 m3 /\ DISCARDS s m3 b /\ EFFECTS (RQ b) c = 2)
+proof
+  fix P su rs dl a c r s
+  assume hu hv h0 hd hr hs hsu hrs
+  have e1 : ?k:reqs. ASKS (RQ a) k r READ c T T (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c)) by exact ASKS_ENABLED
+  obtain q1 a1 from e1
+  have e2 : ?k:reqs. ASKS q1 k s READ c T T (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c)) by exact ASKS_ENABLED
+  obtain q2 a2 from e2
+  have f1 : KSTEP P su rs dl (KREDEEM r c (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c))) a (CST (SUC (NOW a)) (AU a) (GR a) q1)
+  proof
+    rewrite KSTEP
+    simp [hr, hsu, hrs]
+    by lra from hu, a1
+  qed
+  have a1b : ASKS (RQ a) q1 r READ c T T (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c)) by exact a1
+  rewrite ASKS at a1b
+  have a2b : ASKS q1 q2 s READ c T T (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c)) by exact a2
+  rewrite ASKS at a2b
+  have hsr : ~(s = r)
+  proof
+    assume w
+    have w2 : r = s by auto from w
+    by lra from w2, hd
+  qed
+  have j1 : !q:num. ~(q = r) ==> (PH q1 q = PH (RQ a) q /\ RC q1 q = RC (RQ a) q /\ (VIACAP q1 q <=> VIACAP (RQ a) q) /\ (BYAGENT q1 q <=> BYAGENT (RQ a) q) /\ RACT q1 q = RACT (RQ a) q /\ ROBJ q1 q = ROBJ (RQ a) q) by auto from a1b
+  have j1s : PH q1 s = PH (RQ a) s /\ RC q1 s = RC (RQ a) s /\ (VIACAP q1 s <=> VIACAP (RQ a) s) /\ (BYAGENT q1 s <=> BYAGENT (RQ a) s) /\ RACT q1 s = RACT (RQ a) s /\ ROBJ q1 s = ROBJ (RQ a) s by exact j1 hsr
+  have j1p : PH q1 s = PH (RQ a) s by auto from j1s
+  have i1 : PH q1 s = IDLE by rewrite j1p, hs
+  have hv2 : USABLE (CST (SUC (NOW a)) (AU a) (GR a) q1) c
+  proof
+    rewrite USABLE at hv
+    rewrite USABLE
+    rewrite NOW, AU, GR at hv
+    rewrite NOW, AU, GR
+    by exact hv
+  qed
+  have f2 : KSTEP P su rs dl (KREDEEM s c (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c))) (CST (SUC (NOW a)) (AU a) (GR a) q1) (CST (SUC (SUC (NOW a))) (AU a) (GR a) q2)
+  proof
+    rewrite KSTEP
+    simp [i1, hsu, hrs]
+    by lra from hv2, a2
+  qed
+  have j2 : !q:num. ~(q = s) ==> (PH q2 q = PH q1 q /\ RC q2 q = RC q1 q /\ (VIACAP q2 q <=> VIACAP q1 q) /\ (BYAGENT q2 q <=> BYAGENT q1 q) /\ RACT q2 q = RACT q1 q /\ ROBJ q2 q = ROBJ q1 q) by auto from a2b
+  have j2r : PH q2 r = PH q1 r /\ RC q2 r = RC q1 r /\ (VIACAP q2 r <=> VIACAP q1 r) /\ (BYAGENT q2 r <=> BYAGENT q1 r) /\ RACT q2 r = RACT q1 r /\ ROBJ q2 r = ROBJ q1 r by exact j2 hd
+  have r1 : PH q1 r = READ by auto from a1b
+  have c1 : RC q1 r = c by auto from a1b
+  have r2 : PH q2 r = PH q1 r by auto from j2r
+  have c2 : RC q2 r = RC q1 r by auto from j2r
+  have rr : PH q2 r = READ by rewrite r2, r1
+  have cr : RC q2 r = c by rewrite c2, c1
+  have rs2 : PH q2 s = READ by auto from a2b
+  have cs2 : RC q2 s = c by auto from a2b
+  have ef1 : EFFECTS q1 = EFFECTS (RQ a) by auto from a1b
+  have ef2 : EFFECTS q2 = EFFECTS q1 by auto from a2b
+  have g3 : PH (RQ (CST (SUC (SUC (NOW a))) (AU a) (GR a) q2)) r = READ by simp [rr]
+  have e3 : ?b:cst. DISCARDS r (CST (SUC (SUC (NOW a))) (AU a) (GR a) q2) b by exact DISCARDS_ENABLED g3
+  obtain m3 d3 from e3
+  have d3b : DISCARDS r (CST (SUC (SUC (NOW a))) (AU a) (GR a) q2) m3 by exact d3
+  rewrite DISCARDS, PHASE_ONLY, RQ, cr, ef2, ef1, h0 at d3b
+  have k1 : !q:num. ~(q = r) ==> PH (RQ m3) q = PH q2 q by auto from d3b
+  have k2 : PH (RQ m3) s = PH q2 s by exact k1 hsr
+  have k3 : PH (RQ m3) s = READ by rewrite k2, rs2
+  have k4 : RC (RQ m3) = RC q2 by auto from d3b
+  have k5 : EFFECTS (RQ m3) c = SUC 0 by auto from d3b
+  have e4 : ?b:cst. DISCARDS s m3 b by exact DISCARDS_ENABLED k3
+  obtain b d4 from e4
+  have d4b : DISCARDS s m3 b by exact d4
+  rewrite DISCARDS, k4, cs2, k5 at d4b
+  have k6 : EFFECTS (RQ b) c = SUC (SUC 0) by auto from d4b
+  have k7 : EFFECTS (RQ b) c = 2 by arith from k6
+  witness CST (SUC (NOW a)) (AU a) (GR a) q1
+  witness CST (SUC (SUC (NOW a))) (AU a) (GR a) q2
+  witness m3
+  witness b
+  by lra from f1, f2, d3, d4, k7
+qed
+
+-- Claim 2. A request is accepted, at the bearer's reading, at the spend and
+-- at a multi-use read, only with a grant whose minter is live at that
+-- instant, and whose minting credential, if an agent minted it, still
+-- exists. It holds whichever instant a restarted source is dated with.
+theorem ACCEPTED_MINTER_LIVE : !P su rs dl a b c x y r. (KSTEP P su rs dl (KREDEEM r c x y) a b \/ KSTEP P su rs dl (KSERVE c x y) a b \/ (KSTEP P su rs dl (KSPEND r) a b /\ RC (RQ a) r = c)) ==> (MINTER_LIVE (NOW a) (AU a) (TERMS (GR a) c) /\ (GAGENT (TERMS (GR a) c) ==> HASID (GR a) c))
+proof
+  fix P su rs dl a b c x y r
+  rewrite KSTEP
+  assume h
+  have hu : USABLE a c
+  proof
+    cases h1 from h
+    case left:
+      by lra from h1
+    case right:
+      cases h2 from h1
+      case left:
+        by lra from h2
+      case right:
+        have e : RC (RQ a) r = c by auto from h2
+        have k : USABLE a (RC (RQ a) r) by lra from h2
+        rewrite e at k
+        by exact k
+      end
+    end
+  qed
+  have hl : MINTER_LIVE (NOW a) (AU a) (TERMS (GR a) c) by exact USABLE_LIVE hu
+  rewrite USABLE at hu
+  by lra from hl, hu
+qed
+
+-- A mint needs its authority live too.
+theorem MINT_NEEDS_LIVE : !P su rs dl a b c u o g k x y t e. KSTEP P su rs dl (KMINT c u o g k x y t e) a b ==> MINTER_LIVE (NOW b) (AU b) (GRANT u o g k x y t)
+proof
+  fix P su rs dl a b c u o g k x y t e
+  rewrite KSTEP
+  assume h
+  have hu : USABLE b c by lra from h
+  have ht : TERMS (GR b) c = GRANT u o g k x y t by auto from h
+  have hl : MINTER_LIVE (NOW b) (AU b) (TERMS (GR b) c) by exact USABLE_LIVE hu
+  rewrite ht at hl
+  by exact hl
+qed
+
+theorem KINV_DATES : !rs dl a c. KINV rs dl a ==> MINTED (GR a) c ==> GMINT (TERMS (GR a) c) <= NOW a
+proof
+  fix rs dl a c
+  rewrite KINV
+  assume h m
+  have h1 : !d:num. GRANTOK (NOW a) (GR a) (RQ a) d by auto from h
+  have h2 : GRANTOK (NOW a) (GR a) (RQ a) c by exact h1
+  rewrite GRANTOK at h2
+  by lra from h2, m
+qed
+
+theorem KRUN_TERMS : !P su rs dl os a b c. KRUN P su rs dl os a b ==> MINTED (GR a) c ==> (MINTED (GR b) c /\ TERMS (GR b) c = TERMS (GR a) c)
+proof
+  fix P su rs dl os
+  induction os using KOPS_INDUCT
+  case 1:
+    fix a b c
+    rewrite KRUN
+    assume e m
+    rewrite <- e
+    by simp [m]
+  case 2 o os ih:
+    fix a b c
+    rewrite KRUN
+    assume e hm
+    obtain m s from e
+    have h1 : KSTEP P su rs dl o a m by lra from s
+    have h2 : KRUN P su rs dl os m b by lra from s
+    have h3 : MINTED (GR m) c /\ TERMS (GR m) c = TERMS (GR a) c by exact KSTEP_TERMS h1 hm
+    have h4 : MINTED (GR m) c by lra from h3
+    have h5 : MINTED (GR b) c /\ TERMS (GR b) c = TERMS (GR m) c by exact ih h2 h4
+    have e1 : TERMS (GR m) c = TERMS (GR a) c by auto from h3
+    have e2 : TERMS (GR b) c = TERMS (GR m) c by auto from h5
+    have e3 : TERMS (GR b) c = TERMS (GR a) c by rewrite e2, e1
+    by lra from h5, e3
+  end
+qed
+
+-- A minter found live since the mint at the end of a run was so at its
+-- start, for a grant minted by then.
+theorem KRUN_SINCE_BACK : !su rs dl os a b c. KINV rs dl a ==> KRUN T su rs dl os a b ==> MINTED (GR a) c ==> MINTER_SINCE (NOW b) (AU b) (TERMS (GR a) c) ==> MINTER_SINCE (NOW a) (AU a) (TERMS (GR a) c)
+proof
+  fix su rs dl os
+  induction os using KOPS_INDUCT
+  case 1:
+    fix a b c
+    rewrite KRUN
+    assume i e m h
+    rewrite e
+    rewrite e at h
+    by exact h
+  case 2 o os ih:
+    fix a b c
+    rewrite KRUN
+    assume i e hm h
+    obtain m s from e
+    have h1 : KSTEP T su rs dl o a m by lra from s
+    have h2 : KRUN T su rs dl os m b by lra from s
+    have h3 : MINTED (GR m) c /\ TERMS (GR m) c = TERMS (GR a) c by exact KSTEP_TERMS h1 hm
+    have h4 : MINTED (GR m) c by lra from h3
+    have e1 : TERMS (GR m) c = TERMS (GR a) c by auto from h3
+    have h5 : KINV rs dl m by exact KSTEP_KEEPS i h1
+    have h6 : MINTER_SINCE (NOW b) (AU b) (TERMS (GR m) c)
+    proof
+      rewrite e1
+      by exact h
+    qed
+    have h7 : MINTER_SINCE (NOW m) (AU m) (TERMS (GR m) c) by exact ih h5 h2 h4 h6
+    rewrite e1 at h7
+    have h8 : GMINT (TERMS (GR a) c) <= NOW a by exact KINV_DATES i hm
+    by exact MINTER_SINCE_BACK h1 h8 h7
+  end
+qed
+
+-- Claim 2, over time. When a restarted source is dated at the instant its
+-- row is written, a grant usable at the end of a run has had its minter
+-- live, and not restarted since the mint, at every state the run went
+-- through since: a lapse however short, a deletion, a narrowing, ends the
+-- grants made before it for good.
+theorem UNBROKEN_SINCE_MINT : !su rs dl os1 os2 a m b c. KSTART a ==> KRUN T su rs dl os1 a m ==> MINTED (GR m) c ==> KRUN T su rs dl os2 m b ==> USABLE b c ==> MINTER_SINCE (NOW m) (AU m) (TERMS (GR m) c)
+proof
+  fix su rs dl os1 os2 a m b c
+  assume h r1 hm r2 hu
+  have h1 : KINV rs dl a by exact KSTART_OK h
+  have h2 : KINV rs dl m by exact KRUN_KEEPS h1 r1
+  have h3 : MINTED (GR b) c /\ TERMS (GR b) c = TERMS (GR m) c by exact KRUN_TERMS r2 hm
+  have e : TERMS (GR b) c = TERMS (GR m) c by auto from h3
+  rewrite USABLE, e at hu
+  have h4 : MINTER_SINCE (NOW b) (AU b) (TERMS (GR m) c) by lra from hu
+  by exact KRUN_SINCE_BACK h2 r2 hm h4
+qed
+
+-- The case of a narrowing: an assistant that loses a scope key is
+-- restarted, and no grant minted before is usable at any later time.
+theorem RESTART_ENDS_GRANTS : !su rs dl os1 os2 a m n b c s w. KSTART a ==> KRUN T su rs dl os1 a m ==> MINTED (GR m) c ==> RESTS (AU m) (TERMS (GR m) c) s ==> KSTEP T su rs dl (KAUTH (ARESTART s w)) m n ==> KRUN T su rs dl os2 n b ==> ~USABLE b c
+proof
+  fix su rs dl os1 os2 a m n b c s w
+  assume h r1 hm hr st r2
+  assume hu
+  have h1 : KINV rs dl a by exact KSTART_OK h
+  have h2 : KINV rs dl m by exact KRUN_KEEPS h1 r1
+  have h3 : KINV rs dl n by exact KSTEP_KEEPS h2 st
+  have t1 : MINTED (GR n) c /\ TERMS (GR n) c = TERMS (GR m) c by exact KSTEP_TERMS st hm
+  have t2 : MINTED (GR n) c by lra from t1
+  have t3 : TERMS (GR n) c = TERMS (GR m) c by auto from t1
+  have t4 : MINTED (GR b) c /\ TERMS (GR b) c = TERMS (GR n) c by exact KRUN_TERMS r2 t2
+  have t5 : TERMS (GR b) c = TERMS (GR n) c by auto from t4
+  rewrite USABLE, t5 at hu
+  have h4 : MINTER_SINCE (NOW b) (AU b) (TERMS (GR n) c) by lra from hu
+  have h5 : MINTER_SINCE (NOW n) (AU n) (TERMS (GR n) c) by exact KRUN_SINCE_BACK h3 r2 t2 h4
+  rewrite t3, MINTER_SINCE at h5
+  have d : GMINT (TERMS (GR m) c) <= NOW m by exact KINV_DATES h2 hm
+  rewrite KSTEP, ASTEP, STAMP at st
+  have e1 : TUSER (AU n) = TUSER (AU m) by auto from st
+  have e2 : TBOUND (AU n) = TBOUND (AU m) by auto from st
+  have e3 : TASSIST (AU n) = TASSIST (AU m) by auto from st
+  have hw : w = SUC (NOW m) by auto from st
+  have hs : SINCE (AU n) s = w by auto from st
+  have hr2 : RESTS (AU n) (TERMS (GR m) c) s
+  proof
+    rewrite RESTS at hr
+    rewrite RESTS, e1, e2, e3
+    by exact hr
+  qed
+  have k : LIVE (NOW n) (AU n) s /\ SINCE (AU n) s <= GMINT (TERMS (GR m) c) by exact h5 hr2
+  have k2 : SINCE (AU n) s <= GMINT (TERMS (GR m) c) by lra from k
+  rewrite hs, hw at k2
+  have k3 : ~(SUC (NOW m) <= GMINT (TERMS (GR m) c)) by arith from d
+  by lra from k2, k3
+qed
+
+-- What a grant's minting credential must be for the check before task
+-- 70138d5e to pass it: the grant's own state, and, while the credential's
+-- id is on the row, that the credential itself is live. Nothing about the
+-- assistant, the person or the membership.
+define OLD_USABLE := \z:cst. \c:num. MINTED (GR z) c /\ ~CONSUMED (GR z) c /\ ~REVOKED (GR z) c /\ NOW z < CEXP (GR z) c /\ ((GAGENT (TERMS (GR z) c) /\ HASID (GR z) c) ==> LIVE (NOW z) (AU z) (CRED (GCRED (TERMS (GR z) c))))
+
+-- A state in which the grant is usable now and on the two next instants, if
+-- nothing but the clock moves.
+define ROOM := \z:cst. \c:num. USABLE z c /\ USABLE (CST (SUC (NOW z)) (AU z) (GR z) (RQ z)) c /\ USABLE (CST (SUC (SUC (NOW z))) (AU z) (GR z) (RQ z)) c
+
+-- The two defects task 70138d5e measured. The assistant behind a grant is
+-- deactivated, or the credential that minted it is deleted: the old check
+-- still passes the grant, the one the code has now does not.
+theorem OLD_CHECK_ADMITS_A_DEAD_MINTER : !P su rs dl a c. ROOM a c ==> GAGENT (TERMS (GR a) c) ==> TBOUND (AU a) (GCRED (TERMS (GR a) c)) ==> ((?b:cst. KSTEP P su rs dl (KAUTH (AOFF (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))))) a b /\ OLD_USABLE b c /\ ~USABLE b c) /\ (?b:cst. KSTEP P su rs dl (KDELETE (GCRED (TERMS (GR a) c))) a b /\ OLD_USABLE b c /\ ~USABLE b c))
+proof
+  fix P su rs dl a c
+  rewrite ROOM
+  assume hroom hg hb
+  have hu : USABLE (CST (SUC (NOW a)) (AU a) (GR a) (RQ a)) c by lra from hroom
+  rewrite USABLE, NOW, AU, GR at hu
+  have hms : MINTER_SINCE (SUC (NOW a)) (AU a) (TERMS (GR a) c) by lra from hu
+  rewrite MINTER_SINCE at hms
+  have hk : RESTS (AU a) (TERMS (GR a) c) (CRED (GCRED (TERMS (GR a) c)))
+  proof
+    rewrite RESTS
+    have r : CRED (GCRED (TERMS (GR a) c)) = CRED (GCRED (TERMS (GR a) c)) by simp
+    by lra from r, hg
+  qed
+  have hl : LIVE (SUC (NOW a)) (AU a) (CRED (GCRED (TERMS (GR a) c))) /\ SINCE (AU a) (CRED (GCRED (TERMS (GR a) c))) <= GMINT (TERMS (GR a) c) by exact hms hk
+  rewrite LIVE at hl
+  split
+  case left:
+    witness CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GR a) (RQ a)
+    have p1 : KSTEP P su rs dl (KAUTH (AOFF (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))))) a (CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GR a) (RQ a))
+    proof
+      rewrite KSTEP, ASTEP
+      have q : !y:src. ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))) ==> ((ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) <=> ON (AU a) y)
+      proof
+        fix y
+        assume n
+        by lra from n
+      qed
+      by simp then auto from q
+    qed
+    have p2 : OLD_USABLE (CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GR a) (RQ a)) c
+    proof
+      rewrite OLD_USABLE, LIVE
+      simp
+      by lra from hu, hl
+    qed
+    have p3 : ~USABLE (CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GR a) (RQ a)) c
+    proof
+      assume q
+      rewrite USABLE, NOW, AU, GR at q
+      have q1 : MINTER_SINCE (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (TERMS (GR a) c) by lra from q
+      rewrite MINTER_SINCE, LIVE, ON at q1
+      have q2 : RESTS (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (TERMS (GR a) c) (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))
+      proof
+        rewrite RESTS, TUSER, TBOUND, TASSIST
+        have r : ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))) = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))) by simp
+        by lra from r, hg, hb
+      qed
+      have q3 : ((ON (AU a) (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))) /\ ~(ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))) = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) /\ (HX (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))) ==> SUC (NOW a) < XAT (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))))) /\ SINCE (AUTH (\y:src. ON (AU a) y /\ ~(y = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c)))) <= GMINT (TERMS (GR a) c) by exact q1 q2
+      have r : ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))) = ASSIST (TASSIST (AU a) (GCRED (TERMS (GR a) c))) by simp
+      by lra from q3, r
+    qed
+    by lra from p1, p2, p3
+  case right:
+    witness CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = CRED (GCRED (TERMS (GR a) c)))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (\d:num. HASID (GR a) d /\ ~(GCRED (TERMS (GR a) d) = GCRED (TERMS (GR a) c))) (CEXP (GR a)) (REVOKED (GR a)) (CONSUMED (GR a))) (RQ a)
+    have p1 : KSTEP P su rs dl (KDELETE (GCRED (TERMS (GR a) c))) a (CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = CRED (GCRED (TERMS (GR a) c)))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (\d:num. HASID (GR a) d /\ ~(GCRED (TERMS (GR a) d) = GCRED (TERMS (GR a) c))) (CEXP (GR a)) (REVOKED (GR a)) (CONSUMED (GR a))) (RQ a))
+    proof
+      rewrite KSTEP, ASTEP
+      have q : !y:src. ~(y = CRED (GCRED (TERMS (GR a) c))) ==> ((ON (AU a) y /\ ~(y = CRED (GCRED (TERMS (GR a) c)))) <=> ON (AU a) y)
+      proof
+        fix y
+        assume n
+        by lra from n
+      qed
+      by simp then auto from q
+    qed
+    have p2 : OLD_USABLE (CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = CRED (GCRED (TERMS (GR a) c)))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (\d:num. HASID (GR a) d /\ ~(GCRED (TERMS (GR a) d) = GCRED (TERMS (GR a) c))) (CEXP (GR a)) (REVOKED (GR a)) (CONSUMED (GR a))) (RQ a)) c
+    proof
+      rewrite OLD_USABLE
+      simp
+      by lra from hu
+    qed
+    have p3 : ~USABLE (CST (SUC (NOW a)) (AUTH (\y:src. ON (AU a) y /\ ~(y = CRED (GCRED (TERMS (GR a) c)))) (SINCE (AU a)) (HX (AU a)) (XAT (AU a)) (TUSER (AU a)) (TBOUND (AU a)) (TASSIST (AU a))) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (\d:num. HASID (GR a) d /\ ~(GCRED (TERMS (GR a) d) = GCRED (TERMS (GR a) c))) (CEXP (GR a)) (REVOKED (GR a)) (CONSUMED (GR a))) (RQ a)) c
+    proof
+      rewrite USABLE
+      simp [hg]
+    qed
+    by lra from p1, p2, p3
+  end
+qed
+
+-- The authority with source s switched off; switched on and dated w; dated
+-- w and nothing else.
+define SWITCHED_OFF := \a:auth. \s:src. AUTH (\y:src. ON a y /\ ~(y = s)) (SINCE a) (HX a) (XAT a) (TUSER a) (TBOUND a) (TASSIST a)
+
+define SWITCHED_ON := \a:auth. \s:src. \w:num. AUTH (\y:src. ON a y \/ y = s) (\y:src. COND (y = s) w (SINCE a y)) (HX a) (XAT a) (TUSER a) (TBOUND a) (TASSIST a)
+
+define DATED := \a:auth. \s:src. \w:num. AUTH (ON a) (\y:src. COND (y = s) w (SINCE a y)) (HX a) (XAT a) (TUSER a) (TBOUND a) (TASSIST a)
+
+theorem COND_AWAY : !f:src -> num. !s:src. !w:num. !y:src. ~(y = s) ==> COND (y = s) w (f y) = f y
+proof
+  fix f s w y
+  assume n
+  simp [n]
+qed
+
+theorem OFF_ENABLED : !P n a s. ASTEP P n (AOFF s) a (SWITCHED_OFF a s)
+proof
+  fix P n a s
+  rewrite SWITCHED_OFF, ASTEP
+  have q : !y:src. ~(y = s) ==> ((ON a y /\ ~(y = s)) <=> ON a y)
+  proof
+    fix y
+    assume h
+    by lra from h
+  qed
+  by simp then auto from q
+qed
+
+theorem ON_ENABLED : !P n a s w. ~ON a s ==> STAMP P n w ==> ASTEP P n (AON s w) a (SWITCHED_ON a s w)
+proof
+  fix P n a s w
+  assume h1 h2
+  rewrite SWITCHED_ON, ASTEP
+  have q : !y:src. ~(y = s) ==> (((ON a y \/ y = s) <=> ON a y) /\ COND (y = s) w (SINCE a y) = SINCE a y)
+  proof
+    fix y
+    assume h
+    have k : COND (y = s) w (SINCE a y) = SINCE a y by exact COND_AWAY h
+    by lra from h, k
+  qed
+  simp [h1]
+  by auto from q, h2
+qed
+
+theorem DATED_ENABLED : !P n a s w. ON a s ==> STAMP P n w ==> ASTEP P n (ARESTART s w) a (DATED a s w)
+proof
+  fix P n a s w
+  assume h1 h2
+  rewrite DATED, ASTEP
+  have q : !y:src. ~(y = s) ==> COND (y = s) w (SINCE a y) = SINCE a y
+  proof
+    fix y
+    assume h
+    by exact COND_AWAY h
+  qed
+  simp [h1]
+  by auto from q, h2
+qed
+
+-- An authority like a but for source s, on and dated at or before the mint
+-- of g, carries g as a did.
+theorem DATED_BEFORE_CARRIES : !n a b s w g. MINTER_SINCE n a g ==> ON a s ==> w <= GMINT g ==> (!y:src. ON b y <=> ON a y) ==> (!y:src. SINCE b y = COND (y = s) w (SINCE a y)) ==> HX b = HX a ==> XAT b = XAT a ==> TUSER b = TUSER a ==> TBOUND b = TBOUND a ==> TASSIST b = TASSIST a ==> MINTER_SINCE n b g
+proof
+  fix n a b s w g
+  assume h ho hw e1 e2 e3 e4 e5 e6 e7
+  rewrite MINTER_SINCE at h
+  rewrite MINTER_SINCE
+  fix y
+  rewrite RESTS, e5, e6, e7
+  assume r
+  have r2 : RESTS a g y
+  proof
+    rewrite RESTS
+    by exact r
+  qed
+  have k : LIVE n a y /\ SINCE a y <= GMINT g by exact h r2
+  rewrite LIVE at k
+  have o : ON b y <=> ON a y by exact e1
+  have t : SINCE b y = COND (y = s) w (SINCE a y) by exact e2
+  rewrite LIVE, o, e3, e4, t
+  cases c : y = s
+  case pos:
+    simp [c]
+    rewrite c at k
+    by lra from k, hw
+  case neg:
+    have z : COND (y = s) w (SINCE a y) = SINCE a y by exact COND_AWAY c
+    rewrite z
+    by exact k
+  end
+qed
+
+-- The instant the code dates a restarted source with is now(), the start of
+-- the transaction that restarts it, which can precede a mint that committed
+-- before the row was written. So the model of the code as it stands (P
+-- false) goes where UNBROKEN_SINCE_MINT says it does not. First: a source
+-- a grant rests on is switched off, the grant refused, and switched on
+-- again by a transaction older than the mint: the grant is usable again.
+theorem START_STAMP_REVIVES : !su rs dl a c s w. ROOM a c ==> RESTS (AU a) (TERMS (GR a) c) s ==> GMINT (TERMS (GR a) c) <= NOW a ==> w <= GMINT (TERMS (GR a) c) ==> (?m:cst. ?b:cst. KSTEP F su rs dl (KAUTH (AOFF s)) a m /\ ~USABLE m c /\ KSTEP F su rs dl (KAUTH (AON s w)) m b /\ USABLE b c)
+proof
+  fix su rs dl a c s w
+  rewrite ROOM
+  assume hroom hr hd hw
+  have h2 : USABLE (CST (SUC (SUC (NOW a))) (AU a) (GR a) (RQ a)) c by lra from hroom
+  rewrite USABLE, NOW, AU, GR at h2
+  have hm : MINTER_SINCE (SUC (SUC (NOW a))) (AU a) (TERMS (GR a) c) by lra from h2
+  have hm2 : MINTER_SINCE (SUC (SUC (NOW a))) (AU a) (TERMS (GR a) c) by exact hm
+  rewrite MINTER_SINCE at hm2
+  have hs : LIVE (SUC (SUC (NOW a))) (AU a) s /\ SINCE (AU a) s <= GMINT (TERMS (GR a) c) by exact hm2 hr
+  rewrite LIVE at hs
+  have ho : ON (AU a) s by lra from hs
+  witness CST (SUC (NOW a)) (SWITCHED_OFF (AU a) s) (GR a) (RQ a)
+  witness CST (SUC (SUC (NOW a))) (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) (GR a) (RQ a)
+  have rs1 : s = s by simp
+  have ho2 : ~ON (SWITCHED_OFF (AU a) s) s
+  proof
+    rewrite SWITCHED_OFF, ON
+    by lra from rs1
+  qed
+  have p1 : KSTEP F su rs dl (KAUTH (AOFF s)) a (CST (SUC (NOW a)) (SWITCHED_OFF (AU a) s) (GR a) (RQ a))
+  proof
+    have q : ASTEP F (NOW a) (AOFF s) (AU a) (SWITCHED_OFF (AU a) s) by exact OFF_ENABLED
+    have z1 : SUC (NOW a) = SUC (NOW a) by simp
+    have z2 : GR a = GR a by simp
+    have z3 : RQ a = RQ a by simp
+    rewrite KSTEP, NOW, AU, GR, RQ
+    by lra from q, z1, z2, z3
+  qed
+  have p2 : ~USABLE (CST (SUC (NOW a)) (SWITCHED_OFF (AU a) s) (GR a) (RQ a)) c
+  proof
+    assume q
+    rewrite USABLE, NOW, AU, GR at q
+    have q1 : MINTER_SINCE (SUC (NOW a)) (SWITCHED_OFF (AU a) s) (TERMS (GR a) c) by lra from q
+    rewrite MINTER_SINCE at q1
+    have q2 : RESTS (SWITCHED_OFF (AU a) s) (TERMS (GR a) c) s
+    proof
+      rewrite RESTS at hr
+      rewrite SWITCHED_OFF, RESTS, TUSER, TBOUND, TASSIST
+      by exact hr
+    qed
+    have q3 : LIVE (SUC (NOW a)) (SWITCHED_OFF (AU a) s) s /\ SINCE (SWITCHED_OFF (AU a) s) s <= GMINT (TERMS (GR a) c) by exact q1 q2
+    rewrite LIVE at q3
+    by lra from q3, ho2
+  qed
+  have p3 : KSTEP F su rs dl (KAUTH (AON s w)) (CST (SUC (NOW a)) (SWITCHED_OFF (AU a) s) (GR a) (RQ a)) (CST (SUC (SUC (NOW a))) (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) (GR a) (RQ a))
+  proof
+    have st : STAMP F (SUC (NOW a)) w
+    proof
+      rewrite STAMP
+      have l : w <= SUC (SUC (NOW a)) by arith from hw, hd
+      by lra from l
+    qed
+    have q : ASTEP F (SUC (NOW a)) (AON s w) (SWITCHED_OFF (AU a) s) (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) by exact ON_ENABLED ho2 st
+    have z1 : SUC (SUC (NOW a)) = SUC (SUC (NOW a)) by simp
+    have z2 : GR a = GR a by simp
+    have z3 : RQ a = RQ a by simp
+    rewrite KSTEP, NOW, AU, GR, RQ
+    by lra from q, z1, z2, z3
+  qed
+  have p4 : USABLE (CST (SUC (SUC (NOW a))) (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) (GR a) (RQ a)) c
+  proof
+    have e1 : !y:src. ON (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) y <=> ON (AU a) y
+    proof
+      fix y
+      rewrite SWITCHED_ON, SWITCHED_OFF, ON
+      cases k : y = s
+      case pos:
+        rewrite k
+        by lra from ho, rs1
+      case neg:
+        by lra from k
+      end
+    qed
+    have e2 : !y:src. SINCE (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) y = COND (y = s) w (SINCE (AU a) y)
+    proof
+      fix y
+      rewrite SWITCHED_ON, SWITCHED_OFF, SINCE
+    qed
+    have e3 : HX (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) = HX (AU a) by rewrite SWITCHED_ON, SWITCHED_OFF, HX
+    have e4 : XAT (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) = XAT (AU a) by rewrite SWITCHED_ON, SWITCHED_OFF, XAT
+    have e5 : TUSER (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) = TUSER (AU a) by rewrite SWITCHED_ON, SWITCHED_OFF, TUSER
+    have e6 : TBOUND (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) = TBOUND (AU a) by rewrite SWITCHED_ON, SWITCHED_OFF, TBOUND
+    have e7 : TASSIST (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) = TASSIST (AU a) by rewrite SWITCHED_ON, SWITCHED_OFF, TASSIST
+    have q : MINTER_SINCE (SUC (SUC (NOW a))) (SWITCHED_ON (SWITCHED_OFF (AU a) s) s w) (TERMS (GR a) c) by exact DATED_BEFORE_CARRIES hm ho hw e1 e2 e3 e4 e5 e6 e7
+    rewrite USABLE, NOW, AU, GR
+    by lra from h2, q
+  qed
+  by lra from p1, p2, p3, p4
+qed
+
+-- Second: a source is restarted while it is live (an assistant loses a
+-- scope key) by a transaction older than a mint that has committed: the
+-- grant made under the wider scope is still usable after the narrowing.
+theorem START_STAMP_OUTLIVES_NARROWING : !su rs dl a c s w. ROOM a c ==> RESTS (AU a) (TERMS (GR a) c) s ==> GMINT (TERMS (GR a) c) <= NOW a ==> w <= GMINT (TERMS (GR a) c) ==> (?b:cst. KSTEP F su rs dl (KAUTH (ARESTART s w)) a b /\ USABLE b c)
+proof
+  fix su rs dl a c s w
+  rewrite ROOM
+  assume hroom hr hd hw
+  have h2 : USABLE (CST (SUC (NOW a)) (AU a) (GR a) (RQ a)) c by lra from hroom
+  rewrite USABLE, NOW, AU, GR at h2
+  have hm : MINTER_SINCE (SUC (NOW a)) (AU a) (TERMS (GR a) c) by lra from h2
+  have hm2 : MINTER_SINCE (SUC (NOW a)) (AU a) (TERMS (GR a) c) by exact hm
+  rewrite MINTER_SINCE at hm2
+  have hs : LIVE (SUC (NOW a)) (AU a) s /\ SINCE (AU a) s <= GMINT (TERMS (GR a) c) by exact hm2 hr
+  rewrite LIVE at hs
+  have ho : ON (AU a) s by lra from hs
+  witness CST (SUC (NOW a)) (DATED (AU a) s w) (GR a) (RQ a)
+  have p1 : KSTEP F su rs dl (KAUTH (ARESTART s w)) a (CST (SUC (NOW a)) (DATED (AU a) s w) (GR a) (RQ a))
+  proof
+    have st : STAMP F (NOW a) w
+    proof
+      rewrite STAMP
+      have l : w <= SUC (NOW a) by arith from hw, hd
+      by lra from l
+    qed
+    have q : ASTEP F (NOW a) (ARESTART s w) (AU a) (DATED (AU a) s w) by exact DATED_ENABLED ho st
+    have z1 : SUC (NOW a) = SUC (NOW a) by simp
+    have z2 : GR a = GR a by simp
+    have z3 : RQ a = RQ a by simp
+    rewrite KSTEP, NOW, AU, GR, RQ
+    by lra from q, z1, z2, z3
+  qed
+  have p4 : USABLE (CST (SUC (NOW a)) (DATED (AU a) s w) (GR a) (RQ a)) c
+  proof
+    have e1 : !y:src. ON (DATED (AU a) s w) y <=> ON (AU a) y
+    proof
+      fix y
+      rewrite DATED, ON
+    qed
+    have e2 : !y:src. SINCE (DATED (AU a) s w) y = COND (y = s) w (SINCE (AU a) y)
+    proof
+      fix y
+      rewrite DATED, SINCE
+    qed
+    have e3 : HX (DATED (AU a) s w) = HX (AU a) by rewrite DATED, HX
+    have e4 : XAT (DATED (AU a) s w) = XAT (AU a) by rewrite DATED, XAT
+    have e5 : TUSER (DATED (AU a) s w) = TUSER (AU a) by rewrite DATED, TUSER
+    have e6 : TBOUND (DATED (AU a) s w) = TBOUND (AU a) by rewrite DATED, TBOUND
+    have e7 : TASSIST (DATED (AU a) s w) = TASSIST (AU a) by rewrite DATED, TASSIST
+    have q : MINTER_SINCE (SUC (NOW a)) (DATED (AU a) s w) (TERMS (GR a) c) by exact DATED_BEFORE_CARRIES hm ho hw e1 e2 e3 e4 e5 e6 e7
+    rewrite USABLE, NOW, AU, GR
+    by lra from h2, q
+  qed
+  by lra from p1, p4
+qed
+
+-- A request that has spent or committed with a grant either had already
+-- before the step, with the same grant, or this step is its spend, taken
+-- with the grant usable.
+theorem KSTEP_SPENDS : !P su rs dl o a b r. KSTEP P su rs dl o a b ==> (PH (RQ b) r = SPENT \/ PH (RQ b) r = DONE) ==> VIACAP (RQ b) r ==> (((PH (RQ a) r = SPENT \/ PH (RQ a) r = DONE) /\ VIACAP (RQ a) r /\ RC (RQ b) r = RC (RQ a) r) \/ (USABLE a (RC (RQ a) r) /\ RC (RQ b) r = RC (RQ a) r))
+proof
+  fix P su rs dl o a b r
+  have rr : RC (RQ a) r = RC (RQ a) r by simp
+  induction o using KOP_INDUCT
+  case 1:
+    rewrite KSTEP
+    assume h
+    have e : RQ b = RQ a by auto from h
+    rewrite e
+    by lra from rr
+  case 2 w:
+    rewrite KSTEP
+    assume h
+    have e : RQ b = RQ a by auto from h
+    rewrite e
+    by lra from rr
+  case 3 k:
+    rewrite KSTEP
+    assume h
+    have e : RQ b = RQ a by auto from h
+    rewrite e
+    by lra from rr
+  case 4 c u o g k x y t e:
+    rewrite KSTEP
+    assume h
+    have e : RQ b = RQ a by auto from h
+    rewrite e
+    by lra from rr
+  case 5 c:
+    rewrite KSTEP
+    assume h
+    have e : RQ b = RQ a by auto from h
+    rewrite e
+    by lra from rr
+  case 6 q c x y:
+    rewrite KSTEP, ASKS
+    assume h
+    have e : PH (RQ b) q = READ by auto from h
+    have j : !i:num. ~(i = q) ==> (PH (RQ b) i = PH (RQ a) i /\ RC (RQ b) i = RC (RQ a) i /\ (VIACAP (RQ b) i <=> VIACAP (RQ a) i) /\ (BYAGENT (RQ b) i <=> BYAGENT (RQ a) i) /\ RACT (RQ b) i = RACT (RQ a) i /\ ROBJ (RQ b) i = ROBJ (RQ a) i) by auto from h
+    cases d : r = q
+    case pos:
+      rewrite d, e
+      by lra from PHASES_DIFFER
+    case neg:
+      have k : PH (RQ b) r = PH (RQ a) r /\ RC (RQ b) r = RC (RQ a) r /\ (VIACAP (RQ b) r <=> VIACAP (RQ a) r) /\ (BYAGENT (RQ b) r <=> BYAGENT (RQ a) r) /\ RACT (RQ b) r = RACT (RQ a) r /\ ROBJ (RQ b) r = ROBJ (RQ a) r by exact j d
+      rewrite k
+      by lra from rr
+    end
+  case 7 q:
+    rewrite KSTEP, PHASE_ONLY
+    assume h
+    have j : !i:num. ~(i = q) ==> PH (RQ b) i = PH (RQ a) i by auto from h
+    have e1 : RC (RQ b) = RC (RQ a) by auto from h
+    have e2 : VIACAP (RQ b) = VIACAP (RQ a) by auto from h
+    have hu : USABLE a (RC (RQ a) q) by lra from h
+    rewrite e1, e2
+    cases d : r = q
+    case pos:
+      rewrite d
+      rewrite d at rr
+      by lra from hu, rr
+    case neg:
+      have k : PH (RQ b) r = PH (RQ a) r by exact j d
+      rewrite k
+      by lra from rr
+    end
+  case 8 q:
+    rewrite KSTEP, PHASE_ONLY
+    assume h
+    have j : !i:num. ~(i = q) ==> PH (RQ b) i = PH (RQ a) i by auto from h
+    have e1 : RC (RQ b) = RC (RQ a) by auto from h
+    have e2 : VIACAP (RQ b) = VIACAP (RQ a) by auto from h
+    have hu : PH (RQ a) q = SPENT by auto from h
+    rewrite e1, e2
+    cases d : r = q
+    case pos:
+      rewrite d
+      rewrite d at rr
+      by lra from hu, rr
+    case neg:
+      have k : PH (RQ b) r = PH (RQ a) r by exact j d
+      rewrite k
+      by lra from rr
+    end
+  case 9 q:
+    rewrite KSTEP, PHASE_ONLY
+    assume h
+    have j : !i:num. ~(i = q) ==> PH (RQ b) i = PH (RQ a) i by auto from h
+    have e1 : RC (RQ b) = RC (RQ a) by auto from h
+    have e2 : VIACAP (RQ b) = VIACAP (RQ a) by auto from h
+    have e3 : PH (RQ b) q = DROPPED by auto from h
+    rewrite e1, e2
+    cases d : r = q
+    case pos:
+      rewrite d, e3
+      by lra from PHASES_DIFFER
+    case neg:
+      have k : PH (RQ b) r = PH (RQ a) r by exact j d
+      rewrite k
+      by lra from rr
+    end
+  case 10 c x y:
+    rewrite KSTEP
+    assume h
+    have e : RQ b = RQ a by auto from h
+    rewrite e
+    by lra from rr
+  case 11 q g x y:
+    rewrite KSTEP, ASKS
+    assume h
+    have e : ~VIACAP (RQ b) q by lra from h
+    have j : !i:num. ~(i = q) ==> (PH (RQ b) i = PH (RQ a) i /\ RC (RQ b) i = RC (RQ a) i /\ (VIACAP (RQ b) i <=> VIACAP (RQ a) i) /\ (BYAGENT (RQ b) i <=> BYAGENT (RQ a) i) /\ RACT (RQ b) i = RACT (RQ a) i /\ ROBJ (RQ b) i = ROBJ (RQ a) i) by auto from h
+    cases d : r = q
+    case pos:
+      rewrite d
+      by lra from e
+    case neg:
+      have k : PH (RQ b) r = PH (RQ a) r /\ RC (RQ b) r = RC (RQ a) r /\ (VIACAP (RQ b) r <=> VIACAP (RQ a) r) /\ (BYAGENT (RQ b) r <=> BYAGENT (RQ a) r) /\ RACT (RQ b) r = RACT (RQ a) r /\ ROBJ (RQ b) r = ROBJ (RQ a) r by exact j d
+      rewrite k
+      by lra from rr
+    end
+  end
+qed
+
+theorem KRUN_SPENDS : !P su rs dl os a b r. KRUN P su rs dl os a b ==> (PH (RQ b) r = SPENT \/ PH (RQ b) r = DONE) ==> VIACAP (RQ b) r ==> (((PH (RQ a) r = SPENT \/ PH (RQ a) r = DONE) /\ VIACAP (RQ a) r /\ RC (RQ b) r = RC (RQ a) r) \/ (?o1:kops. ?m:cst. ?o2:kops. KRUN P su rs dl o1 a m /\ KRUN P su rs dl o2 m b /\ USABLE m (RC (RQ b) r)))
+proof
+  fix P su rs dl os
+  induction os using KOPS_INDUCT
+  case 1:
+    fix a b r
+    rewrite KRUN
+    assume e h1 h2
+    left
+    rewrite e
+    have q : RC (RQ b) r = RC (RQ b) r by simp
+    by lra from h1, h2, q
+  case 2 o os ih:
+    fix a b r
+    rewrite KRUN
+    assume e h1 h2
+    obtain n s from e
+    have s1 : KSTEP P su rs dl o a n by lra from s
+    have s2 : KRUN P su rs dl os n b by lra from s
+    have k : ((PH (RQ n) r = SPENT \/ PH (RQ n) r = DONE) /\ VIACAP (RQ n) r /\ RC (RQ b) r = RC (RQ n) r) \/ (?o1:kops. ?m:cst. ?o2:kops. KRUN P su rs dl o1 n m /\ KRUN P su rs dl o2 m b /\ USABLE m (RC (RQ b) r)) by exact ih s2 h1 h2
+    cases c from k
+    case left:
+      have c1 : PH (RQ n) r = SPENT \/ PH (RQ n) r = DONE by lra from c
+      have c2 : VIACAP (RQ n) r by lra from c
+      have c3 : RC (RQ b) r = RC (RQ n) r by auto from c
+      have t : ((PH (RQ a) r = SPENT \/ PH (RQ a) r = DONE) /\ VIACAP (RQ a) r /\ RC (RQ n) r = RC (RQ a) r) \/ (USABLE a (RC (RQ a) r) /\ RC (RQ n) r = RC (RQ a) r) by exact KSTEP_SPENDS s1 c1 c2
+      cases d from t
+      case left:
+        left
+        rewrite c3
+        by exact d
+      case right:
+        right
+        witness KNIL
+        witness a
+        witness KCONS o os
+        have d1 : RC (RQ n) r = RC (RQ a) r by auto from d
+        have d2 : KRUN P su rs dl KNIL a a
+        proof
+          rewrite KRUN
+        qed
+        have d3 : KRUN P su rs dl (KCONS o os) a b
+        proof
+          rewrite KRUN
+          witness n
+          by exact s
+        qed
+        rewrite c3, d1
+        by lra from d, d2, d3
+      end
+    case right:
+      right
+      obtain o1 m o2 z from c
+      witness KCONS o o1
+      witness m
+      witness o2
+      have z1 : KRUN P su rs dl o1 n m by lra from z
+      have d3 : KRUN P su rs dl (KCONS o o1) a m
+      proof
+        rewrite KRUN
+        witness n
+        by lra from s1, z1
+      qed
+      by lra from z, d3
+    end
+  end
+qed
+
+-- Claim 2, of every effect: each effect committed under a grant went
+-- through a state in which that grant's minter was live, the state of its
+-- spend.
+theorem EFFECT_PASSED_LIVE : !P su rs dl os a b r. KSTART a ==> KRUN P su rs dl os a b ==> PH (RQ b) r = DONE ==> VIACAP (RQ b) r ==> (?o1:kops. ?m:cst. ?o2:kops. KRUN P su rs dl o1 a m /\ KRUN P su rs dl o2 m b /\ USABLE m (RC (RQ b) r) /\ TERMS (GR b) (RC (RQ b) r) = TERMS (GR m) (RC (RQ b) r) /\ MINTER_LIVE (NOW m) (AU m) (TERMS (GR b) (RC (RQ b) r)))
+proof
+  fix P su rs dl os a b r
+  assume h e hd hv
+  have h1 : PH (RQ b) r = SPENT \/ PH (RQ b) r = DONE by lra from hd
+  have k : ((PH (RQ a) r = SPENT \/ PH (RQ a) r = DONE) /\ VIACAP (RQ a) r /\ RC (RQ b) r = RC (RQ a) r) \/ (?o1:kops. ?m:cst. ?o2:kops. KRUN P su rs dl o1 a m /\ KRUN P su rs dl o2 m b /\ USABLE m (RC (RQ b) r)) by exact KRUN_SPENDS e h1 hv
+  cases c from k
+  case left:
+    rewrite KSTART at h
+    have i : !q:num. PH (RQ a) q = IDLE by lra from h
+    have i2 : PH (RQ a) r = IDLE by exact i
+    rewrite i2 at c
+    by lra from c, PHASES_DIFFER
+  case right:
+    obtain o1 m o2 z from c
+    witness o1
+    witness m
+    witness o2
+    have z2 : KRUN P su rs dl o2 m b by lra from z
+    have z3 : USABLE m (RC (RQ b) r) by lra from z
+    have z4 : USABLE m (RC (RQ b) r) by exact z3
+    rewrite USABLE at z4
+    have z5 : MINTED (GR m) (RC (RQ b) r) by lra from z4
+    have t : MINTED (GR b) (RC (RQ b) r) /\ TERMS (GR b) (RC (RQ b) r) = TERMS (GR m) (RC (RQ b) r) by exact KRUN_TERMS z2 z5
+    have t2 : TERMS (GR b) (RC (RQ b) r) = TERMS (GR m) (RC (RQ b) r) by auto from t
+    have l : MINTER_LIVE (NOW m) (AU m) (TERMS (GR m) (RC (RQ b) r)) by exact USABLE_LIVE z3
+    rewrite t2
+    have q : TERMS (GR m) (RC (RQ b) r) = TERMS (GR m) (RC (RQ b) r) by simp
+    by lra from z, l, q
+  end
+qed
+
+-- Claim 3, a contract for task cfde7634. Which acts are reserved to a
+-- person (rs) and which of them a person may delegate (dl) are any two
+-- sets. A reserved act done by an agent was done with a grant that a
+-- person's own session minted, for that act and that object, for an act
+-- that may be delegated, and that was usable, its person live, in the state
+-- the act was spent in.
+theorem RESERVED_ACT_COVERED : !P su rs dl os a b r. KSTART a ==> KRUN P su rs dl os a b ==> PH (RQ b) r = DONE ==> BYAGENT (RQ b) r ==> rs (RACT (RQ b) r) ==> (VIACAP (RQ b) r /\ ~GAGENT (TERMS (GR b) (RC (RQ b) r)) /\ GACT (TERMS (GR b) (RC (RQ b) r)) = RACT (RQ b) r /\ GOBJ (TERMS (GR b) (RC (RQ b) r)) = ROBJ (RQ b) r /\ dl (RACT (RQ b) r) /\ (?o1:kops. ?m:cst. ?o2:kops. KRUN P su rs dl o1 a m /\ KRUN P su rs dl o2 m b /\ USABLE m (RC (RQ b) r) /\ TERMS (GR b) (RC (RQ b) r) = TERMS (GR m) (RC (RQ b) r) /\ MINTER_LIVE (NOW m) (AU m) (TERMS (GR b) (RC (RQ b) r))))
+proof
+  fix P su rs dl os a b r
+  assume h e hd hb hs
+  have h1 : KINV rs dl a by exact KSTART_OK h
+  have h2 : KINV rs dl b by exact KRUN_KEEPS h1 e
+  rewrite KINV at h2
+  have h3 : !q:num. REQOK rs dl (GR b) (RQ b) q by auto from h2
+  have h4 : REQOK rs dl (GR b) (RQ b) r by exact h3
+  rewrite REQOK at h4
+  have hv : VIACAP (RQ b) r by lra from h4, hd, hb, hs
+  have k : ?o1:kops. ?m:cst. ?o2:kops. KRUN P su rs dl o1 a m /\ KRUN P su rs dl o2 m b /\ USABLE m (RC (RQ b) r) /\ TERMS (GR b) (RC (RQ b) r) = TERMS (GR m) (RC (RQ b) r) /\ MINTER_LIVE (NOW m) (AU m) (TERMS (GR b) (RC (RQ b) r)) by exact EFFECT_PASSED_LIVE h e hd hv
+  have q : GAGENT (TERMS (GR b) (RC (RQ b) r)) ==> F by lra from h4, hd, hv, hs
+  by lra from h4, hd, hv, hs, k, q
+qed
+
+-- An agent cannot delegate to itself: a grant an agent's session minted
+-- covers no reserved act, whatever happens after the mint.
+theorem AGENT_GRANT_COVERS_NOTHING : !P su rs dl o1 o2 a m n b c u o k x y t e r. KSTART a ==> KRUN P su rs dl o1 a m ==> KSTEP P su rs dl (KMINT c u o T k x y t e) m n ==> KRUN P su rs dl o2 n b ==> PH (RQ b) r = DONE ==> VIACAP (RQ b) r ==> RC (RQ b) r = c ==> ~rs (RACT (RQ b) r)
+proof
+  fix P su rs dl o1 o2 a m n b c u o k x y t e r
+  assume h e1 s e2 hd hv hc
+  have h1 : KINV rs dl a by exact KSTART_OK h
+  have h2 : KINV rs dl m by exact KRUN_KEEPS h1 e1
+  have h3 : KINV rs dl n by exact KSTEP_KEEPS h2 s
+  have h4 : KINV rs dl b by exact KRUN_KEEPS h3 e2
+  rewrite KSTEP, USABLE at s
+  have s1 : MINTED (GR n) c by lra from s
+  have s2 : TERMS (GR n) c = GRANT u o T k x y t by auto from s
+  have s3 : MINTED (GR b) c /\ TERMS (GR b) c = TERMS (GR n) c by exact KRUN_TERMS e2 s1
+  have s4 : TERMS (GR b) c = TERMS (GR n) c by auto from s3
+  rewrite KINV at h4
+  have h5 : !q:num. REQOK rs dl (GR b) (RQ b) q by auto from h4
+  have h6 : REQOK rs dl (GR b) (RQ b) r by exact h5
+  rewrite REQOK, hc, s4, s2, GAGENT at h6
+  by lra from h6, hd, hv
+qed
+
+-- The claims above are not of a system in which nothing is ever accepted:
+-- from any state in which a person's grant for a delegable act has room to
+-- be used, an agent reads it, spends it, and commits one effect.
+theorem DELEGATED_ACT_LANDS : !P su rs dl a c r. ROOM a c ==> PH (RQ a) r = IDLE ==> ROWFREE (RQ a) c ==> su (GACT (TERMS (GR a) c)) ==> ~GAGENT (TERMS (GR a) c) ==> dl (GACT (TERMS (GR a) c)) ==> (?m1:cst. ?m2:cst. ?b:cst. KSTEP P su rs dl (KREDEEM r c (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c))) a m1 /\ KSTEP P su rs dl (KSPEND r) m1 m2 /\ KSTEP P su rs dl (KCOMMIT r) m2 b /\ PH (RQ b) r = DONE /\ BYAGENT (RQ b) r /\ RACT (RQ b) r = GACT (TERMS (GR a) c) /\ EFFECTS (RQ b) c = SUC (EFFECTS (RQ a) c))
+proof
+  fix P su rs dl a c r
+  rewrite ROOM
+  assume hroom hi hf hsu hg hdl
+  have hu : USABLE a c by lra from hroom
+  have hv : USABLE (CST (SUC (NOW a)) (AU a) (GR a) (RQ a)) c by lra from hroom
+  have e1 : ?k:reqs. ASKS (RQ a) k r READ c T T (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c)) by exact ASKS_ENABLED
+  obtain q1 a1 from e1
+  have a2 : ASKS (RQ a) q1 r READ c T T (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c)) by exact a1
+  rewrite ASKS at a2
+  have p1 : PH q1 r = READ by auto from a2
+  have p2 : RC q1 r = c by auto from a2
+  have p3 : BYAGENT q1 r by lra from a2
+  have p4 : RACT q1 r = GACT (TERMS (GR a) c) by auto from a2
+  have p5 : EFFECTS q1 = EFFECTS (RQ a) by auto from a2
+  have p6 : !q:num. ~(q = r) ==> (PH q1 q = PH (RQ a) q /\ RC q1 q = RC (RQ a) q /\ (VIACAP q1 q <=> VIACAP (RQ a) q) /\ (BYAGENT q1 q <=> BYAGENT (RQ a) q) /\ RACT q1 q = RACT (RQ a) q /\ ROBJ q1 q = ROBJ (RQ a) q) by auto from a2
+  have f1 : KSTEP P su rs dl (KREDEEM r c (GACT (TERMS (GR a) c)) (GOBJ (TERMS (GR a) c))) a (CST (SUC (NOW a)) (AU a) (GR a) q1)
+  proof
+    rewrite KSTEP
+    simp [hi, hsu]
+    by lra from hu, a1, hg, hdl
+  qed
+  have hv2 : USABLE (CST (SUC (NOW a)) (AU a) (GR a) q1) c
+  proof
+    rewrite USABLE, NOW, AU, GR at hv
+    rewrite USABLE, NOW, AU, GR
+    by exact hv
+  qed
+  have rf : ROWFREE q1 c
+  proof
+    rewrite ROWFREE at hf
+    rewrite ROWFREE
+    fix q
+    assume hq
+    cases d : q = r
+    case pos:
+      rewrite d, p1 at hq
+      by lra from hq, PHASES_DIFFER
+    case neg:
+      have w : PH q1 q = PH (RQ a) q /\ RC q1 q = RC (RQ a) q /\ (VIACAP q1 q <=> VIACAP (RQ a) q) /\ (BYAGENT q1 q <=> BYAGENT (RQ a) q) /\ RACT q1 q = RACT (RQ a) q /\ ROBJ q1 q = ROBJ (RQ a) q by exact p6 d
+      have w1 : PH q1 q = PH (RQ a) q by auto from w
+      have w2 : RC q1 q = RC (RQ a) q by auto from w
+      rewrite w1 at hq
+      rewrite w2
+      by exact hf hq
+    end
+  qed
+  have c1 : !j:num. ~(j = r) ==> COND (j = r) SPENT (PH q1 j) = PH q1 j
+  proof
+    fix j
+    assume n
+    simp [n]
+  qed
+  have c2 : !j:num. ~(j = r) ==> COND (j = r) DONE (COND (j = r) SPENT (PH q1 j)) = COND (j = r) SPENT (PH q1 j)
+  proof
+    fix j
+    assume n
+    simp [n]
+  qed
+  have c3 : !d:num. ~(d = c) ==> COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d) = EFFECTS (RQ a) d
+  proof
+    fix d
+    assume n
+    simp [n]
+  qed
+  have c4 : !d:num. ~(d = c) ==> ((CONSUMED (GR a) d \/ d = c) <=> CONSUMED (GR a) d)
+  proof
+    fix d
+    assume n
+    by lra from n
+  qed
+  witness CST (SUC (NOW a)) (AU a) (GR a) q1
+  witness CST (SUC (SUC (NOW a))) (AU a) (GR a) (REQS (\j:num. COND (j = r) SPENT (PH q1 j)) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (EFFECTS q1))
+  witness CST (SUC (SUC (SUC (NOW a)))) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = c)) (REQS (\j:num. COND (j = r) DONE (COND (j = r) SPENT (PH q1 j))) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (\d:num. COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d)))
+  have f2 : KSTEP P su rs dl (KSPEND r) (CST (SUC (NOW a)) (AU a) (GR a) q1) (CST (SUC (SUC (NOW a))) (AU a) (GR a) (REQS (\j:num. COND (j = r) SPENT (PH q1 j)) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (EFFECTS q1)))
+  proof
+    rewrite KSTEP, PHASE_ONLY
+    simp [p1, p2, hv2, rf]
+    by auto from c1
+  qed
+  have f3 : KSTEP P su rs dl (KCOMMIT r) (CST (SUC (SUC (NOW a))) (AU a) (GR a) (REQS (\j:num. COND (j = r) SPENT (PH q1 j)) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (EFFECTS q1))) (CST (SUC (SUC (SUC (NOW a)))) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = c)) (REQS (\j:num. COND (j = r) DONE (COND (j = r) SPENT (PH q1 j))) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (\d:num. COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d))))
+  proof
+    rewrite KSTEP, PHASE_ONLY
+    simp [p2, p5]
+    by auto from c2, c3, c4
+  qed
+  have f4 : PH (RQ (CST (SUC (SUC (SUC (NOW a)))) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = c)) (REQS (\j:num. COND (j = r) DONE (COND (j = r) SPENT (PH q1 j))) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (\d:num. COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d))))) r = DONE /\ BYAGENT (RQ (CST (SUC (SUC (SUC (NOW a)))) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = c)) (REQS (\j:num. COND (j = r) DONE (COND (j = r) SPENT (PH q1 j))) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (\d:num. COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d))))) r /\ RACT (RQ (CST (SUC (SUC (SUC (NOW a)))) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = c)) (REQS (\j:num. COND (j = r) DONE (COND (j = r) SPENT (PH q1 j))) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (\d:num. COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d))))) r = GACT (TERMS (GR a) c) /\ EFFECTS (RQ (CST (SUC (SUC (SUC (NOW a)))) (AU a) (GRANTS (MINTED (GR a)) (TERMS (GR a)) (HASID (GR a)) (CEXP (GR a)) (REVOKED (GR a)) (\d:num. CONSUMED (GR a) d \/ d = c)) (REQS (\j:num. COND (j = r) DONE (COND (j = r) SPENT (PH q1 j))) (RC q1) (VIACAP q1) (BYAGENT q1) (RACT q1) (ROBJ q1) (\d:num. COND (d = c) (SUC (EFFECTS (RQ a) d)) (EFFECTS (RQ a) d))))) c = SUC (EFFECTS (RQ a) c)
+  proof
+    simp [p3, p4]
+  qed
+  by lra from f1, f2, f3, f4
+qed

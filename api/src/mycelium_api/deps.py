@@ -104,24 +104,11 @@ async def enforce_route_scope(
     token = credentials.credentials
     if capability_tokens.is_capability_token(token):
         # A capability carries its own ACTION and RESOURCE, checked where it
-        # is redeemed. It does not carry the AUTHORITY behind them, and this
-        # gate used to return here on the strength of a comment that said it
-        # did.
-        #
-        # What that left: a scoped assistant mints a capability, and the
-        # credential it hands on authenticates on a branch where
-        # ``assistant_scope`` is absent, so ``require_agent_scope`` returns
-        # at its first line and every per-route check passes. The grant was
-        # decided once, at mint, and frozen -- which is the ambient
-        # authority that authorization re-evaluated on every request exists to
-        # rule out, not a narrow delegation.
-        #
-        # So the gate resolves the credential that MINTED it and applies
-        # that credential's scope to this route. The capability becomes a
-        # delegation of a LIVE authority: revoke the agent token and every
-        # capability it minted stops working; narrow the assistant's scope
-        # and they narrow with it. A capability a person minted records no
-        # agent token and is unaffected.
+        # is redeemed, and is usable only while the authority that minted it
+        # has been live since the mint (``capability_usable``, migration
+        # 0117). What only this gate can add is the ROUTE: a grant an agent
+        # credential minted is confined to that credential's current scope,
+        # and never reaches a route reserved to a person.
         await _gate_minted_capability(request, token)
         return
     if not agent_tokens_svc.is_agent_token(token):
@@ -177,42 +164,21 @@ async def _gate_minted_capability(request: Request, token: str) -> None:
     otherwise speak, and a security check that depends on two things
     running in the right order is the kind that stops running.
 
-    Silent on every failure to resolve, because this gate must not be the
-    thing that turns a bad capability into a new error shape: an unknown,
-    expired, consumed or revoked token is refused by the redemption
-    dependency, with the message that path already has.
+    Silent when the token does not authenticate, because this gate must not
+    be the thing that turns a bad capability into a new error shape: an
+    unknown, expired, consumed or revoked token, or one whose minter's
+    authority lapsed, is refused by the redemption dependency with the
+    message that path already has. Whether the minter is LIVE is not
+    decided here: ``authenticate`` returns nothing for a grant whose
+    authority lapsed, so there is no second copy of that rule to drift.
     """
     princ = await capability_tokens.authenticate(token)
-    if princ is None:
-        return
-    # Inside a TENANT session for the capability's own org. ``authenticate``
-    # crossed the boundary through the SECURITY DEFINER lookup and told us
-    # which org this grant belongs to; everything after is ordinary,
-    # RLS-checked reading. A no-tenant session is fail-closed on these
-    # tables, so doing it there would find nothing and read as "no
-    # restriction" -- a check that fails open because of where it ran.
-    async with tenant_session(str(princ.org_id), str(princ.user_id)) as s:
-        minted_by = (
-            await s.execute(
-                text("SELECT minted_by_agent_token_id FROM capability_tokens WHERE id = :i"),
-                {"i": princ.token_id},
-            )
-        ).scalar()
-        if minted_by is None:
-            return  # minted by a person's own bearer: nothing to inherit
-        authority = await agent_tokens_svc.minter_authority(s, minted_by)
-    if authority is None:
-        # The credential behind this grant is revoked, expired or gone.
-        # Refused, and the distinction from the branch above is the whole
-        # point: "no minter recorded" means a person made it and there is
-        # nothing to inherit; "minter gone" means the authority this grant
-        # delegates no longer exists. Reading them the same way is how a
-        # revoked agent token would keep acting through what it handed out.
-        raise ForbiddenError(MessageCode.AGENT_SCOPE_DENIED)
+    if princ is None or not princ.minted_by_agent:
+        return  # not usable (refused downstream), or a person's own grant
     # The minter is an agent credential, so the grant is one too: confined
     # to the minter's scope list, and never to a route reserved to a person,
     # whether or not the minter has an assistant bound.
-    _confine_agent(request, authority.scope, own_token_id=None)
+    _confine_agent(request, princ.minter_scope, own_token_id=None)
 
 
 def require_agent_scope(claims: dict[str, Any], scope_key: str | frozenset[str]) -> None:
@@ -398,9 +364,6 @@ class TenantCtx:
     org_id: uuid.UUID
     project_id: uuid.UUID | None
     role: Role
-    # Set only when the request authenticated with a capability token
-    # (the part-body-stream dep); the endpoint consumes it on success.
-    capability_token_id: uuid.UUID | None = None
     # The agent-token row id when the bearer is an agent token, None for a
     # person's session. An operation that records WHO CARRIED OUT an act
     # (an assistant executing a person's decision) resolves the executing
@@ -794,9 +757,11 @@ async def _capability_or_bearer(
     session fixed to ``Role.member`` and yield ``(ctx, princ)``. Pass
     ``resource_id=None`` for a PARENT-scoped token whose exact target the
     caller re-checks against ``princ`` inside the session (e.g. an
-    attachment row's parent FK). ``single_use=True`` sets
-    ``capability_token_id`` so the endpoint consumes the token after the
-    write commits. On the normal-bearer branch yield ``(ctx, None)`` with
+    attachment row's parent FK). ``single_use=True`` spends the token here,
+    before the route runs, in the session the route works in: the spend and
+    the work commit together or not at all, and no route can work without
+    the spend having succeeded, because there is nothing left for a route
+    to do about it. On the normal-bearer branch yield ``(ctx, None)`` with
     the same contract as ``tenant_ctx`` (``X-Workspace-Id`` required).
 
     The capability path is confined to the routes that depend on this:
@@ -826,6 +791,8 @@ async def _capability_or_bearer(
                 text("SELECT set_config('app.current_role', :r, true)"),
                 {"r": Role.member.value},
             )
+            if single_use:
+                await capability_tokens.spend(session, token_id=princ.token_id)
             # The worker is the minting call's, on the row; a header here is
             # not read, since whoever holds the URL is not the session.
             await capability_tokens.arm_worker(session, principal=princ)
@@ -836,7 +803,6 @@ async def _capability_or_bearer(
                     org_id=princ.org_id,
                     project_id=None,
                     role=Role.member,
-                    capability_token_id=princ.token_id if single_use else None,
                 ),
                 princ,
             )
@@ -900,7 +866,7 @@ async def part_body_write_ctx(
     x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body stream: bearer OR a single-use ``note_part_body:write``
-    capability scoped to this ``part_id`` (consumed on success)."""
+    capability scoped to this ``part_id`` (spent by its redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_NOTE_PART_BODY_WRITE,),
@@ -953,8 +919,9 @@ async def attachment_read_ctx(
 
 # Exact-resource-scoped block deps. Each accepts a normal bearer OR a
 # mycelium_cap_ token whose action+resource match the route. All are
-# single-use: read is consumed by the download that serves it
-# (textstream.text_block_download), write/patch after the write commits.
+# single-use, and every one is spent by ``_capability_or_bearer`` before the
+# route runs, in the transaction the route works in: read, write and patch
+# alike, so the spend commits with the work or not at all.
 # The attachment-write deps key on the parent note/task in the path --
 # itself the scoped resource -- so they need no extra row read.
 
@@ -1093,7 +1060,7 @@ async def part_body_patch_ctx(
     x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Note-part body patch: bearer OR a single-use ``note_part_body:patch``
-    capability scoped to this part (consumed on success)."""
+    capability scoped to this part (spent by its redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_NOTE_PART_BODY_PATCH,),
@@ -1175,8 +1142,8 @@ async def task_description_patch_ctx(
     x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Task description patch: bearer OR a single-use
-    ``task_description:patch`` capability scoped to this task (consumed on
-    success)."""
+    ``task_description:patch`` capability scoped to this task (spent by its
+    redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_TASK_DESCRIPTION_PATCH,),
@@ -1258,8 +1225,8 @@ async def annotation_body_patch_ctx(
     x_mycelium_worker: Annotated[str | None, Header()] = None,
 ) -> AsyncIterator[TenantCtx]:
     """Comment/annotation body patch: bearer OR a single-use
-    ``annotation_body:patch`` capability scoped to this annotation (consumed
-    on success)."""
+    ``annotation_body:patch`` capability scoped to this annotation (spent by
+    its redemption, with the work)."""
     async with _capability_or_bearer(
         token,
         expected_actions=(capability_tokens.ACTION_ANNOTATION_BODY_PATCH,),

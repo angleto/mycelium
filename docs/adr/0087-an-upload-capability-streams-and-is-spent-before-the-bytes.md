@@ -2,6 +2,9 @@
 
 Status: Accepted (2026-12-02; Angelo chose this over exporting a personal
 access token, task 31b52ece, project mycelium)
+Amended by: [ADR-0108](0108-a-capability-lives-on-its-minters-authority-and-is-spent-where-redeemed.md),
+which spends every single-use capability this way, in the redemption
+dependency (`capability_tokens.spend` replaces `claim_before_work`).
 Relates to: the single-use capability tokens behind
 `upload_attachment_capability` and `download_attachment_capability`, and the
 streaming upload route `POST /attachments/stream`.
