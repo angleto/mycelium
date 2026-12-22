@@ -27,6 +27,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_order import OrderReason, PermissionMode
 from mycelium_core.models.agent_session import SessionReporter
 from mycelium_core.operations import agents as ops
+from mycelium_core.operations.sessions import SessionOpenIn
 from mycelium_core.services import agent_orders as svc
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import session_messages as messages_svc
@@ -356,6 +357,7 @@ def test_what_is_registered_is_named_and_not_a_folder(field: str, folder: str) -
         )
 
     assert offer().projects == ["web site"]
+    assert offer(project=".github").projects == [".github"]
     with pytest.raises(ValidationError):
         offer(**{field: folder})
 
@@ -652,6 +654,45 @@ async def test_a_stop_does_not_follow_a_session_the_person_takes_to_a_terminal(
 
     await d.session(host_ref=ref)
     assert (await d.poll())[0] == []
+
+
+async def test_an_outcome_and_a_reopening_do_not_wait_for_each_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait widens a window of milliseconds. Observed failing on 93c94ad8
+    with ``DeadlockDetectedError``: the outcome held the message and wanted
+    the session, the reopening the reverse."""
+    d = await _desk()
+    ref = uuid.uuid4().hex
+    sid = await d.session(host_ref=ref)
+    await d.stop(d.machine)
+    (stop,), _ = await d.poll()
+    closing = asyncio.Event()
+    close = sessions_svc.close_on_request
+
+    async def slow(*args: Any, **kwargs: Any) -> list[uuid.UUID]:
+        closing.set()
+        await asyncio.sleep(0.6)
+        return await close(*args, **kwargs)
+
+    monkeypatch.setattr(sessions_svc, "close_on_request", slow)
+
+    async def reopen() -> uuid.UUID:
+        await closing.wait()
+        return await d.session(host_ref=ref, reported_by=SessionReporter.HOOKS)
+
+    _, reopened = await asyncio.gather(d.outcome(stop.message_id), reopen())
+    assert reopened == sid
+    assert (await d.stops())[sid] == "delivered"
+
+
+def test_an_orchestrator_opens_a_session_on_a_name_and_not_a_folder() -> None:
+    opened = {"agent": CC, "host_ref": "x", "machine": "lab"}
+    driven = {**opened, "reported_by": "orchestrator"}
+    assert SessionOpenIn.model_validate({**driven, "project": ".github"}).project == ".github"
+    for field in ("project", "machine"):
+        with pytest.raises(ValidationError):
+            SessionOpenIn.model_validate({**driven, field: "/home/ada/site"})
 
 
 async def test_a_stop_handed_out_survives_the_sweep_too() -> None:
