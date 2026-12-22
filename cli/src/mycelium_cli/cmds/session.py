@@ -42,6 +42,7 @@ from rich.text import Text
 
 from mycelium_cli import agent_host
 from mycelium_cli import session_sync as sync
+from mycelium_cli.agent_host import HostCapability
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.http import CLIError
 from mycelium_cli.ui import emit_json, err, json_mode, out
@@ -281,10 +282,49 @@ def _where(row: dict[str, Any], view: View, *, wide: bool = True) -> str:
         model = row.get("model")
         name = str(row.get("agent_name") or agent)
         bits.append(f"{name} ({model})" if model else name)
-    missing = row.get("missing_capabilities") or []
-    if "wake" in missing and wide:
-        bits.append("wake unavailable")
     return " · ".join(bits)
+
+
+#: What the person cannot do in a session, or not see of it, in words.
+_MISSING_WORDS: dict[str, str] = {
+    HostCapability.LIVE_REGISTRY: "no live registry",
+    HostCapability.LIFECYCLE_EVENTS: "no lifecycle hooks",
+    HostCapability.CONTEXT_INJECTION: "no context injection",
+    HostCapability.WAKE: "wake unavailable",
+    HostCapability.USAGE_EXPORT: "no usage export",
+    HostCapability.HUB_SESSION_ID: "no hub session id",
+    HostCapability.RESUME: "cannot be resumed",
+    HostCapability.PERMISSION_PROMPTS: "cannot ask for a permission",
+    HostCapability.MESSAGES_IN_TURN: "takes messages only between turns",
+}
+
+
+def _gaps(rows: list[dict[str, Any]]) -> list[str]:
+    """What the sessions lack, a line for each service and set of gaps, with
+    the sessions it is about: two of one service differ when a relay serves
+    only one. Under the table and not in it, where the last column is cut at
+    28 characters and the words would not be read.
+
+    Nothing for a row the server did not send (no such field) and for a
+    worker outside any session, which has no service to say it of. A
+    capability a newer server names is shown by its key."""
+    found: dict[tuple[str, str], list[str]] = {}
+    for r in rows:
+        if not r.get("session_id") or "missing_capabilities" not in r:
+            continue
+        missing = r["missing_capabilities"]
+        if missing is None:
+            words = "capabilities not declared"
+        elif missing:
+            words = ", ".join(_MISSING_WORDS.get(c, c) for c in missing)
+        else:
+            continue
+        service = str(r.get("agent_name") or r.get("agent"))
+        found.setdefault((service, words), []).append(_name(r))
+    return [
+        f"{service} ({', '.join(dict.fromkeys(names))}): {words}"
+        for (service, words), names in found.items()
+    ]
 
 
 def render(view: View, *, keys: bool) -> RichGroup:
@@ -355,6 +395,8 @@ def render(view: View, *, keys: bool) -> RichGroup:
             index += 1
     if view.rows:
         parts.append(t)
+    for line in _gaps(view.rows):
+        parts.append(Text(line, style="dim"))
     for n in view.notes:
         parts.append(Text(n, style="dim italic"))
     return RichGroup(*parts)

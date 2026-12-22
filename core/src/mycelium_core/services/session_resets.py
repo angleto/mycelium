@@ -311,7 +311,10 @@ async def open_session(
         ).first()
         reset = await _reset_of(session, succeeds) if previous is not None else None
         if (
-            previous is None
+            # The successor is restarted by its host's hooks, in arm B. The
+            # orchestrator's session has neither (docs/adr/0121).
+            reported_by is not SessionReporter.HOOKS
+            or previous is None
             or taken is not None
             or reset is None
             or reset.prompt_id != succeeds_prompt

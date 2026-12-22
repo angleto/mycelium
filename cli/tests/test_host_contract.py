@@ -661,27 +661,61 @@ def test_fake_host_exercises_contract_and_isolated_registry_failures(
         session_hook.handle({"ev": "Wait", "id": "f-2"}, adapter=exploding)
 
 
-def test_a_services_name_and_a_sessions_name_are_drawn_as_text() -> None:
-    """Both are words from outside. As plain strings in the table they were
-    read as markup: the brackets vanished and the style applied."""
+def _drawn(rows: list[dict[str, Any]], width: int = 100) -> str:
     from rich.console import Console
 
     from mycelium_cli.cmds import session as cmd
 
     now = dt.datetime.now(dt.UTC)
+    said = {"attention": "working", "group": "working", "held": [], "heard_at": now.isoformat()}
+    console = Console(width=width, record=True, file=io.StringIO())
+    view = cmd.View(rows=[{**said, **r} for r in rows], now=now, panes={}, notes=[])
+    console.print(cmd.render(view, keys=False))
+    return console.export_text()
+
+
+def test_the_terminal_says_what_each_session_lacks() -> None:
+    """At 18317230 it said only that wake was missing, on a wide terminal: a
+    service that cannot ask for a permission looked like one lacking nothing."""
+    row = {"agent": "nobody", "agent_name": "Nobody"}
+    drawn = _drawn(
+        [
+            {**row, "session_id": "1", "title": "one", "missing_capabilities": ["resume", "wake"]},
+            {**row, "session_id": "2", "title": "two", "missing_capabilities": ["resume", "wake"]},
+            {**row, "session_id": "3", "title": "three", "missing_capabilities": ["resume"]},
+            {**row, "session_id": "4", "title": "four", "missing_capabilities": None},
+            {**row, "session_id": "5", "title": "five", "missing_capabilities": []},
+            {"session_id": None, "agent": "unknown", "label": "w", "missing_capabilities": None},
+            {"session_id": "local:1", "agent": "nobody", "title": "seen here"},
+            {**row, "session_id": "6", "title": "[b]six[/b]", "missing_capabilities": ["later"]},
+        ]
+    )
+    assert [line.strip() for line in drawn.splitlines() if "): " in line] == [
+        "Nobody (one, two): cannot be resumed, wake unavailable",
+        "Nobody (three): cannot be resumed",
+        "Nobody (four): capabilities not declared",
+        "Nobody ([b]six[/b]): later",
+    ]
+
+
+def test_the_terminal_has_words_for_every_capability_at_any_width() -> None:
+    every = [c.value for c in HostCapability]
+    row = {"session_id": "1", "agent": "nobody", "title": "t", "missing_capabilities": every}
+    drawn = " ".join(_drawn([row], width=60).split())
+    assert "cannot ask for a permission, takes messages only between turns" in drawn
+    assert not [c for c in every if "_" in c and c in drawn]
+
+
+def test_a_services_name_and_a_sessions_name_are_drawn_as_text() -> None:
+    """Both are words from outside. As plain strings in the table they were
+    read as markup: the brackets vanished and the style applied."""
     row = {
         "session_id": "s-1",
         "agent": "nobody",
         "agent_name": "[b]No[/b]",
         "title": "[b]t[/b]",
-        "attention": "working",
-        "attention_since": now.isoformat(),
-        "heard_at": now.isoformat(),
-        "group": "working",
-        "held": [],
+        "missing_capabilities": [],
     }
-    console = Console(width=200, record=True, file=io.StringIO())
-    console.print(cmd.render(cmd.View(rows=[row], now=now, panes={}, notes=[]), keys=False))
-    drawn = console.export_text()
+    drawn = _drawn([row], width=200)
     assert "[b]No[/b]" in drawn
     assert "[b]t[/b]" in drawn

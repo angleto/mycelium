@@ -36,7 +36,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession, Attention
+from mycelium_core.models.agent_session import AgentSession, Attention, SessionReporter
 from mycelium_core.models.agent_session_reset import AgentSessionBoundary
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.workflow import WorkflowState
@@ -102,6 +102,7 @@ async def _open(
     project: str = PROJECT,
     succeeds: uuid.UUID | None = None,
     prompt: str | None = None,
+    reported_by: SessionReporter = SessionReporter.HOOKS,
 ) -> tuple[uuid.UUID, str, svc.Resume | None]:
     async with _token(org, user, hooks) as s:
         row, key, resume = await svc.open_session(
@@ -114,6 +115,7 @@ async def _open(
             machine="lab",
             accepts_messages=True,
             succeeds=succeeds,
+            reported_by=reported_by,
             succeeds_prompt=(prompt or PROMPT) if succeeds else None,
         )
         return row.id, key, resume
@@ -563,6 +565,21 @@ async def test_a_reset_the_session_went_on_from_closes_nothing_and_accepts_no_su
     assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
     with pytest.raises(UnprocessableError) as e:
         await _open(r.org, r.user, r.hooks, succeeds=r.sid)
+    assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
+    assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
+
+
+async def test_the_orchestrator_opens_no_successor(_embedder: None) -> None:
+    """A successor is in arm B, whose rule acts through the host's hooks: a
+    session the orchestrator reports has none (docs/adr/0121).
+
+    Mutation: the reporter check removed from ``open_session``."""
+    r = await _ready()
+    await _reset(r)
+    with pytest.raises(UnprocessableError) as e:
+        await _open(
+            r.org, r.user, r.hooks, succeeds=r.sid, reported_by=SessionReporter.ORCHESTRATOR
+        )
     assert e.value.code is MessageCode.SESSION_SUCCESSION_INVALID
     assert await _closed_and_held(r.org, r.user, r.sid, r.task) == (False, True)
 
