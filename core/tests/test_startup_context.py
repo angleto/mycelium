@@ -567,6 +567,34 @@ async def test_a_session_that_holds_a_task_is_told_about_that_one() -> None:
     assert _left(got, StartSection.queue) == {StartLeftOut.session_holds: 1}
 
 
+async def test_a_session_that_holds_many_tasks_is_told_within_the_budget() -> None:
+    """A session holding 120 tasks: one line a held task and one call a held
+    task left out grew with what it held, outside the budget. Now the lines
+    take a part of the budget, the rest are counted, and one call lists
+    them.
+
+    On 3af9f8be (its ``core/src``, this test) the start context was 5,967
+    tokens against a budget of 3,000."""
+    r = await _ready(authorize=False, arm=None)
+    ids = [r.task]
+    for i in range(119):
+        async with _person_session(r) as s:
+            task = await tasks_svc.create_task(
+                s, org_id=r.org, actor_id=r.user, title=f"held {i} " + "x" * 200
+            )
+        async with _agent(r.org, r.user, r.agent, r.worker) as s:
+            await leases_svc.acquire(
+                s, org_id=r.org, actor_id=r.user, task_id=task.id, worker_id=r.worker
+            )
+        ids.append(task.id)
+    got = await _of_session(r, r.sid)
+    assert got.tokens == estimate_tokens(got.text) <= got.budget_tokens, got.tokens
+    held = [o for o in got.omitted if o.section is StartSection.held]
+    assert len(held) == 1 and held[0].ask == "sessions_list()", held
+    named = sum(str(t) in got.text for t in ids)
+    assert named + sum(o.count for o in held) >= len(ids), (named, held)
+
+
 async def test_the_successor_of_a_reset_gets_the_composition_of_its_task() -> None:
     """docs/adr/0119: the same text the task composer makes for the task it
     takes back, and how to take it. Then, once its agent holds it, the same

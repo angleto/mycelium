@@ -74,6 +74,9 @@ _QUEUE_SHARE = 3
 #: What waits for a person and who holds what may take this part of the
 #: budget between them.
 _TAIL_PART = 3
+#: The call that lists what a session holds, for the held tasks a start
+#: context does not carry.
+_HELD_ASK = "sessions_list()"
 #: How many tasks waiting for a person are read: more lines than the tail of
 #: the default budget holds. The rest are counted.
 _DECISIONS_READ = 20
@@ -450,7 +453,15 @@ async def _compose(
     else:
         intro = say(MessageCode.STARTUP_NO_PROJECT, project=short(called) if called else '""')
     lead = [intro]
-    if held or project is not None:
+    if held:
+        # One line a held task, as many as a part of the budget holds: a
+        # session may hold any number. A task past them has no context here
+        # either, so it is among those counted as not given, which one call
+        # lists.
+        block, _shown = _listed(head, said, budget // _TAIL_PART)
+        if block is not None:
+            lead.append(block)
+    elif project is not None:
         lead.append("\n\n".join([f"# {head}", *said]))
 
     given: list[tuple[uuid.UUID, str]] = []
@@ -462,8 +473,9 @@ async def _compose(
         if not missing:
             return out
         if held:
-            asks = ", ".join(h.ask for h in held if h.task_id in missing)
-            section = StartSection.held
+            # One call for them all, however many: one per task made the
+            # list as long as what a session holds.
+            asks, section = _HELD_ASK, StartSection.held
         else:
             asks, section = by_project, StartSection.queue
         out.append(
