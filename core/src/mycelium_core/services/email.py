@@ -731,12 +731,13 @@ async def _claim(
     that skips this.
     """
     column = EmailMessage.linked_note_id if model is Note else EmailMessage.linked_task_id
-    read = select(EmailMessage).where(EmailMessage.id == message_id)
+    # A tombstone (docs/adr/0106, point 5) is no message: it cannot become a
+    # note or a task again.
+    this = (EmailMessage.id == message_id, EmailMessage.erased_at.is_(None))
+    read = select(EmailMessage).where(*this)
     read = read.execution_options(populate_existing=True)
     while True:
-        target_id = (
-            await session.execute(select(column).where(EmailMessage.id == message_id))
-        ).scalar_one_or_none()
+        target_id = (await session.execute(select(column).where(*this))).scalar_one_or_none()
         if target_id is None:
             attempt = await session.begin_nested()
             message = (await session.execute(read.with_for_update())).scalar_one_or_none()
