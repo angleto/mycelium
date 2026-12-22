@@ -35,6 +35,11 @@ class DecisionOut(BaseModel):
         None, description="When a person revoked it: from then on it closes nothing."
     )
     task_ids: list[uuid.UUID]
+    of_current_round: bool | None = Field(
+        None,
+        description="Read about one task (task_decisions): whether it was taken in the "
+        "round the task is in now. Only such a decision, not revoked, closes the task.",
+    )
 
 
 def _out(d: svc.Decision) -> DecisionOut:
@@ -46,6 +51,7 @@ def _out(d: svc.Decision) -> DecisionOut:
         created_at=d.row.created_at,
         revoked_at=d.row.revoked_at,
         task_ids=d.task_ids,
+        of_current_round=d.of_current_round,
     )
 
 
@@ -79,6 +85,57 @@ async def decide(ctx: OpCtx, p: DecideIn) -> DecisionOut:
         reason=p.reason,
     )
     return _out(d)
+
+
+class CloseIn(BaseModel):
+    task_id: uuid.UUID
+    expected_version: int = Field(ge=1, description="The task's version you saw.")
+    state_id: uuid.UUID = Field(
+        description="The state of the task's own workflow that closes it citing a "
+        "person's decision (close_evidence person_decision)."
+    )
+
+
+class DecideAndCloseIn(BaseModel):
+    kind: Literal["wontfix"] = Field(description="wontfix: the tasks are not to be done.")
+    closes: list[CloseIn] = Field(min_length=1, max_length=svc.TASKS_MAX)
+    reason: str = Field(min_length=1, max_length=REASON_MAX, description="Why.")
+
+
+class ClosedOut(BaseModel):
+    id: uuid.UUID
+    version: int
+
+
+class DecideAndCloseOut(BaseModel):
+    decision: DecisionOut
+    tasks: list[ClosedOut] = Field(description="Each task closed, with its new version.")
+
+
+@operation(
+    "tasks.decide_and_close",
+    domain=TASKS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=DecideAndCloseIn,
+    result=DecideAndCloseOut,
+    targets=(Target("tasks", "closes.task_id"), Target("workflow_states", "closes.state_id")),
+)
+async def decide_and_close(ctx: OpCtx, p: DecideAndCloseIn) -> DecideAndCloseOut:
+    """A person decides about a set of tasks, with the reason, and closes
+    each of them citing that decision, as one act: if any close is refused
+    nothing is recorded, neither the decision nor any move, and the refusal
+    names the task (task_id) when there were several. A person's act: no
+    agent credential reaches it."""
+    d, moved = await svc.decide_and_close(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        kind=DecisionKind(p.kind),
+        closes=[svc.Close(c.task_id, c.expected_version, c.state_id) for c in p.closes],
+        reason=p.reason,
+    )
+    return DecideAndCloseOut(decision=_out(d), tasks=[ClosedOut(id=t, version=v) for t, v in moved])
 
 
 class DecisionsIn(BaseModel):

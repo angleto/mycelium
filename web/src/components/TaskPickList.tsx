@@ -102,7 +102,19 @@ export function TaskPickList({
                   'taskpicklist__item' +
                   (value === tk.id ? ' taskpicklist__item--selected' : '')
                 }
+                // Reachable and named from the keyboard: the picker closes a
+                // task as a duplicate of the one picked (task 774fed68), and a
+                // row only a mouse could choose left that out of reach.
+                role="button"
+                tabIndex={0}
+                aria-pressed={value === tk.id}
                 onClick={() => onPick(tk.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onPick(tk.id)
+                  }
+                }}
               >
                 <span className="taskpicklist__title">{tk.title}</span>
                 <span className="muted taskpicklist__meta">

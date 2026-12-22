@@ -86,16 +86,29 @@ made on both sides.
    operator or an agent. It never leaves the workspace, so it can be corrected
    without exposing the reasoning behind it.
 9. **Resolution is the operator's, confirmation is the reporter's.** When the
-   task reaches a terminal state the reporter is notified with the last public
-   message. The reporter may confirm, or say the problem is still there: the
-   second is a message that asks to move the task back to the workflow's
-   initial state, and when the workflow refuses that transition the message
-   stays and the assignee decides. The reporter may withdraw a report; that is
-   a message and a request, never a state change.
+   task reaches a terminal state the reporter is notified, in words that say
+   solved or closed without a fix, with the last public message. That notice
+   has the cap on repeats counted per report: ten reports ended in one hour
+   do not silence the eleventh. A task put in the bin has not ended, since the
+   bin gives it back: no notice is sent, and the reporter who opens the report
+   reads it as closed without a fix while it is there. The reporter
+   may confirm, or say the problem is still there: the second is a message
+   that asks a task whose work has ended back to the workflow's initial
+   state. A task still being worked stays with whoever works it. When
+   something refuses the move (the workflow, a task in the bin) the message
+   is kept, the reporter is answered as usual, and the task's owner is told
+   and decides. The reporter may withdraw a report; that is a message and a
+   request, never a state change. What follows a withdrawal that was being
+   written at the same time, from either side, is refused as what follows one
+   already written: the operator's answer included, whose question would hold
+   a task nobody can release by answering.
 10. **The reporter is notified in their own workspace,** through the channels
     they proved there (ADR-0082), and the task's owner in theirs: the
     person accountable for the task, as for an escalation, who follows a
-    transfer of the task where an assignee may be a model. Each
+    transfer of the task where an assignee may be a model. When that person
+    has left the workspace or is a guest in it, neither of which hands over
+    their tasks, an owner of the workspace is told in their place and asks
+    the task back. A task deleted for good is told of the same way. Each
     message records when the reporter first read it.
 11. **The task is recognised by its report,** not by a tag that could be
     removed by hand: the task window shows the reporter and the conversation,
@@ -130,10 +143,19 @@ made on both sides.
     at most 120 s, single use by `jti`, bound to the method, the path and the
     SHA-256 of the body; a file is bound by the hash and size the signed part
     declares). The receiver checks the signature before it reads the body,
-    and a source it suspended is refused after the signature check.
+    and a source it suspended is refused after the signature check. What the
+    header was accepted on, the source's state, its key and the token's end,
+    is read again under the source's row once the body is in, in the
+    transaction that spends the token: the caller decides how long a body
+    takes, and a suspension must hold against one already on its way. One
+    clock, the database's, says what has expired.
 17. **The wire contract is one module in core** used by both sides: the schema
     is closed at every level, the reporter is declared (name, handle) and
-    shown as declared, and the receiver's text from a source is rendered
+    shown as declared, in the task and in a notification alike, with the
+    installation that declares them. A report and a message each carry a key
+    of the sender's: sent again they are one, and the answer is the report as
+    it is now. What cannot be read is refused as such, never a fault, which a
+    sender would retry for ever. The receiver's text from a source is rendered
     inert. A report arriving through a source becomes a report like any other,
     with the source instead of a reporter user.
 18. **On the reporting installation the report is the same row**, handled
@@ -152,12 +174,19 @@ made on both sides.
     sentence saying it was written outside the workspace and is to be read as
     data. The editor renders it as code, references and mentions are read in
     prose only, so nothing inside it resolves, and an agent reading the task
-    reads that sentence before the text. Attachments pass the extension
+    reads that sentence before the text. The task's title, read alone in
+    lists, says that its words are reported, and a name chosen outside the
+    workspace (an agent's, a paired installation's, its reporter's) stands in
+    the description as inline code on one line. Attachments pass the extension
     allowlist and the content sniff of `attachments`; a screenshot is decoded
     and re-encoded before it is stored.
 21. **Limits are stated in the resource they protect:** bytes per reporter
-    and per source per day, the body size before it is read, and the signed
-    calls per origin per hour. The platform administrator can suspend a
+    and per source per day, counting everything the writer put in the row and
+    the row itself, so that an action with no text is not free; the body size before it is read, and the signed
+    calls per origin per hour. The filings and messages of one reporter, or
+    of one source, wait for each other, so the limit holds for requests sent
+    at once, and a key sent twice is one report; the same key with another
+    text is refused. The platform administrator can suspend a
     reporter or a source.
 
 ## Consequences
@@ -170,8 +199,18 @@ made on both sides.
 - On the receiving installation, three platform-level tables without a
   tenant: `report_sources` (the paired installations and their keys),
   `report_source_tokens` (the `jti` already spent, until they expire) and
-  `report_feed` (each source's changed reports, by sequence). They hold no
-  report content. What keeps one source to its own reports is a clause of the
+  `report_feed` (each source's changed reports, by sequence: a message, an
+  answer, a move of the task, its start, the bin). Editing the workflow so
+  that a state means another phase is not among them: the source learns the
+  new phase with the report's next change. A change
+  marks its row there, and the commit numbers it, under a lock of the source
+  taken after every other: the numbers follow the order of the commits, so a
+  cursor passes over nothing, and a transaction that moves several tasks holds
+  up nobody who writes on another report of the same source. Taken where the
+  change was written, that lock deadlocked an operator's answer with an
+  assistant turn that moved two tasks, and the answer was lost. Whoever writes
+  on a report takes its task's row before the report's, the order a move of
+  the task takes them in. These tables hold no report content. What keeps one source to its own reports is a clause of the
   `user_reports` and `user_report_messages` policies, read from
   `app.current_report_source`, which is set only after a signature verifies.
 - On the reporting installation, `report_link` holds the address, the key and
@@ -180,6 +219,12 @@ made on both sides.
   the platform administrator only.
 - New scopes: `reports:read` and `reports:write` for the reporter's agent;
   the operator's operations use the task scopes.
+
+- A report goes with the account of its reporter: the row and its
+  conversation are deleted with it. The task it became stays, and its
+  description still holds the reporter's handle and the text they wrote,
+  because the description is the handling workspace's to rewrite. No bound is
+  set on how long: a workspace that handles reports erases them from the task.
 
 ## Alternatives rejected
 

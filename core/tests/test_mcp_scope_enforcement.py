@@ -23,7 +23,7 @@ from _fake_embedder import FakeEmbedder
 import mycelium_mcp.gateway as gw
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.mcp_scopes import DEFAULT_SCOPES, HUMAN_ONLY, SCOPE_CATALOG, VALID_SCOPE_KEYS
-from mycelium_mcp.gateway import describe_tools, execute_tool, search_tools
+from mycelium_mcp.gateway import describe_tools, execute_tool, gateway, search_tools
 from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE, _scope_permits
 from mycelium_mcp.server import mcp as _registry
 from mycelium_mcp.tool_scopes import DYNAMIC_TOOL_SCOPES, TOOL_SCOPES, required_keys
@@ -450,7 +450,10 @@ async def test_search_tools_only_surfaces_callable_tools() -> None:
     try:
         out = await search_tools(query="create a tag and list my tasks", limit=50)
         assert out, "scoped search should still surface the tools it may call"
-        assert all(_scope_permits(r["name"]) for r in out)
+        # The surface's own tools (execute_tool...) need no scope: whoever
+        # searches is already calling one.
+        own = {t.name for t in await gateway.list_tools()}
+        assert all(r["name"] in own or _scope_permits(r["name"]) for r in out)
         assert not any(r["name"] == "create_tag" for r in out)
     finally:
         _PRINCIPAL_SCOPE.reset(tok)

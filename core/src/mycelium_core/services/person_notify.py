@@ -37,10 +37,12 @@ def task_url(task_id: uuid.UUID, org_id: uuid.UUID) -> str:
     return f"{base}/tasks/{task_id}?workspace={org_id}"
 
 
-def sessions_url(org_id: uuid.UUID) -> str:
-    """The sessions page, in the workspace."""
+def sessions_url(org_id: uuid.UUID, session_id: uuid.UUID | None = None) -> str:
+    """The sessions page, in the workspace; with ``session_id``, opened on
+    that session's row, which the page selects and marks seen."""
     base = get_settings().frontend_base_url.rstrip("/")
-    return f"{base}/sessions?workspace={org_id}"
+    url = f"{base}/sessions?workspace={org_id}"
+    return url if session_id is None else f"{url}&session={session_id}"
 
 
 async def language_of(session: AsyncSession, user_id: uuid.UUID) -> str:
@@ -63,13 +65,18 @@ async def tell(
     body: str,
     dedupe_key: str,
     task_id: uuid.UUID | None = None,
+    capped_within: str | None = None,
 ) -> int:
     """Queue ``title`` and ``body`` for ``person_id`` on each channel that
     reaches them; return how many channels were queued now.
 
     ``task_id`` links the message to a task, so the dispatcher drops it if
     the task is closed, archived or deleted before it is sent: a decision
-    nobody needs any more is not announced."""
+    nobody needs any more is not announced.
+
+    ``capped_within`` counts against the cap only the messages of the kind
+    whose ``dedupe_key`` starts with it: for a kind where the loop to stop is
+    on one subject, and many subjects may each have one thing to say."""
     from mycelium_core.models.notification import Notification, NotificationChannelKind
     from mycelium_core.services import notifications as notify_svc
 
@@ -87,6 +94,7 @@ async def tell(
             task_id=task_id,
         )
 
+    scope = capped_within or ""
     channels = await notify_svc.reachable_channels(session, org_id=org_id, user_id=person_id)
     queued = 0
     # One order for every caller, so two that lock the same channels never
@@ -101,7 +109,7 @@ async def tell(
         # and counts its row.
         await session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
-            {"k": f"person_notify:{org_id}:{person_id}:{channel.value}:{kind}"},
+            {"k": f"person_notify:{org_id}:{person_id}:{channel.value}:{kind}:{scope}"},
         )
         already = (
             await session.execute(
@@ -127,6 +135,11 @@ async def tell(
                     Notification.kind == kind,
                     Notification.channel == channel,
                     Notification.created_at >= since,
+                    *(
+                        [Notification.dedupe_key.startswith(capped_within, autoescape=True)]
+                        if capped_within
+                        else []
+                    ),
                 )
             )
         ).scalar_one()
