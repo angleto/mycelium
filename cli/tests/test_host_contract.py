@@ -396,6 +396,9 @@ def test_agy_session_start_emits_strict_protojson_inject_steps_and_model(
             "accepts_messages": False,
             "succeeds": None,
             "succeeds_prompt": None,
+            # agy's start names no source, and its waits carry no prompt time.
+            "start": None,
+            "reports_person_prompts": False,
         }
     ]
     parsed = json.loads(out)

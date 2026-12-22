@@ -15,8 +15,8 @@ view reads, by workspace and then by worker, so both ways of joining stay
 inside the workspace. ``ix_task_moves_worker_moved_at`` stays: it is read
 by worker and time (a worker's own history).
 
-Revision ID: 0111
-Revises: 0110
+Revision ID: 0112
+Revises: 0111
 Create Date: 2026-12-21
 """
 
@@ -26,8 +26,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0111"
-down_revision: str | None = "0110"
+revision: str = "0112"
+down_revision: str | None = "0111"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
