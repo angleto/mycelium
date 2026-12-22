@@ -279,7 +279,8 @@ def _where(row: dict[str, Any], view: View, *, wide: bool = True) -> str:
     agent = row.get("agent")
     if agent and agent != "unknown":
         model = row.get("model")
-        bits.append(f"{agent} ({model})" if model else str(agent))
+        name = str(row.get("agent_name") or agent)
+        bits.append(f"{name} ({model})" if model else name)
     missing = row.get("missing_capabilities") or []
     if "wake" in missing and wide:
         bits.append("wake unavailable")
@@ -343,10 +344,12 @@ def render(view: View, *, keys: bool) -> RichGroup:
             if keys:
                 cells.append(_KEYS[index] if index < len(_KEYS) else "")
             cells += [
-                _name(r),
+                Text(_name(r)),
                 Text(state_words(r, view.now), style=word_style),
                 Text(held or "-", style="" if held else "dim"),
-                _where(r, view, wide=wide),
+                # Text, not a string: both carry words a host or a person
+                # wrote, which the table would read as markup.
+                Text(_where(r, view, wide=wide)),
             ]
             t.add_row(*cells)
             index += 1

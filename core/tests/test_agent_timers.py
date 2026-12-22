@@ -23,7 +23,6 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
-from mycelium_core.models.agent_session import SessionAgent
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import agent_workers as workers_svc
@@ -480,7 +479,7 @@ async def test_a_dead_session_ends_its_agents_timer_at_its_last_sign_of_life(las
             s,
             org_id=w.org,
             actor_id=w.user,
-            agent=SessionAgent.CLAUDE_CODE,
+            agent="claude_code",
             host_ref="cc-1",
             project="p",
             machine="lab",
@@ -505,7 +504,7 @@ async def test_a_dead_session_ends_its_agents_timer_at_its_last_sign_of_life(las
             s,
             org_id=w.org,
             actor_id=w.user,
-            agent=SessionAgent.CLAUDE_CODE,
+            agent="claude_code",
             machine="lab",
             alive=[],
         )
@@ -527,7 +526,7 @@ async def test_a_session_its_host_ended_ends_its_agents_timer_then() -> None:
             s,
             org_id=w.org,
             actor_id=w.user,
-            agent=SessionAgent.CLAUDE_CODE,
+            agent="claude_code",
             host_ref="cc-2",
             project="p",
             machine="lab",

@@ -36,7 +36,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession, Attention, SessionAgent
+from mycelium_core.models.agent_session import AgentSession, Attention
 from mycelium_core.models.agent_session_reset import AgentSessionBoundary
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.workflow import WorkflowState
@@ -50,7 +50,7 @@ from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.auth import signup
 
-CC = SessionAgent.CLAUDE_CODE
+CC = "claude_code"
 PROJECT = "humus"
 #: The turn the tests decide at: Claude Code's ``prompt_id`` of its ``Stop``.
 PROMPT = "6f1c2b9e-0d4a-4c51-9a3e-1b2c3d4e5f60"

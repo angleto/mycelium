@@ -38,7 +38,7 @@ from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.agent_host import HookEventKind, HookState, HostId
 from mycelium_cli.cmds import session as session_cmd
-from mycelium_core.models.agent_session import HostCapability, missing_capabilities_for
+from mycelium_core.models.agent_session import HostCapability, missing_capabilities
 
 _PACKAGE = Path(mycelium_cli.__file__).resolve().parent
 
@@ -344,10 +344,8 @@ def test_only_the_tail_of_a_transcript_is_read(agy: _Agy) -> None:
 
 
 @pytest.mark.parametrize("host", [h.value for h in HostId])
-def test_wake_is_missing_without_a_relay_on_both_sides(host: str) -> None:
+def test_wake_is_missing_without_a_relay(host: str) -> None:
     declared = agent_host.get_host(host).capabilities
-    for accepts in (None, True, False):
-        ours = [c.value for c in declared.missing(accepts_messages=accepts)]
-        theirs = [c.value for c in missing_capabilities_for(host, accepts_messages=accepts)]
-        assert ours == theirs
-        assert (HostCapability.WAKE.value in ours) is (accepts is False or not declared.wake)
+    for accepts in (True, False):
+        lacks = missing_capabilities(declared.declared(), accepts_messages=accepts) or []
+        assert (HostCapability.WAKE in lacks) is (accepts is False or not declared.wake)

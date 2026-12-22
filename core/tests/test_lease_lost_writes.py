@@ -50,7 +50,7 @@ from tests_helpers import leave_handoff
 from mycelium_core.db import admin_session, arm_lease_fence, tenant_session
 from mycelium_core.errors import ConflictError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import Attention, SessionAgent
+from mycelium_core.models.agent_session import Attention
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.services import agent_sessions as sessions_svc
@@ -494,7 +494,7 @@ async def _joined_worker(o: _Org, label: str) -> tuple[uuid.UUID, uuid.UUID]:
             s,
             org_id=o.org,
             actor_id=o.user,
-            agent=SessionAgent.CLAUDE_CODE,
+            agent="claude_code",
             host_ref=f"cc-{uuid.uuid4().hex[:8]}",
         )
         worker = await workers_svc.open_worker(

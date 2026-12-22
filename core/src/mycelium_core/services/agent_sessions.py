@@ -46,16 +46,18 @@ from mycelium_core import db
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import (
+    MAX_SERVICE_NAME_CHARS,
+    UNKNOWN_SERVICE,
     AgentSession,
     Attention,
     BlockedOn,
     HostCapability,
     ResetArm,
-    SessionAgent,
     SessionCloseReason,
+    SessionReporter,
     SessionStart,
     hash_join_key,
-    missing_capabilities_for,
+    missing_capabilities,
 )
 from mycelium_core.models.agent_session_exchange import (
     MAX_PROMPT_CHARS,
@@ -178,7 +180,10 @@ async def open_session(
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
-    agent: SessionAgent,
+    agent: str,
+    agent_name: str | None = None,
+    capabilities: Iterable[HostCapability] | None = None,
+    reported_by: SessionReporter = SessionReporter.HOOKS,
     host_ref: str,
     project: str | None = None,
     machine: str | None = None,
@@ -222,6 +227,10 @@ async def open_session(
     waiting and began a new wait (session d0da24c2, 20 December 2026).
     Any other start, or a row the server closed, begins as ``your_turn``.
 
+    ``agent`` is the service's key. ``agent_name`` and ``capabilities`` are
+    what it declares of itself; an opening that leaves them out keeps what an
+    earlier one said. ``reported_by`` is who reports the session from now on.
+
     ``person_prompts_reported`` is what the host says now, on every
     opening, like ``accepts_messages``: that its reports carry when the
     person last prompted (:func:`report`)."""
@@ -236,7 +245,7 @@ async def open_session(
             select(AgentSession)
             .where(
                 AgentSession.opened_by_token_id == token_id,
-                AgentSession.agent == agent.value,
+                AgentSession.agent == agent,
                 AgentSession.host_ref == ref,
             )
             .with_for_update()
@@ -254,7 +263,7 @@ async def open_session(
             opened_by_user_id=actor_id,
             opened_by_identity_id=identity_id,
             opened_by_token_id=token_id,
-            agent=agent.value,
+            agent=agent,
             host_ref=ref,
             opened_at=at,
             reset_arm=new_arm.value if new_arm else None,
@@ -277,6 +286,11 @@ async def open_session(
     row.last_seen_at = at
     row.closed_at = None
     row.closed_reason = None
+    row.agent_name = _clip(agent_name, MAX_SERVICE_NAME_CHARS) or row.agent_name
+    if capabilities is not None:
+        said = set(capabilities)
+        row.capabilities = [c.value for c in HostCapability if c in said]
+    row.reported_by = reported_by.value
     row.accepts_messages = accepts_messages
     row.person_prompts_reported = person_prompts_reported
     presented = (join_key or "").strip()
@@ -539,9 +553,10 @@ async def reconcile(
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
-    agent: SessionAgent,
+    agent: str,
     machine: str,
     alive: Iterable[str],
+    reported_by: SessionReporter = SessionReporter.HOOKS,
 ) -> Reconciled:
     """The host on ``machine`` lists the sessions it has alive; the open
     sessions this credential opened there are confirmed if listed and closed
@@ -549,7 +564,9 @@ async def reconcile(
 
     Scoped to this credential AND this machine, both: a credential copied to
     a second machine must not close the first machine's sessions because the
-    second does not list them. A session heard from within
+    second does not list them. And to the sessions ``reported_by`` reports: a
+    host need not list a session the orchestrator drives, nor the orchestrator
+    one a person started, so neither closes the other's. A session heard from within
     :data:`RECONCILE_GRACE` is never closed here, listed or not.
     """
     await require_role(session, org_id, actor_id, Role.member)
@@ -563,7 +580,8 @@ async def reconcile(
         AgentSession.org_id == org_id,
         AgentSession.opened_by_user_id == actor_id,
         AgentSession.opened_by_token_id == token_id,
-        AgentSession.agent == agent.value,
+        AgentSession.agent == agent,
+        AgentSession.reported_by == reported_by.value,
         AgentSession.machine == where_machine,
         AgentSession.closed_at.is_(None),
     )
@@ -1138,8 +1156,11 @@ class SessionView:
     muted: bool = False
     #: The model reported by the session or its joined worker, when known.
     model: str | None = None
-    #: Capabilities absent on this session's host (or wake without a relay).
-    missing_capabilities: list[HostCapability] = field(default_factory=list)
+    #: The name the service declared, if it did, and who reports the session.
+    agent_name: str | None = None
+    reported_by: SessionReporter | None = None
+    #: What the session lacks (or wake without a relay). None: not declared.
+    missing_capabilities: list[HostCapability] | None = None
 
 
 #: Read top to bottom, as the questions are asked. The first two are the
@@ -1575,8 +1596,12 @@ async def overview(
                 successor_waiting=successor_waiting,
                 muted=s.id in muted,
                 model=s.model or next((w.model for w in mine if w.model), None),
-                missing_capabilities=missing_capabilities_for(
-                    s.agent, accepts_messages=s.accepts_messages
+                agent_name=s.agent_name,
+                reported_by=SessionReporter(s.reported_by),
+                missing_capabilities=missing_capabilities(
+                    s.capabilities,
+                    reported_by=SessionReporter(s.reported_by),
+                    accepts_messages=s.accepts_messages,
                 ),
             )
         )
@@ -1586,7 +1611,7 @@ async def overview(
             SessionView(
                 session_id=None,
                 worker_ids=[w.id],
-                agent="unknown",
+                agent=UNKNOWN_SERVICE,
                 project=None,
                 machine=None,
                 title=None,
@@ -1601,7 +1626,6 @@ async def overview(
                 group="working" if at - heard <= QUIET_AFTER else "quiet",
                 held=held.get(w.id, []),
                 model=w.model,
-                missing_capabilities=missing_capabilities_for(None, accepts_messages=False),
             )
         )
     views.sort(key=_sort_key)

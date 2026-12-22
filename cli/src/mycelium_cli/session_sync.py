@@ -81,7 +81,9 @@ def open_session(
 
     ``start`` and ``reports_person_prompts`` go on the wire only when set:
     a server older than the fields refuses an opening that names them, and
-    the session would not open at all."""
+    the session would not open at all. What the service declares of itself
+    has no such opening to spare: it goes with every one, so this CLI needs
+    a server that has migration 0120."""
     previous = agent_host.load_state(host_ref)
     resolved_agent = agent or (previous.agent if previous else agent_host.HostId.CLAUDE_CODE.value)
     resolved_model = model or (previous.model if previous else None)
@@ -98,6 +100,7 @@ def open_session(
         "join_key": previous.join_key if previous else None,
         "accepts_messages": accepts_messages,
     }
+    body.update(_declaration(resolved_agent))
     if resolved_model:
         body["model"] = resolved_model
     if start is not None:
@@ -127,6 +130,21 @@ def open_session(
         )
     )
     return session, key, out.get("resume")
+
+
+def _declaration(host: str) -> dict[str, Any]:
+    """The name and the capabilities the host's adapter declares: the server
+    keeps no list of hosts, and shows what it is told. Nothing for a host
+    whose adapter is gone (a package removed while its session ran): the
+    server keeps what an earlier opening said."""
+    try:
+        adapter = agent_host.get_host(host)
+    except agent_host.UnknownHostError:
+        return {}
+    return {
+        "agent_name": adapter.display_name,
+        "capabilities": adapter.capabilities.declared(),
+    }
 
 
 def start_context(session_id: str) -> str:

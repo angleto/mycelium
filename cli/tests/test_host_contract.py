@@ -19,6 +19,7 @@ Pins:
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import json
 import textwrap
@@ -28,7 +29,7 @@ from typing import Any
 
 import pytest
 
-from mycelium_cli import agent_host, session_hook
+from mycelium_cli import agent_host, session_hook, session_sync
 from mycelium_cli import session_sync as sync
 from mycelium_cli.agent_host import (
     AgentHostAdapter,
@@ -45,14 +46,9 @@ from mycelium_cli.agent_host import (
     UnknownHostError,
 )
 from mycelium_core.models.agent_session import (
-    HOST_CAPABILITIES as CORE_HOST_CAPABILITIES,
-)
-from mycelium_core.models.agent_session import (
     HostCapability as CoreHostCapability,
 )
-from mycelium_core.models.agent_session import (
-    SessionAgent,
-)
+from mycelium_core.operations.sessions import SessionOpenIn
 
 
 @pytest.fixture(autouse=True)
@@ -75,20 +71,25 @@ def _run_hook(
 
 
 # ---------------------------------------------------------------------------
-# Core <-> CLI parity (single source of host ids and capabilities)
+# Core <-> CLI parity (the capabilities; the hosts are the adapters' own)
 # ---------------------------------------------------------------------------
 
 
-def test_core_and_cli_agree_on_hosts_and_capabilities() -> None:
+def test_core_and_cli_agree_on_the_capabilities() -> None:
     discovered = agent_host.discover_hosts(entry_points_group=None)
     assert discovered.errors == []
-    assert set(discovered.adapters) == {h.value for h in SessionAgent}
-    assert {c.value for c in HostCapability} == {c.value for c in CoreHostCapability}
-    for agent in SessionAgent:
-        adapter = discovered.adapters[agent.value]
-        cli_supported = {k for k, v in adapter.capabilities.as_dict().items() if v}
-        core_supported = {c.value for c in CORE_HOST_CAPABILITIES[agent]}
-        assert cli_supported == core_supported, f"capability drift for {agent.value}"
+    assert [c.value for c in HostCapability] == [c.value for c in CoreHostCapability]
+    for adapter in discovered.adapters.values():
+        assert set(adapter.capabilities.as_dict()) == {c.value for c in CoreHostCapability}
+
+
+def test_every_adapter_declares_what_the_server_accepts() -> None:
+    """The server keeps no list of hosts, so what an adapter says of itself
+    has to pass the opening's own checks."""
+    for key, adapter in agent_host.discover_hosts(entry_points_group=None).adapters.items():
+        said = SessionOpenIn(agent=key, host_ref="r", **session_sync._declaration(key))
+        assert said.agent_name == adapter.display_name
+        assert [c.value for c in said.capabilities or []] == adapter.capabilities.declared()
 
 
 def test_unknown_host_fails_explicitly() -> None:
@@ -658,3 +659,29 @@ def test_fake_host_exercises_contract_and_isolated_registry_failures(
     exploding = FakeAgentHost("fake_boom", parse_error=RuntimeError("bad wire shape"))
     with pytest.raises(RuntimeError, match="bad wire shape"):
         session_hook.handle({"ev": "Wait", "id": "f-2"}, adapter=exploding)
+
+
+def test_a_services_name_and_a_sessions_name_are_drawn_as_text() -> None:
+    """Both are words from outside. As plain strings in the table they were
+    read as markup: the brackets vanished and the style applied."""
+    from rich.console import Console
+
+    from mycelium_cli.cmds import session as cmd
+
+    now = dt.datetime.now(dt.UTC)
+    row = {
+        "session_id": "s-1",
+        "agent": "nobody",
+        "agent_name": "[b]No[/b]",
+        "title": "[b]t[/b]",
+        "attention": "working",
+        "attention_since": now.isoformat(),
+        "heard_at": now.isoformat(),
+        "group": "working",
+        "held": [],
+    }
+    console = Console(width=200, record=True, file=io.StringIO())
+    console.print(cmd.render(cmd.View(rows=[row], now=now, panes={}, notes=[]), keys=False))
+    drawn = console.export_text()
+    assert "[b]No[/b]" in drawn
+    assert "[b]t[/b]" in drawn

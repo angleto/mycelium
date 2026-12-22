@@ -130,10 +130,6 @@ export const it: Catalog = {
       heard: 'sentita {{d}} fa',
     },
     host: {
-      claude_code: 'Claude Code',
-      codex: 'Codex',
-      gemini_cli: 'Gemini CLI',
-      agy: 'Antigravity (agy)',
       unknown: 'Host sconosciuto',
     },
     missing: {
@@ -143,6 +139,10 @@ export const it: Catalog = {
       wake: 'sveglia non disponibile',
       usage_export: 'nessuna esportazione del consumo',
       hub_session_id: 'nessun id di sessione dall’hub',
+      resume: 'non si può riprendere',
+      permission_prompts: 'non può chiedere un permesso',
+      messages_in_turn: 'riceve messaggi solo fra un turno e l’altro',
+      undeclared: 'capacità non dichiarate',
     },
     dur: {
       s: '{{n}} s',
