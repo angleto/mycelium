@@ -1,7 +1,7 @@
 // MEMBERSHIP. The one rule deciding whether a task or a note belongs to a
 // scope: it carries at least one of the scope's tags. Every view that
-// narrows to the focus (/tasks, /notes, /garden, the graph, advisory) goes
-// through this or through `scopeTagIds` sent to the
+// narrows to the focus (/tasks, /notes, /garden, the graph, advisory, the
+// pinned lists) goes through this or through `scopeTagIds` sent to the
 // server's `any_tag_ids`, which applies the same rule to the same set.
 //
 // Before task c57f6ed7 there were five copies and they disagreed: /tasks
@@ -18,3 +18,11 @@ export function carriesAny(
 ): boolean {
   return (tags ?? []).some((g) => scope.includes(g.id))
 }
+
+// The breadth of the pinned lists (PinnedTasks, PinnedNotes), chosen from
+// the icon in their header: only what belongs to the focus, the whole
+// client of the focus, or every pin. One value for both lists, kept per
+// workspace beside the focus and for the same tenancy reason; changing the
+// focus does not reset it, since it says how wide the person wants the
+// pins, not where.
+export type PinScope = 'focus' | 'client' | 'all'

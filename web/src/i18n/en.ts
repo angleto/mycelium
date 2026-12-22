@@ -3920,6 +3920,16 @@ export const en = {
     httpStatus: 'HTTP',
     receivedAt: 'Received',
   },
+  pins: {
+    scopeFocus: 'Pinned: only the focus',
+    scopeClient: 'Pinned: the whole client',
+    scopeAll: 'Pinned: every client',
+    scopeNext: 'Click for: {{next}}',
+    scopeInert: 'Every pin is shown: there is no focus to narrow to',
+    hidden_one: '1 pinned outside this view',
+    hidden_other: '{{count}} pinned outside this view',
+    hiddenHint: 'Show every pin, of every client',
+  },
   error: {
     generic: 'Something went wrong.',
     network: 'Network error.',

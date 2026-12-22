@@ -5,7 +5,8 @@ import { FocusProvider, useFocus } from './focus'
 import { carriesAny } from './focusScope'
 import { clearSession, setSession } from '../auth/session'
 
-// The one membership rule every focused view uses (task c57f6ed7).
+// The one membership rule every focused view uses (task c57f6ed7), and the
+// pinned lists' breadth the focus provider holds.
 //
 // The rule's case that decided it: an item tagged with the client and no
 // project. The quick add on /tasks makes exactly that under a client focus
@@ -14,8 +15,9 @@ import { clearSession, setSession } from '../auth/session'
 // a note tagged the same way.
 //
 // Seen failing, 2026-12-22, on the tree of this change: with the client tag
-// taken out of the client scope (the old /tasks rule), the client-focus
-// cases of inFocus below fail.
+// taken out of the client scope (the old /tasks rule), 9 of the 38 cases in
+// this file and the pinned lists' fail; with the cycle offering yellow
+// under a client focus, 3 fail.
 
 const WS = '00000000-0000-4000-8000-000000000001'
 const C1 = '00000000-0000-4000-8000-0000000000c1'
@@ -28,7 +30,10 @@ type Focus = ReturnType<typeof useFocus>
 
 let host: HTMLDivElement
 let root: Root
+// Two consumers of one provider, as /tasks and /notes each hold a pinned
+// list under the same AppShell.
 let a: Focus
+let b: Focus
 
 // Read back in an effect, not assigned during render: the test reads the
 // value only after act() has flushed, which is when effects have run.
@@ -39,11 +44,20 @@ function A() {
   })
   return null
 }
+function B() {
+  const f = useFocus()
+  useEffect(() => {
+    b = f
+  })
+  return null
+}
+
 async function mount(): Promise<void> {
   await act(async () => {
     root.render(
       <FocusProvider>
         <A />
+        <B />
       </FocusProvider>,
     )
   })
@@ -114,5 +128,44 @@ describe('inFocus', () => {
     expect([...a.scopeTagIds].sort()).toEqual([C1, P1, P2].sort())
     await focusOn(C1, P1)
     expect(a.scopeTagIds).toEqual([P1])
+  })
+})
+
+describe('pinned breadth', () => {
+  it('offers only the breadths that give a different list', async () => {
+    await mount()
+    expect(a.pinScopes).toEqual(['all'])
+    expect(a.pinScope).toBe('all')
+    expect(a.pinScopeTagIds).toBeNull()
+    await focusOn(C1, '')
+    expect(a.pinScopes).toEqual(['focus', 'all'])
+    expect(a.pinScope).toBe('focus')
+    await focusOn(C1, P1)
+    expect(a.pinScopes).toEqual(['focus', 'client', 'all'])
+    expect(a.pinScopeTagIds).toEqual([P1])
+  })
+
+  it('yellow under a project scopes to the whole client', async () => {
+    await mount()
+    await focusOn(C1, P1)
+    await act(async () => a.setPinScope('client'))
+    expect([...(a.pinScopeTagIds ?? [])].sort()).toEqual([C1, P1, P2].sort())
+  })
+
+  it('is one value for every list under the provider', async () => {
+    await mount()
+    await focusOn(C1, P1)
+    await act(async () => a.setPinScope('client'))
+    expect(b.pinScope).toBe('client')
+    await act(async () => b.setPinScope('all'))
+    expect(a.pinScope).toBe('all')
+  })
+
+  it('drops a stored value it does not know and starts on the focus', async () => {
+    localStorage.setItem(`mycelium-pin-scope:${WS}`, 'sometimes')
+    await mount()
+    await focusOn(C1, P1)
+    expect(a.pinScope).toBe('focus')
+    expect(localStorage.getItem(`mycelium-pin-scope:${WS}`)).toBeNull()
   })
 })

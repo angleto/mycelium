@@ -3908,6 +3908,16 @@ export const it: Catalog = {
     httpStatus: 'HTTP',
     receivedAt: 'Ricevuta',
   },
+  pins: {
+    scopeFocus: 'Pinned: solo il focus',
+    scopeClient: 'Pinned: tutto il cliente',
+    scopeAll: 'Pinned: tutti i clienti',
+    scopeNext: 'Clic per: {{next}}',
+    scopeInert: 'Si vedono tutti i pinned: non c\'è un focus a cui restringere',
+    hidden_one: '1 pinned fuori da questa vista',
+    hidden_other: '{{count}} pinned fuori da questa vista',
+    hiddenHint: 'Mostra tutti i pinned, di tutti i clienti',
+  },
   error: {
     generic: 'Si e verificato un errore.',
     network: 'Errore di rete.',
