@@ -4,7 +4,10 @@ Status: Proposed (2026-12-07, corrected three times on 2026-12-08: after
 the independent verifications of the first and the second delivery, and
 after the review of the third, which left the assistant's tasks and comments
 out; corrected again on 2026-12-21, when a verification found that the origin
-of a text was held where a later ordinary act overwrote or deleted it; task ef7d062d, project mycelium, branch 2.6; migration 0120).
+of a text was held where a later ordinary act overwrote or deleted it, and on
+2026-12-22, from a complete list of the places that keep a note's text and of
+the acts that move it (the matrix, point 12); task ef7d062d, project mycelium,
+branch 2.6; migration 0120).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -88,6 +91,23 @@ index. Correcting the second showed a fifth: a revision somebody had restored
 could not be deleted, because the seal of the restoring one refused to lose
 its pointer, so the erasure failed whole.
 
+The verification of that correction (revision d154ad98) measured seven more:
+merged S into H and H into L, the erasure of H deleted a distillation of S and
+S's revisions, because every note whose revisions had photographed a part was
+taken for a note that received it; a writer holding a note that had passed its
+parts on held it before the origin and deadlocked with the erasure of the
+origin; the migration missed a part merged into a host and deleted for good
+before it, and a host distilled with a part now in the bin; the memory of an
+agent run, a consolidated memory and a fact read in a distillation survived
+the erasure of its source once the distillation was purged; the edit of a part
+deleted for good kept its words in the activity log; and the generators' hold
+compiled to `FOR NO KEY UPDATE`, which blocks a person's edit. The correction
+of 22 December starts from a list of every place and every act (point 12), and
+the list found two more: restoring the revision a merge wrote failed, because
+the revision photographed the moved parts at the place they had left; and,
+after the line took 2.6's email changes, a tombstoned email message could be
+made into a note again.
+
 ## Decision
 
 **1. The erasure is a person's act, made where a person acts.**
@@ -112,22 +132,36 @@ records what it was written from in `generation_source`: one row per output
 and source, the output a note (written from an email message), a Telegram
 assistant job (its reply), an email responder job (its draft), a task or a
 task comment the assistant wrote, or the part of a task's work note that
-holds a handoff a model wrote (`part_id`), the source a note or an email
-message. `part_id` also records where a merge took a part from: the merge
-names the note the part leaves, for every part it moves; a note written from a note is refused there, so that pair lives in
-one table. `part_id` has no foreign key: a part moves between `note_part` and
-the part bin under one id, and a cascade would lose the record on the way. The application inserts and reads both tables
-and neither updates nor deletes a row; the rows go with either side through
-their foreign keys.
+holds a handoff a model wrote (`part_id`), or a fact of the knowledge graph
+(`kg_edge_id`), the source a note or an email message. A note written from a
+note is refused there, so that pair lives in one table.
+
+A merge records two things before it moves the parts. Each part came from the
+note it leaves and from what that note was written from (`moved_part_id`);
+and the note receiving them received text of the note they leave and of
+everything that note's text came from (`host_note_id`). The first says which
+parts go when an origin is erased, wherever they are now; the second says
+which notes held them on the way, also after a part moved on or was deleted
+for good, so the erasure reaches their revisions. A note the part left before
+it reached a note of the closure is not a host: it gave the text, it did not
+receive it. A handoff written into a work note records the work note as a
+host too. `part_id` and `moved_part_id` have no foreign key: a part moves
+between `note_part` and the part bin under one id, and a restored revision
+writes it again under that id, and a cascade would lose the record on the way.
+The application inserts and reads both tables and neither updates nor deletes
+a row; the rows go with either side through their foreign keys.
 
 What is recorded is the whole lineage and not its last step: the sources, and
 every note and message those came from when the text was written
-(`note_derivation._lineage`). A step between is a row that goes when its note
-is deleted for good, and the note at its two ends would no longer be tied. A
-text that reached a source after something was written from it is not in the
-lineage of what was written. The writer holds the whole lineage, the origin
-first, because the erasure locks the origin first
-(`note_derivation.hold_lineage`). A row across workspaces is refused by a trigger.
+(`note_lineage.lineage`). A step between is a row that goes when its note is
+deleted for good, and the note at its two ends would no longer be tied. The
+same holds for what is not a note: a memory that cites a note or a part cites
+every note that note's text came from (`note_lineage.cited_with_origins`, in
+`memory.write_memory` and in the consolidation), a fact read in a note records
+the lineage of that note in `generation_source.kg_edge_id`, and an entity read
+in it records it in `kg_entity_source`. A text that reached a source after
+something was written from it is not in the lineage of what was written. A row
+across workspaces is refused by a trigger.
 
 **3. A generator cannot forget it.** A note carrying `origin_model_id` with no
 `note_derivation` or `generation_source` row is refused when its transaction
@@ -144,10 +178,12 @@ erases the note and what its content went into, followed until nothing new is
 found:
 
 - every note recorded as derived from a note of the closure, at any depth;
-- every part whose text came out of a note of the closure into another note
-  (the *host*), through any number of merges, live or in the part bin, and
-  every revision that photographed one of those parts, also of a host that
-  has passed the part on or deleted it for good;
+- every part whose text came out of a note of the closure into another note,
+  through any number of merges, live or in the part bin, and every revision
+  that photographed one of those parts in a note that received it (the
+  *host*, `generation_source.host_note_id`), also of a host that has passed
+  the part on or deleted it for good. A host's own parts stay, also those it
+  merged on into a later note;
 - every handoff a model wrote from a note of the closure, a host or one of
   those messages: the part, live or in the part bin, in a work note that
   becomes a host and stays with its other parts. The record names the part
@@ -157,6 +193,9 @@ found:
   host came before or after the merge, so all of it goes and is generated
   again from what is left. The search blobs of the host's own parts stay:
   they mirror those parts, which stay;
+- every memory blob, fact and entity recorded as read from a note of the
+  closure or a host through what was written from it (point 2), after that
+  note was deleted for good;
 - every note a model wrote from the email message a note of the closure was
   made from, and what was written from those, at any depth;
 - every Telegram assistant reply whose record names a note of the closure, a
@@ -243,9 +282,16 @@ is of the caller's workspace and was written in this transaction, every id in
 it is a whole uuid, none of the notes, parts and comments exists any more,
 every task is a tombstone (no title, no description), and they are exactly the
 ids this transaction declared; it consumes the declaration, so a second call is
-refused. It then replaces the `diff` of the rows about those ids (their
-subject, or a quoted uuid in their `diff`, compared as uuid values) with the
-marker `{"redacted": "gdpr_erase"}`. The trigger lets that UPDATE through only
+refused. The function also finds by itself the parts of those notes that no
+table holds any more, deleted for good before the erasure: those the notes'
+revisions photographed, those the log records as created in them, and those
+recorded as written or moved out of them. The application could not name
+them, and their rows could hold their words. It then replaces the `diff` of
+the rows about those ids (their subject, or a quoted uuid in their `diff`,
+compared as uuid values) with the marker `{"redacted": "gdpr_erase"}`. The
+edit of a part no longer logs what it wrote, only which fields changed: the
+words are in the note's revision, which the erasure reaches; a row written
+before that is the case the parts deleted for good are found for. The trigger lets that UPDATE through only
 inside the function, only when every column but `diff` is unchanged, and only
 to the marker. The `gdpr_erase` row itself keeps its ids: it holds no content,
 and it is the record that the erasure happened. Removing a declined proposal
@@ -279,10 +325,22 @@ list with the catalogue and fails on a missing, stale or duplicated entry, and
 on an action that disagrees.
 
 **9. A generation and an erasure are serialized at the write.** The erasure
-locks the source and every note it finds `FOR UPDATE` before reading what was
-written from them. Every generator over a note's text, when it is about to
-write, holds the notes it read with `KEY SHARE` and checks that each still
-exists and still reads as the text it read (`note_derivation.hold_sources`):
+locks the source `FOR UPDATE`, then, round after round, the notes written from
+what it holds and the hosts that received its text, each before reading what
+was written from it. Every one of those has the source among its *ancestors*:
+the notes it was written from, those it received text from (kept after the
+text moved on), the notes made from the email messages it was written from,
+and theirs, to a fixpoint (`note_lineage.ancestors`). Every writer holds the
+notes it read with all their ancestors, the ones with fewer ancestors first
+and then by id (`note_lineage.hold_lineage`); a merge holds its two notes the
+same way, and the purge of the bin locks its notes in that order. So a writer
+that holds anything an erasure will want has already held, or is waiting for,
+the note that erasure locked first. A writer holds `FOR KEY SHARE`, which
+conflicts with the erasure's `FOR UPDATE` and its `DELETE` and with nothing a
+person's edit takes; the merge holds its two notes `FOR NO KEY UPDATE`, since
+it rewrites them. Every generator over a note's text, when it is about to
+write, also checks that each note it read still exists and still reads as the
+text it read (`note_derivation.hold_sources`):
 the distillation, the pattern and the season, the knowledge-graph extraction
 asked for by a person and the unattended one, and every write of the writers
 of point 10 (`ReadSet.hold`, which also holds the email messages they read
@@ -386,6 +444,84 @@ which names its user. An email message or account deleted takes its drafts by
 cascade. The jobs and the drafts were already removed by cascade before this
 point; the turns were not, and are now.
 
+**12. The matrix: every place that keeps a note's text, and every act that
+moves it.** The erasure is checked place by place and act by act. A place is
+where text written from a note is kept; an act is what happened to the text
+between the note and that place. Each cell plants a marker in a source note,
+carries it through the act to an intermediate note, writes the place from
+that note through the product's own path, with a second marker of the
+product's own, and has the person erase the source. Before the erasure it
+checks that the place still holds the product's marker: a cell whose act
+took the product with it (a memory citing only a note that was purged goes
+with the purge) would otherwise pass without testing anything, and that is
+why the free memory of the matrix cites a second note, as an agent run's
+memory cites its task. It then asserts that no column of any
+table holds the marker (every text, JSON, byte, search-vector and array
+column of every table, read as the owner), that an unrelated note with the
+same place written from it keeps every copy of its own marker, and that a
+host keeps its own part. Measured against the matrix itself: with the
+memory's lineage switched off, the three memory cells of "distilled, then
+purged" fail with the memory's text left, and before the product's marker
+was checked the same sabotage passed; with the host record switched off, the
+cells of "merged, then the part deleted for good" fail with the host's
+revision left. Every cell marked `cell` below is
+`core/tests/test_note_erasure_matrix.py::test_cell[<place>-<act>]`, with the
+place and the act as written here.
+
+- **A1**: the place is written from the source itself;
+- **A2**: from a distillation of the source;
+- **A3**: from a distillation of the source, which is then purged from the bin;
+- **A4**: from a host the source was merged into;
+- **A5**: from a host the source was merged into, and the host is then purged (the source, which the merge put in the bin, restored first: emptying the bin purges every note in it, and a purged source cannot be erased);
+- **A6**: from the last of two notes the source was merged through (source into host, host into last);
+- **A7**: the same, the middle note purged before the place is written (the source restored first, as in A5);
+- **A8**: from a host, after which the source's part is deleted for good from the host;
+- **A9**: from a host whose revision brought back, under its own id, the source's part deleted for good;
+- **A10**: from the source, which is then put in the bin;
+- **A11**: from the source, after it was put in the bin and restored;
+- **A12**: from the source, after it was moved to another project.
+
+| place | A1 | A2 | A3 | A4 | A5 | A6 | A7 | A8 | A9 | A10 | A11 | A12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| distilled note | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| agent run memory | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| free memory | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| consolidated memory | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| kg fact | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| kg entity | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| assistant note | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| assistant rewritten note | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| assistant task | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| assistant comment | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| assistant handoff | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| telegram reply | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+| email draft | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell | cell |
+
+The acts that are not a column, and the places that are not a row:
+
+| place or act | test, or why the cell is impossible |
+|---|---|
+| the source's own parts, revisions, search blobs, turns and satellite rows | every cell above: the scan reads them too |
+| a migration's backfill, for a memory, a consolidated memory, a fact, an entity | `test_note_erasure_matrix.py::test_written_from_a_distillation_before_the_migration[<place>]` |
+| a migration's backfill, for a merged part deleted for good and a host distilled with a part now in the bin | `test_verify_ef7d062d_r4_attacks.py::test_what_the_backfill_must_tie[<case>]`, `test_note_derivation_backfill.py::test_the_backfill_follows_a_text_to_its_origin` |
+| the erasure of a note in between (nothing unrelated goes) | `test_note_erasure_matrix.py::test_the_erasure_of_a_middle_note_leaves_what_came_before_it`, `test_verify_ef7d062d_r4_attacks.py::test_the_erasure_of_a_passing_host_leaves_what_the_first_note_gave`, `::test_the_erasure_of_the_only_host_leaves_what_the_first_note_gave` |
+| a host's own part merged on, the source erased | `test_note_erasure_matrix.py::test_the_erasure_of_the_source_leaves_the_host_s_own_part_merged_on` |
+| the activity log: an edit of a part, in the note or in a host, the part deleted for good | `test_verify_ef7d062d_r4_attacks.py::test_the_log_of_a_part_deleted_for_good_keeps_no_words[<case>]`, `test_note_erasure_derivatives.py::test_the_log_keeps_no_words_of_an_erased_note` |
+| an answer kept for an idempotency key | `test_note_erasure_handoffs.py::test_a_kept_answer_naming_what_went_is_forgotten_and_its_key_stays_spent` |
+| a webhook delivery, a recurring task's next occurrence, a notification | `test_note_erasure_read_set.py::test_what_the_workspace_made_of_such_a_task_goes_with_it`, `::test_a_coordination_notification_quoting_such_a_task_goes` |
+| a task's frozen contract | `test_verify_ef7d062d_port_attacks.py::test_the_contract_frozen_from_a_model_written_task_goes_with_its_text` |
+| the search blobs of annotations, and replies to an annotation | `test_note_erasure_derivatives.py::test_erasure_takes_the_search_text_of_the_annotations`, `test_verify_ef7d062d_r4_attacks.py::test_a_reply_to_an_annotation_on_an_erased_part_goes` |
+| attachments, in the database and in object storage | `test_note_erasure_writers.py::test_the_bytes_of_an_attachment_in_object_storage_go`, `test_note_erasure_derivatives.py::test_erasure_leaves_nothing_written_from_the_note` |
+| the classifier's cache and queue | `test_note_erasure_derivatives.py::test_erasure_leaves_nothing_written_from_the_note` |
+| the email message a note was made from (a tombstone), and a sync during the erasure | `test_note_erasure_writers.py::test_the_message_a_note_was_made_from_stays_a_tombstone`, `::test_a_sync_ingesting_the_message_during_the_erasure_leaves_nothing` |
+| a connector's reference (a tombstone) | `test_source_sync.py::test_an_erased_recording_is_not_pulled_again`, `::test_a_takeover_does_not_bring_back_a_zapped_note_that_was_erased` |
+| a later Telegram turn written from an earlier reply | `test_note_erasure_read_set.py::test_a_later_turn_written_from_an_earlier_reply_goes_too` |
+| concurrent: a generator, a merge and a writer against the erasure | `test_verify_ef7d062d_r4_attacks.py::test_merges_and_generators_against_the_erasure_of_the_origin`, `::test_a_writer_locks_the_origin_before_a_note_that_passed_its_parts_on`, `::test_a_generator_s_hold_stops_only_an_erasure[<case>]` |
+| split a note into two | impossible: no act of the product splits a note; a part goes to another note only by a merge, which is a column |
+| import notes | impossible: the product imports workflows, not notes; a note arrives by a connector or an email, which are rows above |
+| a cache of note text in the server's memory or in Redis | impossible: none is kept; Redis is configured and holds nothing of a note |
+| a browser's list of recent items (`localStorage`, `chrome.storage.local`) | not covered: the titles of up to eight notes per workspace stay on the devices that opened them (Limits) |
+
 ## Consequences
 
 - The eval scenario `erasure_propagation` has the person erase as the
@@ -420,6 +556,19 @@ point; the turns were not, and are now.
   record's foreign key, or the two wait for each other and PostgreSQL aborts
   one; both are whole transactions, so the person repeats what was refused.
   This follows from the lock order and was not reproduced.
+- Two notes each of which received text from the other (a part merged back
+  into the note it came from) are each other's ancestors and are ordered by
+  id: an erasure of one racing a writer over both can still wait for each
+  other, and PostgreSQL then aborts one, whole. So can a merge that adds a
+  lineage after a writer read its ancestors. The person repeats what was
+  refused; the matrix's concurrent cases (point 12) did not reproduce it.
+- A memory written from a note that was itself written from others cites all
+  of them, and a fact records them all: the provenance a reader is shown
+  lists the origins too. Emptying the bin deletes a memory left with no
+  provenance; a memory written from a distillation now cites the
+  distillation's source too, so it outlives the purge of the distillation
+  while the source exists, as the distillation outlives the purge of its
+  source (point 7).
 - The retention timer spares a note an agent run or the assistant read
   before writing a note, as it spares any source in `note_derivation`; a
   note read only for a reply or a draft is not spared.
@@ -578,4 +727,14 @@ What this does not reach, measured or by construction:
   source was is recorded nowhere (see Consequences);
 - a part merged twice before migration 0120, when no revision of the first
   note photographed it: the part named only the second note, and the
-  migration rebuilds the first from the revisions alone.
+  migration rebuilds the first from the revisions alone. A part merged back
+  into a note that held it before keeps that note's first photograph, so the
+  migration reads that note as an earlier holder only;
+- the titles of the notes a browser opened, in its list of recent items
+  (`localStorage` in the web app, `chrome.storage.local` in the extension):
+  up to eight per workspace, on the devices of whoever opened the note, which
+  the server does not reach. Found by the list of places of 22 December and
+  not corrected in this round (point 12);
+- a row of the activity log that holds a part's words, written before this
+  revision, for a part deleted for good whose note no revision photographed
+  and no log row names as its note.
