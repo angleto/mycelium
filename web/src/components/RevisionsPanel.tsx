@@ -181,7 +181,11 @@ export function RevisionsPanel({
         return
       }
       setRows((cur) =>
-        cur.map((r) => (r.id === rev.id ? { ...r, summary: data.summary } : r)),
+        cur.map((r) =>
+          r.id === rev.id
+            ? { ...r, summary: data.summary, summary_author: data.summary_author }
+            : r,
+        ),
       )
       setEditingId(null)
     },
@@ -428,6 +432,17 @@ export function RevisionsPanel({
                       >
                         {labelDisplay || t('revisions.labelPh')}
                       </button>
+                    )}
+                    {/* A model's label is marked: it was never a person's
+                     *   words (task 160c6565). A label from before the
+                     *   author was recorded reads as a model's too. */}
+                    {!isEditingLabel && rev.summary && rev.summary_author === 'model' && (
+                      <span
+                        className="revision-generated-badge"
+                        title={t('revisions.generatedTitle')}
+                      >
+                        {t('revisions.generated')}
+                      </span>
                     )}
                   </div>
                 )}

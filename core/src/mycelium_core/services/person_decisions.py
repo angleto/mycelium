@@ -42,6 +42,11 @@ TASKS_MAX = 200
 class Decision:
     row: PersonDecision
     task_ids: list[uuid.UUID]
+    #: Read about one task (:func:`about_task`): whether the decision was
+    #: taken in the round that task is in now, the one condition of a close
+    #: on it (:func:`check_for_close`) that depends on the task rather than
+    #: on the decision. None where no single task was asked about.
+    of_current_round: bool | None = None
 
 
 def _invalid(reason: str) -> DomainError:
@@ -112,6 +117,68 @@ async def decide(
     return Decision(row=row, task_ids=wanted)
 
 
+@dataclass(frozen=True, slots=True)
+class Close:
+    """One task to close citing the decision: the version the person saw
+    and the state they chose, a state of that task's own workflow."""
+
+    task_id: uuid.UUID
+    expected_version: int
+    state_id: uuid.UUID
+
+
+async def decide_and_close(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    kind: DecisionKind,
+    closes: Sequence[Close],
+    reason: str,
+) -> tuple[Decision, list[tuple[uuid.UUID, int]]]:
+    """A person's decision about these tasks and the move of each into the
+    state that closes it citing the decision, as one act (task 774fed68).
+
+    The person asked for both or neither: a decision recorded under a close
+    the server then refused is a decision the person did not take on its
+    own, and an agent could later close the task citing it. So the decision
+    is written and every move is made in the caller's transaction, and the
+    first refused move raises out of it, which rolls the decision back with
+    the moves made before it. The refusal names the task it is about
+    (``task_id``) when the act was about more than one.
+
+    Each move is the ordinary one (``tasks.set_state``) with the decision as
+    its evidence: the workflow, the hold of another worker, the version the
+    person saw and the evidence the state asks for are checked as for any
+    other move. Returns the decision and each task's new version."""
+    from mycelium_core.services import tasks as tasks_svc
+
+    wanted = [c.task_id for c in closes]
+    if len(set(wanted)) != len(wanted):
+        raise _invalid("task_repeated")
+    decision = await decide(
+        session, org_id=org_id, actor_id=actor_id, kind=kind, task_ids=wanted, reason=reason
+    )
+    moved: list[tuple[uuid.UUID, int]] = []
+    for c in closes:
+        try:
+            version = await tasks_svc.set_state(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=c.task_id,
+                expected_version=c.expected_version,
+                state_id=c.state_id,
+                decision_id=decision.row.id,
+            )
+        except DomainError as exc:
+            if len(closes) == 1:
+                raise
+            raise type(exc)(exc.code, **exc.params, task_id=str(c.task_id)) from exc
+        moved.append((c.task_id, version))
+    return decision, moved
+
+
 async def _tasks_of(session: AsyncSession, decision_id: uuid.UUID) -> list[uuid.UUID]:
     return list(
         (
@@ -127,17 +194,24 @@ async def _tasks_of(session: AsyncSession, decision_id: uuid.UUID) -> list[uuid.
 async def about_task(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
 ) -> list[Decision]:
-    """The decisions that list the task, newest first."""
+    """The decisions that list the task, newest first, each saying whether
+    it was taken in the round the task is in now: a decision of an earlier
+    round closes nothing, and a person offered it in the interface would be
+    offered a close the server refuses (task 774fed68)."""
     await require_role(session, org_id, actor_id, Role.member)
     rows = (
         await session.execute(
-            select(PersonDecision)
+            select(PersonDecision, PersonDecisionTask.work_round == Task.work_round)
             .join(PersonDecisionTask, PersonDecisionTask.decision_id == PersonDecision.id)
+            .join(Task, Task.id == PersonDecisionTask.task_id)
             .where(PersonDecisionTask.task_id == task_id, PersonDecision.org_id == org_id)
             .order_by(PersonDecision.created_at.desc(), PersonDecision.id)
         )
-    ).scalars()
-    return [Decision(row=r, task_ids=await _tasks_of(session, r.id)) for r in rows]
+    ).all()
+    return [
+        Decision(row=r, task_ids=await _tasks_of(session, r.id), of_current_round=bool(current))
+        for r, current in rows
+    ]
 
 
 async def get(

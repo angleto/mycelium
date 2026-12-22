@@ -1,7 +1,7 @@
 """Minimal Anthropic Messages client implementing ``LLMProvider``.
 
 httpx-only (no ``anthropic`` SDK dependency), same shape as
-:mod:`mycelium_core.llm_ollama`. Anthropic differs from the OpenAI shape in
+:mod:`mycelium_core.llm_openai`. Anthropic differs from the OpenAI shape in
 two ways the adapter absorbs: ``system`` is a top-level field (not a
 message role) and ``max_tokens`` is required. Token counts come from the
 ``usage`` block (``input_tokens`` / ``output_tokens``) so the metering

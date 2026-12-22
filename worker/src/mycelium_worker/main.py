@@ -15,9 +15,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
-from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import get_settings
-from mycelium_core.llm_ollama import OllamaLLM
 from mycelium_core.notification_channel import set_sender_override
 from mycelium_core.schema_revision import verify_schema_revision
 from mycelium_core.services.mailer import build_system_mailer, set_mailer
@@ -39,7 +37,6 @@ from mycelium_worker import (
     reminders,
     revisions,
     revisions_retention,
-    revisions_summary,
     source_sync,
     task_leases,
     task_search_backfill,
@@ -70,7 +67,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
        open registration and authorize endpoints write;
      - task-search embedding backfill (timed-out re-embed safety net);
      - note-search pointer backfill (back-catalogue indexing);
-     - revisions snapshot/retention/summary sweeps;
+     - revisions snapshot and retention sweeps;
      - fuel-path retention (ADR-0048: retrieval_trace / search_clicks
        windows -- hygiene, so NOT gated on the garden loop);
      - written-reference drift repair (ADR-0073: re-projects bodies whose
@@ -102,7 +99,6 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         note_search_backfill.run_forever,
         revisions.run_forever,
         revisions_retention.run_forever,
-        revisions_summary.run_forever,
         fuel_retention.run_forever,
         body_references.run_forever,
         embedding_migration.run_forever,
@@ -152,15 +148,6 @@ def main() -> None:
     # API lifespan wiring; must run after set_mailer.
     _sender = build_notification_sender()
     set_sender_override(lambda: _sender)
-    # Wire the open-model LLM (Ollama) when configured. Without this
-    # the ``LocalLLM`` stub stays in place and the revision-summary
-    # sweep is a no-op -- CI, dev and unconfigured deploys never hit
-    # the network. Build a frozen URL+model snapshot so the override
-    # is callable (signature ``() -> LLMProvider``).
-    if settings.ollama_url and settings.open_model:
-        ollama_url = settings.ollama_url
-        open_model = settings.open_model
-        set_llm_override(lambda: OllamaLLM(base_url=ollama_url, model=open_model))
     logging.getLogger("mycelium.worker").info(
         "worker started (env=%s); jobs: dispatch-loop, google-calendar-sync, "
         "email-sync, telegram-assistant; garden-loop=%s",

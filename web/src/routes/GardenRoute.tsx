@@ -132,6 +132,9 @@ export function GardenRoute() {
   const [openId, setOpenId] = useState<string | null>(null)
   const [openData, setOpenData] = useState<NoteWithLinks | null>(null)
   const [err, setErr] = useState('')
+  // A refused change of maturity, shown at the note it is about (on its
+  // card or beside its select) rather than above the garden (task 774fed68).
+  const [moveErr, setMoveErr] = useState<{ id: string; msg: string } | null>(null)
   const [busy, setBusy] = useState(false)
   // First-load flag: show the empty-state copy only once the fetch has
   // resolved, never during the initial (possibly slow) load.
@@ -314,6 +317,7 @@ export function GardenRoute() {
     focusAfter.current = [noteId, ...neighboursOf(noteId)]
     setBusy(true)
     setErr('')
+    setMoveErr(null)
     const { error } = await api.POST('/notes/{note_id}/maturity', {
       params: { header: workspaceHeader(), path: { note_id: noteId } },
       body: { maturity },
@@ -323,7 +327,7 @@ export function GardenRoute() {
       // Nothing moved, so nothing lost focus; a target left here would be
       // spent by the next unrelated reload (a distillation, a promotion).
       focusAfter.current = null
-      setErr(errMessage(error))
+      setMoveErr({ id: noteId, msg: errMessage(error) })
       return
     }
     await reload()
@@ -527,6 +531,7 @@ export function GardenRoute() {
             titleOf={titleOf}
             previewOf={shortPreview}
             onMove={(n, to) => setMaturity(n.id, to)}
+            moveError={moveErr}
             onOpen={(n) => void openPlant(n.id)}
             onArchive={onArchive}
           />
@@ -595,6 +600,9 @@ export function GardenRoute() {
                         </option>
                       ))}
                     </select>
+                    <span className={moveErr?.id === n.id ? "statemove__err err" : "statemove__err"} role="status" aria-live="polite">
+                      {moveErr?.id === n.id ? moveErr.msg : ''}
+                    </span>
                     <button
                       type="button"
                       className="plant__btn"

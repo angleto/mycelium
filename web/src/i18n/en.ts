@@ -922,6 +922,22 @@ export const en = {
     revoke: 'Revoke',
     revoked: 'revoked {{when}}',
   },
+  taskMove: {
+    evidenceFor: 'What closing as {{state}} asks for',
+    duplicateHint: 'Pick the task this one duplicates: it is where the work lives, so it is an open task, not archived, not itself closed as a duplicate or as not to be done.',
+    duplicateSearch: 'Find the original task',
+    closeAsDuplicate: 'Close as {{state}} of this task',
+    closeCiting: 'Close as {{state}} citing this decision',
+    decideReason: 'Or decide it now: why it is not to be done',
+    decideAndClose: 'Decide and close as {{state}}',
+    bulkMixed: 'No state is reachable from where every selected task is.',
+    bulkDuplicate: '{{state}} names the original of each task: move them one at a time.',
+    bulkRefused: '{{title}}: {{reason}}',
+    unreached: 'The move did not reach the server, or its answer did not come back: the task shows the state it is in.',
+    rereadFailed: 'The task could not be read again: the state shown may be out of date.',
+    listRereadFailed: 'The tasks could not be read again: what is shown may be out of date.',
+    graphFailed: 'The workflow could not be read: no move is offered until the page is reloaded.',
+  },
   verifierPicker: {
     label: 'Verifier',
     hint: 'Who checks the work when it reaches verification. Nobody: an agent that did not do the work checks and closes it. A person: they asked to check it themselves, and no agent closes the task while they are named.',
@@ -1264,11 +1280,11 @@ export const en = {
   llmp: {
     title: 'AI model provider',
     intro:
-      'The generative model the server uses to maintain memory: distillation, patterns, seasons, knowledge-graph extraction. It is not used by search. Choose the bundled local model, or a hosted provider on the platform key or your own (BYOK). A new key is validated before it is saved, and is never shown again.',
+      'The generative model the server uses: the Telegram assistant, conversation notes, distillation, patterns, seasons, knowledge-graph extraction. It is not used by search. The server runs no model of its own: choose a hosted provider on the platform key or your own (BYOK), or none, and then nothing is generated and the assistant says so. A new key is validated before it is saved, and is never shown again.',
     current: 'Active now: {{name}}',
     modelDefault: 'default model',
     provider: 'Provider',
-    provider_local: 'Local (bundled)',
+    provider_local: 'None: no model',
     provider_openai: 'OpenAI',
     provider_anthropic: 'Anthropic',
     provider_scaleway: 'Scaleway (EU)',
@@ -1972,6 +1988,9 @@ export const en = {
     restoredFrom: 'restore',
     labelPh: 'Label this revision…',
     labelEdit: 'Click to edit the label',
+    generated: 'generated',
+    generatedTitle:
+      'Written by a model, not by a person. A label written before authors were recorded reads as generated even when a person wrote it.',
     noDiff: 'No differences against the current state.',
     confirmRestore:
       'Revert this entity to the snapshot of this revision? A new restore entry will be added to the history.',
@@ -3896,7 +3915,11 @@ export const en = {
     httpStatus: 'HTTP',
     receivedAt: 'Received',
   },
-  error: { generic: 'Something went wrong.', network: 'Network error.' },
+  error: {
+    generic: 'Something went wrong.',
+    network: 'Network error.',
+    unworded: 'The server answered HTTP {{status}} without saying why.',
+  },
 }
 
 export type Catalog = typeof en

@@ -65,6 +65,8 @@ def open_session(
     accepts_messages: bool | None = None,
     succeeds: str | None = None,
     succeeds_prompt: str | None = None,
+    start: agent_host.StartSource | None = None,
+    reports_person_prompts: bool | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     """Open the session, or reopen it under the same host id. Returns the
     session, its join key, and, with ``succeeds`` and ``succeeds_prompt``,
@@ -74,12 +76,19 @@ def open_session(
     ``accepts_messages`` is decided by ``SessionStart``, the one hook that
     starts a relay; None, from a reopening in any other hook, repeats what
     the state file says, so a report that reopens a session does not turn
-    its messages off."""
+    its messages off. ``reports_person_prompts`` is said the same way, by
+    ``SessionStart`` or repeated from the state file.
+
+    ``start`` and ``reports_person_prompts`` go on the wire only when set:
+    a server older than the fields refuses an opening that names them, and
+    the session would not open at all."""
     previous = agent_host.load_state(host_ref)
     resolved_agent = agent or (previous.agent if previous else agent_host.HostId.CLAUDE_CODE.value)
     resolved_model = model or (previous.model if previous else None)
     if accepts_messages is None:
         accepts_messages = previous.accepts_messages if previous else False
+    if reports_person_prompts is None:
+        reports_person_prompts = previous.reports_person_prompts if previous else False
     body: dict[str, Any] = {
         "agent": resolved_agent,
         "host_ref": host_ref,
@@ -91,6 +100,10 @@ def open_session(
     }
     if resolved_model:
         body["model"] = resolved_model
+    if start is not None:
+        body["start"] = start.value
+    if reports_person_prompts:
+        body["person_prompts_reported"] = True
     if succeeds:
         body["succeeds"] = succeeds
         body["succeeds_prompt"] = succeeds_prompt
@@ -105,6 +118,7 @@ def open_session(
             profile=profile_name(),
             join_key=key,
             accepts_messages=accepts_messages,
+            reports_person_prompts=reports_person_prompts,
             cwd=cwd or (previous.cwd if previous else None),
             arm=session.get("reset_arm"),
             agent=resolved_agent,
@@ -141,6 +155,7 @@ def report(
     reply: str | None = None,
     turn: str | None = None,
     person_idle: bool = False,
+    person_prompt_at: str | None = None,
 ) -> None:
     """Send the session's attention, opening the session first if this
     machine never opened it (hooks installed mid-session) or the server
@@ -172,6 +187,8 @@ def report(
         # Only when true: a server older than the field refuses no report
         # but this one.
         body["person_idle"] = True
+    if person_prompt_at:
+        body["person_prompt_at"] = person_prompt_at
     with client(timeout=HOOK_TIMEOUT_S) as c:
         resp = c.post("/sessions/report", json=body)
         if resp.status_code == 404 and "session.not_found" in resp.text:

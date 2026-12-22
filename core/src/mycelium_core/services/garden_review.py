@@ -14,7 +14,7 @@ This module owns the review lifecycle:
 
 - :func:`list_pending` -- the review inbox: the org's ``proposed`` notes, each
   carrying its ``origin_model_id`` so the human sees WHICH model produced the
-  summary before deciding (Ollama 3B local != GPT != Scaleway).
+  summary before deciding (a small hosted model != GPT != the caller's own).
 - :func:`approve_node` -- ``proposed`` -> ``approved``; the note becomes
   effective. Audited; emits a bus ``commit`` event. Approving a
   distillation is also the one moment its source may become humus.

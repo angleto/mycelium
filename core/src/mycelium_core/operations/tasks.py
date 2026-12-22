@@ -36,6 +36,7 @@ from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.contract import AssertionKind, ContractSection
 from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import contracts as contracts_svc
+from mycelium_core.services import handoff_form
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
@@ -571,7 +572,7 @@ class _HandoffTask(BaseModel):
     task_id: uuid.UUID = Field(description="The task the handoff is about.")
 
 
-class WorkHandoffWriteIn(handoff_svc.HandoffIn, _HandoffTask):
+class WorkHandoffWriteIn(handoff_form.HandoffIn, _HandoffTask):
     """The task first: a field declared here would come after the form's
     optional ones, and a tool's signature takes the fields in their order."""
 
@@ -579,7 +580,7 @@ class WorkHandoffWriteIn(handoff_svc.HandoffIn, _HandoffTask):
 class WorkHandoffOut(BaseModel):
     # First on purpose, as in the task's context: the one section that goes
     # stale by itself.
-    outside: list[handoff_svc.OutsideItem] = Field(
+    outside: list[handoff_form.OutsideItem] = Field(
         description="What lives outside Mycelium, each with its state when written and the "
         "command that reads it again."
     )
@@ -608,9 +609,22 @@ class WorkHandoffOut(BaseModel):
     )
 
 
+class StrayHandoffOut(BaseModel):
+    """A part in the task's notes with the form of a handoff and no task."""
+
+    note_id: uuid.UUID
+    part_id: uuid.UUID
+    message: str = Field(description="Why it is not read as this task's, and what to do.")
+
+
 class LastWorkHandoffOut(BaseModel):
     handoff: WorkHandoffOut | None = Field(
         description="The last handoff on the task, of whichever round; null when nobody wrote one."
+    )
+    of_no_task: StrayHandoffOut | None = Field(
+        default=None,
+        description="A later handoff in the task's notes that is recorded as no task's, when "
+        "there is one: it is not the one above, and may be this task's.",
     )
 
 
@@ -649,7 +663,23 @@ async def handoff_get(ctx: OpCtx, p: WorkHandoffTaskIn) -> LastWorkHandoffOut:
     tasks, which are task_handoffs_list."""
     await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
     found = await handoff_svc.latest(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
-    return LastWorkHandoffOut(handoff=_handoff_out(found) if found is not None else None)
+    stray = await handoff_svc.of_no_task(
+        ctx.session, org_id=ctx.org_id, task_id=p.task_id, since=found
+    )
+    return LastWorkHandoffOut(
+        handoff=_handoff_out(found) if found is not None else None,
+        of_no_task=None
+        if stray is None
+        else StrayHandoffOut(
+            note_id=stray.note_id,
+            part_id=stray.part_id,
+            message=render(
+                MessageCode.TASK_HANDOFF_OF_NO_TASK,
+                note_id=stray.note_id,
+                part_id=stray.part_id,
+            ),
+        ),
+    )
 
 
 @operation(

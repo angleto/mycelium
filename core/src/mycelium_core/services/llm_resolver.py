@@ -3,14 +3,17 @@
 The single place that turns an org's configured provider into a concrete
 ``LLMProvider`` plus the ``CostBasis`` the metering seam charges on:
 
-- no row / inactive / ``local`` -> ``ai_providers.get_llm()`` (the env /
-  Ollama / stub fallback), basis ``local``;
+- no row / inactive / ``local`` -> ``ai_providers.get_llm()``, basis
+  ``local``: the ``LocalLLM`` stub, which refuses every completion, or the
+  fake a test installed with ``set_llm_override``. No in-process model
+  exists (the in-cluster one was retired, task 160c6565), so a caller that
+  must tell a person why nothing answered checks for the stub;
 - hosted (``openai`` / ``anthropic``) with the org's OWN Fernet-encrypted
   key -> that provider, basis ``byok``;
 - hosted with NO own key -> that provider on OUR key
   (``settings.*_api_key``), basis ``our_key``;
-- hosted but no key resolvable at all -> degrade to the local seam
-  (never break the caller; narration/sweeps stay functional).
+- hosted but no key resolvable at all -> degrade to the local seam, as
+  above (resolution never raises; the stub refuses at ``complete``).
 
 The metering wrapper (MeteredLLM, task a66ba043) consumes the
 ``(provider, basis)`` pair; see ``resolve_llm``.
@@ -169,6 +172,12 @@ class MeteredLLM:
         self._operation_id = operation_id
         self._basis = basis
         self._op = op
+        # Credits recorded against this wrapper's operation: a caller with a
+        # budget of its own (the Telegram assistant's per-turn cap) reads the
+        # spend from the seam that charged it rather than metering a second
+        # time. Assigned, not added: the operation is idempotent, so a replay
+        # returns the same record and must not count twice.
+        self.charged = Decimal(0)
 
     @property
     def model_id(self) -> str | None:
@@ -194,7 +203,7 @@ class MeteredLLM:
         # Meter AFTER the provider answers, on the real token counts. A
         # provider failure raises before any charge (sweeps then no-op).
         result = await self._inner.complete(system=system, messages=messages)
-        await billing.meter_if_billable(
+        rec = await billing.meter_if_billable(
             self._session,
             org_id=self._org_id,
             actor_id=self._actor_id,
@@ -205,6 +214,8 @@ class MeteredLLM:
             units_out=Decimal(result.tokens_out),
             basis=self._basis,
         )
+        if rec is not None:
+            self.charged = rec.credits
         return result
 
 

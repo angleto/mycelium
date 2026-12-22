@@ -46,7 +46,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession, ResetArm, SessionAgent
+from mycelium_core.models.agent_session import AgentSession, ResetArm, SessionAgent, SessionStart
 from mycelium_core.models.agent_session_exchange import AgentSessionExchange
 from mycelium_core.models.agent_session_reset import (
     MAX_PROJECT_CHARS,
@@ -256,6 +256,8 @@ async def open_session(
     accepts_messages: bool = False,
     succeeds: uuid.UUID | None = None,
     succeeds_prompt: str | None = None,
+    start: SessionStart | None = None,
+    person_prompts_reported: bool = False,
 ) -> tuple[AgentSession, str, Resume | None]:
     """``agent_sessions.open_session``, with the experiment's arm drawn for a
     new session in a project its opener authorized, and, with ``succeeds``
@@ -339,6 +341,8 @@ async def open_session(
         accepts_messages=accepts_messages,
         new_arm=new_arm,
         succeeds_session_id=succeeds,
+        start=start,
+        person_prompts_reported=person_prompts_reported,
     )
     if succeeds is not None and row.succeeds_session_id != succeeds:
         # The host reused an id it had already opened: the row existed, and
