@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**374 tools across 24 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**375 tools across 24 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -448,7 +448,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (75)
+### tasks (76)
 
 | Tool | Summary |
 |---|---|
@@ -504,6 +504,7 @@ over-fetch the org table and filter in its head.
 | `task_contract_history` | Every revision of the task's contract, with who wrote it and when, |
 | `task_contract_set` | Write a revision of the task's contract: numbered assertions, each a |
 | `task_decide` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `task_decide_and_close` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `task_decisions` | The decisions a person recorded about the task, newest first: the |
 | `task_decline` | Member: decline an offered task (lightweight: notify the offerer |
 | `task_escalations` | Whether the task is waiting for a person's decision, and why: its |

@@ -3,8 +3,7 @@
 ``MeteredLLM`` charges every ``complete()`` on the per-org basis so no
 call site can skip metering: local with no rate card is free, local with
 a rate card charges credits_per_*, BYOK charges the byok factor with no
-rate card, and the same ``operation_id`` never double-charges. The worker
-revision-summary sweep (the verified leak) now debits through the seam.
+rate card, and the same ``operation_id`` never double-charges.
 """
 
 from __future__ import annotations
@@ -15,15 +14,12 @@ from decimal import Decimal
 
 from sqlalchemy import select
 
-from mycelium_core.ai_providers import LLMResult, set_llm_override
+from mycelium_core.ai_providers import LLMResult
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.billing import CostBasis, UsageRecord
-from mycelium_core.models.note import NoteKind
 from mycelium_core.services import billing
-from mycelium_core.services import notes as notes_svc
 from mycelium_core.services.auth import signup
 from mycelium_core.services.llm_resolver import MeteredLLM
-from mycelium_worker import revisions_summary
 
 
 def _email() -> str:
@@ -108,6 +104,8 @@ async def test_metered_llm_local_with_rate_card_charges_and_is_idempotent() -> N
         await llm.complete(system=None, messages=[("user", "hi")])
         assert await _usage_count(s, op_id) == 1
         assert await billing.balance(s, org_id=org, actor_id=user) == Decimal("93.0000")
+        # What the caller reads back is the operation's charge, once.
+        assert llm.charged == Decimal("7.0000")
 
 
 async def test_metered_llm_byok_charges_factor_without_rate_card() -> None:
@@ -132,48 +130,3 @@ async def test_metered_llm_byok_charges_factor_without_rate_card() -> None:
         assert rec.basis is CostBasis.byok
         # Default byok factor 0.0001 x (3 + 4) tokens.
         assert rec.credits == Decimal("0.0007")
-
-
-async def test_revisions_summary_sweep_meters_through_the_seam() -> None:
-    async with admin_session() as s:
-        a = await signup(s, email=_email(), password="pw-strong-123", org_name="MET")
-    org, user = a.org_id, a.user_id
-    # A freshly created note seals a baseline revision with summary NULL:
-    # exactly the pending row the sweep back-fills.
-    async with tenant_session(str(org), str(user)) as s:
-        await notes_svc.create_note(
-            s, org_id=org, actor_id=user, kind=NoteKind.text, title="Note one", text="body"
-        )
-        await billing.upsert_rate_card(
-            s,
-            org_id=org,
-            actor_id=user,
-            model_id=_FixedLLM.model_id,
-            provider="local",
-            values={"credits_per_input": Decimal(1), "credits_per_output": Decimal(1)},
-        )
-        await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(100))
-
-    set_llm_override(_FixedLLM)
-    try:
-        filled = await revisions_summary._summarize_org(org, user, batch=5)
-    finally:
-        set_llm_override(None)
-
-    assert filled >= 1
-    async with tenant_session(str(org), str(user)) as s:
-        usage = (
-            (
-                await s.execute(
-                    select(UsageRecord).where(
-                        UsageRecord.op == "llm", UsageRecord.model_id == _FixedLLM.model_id
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        # The sweep debited at the seam (leak closed) instead of calling a
-        # bare get_llm() that never charged.
-        assert len(usage) >= 1
-        assert all(u.basis is CostBasis.local for u in usage)

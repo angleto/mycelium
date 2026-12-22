@@ -2,8 +2,10 @@
 
 One pattern, three seams: a Protocol + neutral DTO + injectable
 factory each, like the embedder and the email connector. Production
-plugs local models (lazily imported optional extras); CI injects
-deterministic fakes. Every processing call is metered (ADR-0019);
+plugs local speech models (lazily imported optional extras); the LLM seam
+has none: ``LocalLLM`` is a stub that refuses, and a workspace's model is
+its hosted provider (``services.llm_resolver``). CI injects deterministic
+fakes. Every processing call is metered (ADR-0019);
 capture is not.
 """
 
@@ -64,14 +66,17 @@ class TtsProvider(Protocol):
 
 
 class LocalLLM:
-    """Reference local LLM. Lazily imported; never loaded in CI."""
+    """The absence of a model: what a workspace with no provider resolves to.
+    Its ``complete`` always refuses; callers that answer a person check for
+    it and say why (the server runs no model of its own since task
+    160c6565)."""
 
     model_id = "local-llm"
 
     async def complete(  # pragma: no cover - model/network
         self, *, system: str | None, messages: Sequence[tuple[str, str]]
     ) -> LLMResult:
-        raise RuntimeError("LocalLLM requires the local-inference extra")
+        raise RuntimeError("no language model is configured for this workspace")
 
 
 class LocalSTT:

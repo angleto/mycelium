@@ -16,6 +16,7 @@ import { QuestionText } from './DecisionRequest'
 import { TaskKanban } from './TaskKanban'
 import { type EndedWait, useEndWait } from './useEndWait'
 import { WaitBadge, WaitNotice } from './Waits'
+import type { TaskMoves } from '../lib/taskMoves'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -257,8 +258,14 @@ describe('the board', () => {
       <TaskKanban
         tasks={[task('held', [hold(1)]), task('free', [])]}
         states={[state]}
-        allowed={new Map()}
-        onChangeState={() => {}}
+        graph={{ ready: true, stateById: new Map([[state.id, state]]), nextOf: () => [] }}
+        moves={{
+          get: () => ({}) as ReturnType<TaskMoves['get']>,
+          choose: () => {},
+          submit: async () => true,
+          decideAndClose: async () => true,
+          cancel: () => {},
+        }}
       />,
     )
     const badges = [...host.querySelectorAll('.waitbadge')]

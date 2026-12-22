@@ -38,14 +38,13 @@ from __future__ import annotations
 import datetime as dt
 import hmac
 import json
-import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
-from sqlalchemy import delete, select, update
+from pydantic import BaseModel
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -294,6 +293,7 @@ async def _pair_with(
 @dataclass(frozen=True, slots=True)
 class Verified:
     source_id: uuid.UUID
+    public_key: bytes
     claims: wire.Claims
 
 
@@ -315,24 +315,62 @@ async def verify_header(endpoint: wire.Endpoint, authorization: str | None) -> V
         ).scalar_one_or_none()
     if source is None or source.public_key is None:
         raise _invalid()
+    key = source.public_key
     try:
-        claims = wire.verify(token, source.public_key, endpoint=endpoint)
+        claims = wire.verify(token, key, endpoint=endpoint)
     except wire.WireError as exc:
         raise _invalid() from exc
+    _admitted(source, key)
+    return Verified(source_id=source.id, public_key=key, claims=claims)
+
+
+def _admitted(source: ReportSource, public_key: bytes) -> None:
+    """Refuse a source that may not call now, or that has another key than the
+    one that signed."""
     if source.status == SourceStatus.revoked.value:
         raise AuthError(MessageCode.REPORT_INTAKE_SOURCE_REVOKED)
-    if source.status != SourceStatus.active.value:
+    if source.status != SourceStatus.active.value or source.public_key != public_key:
         raise _invalid()
     if source.suspended_at is not None:
         raise ForbiddenError(MessageCode.REPORT_INTAKE_SOURCE_SUSPENDED)
-    return Verified(source_id=source.id, claims=claims)
 
 
 async def _spend(session: AsyncSession, verified: Verified) -> None:
-    """Record the token's ``jti``; a second sighting while the signature
-    could still verify is a replay. Expired rows are swept on the way."""
+    """Admit the call and record its token, holding the source's row to the
+    end of the transaction.
+
+    Everything the header was accepted on is read again here. The caller
+    decides how long its body takes, and in that time the source may have been
+    suspended, revoked or paired again, and the token may have expired: a body
+    held back past its token's end was accepted once for every request that
+    held it, because the ``jti`` had been swept meanwhile.
+
+    One clock, the database's, says what has expired, and only this source's
+    rows are swept, under its lock: a sweep on another clock, or for a source
+    whose calls are not waiting on this one, could drop a ``jti`` that this
+    call still counts as live."""
+    source = (
+        await session.execute(
+            select(ReportSource)
+            .where(ReportSource.id == verified.source_id)
+            # Not FOR UPDATE: whoever writes on one of the source's reports
+            # holds its row by foreign key until they commit, and the source
+            # would wait for them. A suspension or a new pairing still waits.
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if source is None:
+        raise _invalid()
+    _admitted(source, verified.public_key)
+    now = (await session.execute(select(func.clock_timestamp()))).scalar_one()
+    if verified.claims.expires_at <= now:
+        raise _invalid()
+    source.last_seen_at = now
     await session.execute(
-        delete(ReportSourceToken).where(ReportSourceToken.expires_at < dt.datetime.now(dt.UTC))
+        delete(ReportSourceToken).where(
+            ReportSourceToken.source_id == source.id, ReportSourceToken.expires_at <= now
+        )
     )
     try:
         async with session.begin_nested():
@@ -358,11 +396,6 @@ async def accept_and_run(verified: Verified, endpoint: wire.Endpoint, body: byte
         raise _invalid()
     async with admin_session(actor_kind=ACTOR_KIND) as session:
         await _spend(session, verified)
-        await session.execute(
-            update(ReportSource)
-            .where(ReportSource.id == verified.source_id)
-            .values(last_seen_at=dt.datetime.now(dt.UTC))
-        )
         async with as_report_source(session, verified.source_id):
             return await _OPERATIONS[endpoint](session, verified.source_id, body)
 
@@ -386,22 +419,12 @@ def _parse[M: BaseModel](model: type[M], body: bytes) -> M:
     try:
         data: Any = json.loads(body.decode("utf-8")) if body else {}
         return model.model_validate(data)
-    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+    except wire.UNREADABLE as exc:
         raise UnprocessableError(MessageCode.REPORT_INTAKE_BODY_INVALID) from exc
 
 
 # ---------------------------------------------------------------------------
 # What a source does
-
-
-def _inline(value: str) -> str:
-    """``value`` as inline code, in a fence longer than any backtick run in
-    it: a name a source declared sits in prose, and must not become a
-    mention, a reference or a link there."""
-    longest = max((len(run) for run in re.findall(r"`+", value)), default=0)
-    fence = "`" * (longest + 1)
-    pad = " " if value.startswith("`") or value.endswith("`") else ""
-    return f"{fence}{pad}{value}{pad}{fence}"
 
 
 async def _snapshot(session: AsyncSession, report: UserReport) -> wire.ReportSnapshot:
@@ -439,8 +462,17 @@ async def _report_of(
     return report
 
 
+def _declared(value: str, limit: int) -> str:
+    """A name the source declares, on one line."""
+    return " ".join(reports_svc.clean(value).split())[:limit] or "?"
+
+
 async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> BaseModel:
     data = _parse(wire.ReportIn, body)
+    text_ = reports_svc.clean(data.body)
+    if not text_:
+        raise UnprocessableError(MessageCode.REPORT_INTAKE_BODY_INVALID)
+    await reports_svc.one_at_a_time(session, source_id=source_id)
     earlier = (
         await session.execute(
             select(UserReport).where(
@@ -450,24 +482,26 @@ async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> Bas
         )
     ).scalar_one_or_none()
     if earlier is not None:
+        if earlier.body != text_:
+            raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
         return await _snapshot(session, earlier)
-    text_ = reports_svc.clean(data.body)
-    if not text_:
-        raise UnprocessableError(MessageCode.REPORT_INTAKE_BODY_INVALID)
     dest = await reports_svc.destination(session)
-    size = reports_svc.byte_size(text_)
+    name = _declared(data.reporter.name, 200)
+    handle = _declared(data.reporter.handle, 120)
+    context = {
+        k: reports_svc.clean(v) for k, v in data.context.model_dump(exclude_none=True).items()
+    }
+    size = reports_svc.stored_size(text_, name, handle, data.idempotency_key, context)
     await reports_svc.charge(session, source_id=source_id, size=size)
     source = await _source(session, source_id)
-    name = reports_svc.clean(data.reporter.name)[:200] or "?"
-    handle = reports_svc.clean(data.reporter.handle)[:120] or "?"
 
     def describe(language: str, date: str) -> str:
         return render(
             MessageCode.REPORT_TASK_DESCRIPTION_SOURCE,
             language,
-            source=_inline(source.name),
-            name=_inline(name),
-            handle=_inline(handle),
+            source=reports_svc.inline(source.name),
+            name=reports_svc.inline(name),
+            handle=reports_svc.inline(handle),
             interface=data.interface.value,
             date=date,
             quoted=reports_svc.quoted(text_),
@@ -483,7 +517,7 @@ async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> Bas
             reporter_handle=handle,
             interface=data.interface.value,
             body=text_,
-            context=data.context.model_dump(mode="json", exclude_none=True),
+            context=context,
             stored_bytes=size,
             idempotency_key=data.idempotency_key,
         ),
@@ -493,8 +527,25 @@ async def _file(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> Bas
 
 
 async def _message(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> BaseModel:
+    """What a source's reporter wrote. A repeated ``idempotency_key`` is a
+    retry of the same message: it writes nothing and answers the report as it
+    is now, whatever became of it since."""
     data = _parse(wire.MessageIn, body)
+    await reports_svc.one_at_a_time(session, source_id=source_id)
     report = await _report_of(session, source_id, data.report_id)
+    earlier = (
+        await session.execute(
+            select(UserReportMessage).where(
+                UserReportMessage.report_id == report.id,
+                UserReportMessage.idempotency_key == data.idempotency_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if earlier is not None:
+        same = earlier.body == reports_svc.clean(data.body) and earlier.action == data.action
+        if not same:
+            raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
+        return await _snapshot(session, report)
 
     async def charge_source(size: int) -> None:
         await reports_svc.charge(session, source_id=source_id, size=size)
@@ -505,9 +556,10 @@ async def _message(session: AsyncSession, source_id: uuid.UUID, body: bytes) -> 
         body=data.body,
         action=data.action,
         author_user_id=None,
-        author_handle=reports_svc.clean(data.author.handle)[:120] or "?",
+        author_handle=_declared(data.author.handle, 120),
         by_agent=None,
         charge_bytes=charge_source,
+        idempotency_key=data.idempotency_key,
     )
     return await _snapshot(session, report)
 

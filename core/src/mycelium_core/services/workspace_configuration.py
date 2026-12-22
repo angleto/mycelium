@@ -61,12 +61,6 @@ KG_EXTRACTION = AutonomousModelWork(
     wakes_on="a note whose body changed since its last extraction",
     on=lambda s: s.garden_loop_enabled and s.kg_autonomous_extract_enabled,
 )
-REVISION_SUMMARY = AutonomousModelWork(
-    job="revision_summary",
-    uses=ModelUse.llm,
-    wakes_on="a revision recorded without a summary",
-    on=lambda _s: True,
-)
 SEARCH_EMBEDDING = AutonomousModelWork(
     job="search_embedding",
     uses=ModelUse.embedder,
@@ -86,7 +80,6 @@ EMAIL_DRAFTING = AutonomousModelWork(
 #: ``test_workspace_configuration``.
 AUTONOMOUS_MODEL_WORK: tuple[AutonomousModelWork, ...] = (
     KG_EXTRACTION,
-    REVISION_SUMMARY,
     SEARCH_EMBEDDING,
     EMAIL_DRAFTING,
 )
@@ -157,9 +150,7 @@ async def read(session: AsyncSession, org_id: uuid.UUID) -> WorkspaceConfigurati
         llm=LLMConfiguration(
             configured=llm.configured,
             provider=llm.provider,
-            model=llm.model
-            if llm_billed
-            else (settings.open_model if settings.ollama_url else None),
+            model=llm.model,
             basis=llm.basis,
             is_active=llm_row.is_active if llm_row is not None else True,
             has_own_key=llm_own,

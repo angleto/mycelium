@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
 import { api, errMessage, workspaceHeader } from '../api/client'
-import { getSession, switchWorkspace } from '../auth/session'
 import { DecisionRequest } from '../components/DecisionRequest'
 import { DecisionAsker, DecisionAsks, DecisionTask } from '../components/DecisionWords'
 import { useDecision, type Decision } from '../lib/useDecision'
@@ -68,18 +67,8 @@ export function ConfirmationLink() {
 
 export function DecisionRoute() {
   const { id = '' } = useParams<{ id: string }>()
-  const [search] = useSearchParams()
   const { t } = useTranslation()
-
-  // The link names the workspace the request was asked in: open it there.
-  const workspace = search.get('workspace')
-  const current = getSession()?.workspaceId
-  const elsewhere = !!workspace && !!current && workspace !== current
-  useEffect(() => {
-    if (elsewhere && workspace) switchWorkspace(workspace)
-  }, [elsewhere, workspace])
-
-  const read = useDecision(elsewhere ? null : id)
+  const read = useDecision(id)
 
   return (
     <section className="card card--wide decision">

@@ -207,6 +207,7 @@ def _start(
         session_relay.Inbox.from_env(os.environ) if relay and adapter.capabilities.wake else None
     )
     cleared = _cleared_for_reset(payload) if adapter.host_id == HostId.CLAUDE_CODE.value else None
+    start = _start_source(event.source)
     succeeds, succeeds_prompt = cleared if cleared else (None, None)
     try:
         session, key, resume = sync.open_session(
@@ -217,6 +218,8 @@ def _start(
             accepts_messages=inbox is not None,
             succeeds=succeeds,
             succeeds_prompt=succeeds_prompt,
+            start=start,
+            reports_person_prompts=event.reports_person_prompts,
         )
     except CLIError as exc:
         if not succeeds or sync.SUCCESSION_INVALID not in str(exc):
@@ -225,7 +228,13 @@ def _start(
         # any other, and takes nothing back; the log says why.
         log(f"SessionStart: succession of {succeeds} refused: {exc}")
         session, key, resume = sync.open_session(
-            ref, cwd, agent=adapter.host_id, model=event.model, accepts_messages=inbox is not None
+            ref,
+            cwd,
+            agent=adapter.host_id,
+            model=event.model,
+            accepts_messages=inbox is not None,
+            start=start,
+            reports_person_prompts=event.reports_person_prompts,
         )
     if succeeds:
         # Deferred import: reset_shadow is only needed for restart-experiment sessions.
@@ -254,6 +263,17 @@ def _start(
         else:
             _detached("--reconcile", host=adapter.host_id)
     return 0
+
+
+def _start_source(raw: str | None) -> agent_host.StartSource | None:
+    """The host's reason for this start, when it is one the server knows."""
+    if raw is None:
+        return None
+    try:
+        return agent_host.StartSource(raw)
+    except ValueError:
+        log(f"SessionStart: source {raw!r} is not one the server knows; sent without it")
+        return None
 
 
 def _cleared_for_reset(payload: dict[str, Any]) -> tuple[str, str] | None:
@@ -398,6 +418,7 @@ def handle(
             **({"turn": parsed.turn_key} if parsed.turn_key else {}),
             **({"model": parsed.model} if parsed.model else {}),
             **({"prompt_hash": parsed.prompt_hash} if parsed.prompt_hash else {}),
+            **({"person_prompt_at": parsed.person_prompt_at} if parsed.person_prompt_at else {}),
         }
         sync.report(
             parsed.host_ref,

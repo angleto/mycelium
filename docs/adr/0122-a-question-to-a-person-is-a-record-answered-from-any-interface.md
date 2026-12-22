@@ -594,7 +594,7 @@ the parameter's description with "yes" after it.
 - **Who asked** is in the row, on the page and in the message: the identity,
   the session's label and its short id, because two sessions may choose one
   label. `worker_id` records the session, stamped by the database from the
-  transaction's worker (migration 0111, as ADR-0115 does for revisions). The
+  transaction's worker (migration 0119, as ADR-0115 does for revisions). The
   application cannot rewrite it.
 
 **Alternatives rejected.** Isolating the titles with bidirectional marks

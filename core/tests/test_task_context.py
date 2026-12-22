@@ -29,16 +29,18 @@ from tests_helpers import handoff_body
 from mycelium_core.errors import NotFoundError
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.memory_blob import Reach
+from mycelium_core.models.note import NoteKind
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task_handoff import HandoffStatus, TaskHandoff
 from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
+from mycelium_core.services import handoff_form, quoting, taxonomy
 from mycelium_core.services import idempotency as idem_svc
 from mycelium_core.services import memory as memory_svc
+from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
-from mycelium_core.services import quoting, taxonomy
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as svc
 from mycelium_core.services import task_leases as leases_svc
@@ -119,7 +121,7 @@ async def _write(
             org_id=o.org,
             actor_id=o.user,
             task_id=task_id,
-            handoff=handoff_svc.HandoffIn.model_validate({**handoff_body(what), **more}),
+            handoff=handoff_form.HandoffIn.model_validate({**handoff_body(what), **more}),
         )
 
 
@@ -292,6 +294,30 @@ async def _project(o: _Org) -> uuid.UUID:
         return (await taxonomy.create_project(s, org_id=o.org, actor_id=o.user, name="p")).id
 
 
+async def test_a_handoff_of_no_task_is_said_to_whoever_takes_it() -> None:
+    """A part added while its note was linked to no task, in the form of a
+    handoff: not given as the task's, and not passed over either."""
+    o = await _org()
+    task_id = await _task(o)
+    async with o.session(PERSON) as s:
+        note = await notes_svc.create_note(
+            s,
+            org_id=o.org,
+            actor_id=o.user,
+            kind=NoteKind.text,
+            text=handoff_form.compose(handoff_form.HandoffIn.model_validate(handoff_body(DONE))),
+        )
+        part = (await parts_svc.list_parts(s, org_id=o.org, note_id=note.id))[0]
+        await note_links_svc.ensure_artifact_link(
+            s, org_id=o.org, actor_id=o.user, note_id=note.id, task_id=task_id
+        )
+        part_id = part.id
+    got = await _compose(o, task_id, await o.worker("next"))
+    assert ContextSection.handoff not in got.sections
+    assert _why(got, ContextSection.handoff) == [LeftOut.handoff_of_no_task]
+    assert f"get_note_part(part_id='{part_id}')" in got.text
+
+
 async def test_the_memories_a_handoff_names_go_with_it() -> None:
     o = await _org()
     blob = await _memory(o, await _project(o), "SENTINEL-MEMORY the pool holds ten")
@@ -352,8 +378,8 @@ async def test_a_checker_always_gets_the_whole_handoff_of_the_round() -> None:
         update(NotePart)
         .where(NotePart.id == r.handoff.part_id)
         .values(
-            body=handoff_svc.compose(
-                handoff_svc.HandoffIn.model_validate(handoff_body(long[:3500]))
+            body=handoff_form.compose(
+                handoff_form.HandoffIn.model_validate(handoff_body(long[:3500]))
             )
         )
     )
