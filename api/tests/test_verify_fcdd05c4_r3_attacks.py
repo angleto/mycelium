@@ -439,16 +439,15 @@ async def test_over_mcp_no_argument_names_a_person_or_a_destination() -> None:
                 channel=NotificationChannelKind.email,
                 enabled=True,
             )
+        # The credential is the stdio agent's: execute_tool refuses a token or
+        # an org_id written among the arguments (task 675955a7).
         await stdio_agent(a.token, a.org)
-        who = {"token": a.token, "org_id": a.org}
         for extra in ({"user_id": b.id}, {"target": "attacker@example.test"}):
             out = await execute_tool(
-                "set_notification_pref", {**who, "channel": "email", "enabled": False, **extra}
+                "set_notification_pref", {"channel": "email", "enabled": False, **extra}
             )
             assert out["error"]["code"] == "invalid_arguments", out
-        out = await execute_tool(
-            "set_notification_pref", {**who, "channel": "email", "enabled": False}
-        )
+        out = await execute_tool("set_notification_pref", {"channel": "email", "enabled": False})
         assert out == {"channel": "email", "enabled": False, "target": a.email}
         prefs = (await c.get("/notifications/prefs", headers=b.h(a.org))).json()
     assert [(p["target"], p["enabled"]) for p in prefs if p["channel"] == "email"] == [
