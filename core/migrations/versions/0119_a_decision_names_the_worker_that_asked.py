@@ -21,8 +21,8 @@
 
 Downgrade drops the trigger and the column.
 
-Revision ID: 0111
-Revises: 0110
+Revision ID: 0119
+Revises: 0118
 Create Date: 2026-12-21
 """
 
@@ -34,8 +34,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-revision: str = "0111"
-down_revision: str | None = "0110"
+revision: str = "0119"
+down_revision: str | None = "0118"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
