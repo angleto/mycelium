@@ -226,7 +226,9 @@ class TaskDigestOut(BaseModel):
         "continues the task the previous page began, and leaves its description out.",
     )
     events_total: int = Field(
-        default=0, description="The task's events in the window, over every page."
+        default=0,
+        description="The task's events in the window, over every page, each description "
+        "edit one: a page folds consecutive edits into one event with a count.",
     )
 
 
@@ -291,7 +293,8 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     window's on every page. A task whose events do not fit one page goes on
     over the next: ``events_total`` says how many it has, and the page that
     continues it says ``events_from`` and leaves out the description it
-    already gave. One event larger than a page is a page of its own, and
+    already gave. A page folds the consecutive description edits it
+    carries, never across two pages. One event larger than a page is a page of its own, and
     its texts are cut to fit: a text cut says ``<field>_truncated`` and its
     whole ``<field>_bytes``, and read_text with its ``<field>_cursor`` reads
     on."""
@@ -399,19 +402,22 @@ def _digest_unit(task: digest_svc.TaskDigest, index: int) -> object:
 
 def _digest_rows(units: list[tuple[digest_svc.TaskDigest, int]]) -> list[TaskDigestOut]:
     """The units of a page back into tasks, each with the events this page
-    carries of it."""
-    rows: list[TaskDigestOut] = []
+    carries of it, description edits folded within the page: a fold never
+    spans two pages, so each edit is counted on the one that carries it."""
+    groups: list[tuple[digest_svc.TaskDigest, int, list[digest_svc.DigestEvent]]] = []
     for task, index in units:
-        if rows and rows[-1].task_id == task.task_id:
-            rows[-1].events.append(
-                DigestEventOut.model_validate(task.events[index], from_attributes=True)
-            )
-            continue
+        if groups and groups[-1][0].task_id == task.task_id:
+            groups[-1][2].append(task.events[index])
+        else:
+            groups.append((task, index, [task.events[index]]))
+    rows: list[TaskDigestOut] = []
+    for task, first, events in groups:
         row = TaskDigestOut.model_validate(
-            dataclasses.replace(task, events=[task.events[index]]), from_attributes=True
+            dataclasses.replace(task, events=digest_svc.fold_description_edits(events)),
+            from_attributes=True,
         )
-        row.events_from, row.events_total = index, len(task.events)
-        if index:
+        row.events_from, row.events_total = first, len(task.events)
+        if first:
             row.description = None
         rows.append(row)
     return rows

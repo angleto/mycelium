@@ -139,13 +139,18 @@ operation sets from the reader's page budget).
   So every event recorded when the walk began is on exactly one page,
   whatever is written while it walks, and the answer says the instant, so a
   reader knows a later comment is in a later digest.
+- Paged, the consecutive description edits decision 1 folds are folded
+  within a page only, once its events are chosen, never across two. A fold
+  is derived from which events stand next to each other, which a write
+  changes, so it is no key: folded before paging and keyed by its last
+  edit, two edits read as three when the comment between them was deleted
+  during the walk (a third check of the task measured counts [1, 2]). A run
+  of edits a page boundary splits shows as two events, one on each page.
 
 **What it does not cover.** In a paged walk a row is read as it is at each
 page: a comment edited or a timer stopped during the walk shows its new
 text or duration on the page that carries it, and the hours are those of
-the page's read. A row deleted during the walk is on no later page. An
-event deleted between two description edits by one actor can fold them into
-one, which then shows again with its count on the page after. A row written
+the page's read. A row deleted during the walk is on no later page. A row written
 by a transaction still open when a page passed its key, with a creation
 time before that key, is on no page. The two transports list the same tasks
 in different orders; a reader composing a report orders them as the report

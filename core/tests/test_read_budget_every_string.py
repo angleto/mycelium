@@ -1033,3 +1033,49 @@ async def test_every_read_tool_holds_a_workspace_of_many_rows_to_the_budget(
     assert {"work_digest", "list_tasks", "list_notes", "list_comments"} <= walked
     assert set(over) <= _UNBOUNDED_YET, sorted(over.items())
     assert _UNBOUNDED_YET <= set(over), sorted(_UNBOUNDED_YET - set(over))
+
+
+async def test_a_digest_walk_counts_each_edit_once_whatever_is_deleted_during_it() -> None:
+    """Six description edits with long comments between some of them, every
+    comment deleted after the first page: the edits the pages report add up
+    to six, each on the page that carries it.
+
+    On 3af9f8be (its ``core/src`` and ``mcp/src``, these tests) the pages
+    reported counts [1, 6]: seven edits for six."""
+    async with _agent():
+        task = await _call("create_task", title="folded", description="0")
+        made = []
+        for i, between in enumerate([True, False, True, True, False, True]):
+            got = await _call("get_task", task_id=task["id"])
+            await _call(
+                "update_task",
+                task_id=task["id"],
+                expected_version=got["version"],
+                description=str(i),
+            )
+            if between:
+                made.append(await _call("add_comment", task_id=task["id"], body="c" * 23_000))
+        window = _window_days()
+        page = await _call("work_digest", **window)
+        assert page.get("next_cursor")
+        counts = [
+            e.get("count", 1)
+            for t in page["tasks"]
+            if t["task_id"] == task["id"][:8] or t["task_id"] == task["id"]
+            for e in t["events"]
+            if e["kind"] == "description_edited"
+        ]
+        for c in made:
+            listed = await _call("list_comments", task_id=task["id"])
+            version = next(r for r in listed["items"] if r["id"] == c["id"])["version"]
+            await _call("delete_comment", comment_id=c["id"], expected_version=version)
+        while page.get("next_cursor"):
+            page = await _call("work_digest", cursor=page["next_cursor"], **window)
+            counts += [
+                e.get("count", 1)
+                for t in page["tasks"]
+                if t["task_id"] == task["id"][:8] or t["task_id"] == task["id"]
+                for e in t["events"]
+                if e["kind"] == "description_edited"
+            ]
+    assert sum(counts) == 6, counts

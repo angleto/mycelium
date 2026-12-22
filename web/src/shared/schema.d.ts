@@ -1473,7 +1473,8 @@ export interface paths {
          *     window's on every page. A task whose events do not fit one page goes on
          *     over the next: ``events_total`` says how many it has, and the page that
          *     continues it says ``events_from`` and leaves out the description it
-         *     already gave. One event larger than a page is a page of its own, and
+         *     already gave. A page folds the consecutive description edits it
+         *     carries, never across two pages. One event larger than a page is a page of its own, and
          *     its texts are cut to fit: a text cut says ``<field>_truncated`` and its
          *     whole ``<field>_bytes``, and read_text with its ``<field>_cursor`` reads
          *     on.
@@ -22959,7 +22960,7 @@ export interface components {
             events_from?: number;
             /**
              * Events Total
-             * @description The task's events in the window, over every page.
+             * @description The task's events in the window, over every page, each description edit one: a page folds consecutive edits into one event with a count.
              * @default 0
              */
             events_total?: number;

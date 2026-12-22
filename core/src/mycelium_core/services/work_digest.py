@@ -387,7 +387,15 @@ def _touches_description(diff: dict[str, object]) -> bool:
     return "description" in diff or diff.get("fields") == "description"
 
 
-def _fold_description_edits(events: Sequence[DigestEvent]) -> list[DigestEvent]:
+def fold_description_edits(events: Sequence[DigestEvent]) -> list[DigestEvent]:
+    """Consecutive description edits by one actor as one event, counted.
+
+    Paged, it folds a page's events only, once the page is chosen (the
+    operation's ``_digest_rows``): a fold is derived from which events stand
+    next to each other, which a write changes, so it is no key a cursor can
+    rest on. Folded before paging and keyed by its last edit, it counted an
+    edit on two pages when a comment between two edits was deleted during
+    the walk (task 0fa73a5c: two edits read as [1, 2])."""
     out: list[DigestEvent] = []
     for ev in events:
         prev = out[-1] if out else None
@@ -403,7 +411,7 @@ def _fold_description_edits(events: Sequence[DigestEvent]) -> list[DigestEvent]:
                 kind=prev.kind,
                 actor=prev.actor,
                 via_agent=prev.via_agent,
-                count=prev.count + 1,
+                count=prev.count + ev.count,
                 key=ev.key,
             )
             continue
@@ -523,7 +531,8 @@ async def digest(
                     client_name=ctx.client_name if ctx else None,
                     seconds=acc[0],
                     billable_seconds=acc[1],
-                    events=_fold_description_edits(events),
+                    # Paged, a page folds its own (``fold_description_edits``).
+                    events=events if paged else fold_description_edits(events),
                 )
             )
     if paged:
