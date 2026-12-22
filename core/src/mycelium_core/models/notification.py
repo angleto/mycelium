@@ -57,6 +57,10 @@ class RecurrenceFreq(enum.StrEnum):
     yearly = "yearly"
 
 
+#: The column's length; ``notifications.enqueue`` cuts a longer title to it.
+TITLE_MAX_CHARS = 300
+
+
 class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "notifications"
     __table_args__ = (UniqueConstraint("org_id", "dedupe_key", name="uq_notifications_org_id"),)
@@ -94,7 +98,7 @@ class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         nullable=True,
         index=True,
     )
-    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    title: Mapped[str] = mapped_column(String(TITLE_MAX_CHARS), nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     dedupe_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
     status: Mapped[NotificationStatus] = mapped_column(
