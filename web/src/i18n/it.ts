@@ -481,27 +481,43 @@ export const it: Catalog = {
       task: 'Questo task non è collegato a niente.',
     },
     kind: { note: 'Nota', task: 'Task' },
-    fixed: {
-      mentions: 'citata nel testo: cambia modificando il testo',
-      promoted: 'promozione: non si scollega',
+    promotionFixed: 'promozione: non si scollega',
+    alsoMentioned: {
+      out: 'è anche nel testo di questa pagina',
+      in: 'cita anche questa pagina nel suo testo',
+      both: 'si citano anche nel testo',
     },
+    mentionsTitle: 'Citazioni nel testo',
+    mentionsHint: 'Cambiano modificando il testo.',
     depType: {
       FS: 'finché non finisce',
       SS: 'finché non inizia',
       FF: 'solo per le date: non finisce prima che finisca',
       SF: 'solo per le date: non finisce prima che inizi',
     },
-    group: {
-      related: { none: 'Collegati' },
-      derives_from: { out: 'Nasce da', in: 'Da qui è nato' },
-      works_on: { out: 'Ci lavora su', in: 'Ci lavora' },
-      promoted_to: { out: 'È diventata il task', in: 'Nato dalla promozione di' },
-      result_of: { out: 'Prodotta da', in: 'Ha prodotto' },
-      supersedes: { out: 'Sostituisce', in: 'Sostituita da' },
-      contradicts: { out: 'Contraddice', in: 'Contraddetta da' },
-      subtask_of: { out: 'Fa parte di', in: 'Sottotask' },
-      depends_on: { out: 'Aspetta', in: 'Lo aspettano' },
-      mentions: { out: 'Cita nel testo', in: 'Citato nel testo di' },
+    // Seen from the item the page is on, which each side of the pair says
+    // its own way; "nota" is feminine and "task" masculine.
+    relation: {
+      note: {
+        related: { none: 'Collegata a' },
+        derives_from: { out: 'Nasce da', in: 'Ha dato origine a' },
+        works_on: { in: 'Ci lavora' },
+        promoted_to: { out: 'È diventata' },
+        result_of: { out: 'Prodotta da' },
+        supersedes: { out: 'Sostituisce', in: 'Sostituita da' },
+        contradicts: { out: 'Contraddice', in: 'Contraddetta da' },
+        mentions: { out: 'Cita', in: 'Citata da', both: 'Si citano' },
+      },
+      task: {
+        related: { none: 'Collegato a' },
+        derives_from: { out: 'Nasce da' },
+        works_on: { out: 'Lavora su' },
+        promoted_to: { in: 'Promosso da' },
+        result_of: { in: 'Ha prodotto' },
+        subtask_of: { out: 'Sottotask di', in: 'Ha come sottotask' },
+        depends_on: { out: 'Aspetta', in: 'Aspettato da' },
+        mentions: { out: 'Cita', in: 'Citato da', both: 'Si citano' },
+      },
     },
     choice: {
       note: {

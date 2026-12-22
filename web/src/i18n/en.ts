@@ -482,27 +482,43 @@ export const en = {
       task: 'This task is not connected to anything.',
     },
     kind: { note: 'Note', task: 'Task' },
-    fixed: {
-      mentions: 'mentioned in the text: changes when the text changes',
-      promoted: 'promotion: cannot be disconnected',
+    promotionFixed: 'promotion: cannot be disconnected',
+    alsoMentioned: {
+      out: 'also mentioned in this text',
+      in: 'also mentions this in its text',
+      both: 'they also mention each other in the text',
     },
+    mentionsTitle: 'Mentions in the text',
+    mentionsHint: 'They change when the text changes.',
     depType: {
       FS: 'until it finishes',
       SS: 'until it starts',
       FF: 'planned dates only: finishes no earlier than it finishes',
       SF: 'planned dates only: finishes no earlier than it starts',
     },
-    group: {
-      related: { none: 'Connected' },
-      derives_from: { out: 'Comes from', in: 'Gave rise to' },
-      works_on: { out: 'Works on', in: 'Worked on by' },
-      promoted_to: { out: 'Became the task', in: 'Promoted from' },
-      result_of: { out: 'Produced by', in: 'Produced' },
-      supersedes: { out: 'Supersedes', in: 'Superseded by' },
-      contradicts: { out: 'Contradicts', in: 'Contradicted by' },
-      subtask_of: { out: 'Part of', in: 'Subtasks' },
-      depends_on: { out: 'Waits for', in: 'Waited for by' },
-      mentions: { out: 'Mentions in the text', in: 'Mentioned in the text of' },
+    // Seen from the item the page is on, which each side of the pair says
+    // its own way.
+    relation: {
+      note: {
+        related: { none: 'Connected to' },
+        derives_from: { out: 'Comes from', in: 'Gave rise to' },
+        works_on: { in: 'Worked on by' },
+        promoted_to: { out: 'Became' },
+        result_of: { out: 'Produced by' },
+        supersedes: { out: 'Supersedes', in: 'Superseded by' },
+        contradicts: { out: 'Contradicts', in: 'Contradicted by' },
+        mentions: { out: 'Mentions', in: 'Mentioned by', both: 'Mention each other' },
+      },
+      task: {
+        related: { none: 'Connected to' },
+        derives_from: { out: 'Comes from' },
+        works_on: { out: 'Works on' },
+        promoted_to: { in: 'Promoted from' },
+        result_of: { in: 'Produced' },
+        subtask_of: { out: 'Subtask of', in: 'Has subtask' },
+        depends_on: { out: 'Waits for', in: 'Waited for by' },
+        mentions: { out: 'Mentions', in: 'Mentioned by', both: 'Mention each other' },
+      },
     },
     choice: {
       note: {
