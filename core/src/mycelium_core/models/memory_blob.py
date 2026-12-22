@@ -1,4 +1,4 @@
-"""Hierarchical memory (docs/adr/0005, 0007, 0016, FR-8).
+"""Hierarchical memory (docs/adr/0005, 0016, 0101, FR-8).
 
 ``memory_blobs`` is PARTITION BY HASH (org_id) with mandatory RLS: the
 workspace is the reading boundary, enforced by the database and never by

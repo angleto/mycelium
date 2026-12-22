@@ -2393,7 +2393,7 @@ class EmbedderProviderSetIn(BaseModel):
     api_key: str | None = None
 
 
-# --- F6: hierarchical memory (FR-8, docs/adr/0005, 0007, 0016) ---
+# --- F6: hierarchical memory (FR-8, docs/adr/0005, 0016, 0101) ---
 
 
 class MemoryWriteIn(BaseModel):

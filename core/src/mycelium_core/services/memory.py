@@ -1,4 +1,4 @@
-"""Hierarchical memory service (docs/adr/0005, 0007, 0016, FR-8).
+"""Hierarchical memory service (docs/adr/0005, 0016, 0101, FR-8).
 
 The workspace is the reading boundary: every query carries ``org_id`` on
 top of RLS + partitioning, never relevance (ADR-0101). A project is a

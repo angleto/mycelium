@@ -12,7 +12,7 @@ The live ``/garden/graph`` and ``/garden/clusters`` endpoints still
 compute the cheap analytics on demand (fresh-after-edit UX); this row
 is the store for the offline-only betweenness today, and the ready
 fast path for the day latency/volume require serving everything from
-it. RLS-scoped by ``org_id`` (ADR-0007).
+it. RLS-scoped by ``org_id`` (ADR-0002).
 """
 
 from __future__ import annotations
