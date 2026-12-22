@@ -5410,7 +5410,13 @@ async def email_to_task(
     message_id: str,
     project_tag_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create a task from a message, with a source link."""
+    """Create a task from a message, with a source link.
+
+    A message becomes one task at most: calling again answers with the task
+    the first call made. A project the task does not already carry is
+    refused with ``email.task_exists`` and the task's id (move the task
+    itself); a task in the trash is refused with ``email.task_in_trash`` --
+    restore it instead."""
     async with _tenant(token, org_id) as (s, org, user):
         task_id = await email_svc.email_to_task(
             s,
@@ -5430,7 +5436,14 @@ async def email_to_note(
     tag_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Create a note from a message (WS-3), with a back-link. The account's
-    default tags are applied automatically; ``tag_ids`` adds more."""
+    default tags are applied automatically; ``tag_ids`` adds more.
+
+    A message becomes one note at most: calling again answers with the note
+    the first call made, with the free-form ``tag_ids`` attached to it; a
+    project or client it does not already carry is refused with
+    ``email.note_exists`` and the note's id (move the note itself). A note in
+    the trash is refused with ``email.note_in_trash`` -- restore it instead;
+    a note merged into another answers with the note it was merged into."""
     async with _tenant(token, org_id) as (s, org, user):
         note_id = await email_svc.email_to_note(
             s,
@@ -7196,8 +7209,11 @@ async def merge_notes(
     """Fold the source note's parts into the target (task 7070a456
     Phase 3 / 71c9d670 Phase 2b). Soft-deletes the source, stamps
     every moved part with ``merged_from_note_id``, records target
-    supersedes source via NoteNoteLink. Idempotent on a source that
-    has already been merged or soft-deleted."""
+    supersedes source via NoteNoteLink. Repeating a merge into the same
+    target answers with the target and changes nothing; a source in the
+    trash that was not merged into this target is refused with
+    ``note.not_found``, as any note in the trash is. An email that became
+    the source now answers with the target."""
     from mycelium_core.services import note_parts as parts_svc_local
 
     async with _tenant(token, org_id) as (s, org, user):

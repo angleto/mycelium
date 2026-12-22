@@ -36,6 +36,7 @@ from mycelium_core.concurrency import raise_stale_version
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
@@ -160,8 +161,8 @@ async def _get_note_in_org(
     ``include_deleted`` is for the two places that must see a note on its
     way out: the revision logger (``merge_notes`` soft-deletes the source
     and then writes its outgoing revision) and the merge idempotency
-    branch (a re-run of an already-merged source must stay a no-op, not
-    become a 404). ``include_gated`` is the photographer's opt-out,
+    branch (a re-run of a merge into the same target must stay a no-op,
+    not become a 404). ``include_gated`` is the photographer's opt-out,
     used by the revision logger only.
     """
     note = (
@@ -1291,10 +1292,19 @@ async def merge_notes(
     set on each moved part so the audit trail survives a future
     source hard-delete, and the source note is soft-deleted. A
     ``supersedes`` NoteNoteLink (target -> source) records the
-    relationship so the graph still shows the lineage.
+    relationship so the graph still shows the lineage. An email that
+    became the source is re-pointed at the target in the same
+    transaction, so it keeps answering with the note that holds its text.
 
-    Idempotency: a second merge of an already-merged source returns
-    the target unchanged (the soft-delete check skips it).
+    Idempotency: a second merge of the source into the same target
+    returns the target unchanged. A source in the trash that was not merged
+    into this target is refused as any note in the trash is.
+
+    Both notes are locked first, in the order of their ids, and read once
+    held. Without it two merges of one source into two targets both went
+    through and split its text from its email, and a merge into a note that
+    another merge was emptying left the text in the trash (seen on
+    2026-12-21).
 
     Refuses self-merge and cross-org merges; both raise DOMAIN_ERROR.
     Single transaction (the caller's session.flush() commits the
@@ -1307,14 +1317,32 @@ async def merge_notes(
     if source_note_id == target_note_id:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
+    await session.execute(
+        select(Note)
+        .where(Note.id.in_([source_note_id, target_note_id]), Note.org_id == org_id)
+        .order_by(Note.id)
+        .with_for_update(key_share=True, of=Note)
+        .execution_options(populate_existing=True)
+    )
     # Idempotency: a re-run against an already-merged (soft-deleted) source
     # must stay the documented no-op below, not turn into a 404.
     source = await _get_note_in_org(
         session, org_id=org_id, note_id=source_note_id, include_deleted=True
     )
     target = await _get_note_in_org(session, org_id=org_id, note_id=target_note_id)
+    merged = (
+        await session.execute(
+            select(NoteNoteLink).where(
+                NoteNoteLink.org_id == org_id,
+                NoteNoteLink.parent_note_id == target_note_id,
+                NoteNoteLink.child_note_id == source_note_id,
+                NoteNoteLink.kind == "supersedes",
+            )
+        )
+    ).scalar_one_or_none()
     if source.deleted_at is not None:
-        # Idempotent: source already merged or deleted earlier.
+        if merged is None:
+            raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
         return target
     if target.deleted_at is not None:
         raise DomainError(MessageCode.DOMAIN_ERROR)
@@ -1358,19 +1386,8 @@ async def merge_notes(
         .values(deleted_at=func.now())
         .execution_options(synchronize_session=False)
     )
-    # Lineage: target supersedes source. Idempotent on the unique
-    # (parent, child, kind) triplet.
-    existing = (
-        await session.execute(
-            select(NoteNoteLink).where(
-                NoteNoteLink.org_id == org_id,
-                NoteNoteLink.parent_note_id == target_note_id,
-                NoteNoteLink.child_note_id == source_note_id,
-                NoteNoteLink.kind == "supersedes",
-            )
-        )
-    ).scalar_one_or_none()
-    if existing is None:
+    # Lineage: target supersedes source, once: the triplet is unique.
+    if merged is None:
         session.add(
             NoteNoteLink(
                 org_id=org_id,
@@ -1380,6 +1397,26 @@ async def merge_notes(
             )
         )
     await session.flush()
+    # An email that became the source now answers with the target, where its
+    # content lives. Left on the source, the email pointed at an emptied
+    # note in the trash ("restore it" would restore a shell), and once the
+    # source was purged its ON DELETE SET NULL cleared the link and the next
+    # email_to_note made a second note from the same email (task 638b8b73).
+    # The trigger of migration 0116 refuses to move this link except to a
+    # note that supersedes a trashed one, which the flush above wrote.
+    repointed = (
+        (
+            await session.execute(
+                update(EmailMessage)
+                .where(EmailMessage.org_id == org_id, EmailMessage.linked_note_id == source_note_id)
+                .values(linked_note_id=target_note_id, version=EmailMessage.version + 1)
+                .returning(EmailMessage.id)
+                .execution_options(synchronize_session=False)
+            )
+        )
+        .scalars()
+        .all()
+    )
     # BOTH notes changed shape, so both get a revision: the target
     # gained parts, the source lost every one of them and was trashed.
     # Without the pair, the only record of a merge was an audit line
@@ -1409,6 +1446,7 @@ async def merge_notes(
         diff={
             "source_note_id": str(source_note_id),
             "moved_parts": str(len(source_parts)),
+            "email_message_ids": ",".join(sorted(str(m) for m in repointed)),
         },
     )
     # Refresh the target so the caller sees the post-merge state
