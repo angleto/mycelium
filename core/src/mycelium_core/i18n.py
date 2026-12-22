@@ -685,6 +685,7 @@ class MessageCode(enum.StrEnum):
     # one field means two things. Complete against the registry in every
     # locale (core/tests/test_act_labels.py).
     ACT_TASKS_DECIDE_WONTFIX = "act.tasks.decide.wontfix"
+    ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX = "act.tasks.decide_and_close.wontfix"
     ACT_SESSIONS_MUTE_TRUE = "act.sessions.mute.true"
     ACT_SESSIONS_MUTE_FALSE = "act.sessions.mute.false"
     ACT_SESSIONS_SET_ALERTS_ALL = "act.sessions.set_alerts.all"
@@ -742,6 +743,8 @@ class MessageCode(enum.StrEnum):
     ACT_ARG_OTHER = "act_arg.other"
     ACT_ARG_PARAMS = "act_arg.params"
     ACT_ARG_TASKS_DECIDE_KIND = "act_arg.tasks.decide.kind"
+    ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND = "act_arg.tasks.decide_and_close.kind"
+    ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES = "act_arg.tasks.decide_and_close.closes"
     ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND = "act_arg.garden.link_proposals.accept.kind"
     ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND = "act_arg.garden.proposals.decide.kind"
     ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND = "act_arg.garden.proposals.reopen.kind"
@@ -756,6 +759,8 @@ class MessageCode(enum.StrEnum):
         "act_value.workflows.set_project.workflow_id.none"
     )
     ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX = "act_value.tasks.decide.kind.wontfix"
+    ACT_VALUE_TASKS_DECIDE_AND_CLOSE_KIND_WONTFIX = "act_value.tasks.decide_and_close.kind.wontfix"
+    ACT_VALUE_TASKS_DECIDE_AND_CLOSE_CLOSES_ITEM = "act_value.tasks.decide_and_close.closes.item"
     ACT_VALUE_TARGET_KIND_NOTE = "act_value.target_kind.note"
     ACT_VALUE_TARGET_KIND_TASK = "act_value.target_kind.task"
     ACT_VALUE_VERDICT_ACCEPT = "act_value.verdict.accept"
@@ -2544,6 +2549,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_DECISIONS_SHOW: "Read a request that asks you",
         MessageCode.ACT_DECISIONS_ANSWER: "Answer a request that asks you",
         MessageCode.ACT_TASKS_DECIDE_WONTFIX: "Decide that the work will not be done",
+        MessageCode.ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX: (
+            "Decide that the work will not be done, and close the tasks"
+        ),
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silence a session: it stops alerting you",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: ("Lift a session's silence: it can alert you again"),
         MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: "Be alerted by every session that waits for you",
@@ -2603,6 +2611,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_OTHER: "Answer in words",
         MessageCode.ACT_ARG_PARAMS: "Arguments of the act",
         MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decision",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND: "Decision",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES: "Closes",
         MessageCode.ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND: "Link",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "What is proposed",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: "What was proposed",
@@ -2617,6 +2627,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_DESCRIPTION_NONE: "none",
         MessageCode.ACT_VALUE_WORKFLOWS_SET_PROJECT_WORKFLOW_ID_NONE: "the workspace's default one",
         MessageCode.ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX: "the work will not be done",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_KIND_WONTFIX: "the work will not be done",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_CLOSES_ITEM: "{task_id} in {state_id}",
         MessageCode.ACT_VALUE_TARGET_KIND_NOTE: "a note",
         MessageCode.ACT_VALUE_TARGET_KIND_TASK: "a task",
         MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accepted",
@@ -3378,6 +3390,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_DECISIONS_SHOW: "Leggere una richiesta rivolta a te",
         MessageCode.ACT_DECISIONS_ANSWER: "Rispondere a una richiesta rivolta a te",
         MessageCode.ACT_TASKS_DECIDE_WONTFIX: "Decidere che il lavoro non sarà fatto",
+        MessageCode.ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX: (
+            "Decidere che il lavoro non sarà fatto, e chiudere i task"
+        ),
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silenziare una sessione: smette di avvisarti",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: (
             "Togliere il silenzio a una sessione: può di nuovo avvisarti"
@@ -3441,6 +3456,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_OTHER: "Risposta a parole",
         MessageCode.ACT_ARG_PARAMS: "Argomenti dell'atto",
         MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decisione",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND: "Decisione",
+        MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES: "Chiude",
         MessageCode.ACT_ARG_GARDEN_LINK_PROPOSALS_ACCEPT_KIND: "Collegamento",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_DECIDE_KIND: "Che cosa è proposto",
         MessageCode.ACT_ARG_GARDEN_PROPOSALS_REOPEN_KIND: ("Che cosa era proposto"),
@@ -3457,6 +3474,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "quello predefinito del workspace"
         ),
         MessageCode.ACT_VALUE_TASKS_DECIDE_KIND_WONTFIX: "il lavoro non sarà fatto",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_KIND_WONTFIX: "il lavoro non sarà fatto",
+        MessageCode.ACT_VALUE_TASKS_DECIDE_AND_CLOSE_CLOSES_ITEM: "{task_id} in {state_id}",
         MessageCode.ACT_VALUE_TARGET_KIND_NOTE: "una nota",
         MessageCode.ACT_VALUE_TARGET_KIND_TASK: "un task",
         MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accettata",

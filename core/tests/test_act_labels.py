@@ -58,6 +58,8 @@ def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
             need("act_arg", op.id, name)
             if (op.id, name) in act_words.RETURNS_TO_OWNER:
                 need("act_arg", op.id, f"{name}.owner")
+            if (op.id, name) in act_words.ITEMS_SAID:
+                need("act_value", op.id, f"{name}.item")
             if ops.null_means(fi) is ops.NullMeans.clears:
                 need("act_value", op.id, f"{name}.none")
             for v in act_words.closed_values(fi.annotation):

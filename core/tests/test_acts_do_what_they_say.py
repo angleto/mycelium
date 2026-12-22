@@ -80,6 +80,7 @@ _ACTS = {
     "tasks.set_escalation_threshold": "Set how many send-backs bring a task back to a person",
     "tasks.set_escalation_deadlines": "Set when a waiting decision is reported at risk and late",
     "tasks.decide.wontfix": "Decide that the work will not be done",
+    "tasks.decide_and_close.wontfix": "Decide that the work will not be done, and close the tasks",
     "tasks.revoke_decision": "Withdraw a decision about tasks",
     "tasks.release_dependency_hold": (
         "End the dependency, so the second task no longer waits for the first"
@@ -118,6 +119,7 @@ _ACTS = {
 #: is compared with the link stored, and what billing adds in its case.
 _VALUES = {
     "tasks.decide.kind.wontfix": "the work will not be done",
+    "tasks.decide_and_close.kind.wontfix": "the work will not be done",
     "garden.references.choose.target_kind.note": "a note",
     "garden.references.choose.target_kind.task": "a task",
     "garden.proposals.decide.kind.synthesis": "a generated note",
@@ -250,6 +252,10 @@ _IT = {
     "Correct a time entry": "Correggere una registrazione di tempo",
     "Create a workflow": "Creare un workflow",
     "Decide that the work will not be done": "Decidere che il lavoro non sarà fatto",
+    "Decide that the work will not be done, and close the tasks": (
+        "Decidere che il lavoro non sarà fatto, e chiudere i task"
+    ),
+    "Closes": "Chiude",
     "Decline a proposal": "Rifiutare una proposta",
     "Delete a time entry": "Eliminare una registrazione di tempo",
     "Delete a workflow": "Eliminare un workflow",
@@ -498,6 +504,39 @@ async def _decide(c: _Case, seed: uuid.UUID) -> None:
     assert kind == "wontfix"
     assert all(f"“{t}”" in row for t in tasks) and len(tasks) == 2
     c.after(row, c.arg("Reason", f"“{reason}”"))
+
+
+@_effect("tasks.decide_and_close")
+async def _decide_and_close(c: _Case, seed: uuid.UUID) -> None:
+    """One decision about the tasks, each closed in the state the row puts
+    it in, citing that decision. Before 1bb58385's words, showing it raised
+    on its label (verification 185f19c5)."""
+    other = await _titled(c.o, "second")
+    tasks = [seed, other]
+    c.write("UPDATE tasks SET state_id = :s WHERE id = ANY(:t)", s=c.o.states["checking"], t=tasks)
+    into = c.o.states["wontfix"]
+    closes = [
+        {"task_id": str(t), "expected_version": _version(c, "tasks", t), "state_id": str(into)}
+        for t in tasks
+    ]
+    row, page = await c.run(kind="wontfix", closes=closes, reason="superseded")
+    decision, kind, reason = c.one(
+        "SELECT id, kind, reason FROM person_decisions WHERE org_id = :o", o=c.o.org
+    )
+    assert (kind, reason) == ("wontfix", "superseded")
+    decided = c.rows("SELECT task_id FROM person_decision_tasks WHERE decision_id = :d", d=decision)
+    assert sorted(r.task_id for r in decided) == sorted(tasks)
+    said = [c.t("Closes") + ": "]
+    for t in tasks:
+        title, state, state_id = c.one(
+            "SELECT t.title, s.name, s.id FROM tasks t "
+            "JOIN workflow_states s ON s.id = t.state_id WHERE t.id = :t",
+            t=t,
+        )
+        assert state_id == into
+        said += [f"“{title}” (@{str(t)[:8]}) in “{state}” ({str(state_id)[:8]})"]
+        assert f"“{title}”" in page["closes"] and f"“{state}”" in page["closes"], page
+    c.after(row, *said, c.arg("Reason", f"“{reason}”"))
 
 
 @_effect("tasks.revoke_decision")

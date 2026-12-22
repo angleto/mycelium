@@ -44,6 +44,7 @@ from mycelium_core.services.shown_text import Said, clean, compose, quote, separ
 #: label says it, one label per value (``act.<operation>.<value>``).
 _LABEL_BY: dict[str, str] = {
     "tasks.decide": "kind",
+    "tasks.decide_and_close": "kind",
     "sessions.mute": "muted",
     "sessions.set_alerts": "level",
     "garden.proposals.decide": "verdict",
@@ -61,6 +62,14 @@ SAID_WITH: dict[tuple[str, str], str] = {("garden.link_proposals.accept", "swap"
 #: Arguments about the call and not about the act: never on the row. The page
 #: shows them.
 BOOKKEEPING = frozenset({"expected_version"})
+
+#: Arguments made of items, each item said in one sentence that names the
+#: objects its ids point at (``act_value.<operation>.<field>.item``, one
+#: placeholder per id): "“Port the CLI” (@1a2b3c4d) in “dropped”
+#: (@5e6f7a8b)". Drawn as a list of fields, an item of
+#: ``tasks.decide_and_close`` read as ids and its version.
+ITEMS_SAID: frozenset[tuple[str, str]] = frozenset({("tasks.decide_and_close", "closes")})
+
 
 #: Arguments the row leaves to the request's page, each with why.
 PAGE_ONLY: dict[tuple[str, str], str] = {

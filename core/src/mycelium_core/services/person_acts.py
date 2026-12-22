@@ -160,8 +160,14 @@ def digest(params: dict[str, Any]) -> str:
 
 
 def _ids(params: dict[str, Any], field: str) -> list[str]:
-    """The ids at ``field`` in ``params``: an argument, or a path into one
-    (``states.id``), through lists; an id not given is none."""
+    return sorted(_in_order(params, field))
+
+
+def _in_order(params: dict[str, Any], field: str) -> list[str]:
+    """The ids at ``field`` in ``params``, once each and as given (an act
+    that records an order shows it): an argument, or a path into one
+    (``states.id``, ``closes.task_id``), through lists; an id not given is
+    none."""
     values: list[Any] = [params]
     for key in field.split("."):
         values = [
@@ -171,14 +177,7 @@ def _ids(params: dict[str, Any], field: str) -> list[str]:
             if isinstance(v, dict)
         ]
     flat = [x for v in values for x in (v if isinstance(v, list) else [v])]
-    return sorted({str(x) for x in flat if x is not None})
-
-
-def _in_order(params: dict[str, Any], field: str) -> list[str]:
-    """The ids at ``field`` as given: an act that records an order shows it."""
-    given = params.get(field)
-    ids = given if isinstance(given, list) else [given]
-    return list(dict.fromkeys(str(i) for i in ids if i is not None))
+    return list(dict.fromkeys(str(x) for x in flat if x is not None))
 
 
 def _table(target: ops.Target, params: dict[str, Any]) -> str:
@@ -389,6 +388,30 @@ async def _objects(
     return [_named(table, i, found.get(i, [])) for i in ids]
 
 
+async def _said_items(
+    session: AsyncSession, op: ops.Operation, name: str, given: list[dict[str, Any]], who: Reader
+) -> list[Said]:
+    """Each item of ``name`` in its sentence (``act_words.ITEMS_SAID``), the
+    objects its ids point at named as the act's objects are."""
+    code = MessageCode(f"act_value.{op.id}.{name}.item")
+    inner = [t for t in op.targets if t.field.startswith(f"{name}.")]
+    found = {
+        t.field: await _read_names(
+            session, _table(t, {}), _in_order({name: given}, t.field), who.zone
+        )
+        for t in inner
+    }
+    said: list[list[Said]] = []
+    for item in given:
+        named: dict[str, list[Said]] = {}
+        for t in inner:
+            key = t.field.partition(".")[2]
+            i = str(item.get(key))
+            named[key] = _named(_table(t, {}), i, found[t.field].get(i, []))
+        said.append(compose(code, who.lang, **named))
+    return separated(said, ", ")
+
+
 async def objects(
     session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
 ) -> list[list[Said]]:
@@ -574,6 +597,8 @@ async def details(
             said = left
         elif name in others:
             said = separated(await _objects(session, others[name], params, who.zone), ", ")
+        elif (op.id, name) in act_words.ITEMS_SAID:
+            said = await _said_items(session, op, name, given, who)
         elif (op.id, name) in _LINKS:
             said = await _link(session, op.id, name, params, who)
         else:
@@ -704,7 +729,9 @@ async def describe(
             )
             continue
         models = ops.models_in(fi.annotation)
-        if models:
+        if (op.id, name) in act_words.ITEMS_SAID:
+            said = await _said_items(session, op, name, value, who)
+        elif models:
             said = await _states(session, models[0], value, params.get("workflow_id"), who)
         elif (op.id, name) in _LINKS:
             said = await _link(session, op.id, name, params, who)

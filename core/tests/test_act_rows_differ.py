@@ -147,6 +147,21 @@ class _World:
         )
         return row
 
+    def closing_state(self) -> uuid.UUID:
+        """A state of the seed's workflow that closes a task citing a
+        person's decision, under one name for every twin."""
+        workflow = self.conn.execute(
+            text("SELECT workflow_id FROM workflow_states WHERE id = :s"), {"s": self.state}
+        ).scalar_one()
+        return self.add(
+            "workflow_states",
+            workflow_id=workflow,
+            name="dropped" + self.unseen(),
+            ord=100 + next(_TWINS),
+            is_terminal=True,
+            close_evidence="person_decision",
+        )
+
     def reference(self) -> uuid.UUID:
         source = self.add(
             "body_reference_source", task_id=self.task("Cites a code"), body_sha256="0" * 64
@@ -165,6 +180,7 @@ class _World:
 #: person knows it by.
 _MAKERS: dict[str, tuple[Callable[[_World], uuid.UUID], tuple[str, ...]]] = {
     "tasks": (lambda w: w.task(), ("Port the CLI",)),
+    "workflow_states": (lambda w: w.closing_state(), ("dropped",)),
     "notes": (lambda w: w.note(), ("Field notes",)),
     "workflow_defs": (
         lambda w: w.add("workflow_defs", name="Review" + w.unseen()),
@@ -242,6 +258,7 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     "tasks.set_escalation_threshold": {"failures": 4},
     "tasks.set_escalation_deadlines": {"at_risk_hours": 1, "overdue_hours": 9},
     "tasks.decide": {"kind": "wontfix", "reason": "superseded"},
+    "tasks.decide_and_close": {"kind": "wontfix", "reason": "superseded"},
     "garden.review.remove": {"expected_version": 1},
     "garden.references.choose": {"target_kind": "task"},
     "garden.link_proposals.shown": {"surface": "web"},
@@ -271,13 +288,31 @@ def _cases(op: ops.Operation) -> list[tuple[str, str, dict[str, Any]]]:
     """(field, table, the arguments that pick that table) of every target
     naming an object by an argument of its own."""
     out: list[tuple[str, str, dict[str, Any]]] = []
+    outside = any("." not in t.field for t in op.targets)
     for t in op.targets:
-        if "." in t.field:
+        if "." in t.field and outside:
             continue  # an item inside an object already named, see below
         if isinstance(t.table, str):
             out.append((t.field, t.table, {}))
         else:
             out.extend((t.field, table, {str(t.by): k}) for k, table in t.table.items())
+    return out
+
+
+def _required(op: ops.Operation, field: str) -> bool:
+    return op.params.model_fields[field.split(".")[0]].is_required()
+
+
+def _given(op: ops.Operation, values: dict[str, Any]) -> dict[str, Any]:
+    """The arguments with an object at each target: an id inside an
+    argument's items (``closes.task_id``) goes in its one item."""
+    out: dict[str, Any] = {}
+    for f, v in values.items():
+        outer, dot, key = f.partition(".")
+        if dot:
+            out.setdefault(outer, [dict(_ITEM.get(op.id, {}))])[0][key] = v
+        else:
+            out[f] = v
     return out
 
 
@@ -312,8 +347,18 @@ _PAIRS: dict[type, tuple[Any, Any]] = {
     dt.datetime: ("2026-12-01T09:00:00Z", "2026-12-01T10:00:00Z"),
 }
 
+#: The rest of each item of an argument made of items whose ids are the
+#: act's objects (``closes.task_id``).
+_ITEM: dict[str, dict[str, Any]] = {"tasks.decide_and_close": {"expected_version": 1}}
+
+_CLOSED = str(uuid.uuid4())
+
 #: The same for the arguments made of items.
 _ITEMS: dict[str, tuple[Any, Any]] = {
+    "closes": (
+        [{"task_id": _CLOSED, "expected_version": 1, "state_id": str(uuid.uuid4())}],
+        [{"task_id": _CLOSED, "expected_version": 1, "state_id": str(uuid.uuid4())}],
+    ),
     "states": (_STATES, [{**_STATES[0], "checks_work": True}, _STATES[1]]),
     "transitions": (_TRANSITIONS, [*_TRANSITIONS, ["over", "queued"]]),
 }
@@ -357,11 +402,7 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
     show = ops.get("decisions.show")
     asked: list[tuple[str, str, list[uuid.UUID]]] = []
     for op in _proposable():
-        ids = {
-            f.split(".")[0]: str(uuid.uuid4())
-            for f, _, _ in _cases(op)
-            if op.params.model_fields[f].is_required()
-        }
+        ids = _given(op, {f: str(uuid.uuid4()) for f, _, _ in _cases(op) if _required(op, f)})
         many = {f: [v] for f, v in ids.items() if f.endswith("_ids")}
         base = {**ids, **many, **_ARGUMENTS.get(op.id, {})}
         touched = {t.field for t in op.targets} | {t.by for t in op.targets}
@@ -451,19 +492,18 @@ async def test_two_targets_give_two_rows_for_every_act(_embedder: None) -> None:
                     fixed = {
                         f: str(_MAKERS[other][0](world))
                         for f, other, _ in _cases(op)
-                        if f != field and op.params.model_fields[f].is_required()
+                        if f != field and _required(op, f)
                     }
                     twins = [make(world), make(world)]
-                many = "list" in str(op.params.model_fields[field].annotation)
+                many = "." not in field and "list" in str(op.params.model_fields[field].annotation)
                 first, second = [
                     await _propose(
                         o,
                         op.id,
                         {
                             **_ARGUMENTS.get(op.id, {}),
-                            **fixed,
+                            **_given(op, {**fixed, field: [str(i)] if many else str(i)}),
                             **picks,
-                            field: [str(i)] if many else str(i),
                         },
                     )
                     for i in twins
