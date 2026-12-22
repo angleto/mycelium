@@ -217,7 +217,9 @@ path. Everything specific to Claude Code is in the relay, a client of the two
 relay operations like any other. Another host whose session can receive text
 from a local process gets a relay of its own against the same operations; on
 the server it adds only its value to the `agent` type, which is closed by
-design (a value nobody declared must fail, not pass as a default). A host
+design (a value nobody declared must fail, not pass as a default; amended
+2026-12-22: decided to become registered data, matched and never branched on,
+[ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md)). A host
 with no such path opens its sessions without `accepts_messages`, and they
 show no composer.
 
