@@ -28,6 +28,7 @@ from mycelium_core.errors import NotFoundError
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.services import (
+    handoff_form,
     idempotency,
     note_derivation,
     note_erasure,
@@ -37,8 +38,8 @@ from mycelium_core.services import (
 from mycelium_core.services import tasks as tasks_svc
 
 
-def _said(words: str) -> work_handoff.HandoffIn:
-    return work_handoff.from_model(
+def _said(words: str) -> handoff_form.HandoffIn:
+    return handoff_form.from_model(
         {"done": [{"what": words}], "remaining": "", "decided": "", "doubts": "", "outside": []}
     )
 
