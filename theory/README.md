@@ -972,3 +972,153 @@ difference, slice 4's record); the paths a round changed, reported by the
 checker against the frozen base rather than computed, since the server
 holds no repository; and a model behind a second worker opened as another
 principal, which slice 4 does not see either.
+
+## Slice 10: capabilities (`Capability.sym`, task fe7a2393)
+
+A capability is a grant: one act on one object, minted by a person's session
+or by an agent's credential, and used by whoever holds its bearer. The state
+is the clock, the authority (each person, membership, assistant and
+credential: on or off, the instant it has been on since,
+`authority_since`, its expiry; and of each credential its person and the
+assistant bound to it), the grants, and the requests with the effects
+committed under each grant. The authority's changes, the mints and the steps
+of any number of requests are steps of one system, interleaved in any order,
+and each step takes the clock one instant on. Which acts are single-use
+(`su`), which are reserved to a person (`rs`), which of those a person may
+delegate (`dl`), and whether a restarted source is dated when its row is
+written or at any instant up to then (`P`) are universally quantified.
+
+Claims:
+
+- a single-use grant has at most one effect (`SPENT_ONCE`, task e80237da);
+- a request is accepted only with a grant whose minter is live at that
+  instant (`ACCEPTED_MINTER_LIVE`, task 70138d5e), a grant is minted only by
+  a live minter (`MINT_NEEDS_LIVE`), and every committed effect went through
+  such a state, the one it was spent in (`EFFECT_PASSED_LIVE`);
+- a reserved act done by an agent was done with a grant a person's session
+  minted, for that act, that object, and a delegable act, usable and its
+  person live when it was spent (`RESERVED_ACT_COVERED`); a grant an agent's
+  session minted covers none (`AGENT_GRANT_COVERS_NOTHING`). A person's
+  grant for a delegable act can be used by an agent, so neither holds for
+  want of a case (`DELEGATED_ACT_LANDS`). This is a contract for task
+  cfde7634, whose code does not exist.
+
+**Reading and spending are two steps.** A request reads its bearer
+(`KREDEEM`), and spends the grant later (`KSPEND`), reading it again, with
+its row held until it commits its effect (`KCOMMIT`) or ends with none
+(`KABORT`). The second of two requests with one grant is refused whether the
+first is open or committed (`SECOND_SPEND_REFUSED`). The protocol the code had
+before, which wrote and then discarded whether the grant's update matched a
+row (`DISCARDS`), commits two effects under one grant when two requests read
+the bearer before either writes (`DISCARDED_SPEND_LANDS_TWICE`).
+
+**What the minter is.** `RESTS` lists the rows `capability_usable` reads:
+the person and their membership of the grant's workspace, and, when an agent
+minted it, the credential, its person, and its assistant if one is bound. The
+check there was before task 70138d5e (`OLD_USABLE`) read the credential only,
+and only while its id was on the row: it passes a grant whose assistant was
+just deactivated or whose credential was just deleted
+(`OLD_CHECK_ADMITS_A_DEAD_MINTER`).
+
+**The code keeps a grant down through every lapse.** ADR-0108 and the
+migration say more than claim 2: the minter live *without a break* since the
+mint, so that a reactivation or a narrowing ends every grant made before it.
+That is a theorem when a restarted source is dated at the instant its row is
+written (`UNBROKEN_SINCE_MINT`, `RESTART_ENDS_GRANTS`, both with `P` true),
+and the code dates it so, with `clock_timestamp()`. It used to date it with
+`now()`, the start of the transaction that writes it: a transaction that
+began before a mint and wrote after the mint committed dated the restart
+before the grant, so a grant refused while its assistant was off was usable
+again after the reactivation (`START_STAMP_REVIVES`), and a grant minted
+before a scope key was taken away was still usable after
+(`START_STAMP_OUTLIVES_NARROWING`). Both were reproduced on the database on
+2026-12-21 at 5d3e4e0e by the two tests of `test_capability_theory.py` named
+below, which pass since the triggers read the wall clock. Claim 2 does not depend on it: it holds for either date.
+
+| operation | code (2.6, tasks 70138d5e and e80237da) | the invariant, or the theorem | test |
+|---|---|---|---|
+| a source goes off: a person or an assistant deactivated, a membership ended or made guest, a credential revoked (`AOFF`); comes back (`AON`); is restarted while on: an assistant loses a scope key or changes owner (`ARESTART`); a credential's expiry moves (`AEXPIRY`), or its person, assistant or scope does (`AREBIND`) | migration "a capability lives on its minter's authority": `users_authority_since`, `ai_assistants_authority_since`, `memberships_authority_since`, `agent_tokens_authority_since` | what is accepted after it: `ACCEPTED_MINTER_LIVE` | `test_capability_lives_on_minters_authority.py::test_a_grant_minted_just_before_the_deactivation_is_refused_just_after`, `test_capability_lives_on_minters_authority.py::test_a_member_made_guest_and_back_does_not_get_their_grants_back`, `test_capability_lives_on_minters_authority.py::test_a_scope_key_taken_away_takes_down_the_grants_made_before`, `test_capability_lives_on_minters_authority.py::test_pushing_out_an_expiry_that_has_not_passed_keeps_the_grants`, `test_verify_capabilities_r2_attacks.py::test_b_a_token_given_another_authority_takes_down_its_grants` |
+| a credential deleted, its id emptied on its grants (`KDELETE`) | the same migration, `capability_tokens.minted_by_agent` and `capability_usable`; `ON DELETE SET NULL` | the same: `ACCEPTED_MINTER_LIVE` | `test_capability_lives_on_minters_authority.py::test_deleting_the_assistant_takes_down_what_it_minted` |
+| the mint, dated by the start of its transaction, who minted read from the session (`KMINT`) | `services/capability_tokens.py`, `mint`; trigger `capability_tokens_born_usable` | kept (`KSTEP_KEEPS`) | `test_verify_capabilities_r2_attacks.py::test_a_an_insert_dated_in_the_future_does_not_outlive_a_lapse` |
+| a revocation, which waits for an open spend (`KREVOKE`) | `capability_tokens.revoke`; trigger `capability_tokens_keep_identity` | kept (`KSTEP_KEEPS`) | `test_capability_lives_on_minters_authority.py::test_a_spend_or_a_revocation_is_not_undone_by_a_write` |
+| a request reads its bearer and compares the act and the object (`KREDEEM`) | `capability_tokens.authenticate`; `api/deps.py`, `_capability_or_bearer` | kept (`KSTEP_KEEPS`) | `test_attachment_capability_upload.py::test_a_token_minted_for_one_task_does_not_open_another` |
+| the spend, on a row no open transaction holds, and the commit of its effect (`KSPEND`, `KCOMMIT`) | `capability_tokens.spend` (`FOR UPDATE SKIP LOCKED`, `capability_usable` read again), called by `_capability_or_bearer` in the session the route works in | kept (`KSTEP_KEEPS`) | `test_capability_spent_once.py::test_two_uploads_in_flight_together_with_one_token_land_once` |
+| a request that ends with no effect (`KABORT`) | the same session, rolled back | kept (`KSTEP_KEEPS`) | `test_capability_spent_once.py::test_an_upload_that_fails_after_writing_leaves_the_token_for_the_retry` |
+| a multi-use read, which spends nothing (`KSERVE`) | `api/deps.py`, `attachment_read_ctx` | nothing moves; `ACCEPTED_MINTER_LIVE` | `test_verify_capabilities_attacks.py::test_d_a_multi_use_read_works_twice_then_dies_with_the_person` |
+| an act done with no grant (`KDIRECT`), a reserved one by a person only | `api/deps.py`, `_confine_agent`: a reserved route refuses an agent | contract, task cfde7634 | |
+| any sequence of them from a workspace with no grant | the same | kept (`KRUN_KEEPS`), so at most one effect per grant (`SPENT_ONCE`) | `test_capability_spent_once.py::test_a_burst_with_one_token_is_served_once` |
+
+| claim | code (2.6, tasks 70138d5e and e80237da) | test |
+|---|---|---|
+| `SPENT_ONCE` | every single-use dependency of `api/deps.py`, through `_capability_or_bearer` | `test_capability_spent_once.py::test_a_burst_with_one_token_is_served_once` |
+| `SECOND_SPEND_REFUSED` | `capability_tokens.spend`, which raises | `test_capability_spent_once.py::test_the_spend_raises_rather_than_answers`, `test_attachment_capability_upload.py::test_a_concurrent_second_use_of_a_streaming_capability_is_refused_at_once` |
+| `DISCARDED_SPEND_LANDS_TWICE` | the code before task e80237da, and the break the test was seen failing under | `test_capability_spent_once.py::test_two_uploads_in_flight_together_with_one_token_land_once` |
+| `ACCEPTED_MINTER_LIVE`, `OLD_CHECK_ADMITS_A_DEAD_MINTER` | `capability_usable`, `member_authority_since`, `agent_token_authority_since` | `test_capability_lives_on_minters_authority.py::test_a_grant_minted_just_before_the_deactivation_is_refused_just_after`, `test_capability_lives_on_minters_authority.py::test_deleting_the_assistant_takes_down_what_it_minted` |
+| `EFFECT_PASSED_LIVE` | the same, read by `spend` in the transaction of the effect | `test_capability_theory.py::test_a_spend_reads_the_minter_again_after_the_bearer_was_accepted` |
+| `MINT_NEEDS_LIVE` | trigger `capability_tokens_born_usable` | `test_capability_lives_on_minters_authority.py::test_a_mint_by_a_minter_that_is_off_is_the_credentials_refusal` |
+| `UNBROKEN_SINCE_MINT`, `START_STAMP_REVIVES` | the four `*_authority_since` triggers, dated by `clock_timestamp()` | `test_capability_theory.py::test_a_reactivation_opened_before_the_mint_does_not_bring_the_grant_back` |
+| `RESTART_ENDS_GRANTS`, `START_STAMP_OUTLIVES_NARROWING` | the same | `test_capability_theory.py::test_a_narrowing_opened_before_the_mint_takes_the_grant_down` |
+| `RESERVED_ACT_COVERED`, `AGENT_GRANT_COVERS_NOTHING`, `DELEGATED_ACT_LANDS` | none yet: contracts for task cfde7634, declared in `untested.sh` | |
+
+**The contract for a delegation.** What the code of task cfde7634 has to
+make true, in the terms of the model: a request asking for a reserved act is
+accepted with a grant only if a person's session minted it (the mint's own
+trigger decides that, `capability_tokens.minted_by_agent`) and the act may be
+delegated; it goes through the same reading and the same spend, so it is
+single-use, dies with its person's authority, and is revoked like any other;
+and no path serves a reserved act to an agent without spending a grant, a
+multi-use read included. Until then every reserved act is refused to a
+capability, whoever minted it. A request that presents a grant counts as an
+agent's, as the code counts it. The model does not say to whom a delegation
+is given, nor that it can carry more than one use: the task leaves both to be
+decided.
+
+**Assumed, and what discharges it.**
+
+- The spend reads the grant's row and marks it in one step that no other
+  request interleaves with. The code does it in one update statement over a row it
+  has locked. The burst and the two uploads made to meet are the tests that
+  notice when it does not.
+- The spend and its effect commit together or not at all. The dependency
+  spends in the session the route writes in. With the spend committed in a
+  session of its own, the two retry tests of `test_capability_spent_once.py`
+  go red (measured on 2026-12-21).
+- A mint and a change of its authority do not interleave: the trigger takes
+  the person, membership, assistant and credential rows `FOR SHARE` before it
+  reads them. `test_capability_lives_on_minters_authority.py::test_a_mint_waits_for_a_lapse_in_flight_and_is_refused_by_it`
+  is the test.
+- `capability_usable` reads the authority's rows in one instant. It reads
+  them in three statements, each with its own snapshot; a source switched off
+  between two of them, after it was read, is a lapse just after the
+  acceptance rather than before it.
+- Every request that has an effect under a single-use grant spends it.
+  Every such route takes its session from `_capability_or_bearer`; nothing
+  in the model finds a route that does not.
+- The runs start with no grant. The database starts every source's
+  authority at the instant of the migration that introduced it, so every
+  grant that existed before it is refused, as one that never existed would
+  be: what no trigger recorded before the migration (a lapse and a return)
+  cannot revive it. Starting the authority at the source's `created_at`
+  instead revived such grants for all four sources; the third check of task
+  70138d5e reproduced it, in `test_verify_cap_r3_lapse_before_the_deploy.py`.
+
+Preconditions the proofs were seen to need, each taken out of the model on
+2026-12-21: without a free row at the spend, `KSPEND` no longer keeps the
+invariant; without the refusal of an agent's grant for a reserved act,
+`KREDEEM` no longer does; with a restarted source dated at any instant,
+whatever `P`, the two lemmas that carry the unbroken claim, on a source that
+comes back and on one that is restarted, fail.
+
+What the model leaves out: that the bearer is unguessable and stored as a
+digest; the assistant's scope on the route, which `_confine_agent` checks
+against the minter's current scope; the worker a grant writes as; the row
+level security; a grant's expiry brought forward, which no service does; a
+revocation that finds the row held waits, and is not a step until the
+transaction ends. An effect already spent when its minter lapses commits
+(ADR-0108, Limits): the theorems place the minter's life at the spend and
+not at the commit. Instants are whole and every step has its own; the code
+reads each, a restart and an expiry alike, on the wall clock of the
+statement (`clock_timestamp()`). It compared expiries with `now()`, the start
+of the transaction, until the check of this slice found a spend and a mint
+accepted after the expiry they began before (2026-12-21,
+`test_verify_fe7a2393_r1_attacks.py`).

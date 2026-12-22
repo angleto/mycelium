@@ -50,7 +50,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ConflictError, ForbiddenError, UnprocessableError
+from mycelium_core.errors import AuthError, ConflictError, ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
@@ -298,6 +298,11 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # the round the service read before the decision was written (migration
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
+# What the trigger on ``capability_tokens`` raises when the authority minting
+# a capability is not live at the mint (migration 0117,
+# ``capability_tokens_born_usable``): the minting credential is refused as
+# it would be at its next authentication.
+_MINT_WITHOUT_AUTHORITY_SQLSTATE = "MW003"
 # What the triggers on ``tasks`` and ``comments`` raise when a model with a
 # credential of its own writes on a task naming no worker (migration 0079).
 _NEEDS_WORKER_SQLSTATE = "MW005"
@@ -339,13 +344,17 @@ def _refusal_from_trigger(context: Any) -> None:
     becomes ``memory.project_tag_mismatch`` (422), and its refusal of a
     model starting a held-back task becomes ``task.held_back`` (409,
     migration 0088) or, held by a question to its reporter,
-    ``task.awaits_reporter`` (409, migration 0109), and its refusal of a
+    ``task.awaits_reporter`` (409, migration 0109), its refusal of a
     write by a worker that lost the
-    task becomes ``task.lease.fence_stale`` (409, migration 0098). Raising
+    task becomes ``task.lease.fence_stale`` (409, migration 0098), and its
+    refusal of a capability whose minter is not live becomes
+    ``auth.token_invalid`` (401). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
+        if getattr(seen, "sqlstate", None) == _MINT_WITHOUT_AUTHORITY_SQLSTATE:
+            raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
         if getattr(seen, "sqlstate", None) == _PROJECT_TAG_SQLSTATE:
             text_ = str(seen)
             parts = (
