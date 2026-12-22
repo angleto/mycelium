@@ -216,10 +216,10 @@ host, and the session's `agent` is displayed and never branched on in this
 path. Everything specific to Claude Code is in the relay, a client of the two
 relay operations like any other. Another host whose session can receive text
 from a local process gets a relay of its own against the same operations; on
-the server it adds only its value to the `agent` type, which is closed by
-design (a value nobody declared must fail, not pass as a default; amended
-2026-12-22: decided to become registered data, matched and never branched on,
-[ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md)). A host
+the server it adds nothing: since 2026-12-22 (task 693520a9,
+[ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md)) the session's
+`agent` is a key the host declares, matched and never branched on, where it
+was a closed type that each host had to widen. A host
 with no such path opens its sessions without `accepts_messages`, and they
 show no composer.
 

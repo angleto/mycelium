@@ -146,7 +146,9 @@ _NAMES: dict[str, _Name] = {
             "FROM body_reference_source s WHERE s.id = t.source_id)",
         )
     ),
-    "agent_sessions": _Name((_cut("t.title"), "t.agent", "t.project", "t.machine")),
+    "agent_sessions": _Name(
+        (_cut("t.title"), "coalesce(t.agent_name, t.agent)", "t.project", "t.machine")
+    ),
 }
 
 #: Tables whose objects a person cites by the first eight hex digits of the

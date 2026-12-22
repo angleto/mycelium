@@ -25,6 +25,9 @@ function row(over: Partial<SessionRow> = {}): SessionRow {
     session_id: '00000000-0000-4000-8000-0000000000aa',
     worker_ids: [],
     agent: 'claude_code',
+    agent_name: 'Claude Code',
+    reported_by: 'hooks',
+    missing_capabilities: [],
     project: 'humus',
     machine: 'lab',
     title: null,
@@ -101,6 +104,19 @@ describe('sessionName and sessionMeta', () => {
     expect(sessionName(row({ project: null, label: 'cc-humus' }), t)).toBe('cc-humus')
   })
 
+  it('shows a service nobody released as it names itself, its key without a name, and what was not declared', () => {
+    const nobody = row({ agent: 'nobody', agent_name: 'Nobody <b>x</b>', missing_capabilities: ['permission_prompts'] })
+    expect(sessionMeta(nobody, NOW, t)).toEqual(
+      expect.arrayContaining(['Nobody <b>x</b>', 'cannot ask for a permission']),
+    )
+    const bare = sessionMeta(row({ agent: 'nobody', agent_name: null, missing_capabilities: null }), NOW, t)
+    expect(bare[0]).toBe('nobody')
+    expect(bare).toContain('capabilities not declared')
+    const outside = sessionMeta(row({ session_id: null, agent: 'unknown', agent_name: null, missing_capabilities: null }), NOW, t)
+    expect(outside[0]).toBe('Unknown host')
+    expect(outside).not.toContain('capabilities not declared')
+  })
+
   it('repeats nothing the name already says and shows host, model and missing capabilities', () => {
     const r = row({ project: null, machine: 'lab', title: null, label: null, heard_at: ago(120) })
     expect(sessionName(r, t)).toBe('lab')
@@ -109,6 +125,7 @@ describe('sessionName and sessionMeta', () => {
       sessionMeta(
         row({
           agent: 'agy',
+          agent_name: 'Antigravity (agy)',
           model: 'gemini-4-neon-high',
           title: 'fix-sweep',
           missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
@@ -132,6 +149,7 @@ describe('sessionName and sessionMeta', () => {
       sessionMeta(
         row({
           agent: 'codex',
+          agent_name: 'Codex',
           model: 'gpt-5-codex',
           missing_capabilities: ['wake'],
           heard_at: ago(60),

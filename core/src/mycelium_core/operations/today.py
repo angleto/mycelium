@@ -283,7 +283,7 @@ async def _sessions(ctx: OpCtx, rows: _Rows, *, is_person: bool, now: dt.datetim
             kind="session",
             group=AttentionGroup(v.group),
             label=rows.word(code),
-            title=v.title or v.label or v.project or v.agent,
+            title=v.title or v.label or v.project or v.agent_name or v.agent,
             detail=row.turn.ask if row.turn is not None else None,
             since=v.attention_since or v.heard_at,
             blocked=blocked or row.successor_waiting,
@@ -306,7 +306,9 @@ async def _sessions(ctx: OpCtx, rows: _Rows, *, is_person: bool, now: dt.datetim
                     else MessageCode.TODAY_KIND_SESSIONS_IDLE_MANY,
                     count=n,
                 ),
-                title=", ".join(sorted({v.project or v.title or v.agent for v in idle})),
+                title=", ".join(
+                    sorted({v.project or v.title or v.agent_name or v.agent for v in idle})
+                ),
                 since=min(v.attention_since or v.heard_at for v in idle),
                 actions=["open"],
                 count=n,

@@ -4003,7 +4003,7 @@ async def task_decline(token: str, org_id: str, task_id: str) -> dict[str, Any]:
 
 
 def _worker(w: AgentWorker, agent_session: Any = None) -> dict[str, Any]:
-    host, model, missing = workers_svc.worker_host_meta(w, agent_session)
+    host = workers_svc.worker_host_meta(w, agent_session)
     return _compact(
         {
             "worker_id": str(w.id),
@@ -4012,10 +4012,13 @@ def _worker(w: AgentWorker, agent_session: Any = None) -> dict[str, Any]:
             "last_seen_at": w.last_seen_at.isoformat() if w.last_seen_at else None,
             "closed_at": w.closed_at.isoformat() if w.closed_at else None,
             "session_id": str(w.session_id) if w.session_id else None,
-            "host": str(host),
-            "model": model,
+            "host": host.key,
+            "host_name": host.name,
+            "model": host.model,
             "provider": w.provider,
-            "missing_capabilities": [cap.value for cap in missing],
+            "missing_capabilities": None
+            if host.missing is None
+            else [cap.value for cap in host.missing],
         }
     )
 

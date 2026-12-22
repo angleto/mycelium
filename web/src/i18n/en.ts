@@ -131,10 +131,6 @@ export const en = {
       heard: 'heard {{d}} ago',
     },
     host: {
-      claude_code: 'Claude Code',
-      codex: 'Codex',
-      gemini_cli: 'Gemini CLI',
-      agy: 'Antigravity (agy)',
       unknown: 'Unknown host',
     },
     missing: {
@@ -144,6 +140,10 @@ export const en = {
       wake: 'wake unavailable',
       usage_export: 'no usage export',
       hub_session_id: 'no hub session id',
+      resume: 'cannot be resumed',
+      permission_prompts: 'cannot ask for a permission',
+      messages_in_turn: 'takes messages only between turns',
+      undeclared: 'capabilities not declared',
     },
     dur: {
       s: '{{n}} s',

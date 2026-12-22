@@ -164,7 +164,7 @@ async def _person() -> Person:
 
 async def _boundary(p: Person, host_ref: str, prompt_id: str) -> uuid.UUID:
     from mycelium_core.db import tenant_session
-    from mycelium_core.models.agent_session import AgentSession, Attention, SessionAgent
+    from mycelium_core.models.agent_session import AgentSession, Attention
     from mycelium_core.services import agent_sessions as sessions_svc
     from mycelium_core.services import agent_workers as workers_svc
     from mycelium_core.services import note_parts as parts_svc
@@ -186,7 +186,7 @@ async def _boundary(p: Person, host_ref: str, prompt_id: str) -> uuid.UUID:
             s,
             org_id=org,
             actor_id=user,
-            agent=SessionAgent.CLAUDE_CODE,
+            agent="claude_code",
             host_ref=host_ref,
             project=PROJECT,
             machine="lab",

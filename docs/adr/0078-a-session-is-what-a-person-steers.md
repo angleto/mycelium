@@ -22,6 +22,8 @@ Codex, Gemini CLI, and Antigravity (``agy``), widens ``agent_sessions.agent``
 and adds ``agent_sessions.model``, surfaces host, model, and missing
 capabilities on the sessions page and ``workers_list``, and keeps proprietary
 Claude Code binaries and ``claude-agent-sdk`` out of Mycelium images.
+Since 2026-12-22 the service that runs a session is what its opener declares
+(key, name, capabilities), no longer a closed type.
 [ADR-0127](0127-a-session-is-told-at-its-start-what-there-is-to-do.md) has the
 start hook carry, beside the join key, what the server composes for the start.
 
@@ -85,9 +87,19 @@ agent-host session, opened by the host's hooks. It carries:
   as the retry key per opening credential, so a resume or a lost reply finds
   the same row. Never an authority input, and never matched across
   credentials.
-- `agent`: which host it is (`claude_code` today), a closed type. (Amended
-  2026-12-22: decided to become registered data, no longer a closed type;
-  [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md), task 693520a9.)
+- `agent`: the key of the service that runs it (`claude_code`, for one). It
+  was a closed type; since 2026-12-22 (task 693520a9, migration 0120, decided
+  in [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md)) it is data:
+  whoever opens the session says the key, the name a person reads
+  (`agent_name`) and the capabilities. The database bounds the key's form and
+  reserves `unknown` for a worker that joined no session; the server matches
+  a session by the key and never branches on it. An opening that sends the
+  key alone, as a CLI released before does, is accepted: it keeps what an
+  earlier opening declared, and with nothing declared the page says so
+  instead of listing gaps.
+- `reported_by`: who reports the session, its host's hooks or the
+  orchestrator of ADR-0121, as the last opening said. A reconcile confirms
+  and closes only the sessions of its own reporter.
 - `project`: the basename of the git toplevel, else of the working directory.
   Never the path: a path carries the user's home directory into a store every
   member of the workspace reads.
@@ -481,8 +493,12 @@ applies for Claude Code).
   gains a nullable `model` column. `sessions.list` (REST and MCP),
   `workers_list` (REST and MCP), the web sessions page, and `mycelium sessions`
   all surface host, model, and declared missing capabilities (for example,
-  `wake unavailable` / `sveglia non disponibile`) from one core rule, held in
-  parity with CLI adapters by a contract test.
+  `wake unavailable` / `sveglia non disponibile`) from one core rule. (Since
+  2026-12-22, task 693520a9, the enum and the server's own table of
+  capabilities are gone: migration 0120 replaces the list with the form of a
+  key, and the capabilities are the ones the adapter sends when it opens the
+  session. Only their names stay a closed set, and a test holds that set
+  equal in the CLI and the core.)
 - **Piloting boundary and packaging guard.** Hub-started session piloting via
   ACP (`agent-client-protocol`) is deferred until the first consumer exists.
   `claude-agent-sdk` and the proprietary `claude` binary never enter Mycelium's
@@ -492,10 +508,10 @@ applies for Claude Code).
 
 - Sessions from `claude_code`, `codex`, `gemini_cli`, and `agy` appear together
   on the sessions page and in `workers_list` with honest capability gaps.
-- Adding another harness means dropping one adapter module and widening the
-  closed `SessionAgent` enum, without rewriting hook routing or UI logic. (Amended
-  2026-12-22: the enum goes, and only the adapter module is added; task
-  693520a9.)
+- Adding another harness means adding one adapter module, without rewriting
+  hook routing or UI logic and, since 2026-12-22 (task 693520a9), without a
+  migration or a release of the server. Until then it also widened a closed
+  enum.
 
 **Alternatives rejected.**
 
