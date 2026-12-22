@@ -126,10 +126,10 @@ def _printable(value: str) -> str:
     return value
 
 
-def _no_folder(value: str) -> str:
+def no_folder(value: str) -> str:
     """No slash of either kind: a name with one is refused whether or not it
     is a folder, since ``x/home/ada`` cannot be told from one."""
-    if re.search(r"[/\\]|^([~.$%]|[A-Za-z]:)", value):
+    if re.search(r"[/\\]|^([~$%]|[A-Za-z]:)|^\.{1,2}$", value):
         raise ValueError("a name, not the path of a folder")
     return value
 
@@ -142,7 +142,7 @@ def _model_name(value: str) -> str:
     if len(parts) > 2 or parts[0].endswith(":"):
         raise ValueError("a model, or provider/model")
     for part in parts:
-        _no_folder(part or ".")
+        no_folder(part or ".")
     return value
 
 
@@ -151,7 +151,7 @@ PlainName = Annotated[
     str,
     Field(min_length=1, max_length=128),
     AfterValidator(_printable),
-    AfterValidator(_no_folder),
+    AfterValidator(no_folder),
 ]
 ModelName = Annotated[
     str,
@@ -1001,6 +1001,7 @@ __all__ = [
     "forget",
     "instruction",
     "machines",
+    "no_folder",
     "orders",
     "poll",
     "purge",

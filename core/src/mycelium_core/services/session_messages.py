@@ -389,24 +389,38 @@ async def record_outcome(
     token_id = (await caller_svc.current(session)).token_id
     if token_id is None:
         raise ForbiddenError(MessageCode.SESSION_NEEDS_CREDENTIAL)
-    found = (
+    # The session, then the message: the order of every path that opens or
+    # closes one and gives up its messages. The other way round, an outcome
+    # and a reopening of its session waited for each other, 2 times in 80
+    # launched together, and the database cancelled the reopening.
+    owner = (
         await session.execute(
-            select(AgentSessionMessage, AgentSession.reported_by)
-            .join(AgentSession, AgentSession.id == AgentSessionMessage.session_id)
+            select(AgentSession)
             .where(
-                AgentSessionMessage.id == message_id,
-                AgentSessionMessage.org_id == org_id,
+                AgentSession.id
+                == select(AgentSessionMessage.session_id)
+                .where(AgentSessionMessage.id == message_id)
+                .scalar_subquery(),
+                AgentSession.org_id == org_id,
                 AgentSession.opened_by_user_id == actor_id,
                 AgentSession.opened_by_token_id == token_id,
             )
-            .with_for_update(of=AgentSessionMessage)
+            .with_for_update()
         )
-    ).one_or_none()
-    if found is None:
+    ).scalar_one_or_none()
+    if owner is None:
         raise NotFoundError(MessageCode.SESSION_MESSAGE_NOT_FOUND)
-    msg, reported_by = found
+    msg = (
+        await session.execute(
+            select(AgentSessionMessage)
+            .where(AgentSessionMessage.id == message_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if msg is None:
+        raise NotFoundError(MessageCode.SESSION_MESSAGE_NOT_FOUND)
     if (
-        reported_by == SessionReporter.ORCHESTRATOR.value
+        owner.reported_by == SessionReporter.ORCHESTRATOR.value
         and failure is not None
         and failure not in set(DrivenFailure)
     ):

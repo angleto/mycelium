@@ -669,7 +669,7 @@ calls them, the pages and the CLI commands are tasks of their own.
   name: projects by name, seats, and per service its models, permission modes
   and capabilities. The same name under another credential is another
   machine, so no other token of the person is handed its orders. A name holds
-  no slash, of a machine, a project or a service, and a model at most one
+  no slash, of a machine, a project (a driven session's too) or a service, and a model at most one
   (`provider/model`): a driver registers a short name for a longer id, which
   cannot be told from a folder. A field nobody declared is refused.
 - **Why an order did not start, or a session did not end,** is a value of a
