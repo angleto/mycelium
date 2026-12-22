@@ -63,7 +63,8 @@ the rule below is measured again in use.
 7. **A budget in tokens** (`task_context_budget_tokens`, 8000), estimated from
    the text. The send-back, the step to do next and a checker's handoff are
    whole even past it. Everything else fits, is cut, or is left out, and the
-   answer lists what was, why, and the call that returns it. What changes
+   answer lists what was, why, and the call that returns it. (Amended below:
+   no piece goes past the budget, and the list is charged with the text.) What changes
    least comes first, so that two takes share a prefix a provider can cache.
 8. **Others' text is data.** Each piece is framed with its author and date,
    the frame's own markers are taken out of it, and short fields are quoted
@@ -140,11 +141,36 @@ message and a memory have no cursor of their own: cut, they are listed
 with the call that returns them whole, as before. A failed round's handoff
 and its notes still go together or not at all (rule 3).
 
+The list of what was left out is held to the same budget as the text, in
+the same unit. The third check of the task measured a take whose text kept
+within its 8,000 tokens while the list beside it took 15,641 bytes for 57
+cursors, each written twice (as a call and as a cursor) and repeated in the
+text: the answer was 39,005 bytes. Now each line of the list is one way to
+the rest, a call or a cursor, never both; the text says how many lines the
+list beside it has rather than repeat them; and the budget charges the
+list as the longer of its two forms, as the answer's `omitted` and as lines
+written into one text (`TaskContext.one_text`, which the start of a session
+and the CLI print). A cut makes room for the lines it adds before it is
+made, and is made smaller when they do not fit. The list takes at most
+half the budget, so the text keeps the rest (a send-back of 50 attacks and
+60 comments, all cut, gave the list 17,938 of 20,505 bytes when only the
+budget held it). When the lines are more than that, the section with most
+of them keeps the first ones and one line per kind stands for the rest: the call that lists them from
+the first not named (`list_comments` from a keyset cursor, `task_checks`,
+`task_handoffs_list`), so whatever was cut stays one call away. The take
+declares the size its context may take on the wire (its budget in bytes and
+a fixed allowance for its other fields), and the read budget logs a
+composed part past what it declares, which fails the test in which it
+happened.
+
 This reverses the rejection of "cutting the send-back to the budget". What
 that rejection protected was the reader having the reason, and a cut that
 says where the reason goes on, one call away, keeps it; a send-back given
 whole without bound broke the take for everyone who read it.
 
 **What it does not cover.** The budget is an estimate in tokens from the
-text (2.87 bytes a token), the read budget's is in bytes on the wire; the
-take's whole answer was measured within the second, not proved to be.
+text (2.87 bytes a token, every character outside ASCII counted escaped,
+so never less than the wire's bytes); the declared size is checked where an
+answer is rendered, not proved. A comment whose line stands for it is
+reached through a page of `list_comments`, not a cursor into its own text:
+from there `read_text` goes on as from any comment.

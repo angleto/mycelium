@@ -499,7 +499,9 @@ async def _compose(
             scopes=scopes,
             budget_tokens=part,
         )
-        given.append((task_id, context.text))
+        # One text: the list of what it left out written into it, which its
+        # budget already paid for.
+        given.append((task_id, context.one_text()))
         if estimate_tokens(text()) > budget:
             given.pop()
 

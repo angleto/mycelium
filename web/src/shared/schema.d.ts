@@ -12870,7 +12870,8 @@ export interface components {
         };
         /**
          * ContextOmission
-         * @description Something the context does not carry whole, and how to have it.
+         * @description Something the context does not carry whole, and how to have it: the
+         *     call that returns it, or the cursor of a text it cut, one of the two.
          */
         ContextOmission: {
             section: components["schemas"]["ContextSection"];
@@ -12879,7 +12880,7 @@ export interface components {
              * Ask
              * @description The tool call that returns it.
              */
-            ask: string;
+            ask?: string | null;
             /**
              * Cursor
              * @description Where a text the context cut goes on: read_text(cursor=...) returns the rest, window by window.
@@ -17467,7 +17468,7 @@ export interface components {
          * @description Why something is not in the context, or not whole.
          * @enum {string}
          */
-        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task";
+        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task" | "listed";
         /**
          * Listing
          * @enum {string}
@@ -22759,12 +22760,12 @@ export interface components {
             text: string;
             /**
              * Tokens
-             * @description The text's size, estimated from it.
+             * @description What the text and the list of what it left out cost together, estimated from them.
              */
             tokens: number;
             /**
              * Budget Tokens
-             * @description What it was composed within, everything included: a text that does not fit is cut, and its omission carries the cursor that reads it on.
+             * @description What it was composed within, the text and the list of what it left out together: a text that does not fit is cut, and its omission carries the cursor that reads it on.
              */
             budget_tokens: number;
             /**
@@ -22774,7 +22775,7 @@ export interface components {
             sections: components["schemas"]["ContextSection"][];
             /**
              * Omitted
-             * @description What is left out or cut, why, and the call that returns it.
+             * @description What is left out or cut, why, and the call or the cursor that has it. The text does not repeat it.
              */
             omitted: components["schemas"]["ContextOmission"][];
             /** @description A step started in this round with no outcome on record: do it first, repeating the call with its key. */

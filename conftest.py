@@ -405,6 +405,7 @@ class _Uncursored(logging.Handler):
         super().__init__(logging.WARNING)
         self.cuts: list[tuple[str | None, str]] = []
         self.over: list[tuple[str | None, int]] = []
+        self.composed: list[tuple[str | None, tuple[int, int]]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         tool = getattr(record, "read_budget_tool", None)
@@ -412,6 +413,9 @@ class _Uncursored(logging.Handler):
         size = getattr(record, "read_budget_over", None)
         if size is not None:
             self.over.append((tool, size))
+        past = getattr(record, "read_budget_composed_over", None)
+        if past is not None:
+            self.composed.append((tool, past))
 
 
 @pytest.fixture
@@ -457,7 +461,12 @@ def _no_text_cut_without_a_cursor(request: pytest.FixtureRequest) -> Iterator[No
     count of rows, or by nothing, and every test that feeds a tool enough
     rows checks that the tool pages by bytes. A test that does it on purpose
     says so with the ``over_budget`` marker and reads the answers from the
-    ``over_budget_answers`` fixture."""
+    ``over_budget_answers`` fixture.
+
+    And it fails, with no marker to say otherwise, a test in which a part an
+    answer composed within a budget of its own was longer on the wire than
+    the size it declares (``read_budget.Composed``): its composer spent past
+    its budget, and nothing downstream cuts a composed part."""
     handler = _Uncursored()
     logger = logging.getLogger("mycelium.mcp.read_budget")
     logger.addHandler(handler)
@@ -476,4 +485,10 @@ def _no_text_cut_without_a_cursor(request: pytest.FixtureRequest) -> Iterator[No
             "an MCP answer, once its texts were spent, was still longer than the read budget "
             f"and its envelope: {handler.over}. Page the list it carries by the bytes of its "
             "rows (mycelium_core.text_window.page) rather than by a count."
+        )
+    if handler.composed:
+        pytest.fail(
+            "an MCP answer carried a composed part longer than the size it declares, as "
+            f"(tool, (bytes, declared)): {handler.composed}. Its composer must charge everything "
+            "it writes against its budget."
         )

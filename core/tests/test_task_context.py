@@ -204,7 +204,9 @@ def _reads_on(context: TaskContext, whole: str, kind: text_window.TextKind) -> i
     start = text_window.resume(cursor, whole, version=None, operation="t", address=address)
     assert 0 < start < len(whole)
     assert whole[:start].splitlines()[-1] in context.text
-    assert f"read_text(cursor='{cursor}')" in context.text
+    # Listed once, beside the text, and written into it as one text.
+    assert cursor not in context.text
+    assert f"read_text(cursor='{cursor}')" in context.one_text()
     return start
 
 
@@ -339,7 +341,7 @@ async def test_a_handoff_of_no_task_is_said_to_whoever_takes_it() -> None:
     got = await _compose(o, task_id, await o.worker("next"))
     assert ContextSection.handoff not in got.sections
     assert _why(got, ContextSection.handoff) == [LeftOut.handoff_of_no_task]
-    assert f"get_note_part(part_id='{part_id}')" in got.text
+    assert f"get_note_part(part_id='{part_id}')" in got.one_text()
 
 
 async def test_the_memories_a_handoff_names_go_with_it() -> None:
@@ -379,7 +381,7 @@ async def test_a_failed_handoff_without_its_notes_is_left_out_and_said(case: Lef
     got = await _compose(o, r.task, await o.worker("next"))
     assert DONE not in got.text
     assert _why(got, ContextSection.handoff) == [case]
-    assert f"task_handoff_get(task_id='{r.task}')" in got.text
+    assert f"task_handoff_get(task_id='{r.task}')" in got.one_text()
     assert REASON in got.text
 
 
@@ -637,19 +639,21 @@ async def test_past_the_budget_it_lists_what_it_left_out_and_how_to_have_it() ->
     description = asks[ContextSection.description]
     assert description.reason is LeftOut.cut
     # A cut text with a cursor is listed with the call that reads it on.
-    assert description.cursor is not None
-    assert description.ask == f"read_text(cursor='{description.cursor}')"
+    assert description.cursor is not None and description.ask is None
     assert text_window.address(description.cursor, length=2, operation="t") == (
         "task",
         str(task_id),
     )
     parent_left = asks[ContextSection.parent]
-    assert parent_left.ask in (
+    assert parent_left.how() in (
         f"get_task(task_id='{parent}', full_description=True)",
         f"read_text(cursor='{parent_left.cursor}')",
     )
+    # The list is beside the text, which says so rather than repeat it, and
+    # each line is written into the one text the start of a session takes.
     for left in got.omitted:
-        assert left.ask in got.text
+        assert left.how() not in got.text
+        assert left.how() in got.one_text()
 
 
 @pytest.mark.parametrize("budget", [500, 700, 900, 1300, 2000, 4000, 8000])
@@ -660,7 +664,10 @@ async def test_only_the_mandatory_pieces_go_past_the_budget(budget: int) -> None
         o, "the schema is ready", description="what to do\n" * 2000, parent_task_id=parent
     )
     got = await _compose(o, task_id, budget=budget)
-    assert got.tokens == estimate_tokens(got.text) <= budget
+    # The text and its list together, written either way.
+    assert estimate_tokens(got.one_text()) <= got.tokens <= budget
+    listed = [o.model_dump(mode="json") for o in got.omitted]
+    assert estimate_tokens(got.text) + estimate_tokens(listed) <= got.tokens + 2
 
 
 async def test_what_changes_least_comes_first() -> None:

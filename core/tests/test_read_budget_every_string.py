@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import uuid
 from typing import Any
 
@@ -159,6 +160,36 @@ def test_a_plain_text_is_cut_declared_and_logged(
     assert _wire_size(out) <= BUDGET + 2_000, _wire_size(out)
     assert any("rows/*/notes" in r.getMessage() for r in caplog.records)
     assert uncursored_cuts == [(None, "rows/*/notes")]
+
+
+def test_a_composed_part_past_the_size_it_declares_is_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A part composed within a budget of its own is never cut by the
+    render, so one longer on the wire than the size its composer declares
+    is logged, naming the tool and both sizes (the root conftest fails the
+    test in which that happens). One within it, or declaring nothing, is
+    not. The logger is replaced here so that this test's own warning is
+    not taken for a defect by that gate.
+
+    On 3af9f8be nothing was logged (the declared size was taken for one
+    more key of the part's dict): the third check measured a take whose
+    context text was 22,862 bytes within its budget beside 15,641 of a list
+    outside it, and nothing measured the part as a whole."""
+    logged: list[dict[str, Any]] = []
+
+    class _Log:
+        def warning(self, *_args: Any, extra: dict[str, Any]) -> None:
+            logged.append(extra)
+
+    monkeypatch.setattr(read_budget, "_log", _Log())
+    over = read_budget.Composed({"text": "x" * 2_000}, declared_bytes=1_000)
+    within = read_budget.Composed({"text": "y" * 500}, declared_bytes=1_000)
+    undeclared = read_budget.Composed({"text": "z" * 2_000})
+    read_budget.render({"a": over, "b": [within, undeclared]}, tool="take")
+    assert logged == [
+        {"read_budget_tool": "take", "read_budget_composed_over": (_wire_size(over), 1_000)}
+    ]
 
 
 def test_a_text_with_a_cursor_yields_to_one_without() -> None:
@@ -1035,6 +1066,108 @@ async def test_every_read_tool_holds_a_workspace_of_many_rows_to_the_budget(
     assert _UNBOUNDED_YET <= set(over), sorted(_UNBOUNDED_YET - set(over))
 
 
+async def _sent_back_with(
+    comments: list[str], *, description: str = "d", attacks: list[dict[str, Any]] | None = None
+) -> tuple[str, Any]:
+    """A task sent back with ``comments`` as its checker's reasons (and
+    ``attacks`` in its report), taken by a session that did not write the
+    round: the task's id and the take."""
+    from test_verify_0fa73a5c_r3 import _short_handoff  # type: ignore[import-not-found]
+    from test_verify_attribution_r3 import _project  # type: ignore[import-not-found]
+
+    from mycelium_mcp.server import _PRINCIPAL
+
+    user, org, _token = _PRINCIPAL.get()
+    project, states = await _project(org, user, station=True)
+    task = await _call(
+        "create_task", title="checked", description=description, tag_ids=[str(project)]
+    )
+    await _contract(task["id"])
+    await _call("task_lease_acquire", task_id=task["id"], include_context=False)
+    await _to(task["id"], states["working"])
+    await _call("task_lease_acquire", task_id=task["id"], include_context=False)
+    await _call("task_handoff_write", **_short_handoff(task["id"]))
+    await _to(task["id"], states["checking"])
+    first = (await _call("worker_open", label="first checker"))["worker_id"]
+    await _call("task_lease_acquire", task_id=task["id"], worker_id=first, include_context=False)
+    for body in comments:
+        await _call("add_comment", task_id=task["id"], body=body, worker_id=first)
+    await _to(
+        task["id"],
+        states["working"],
+        worker_id=first,
+        report={
+            "cause": "implementation",
+            "assertions": [{"number": 1, "outcome": "fail"}],
+            "attacks": attacks or [],
+        },
+    )
+    other = (await _call("worker_open", label="other"))["worker_id"]
+    taken = await execute_tool(
+        name="task_lease_acquire", arguments={"task_id": task["id"], "worker_id": other}
+    )
+    return task["id"], taken
+
+
+async def test_a_send_back_of_more_comments_than_the_list_holds_stands_for_the_rest() -> None:
+    """250 reasons of 310 bytes: too many for the list of what the context
+    left out to name each one with its cursor. The take stays within the
+    budget and its envelope, the context within the size it declares, every
+    cursor is written once in the whole answer, and every comment is still
+    reachable: whole in the text, read on from its own cursor, or listed by
+    the one list_comments call that stands for the rest, from the first the
+    list did not name.
+
+    On 3af9f8be (its ``core/src`` and ``mcp/src``, these tests) the take
+    left the send-back out whole, the reason the task came back included:
+    the room kept for one cursor line a comment was more than the budget,
+    and the context was 368 of 8,000 tokens with no comment given or
+    addressed."""
+    import re
+
+    comments = [f"reason {i}: " + "y" * 300 for i in range(250)]
+    async with _agent():
+        task_id, taken = await _sent_back_with(comments)
+        assert "error" not in taken, taken
+        size = _wire_size(taken)
+        context = taken["context"]
+        omitted = context["omitted"]
+        wire = json.dumps(taken, ensure_ascii=False)
+        cursors = [o["cursor"] for o in omitted if "cursor" in o]
+        assert all(("ask" in o) != ("cursor" in o) for o in omitted), omitted[:3]
+        assert all(wire.count(c) == 1 for c in cursors)
+        by_id: dict[str, str] = {}
+        page = await _call("list_comments", task_id=task_id)
+        while True:
+            by_id |= {r["id"][:8]: r["body"] for r in page["items"]}
+            if not page.get("next_cursor"):
+                break
+            page = await _call("list_comments", task_id=task_id, cursor=page["next_cursor"])
+        reached = {b for b in comments if b in context["text"]}
+        assert reached, "the send-back gives no comment"
+        for cursor in cursors:
+            kind, ref, start, _digest = decode_cursor(cursor)
+            if kind == "comment":
+                body = by_id[ref[:8]]
+                assert body[:start] + await _read_on("", cursor) == body
+                reached.add(body)
+        (listed,) = [
+            o["ask"] for o in omitted if o["reason"] == "listed" and "list_comments" in o["ask"]
+        ]
+        after = re.search(r"cursor='([^']+)'", listed)
+        page = await _call(
+            "list_comments", task_id=task_id, **({"cursor": after.group(1)} if after else {})
+        )
+        while True:
+            reached |= {r["body"] for r in page["items"]}
+            if not page.get("next_cursor"):
+                break
+            page = await _call("list_comments", task_id=task_id, cursor=page["next_cursor"])
+    assert size <= BUDGET + _ENVELOPE, size
+    assert _wire_size(context) <= math.ceil(context["budget_tokens"] * 2.87) + 1_000
+    assert set(comments) <= reached, len(set(comments) - reached)
+
+
 async def test_a_digest_walk_counts_each_edit_once_whatever_is_deleted_during_it() -> None:
     """Six description edits with long comments between some of them, every
     comment deleted after the first page: the edits the pages report add up
@@ -1079,3 +1212,36 @@ async def test_a_digest_walk_counts_each_edit_once_whatever_is_deleted_during_it
                 if e["kind"] == "description_edited"
             ]
     assert sum(counts) == 6, counts
+
+
+async def test_a_send_back_of_many_findings_leaves_the_text_half_the_budget() -> None:
+    """50 attacks with a note of 4,000 characters each and 60 comments, all
+    of them findings of the check: the list of what the context left out
+    takes at most half the budget, the text keeps the rest, and the answer
+    stays within the budget and its envelope. Measured on this branch
+    before the share: the list took 17,938 of the context's 20,505 bytes,
+    112 lines.
+
+    On 3af9f8be (its ``core/src`` and ``mcp/src``, these tests) the text
+    carried no note of the report: the room kept for one cursor line a
+    quoted text, 110 of them, was more than the budget."""
+    attacks = [
+        {
+            "kind": "perturbation",
+            "command": f"run {i}",
+            "expected_exit": 1,
+            "exit_code": 0,
+            "note": f"note {i} " + "n" * 3_900,
+        }
+        for i in range(50)
+    ]
+    async with _agent():
+        _task_id, taken = await _sent_back_with(
+            ["w" * 500 + f" {i}" for i in range(60)], attacks=attacks
+        )
+    context = taken["context"]
+    listed = _wire_size(context["omitted"])
+    assert _wire_size(taken) <= BUDGET + _ENVELOPE, _wire_size(taken)
+    assert listed <= math.ceil(context["budget_tokens"] * 2.87 / 2), listed
+    assert all(("ask" in o) != ("cursor" in o) for o in context["omitted"])
+    assert "note 0 " in context["text"]

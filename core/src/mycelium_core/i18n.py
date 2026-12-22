@@ -423,6 +423,8 @@ class MessageCode(enum.StrEnum):
     TASK_CONTEXT_LEFT_NOTES_OVER_BUDGET = "task.context.left.notes_over_budget"
     TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND = "task.context.left.no_handoff_this_round"
     TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK = "task.context.left.handoff_of_no_task"
+    TASK_CONTEXT_LEFT_LISTED = "task.context.left.listed"
+    TASK_CONTEXT_LEFT_BESIDE = "task.context.left.beside"
     STARTUP_INTRO = "startup.intro"
     STARTUP_NO_PROJECT = "startup.no_project"
     STARTUP_HELD = "startup.held"
@@ -2017,6 +2019,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND: (
             "no handoff was written in the round you are checking; an earlier one, if any:"
         ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED: (
+            "more than the budget can list one by one; the call lists them, from the first "
+            "not given:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
+            "{count} left out or cut, each listed in omitted with the call or the cursor "
+            "that has it."
+        ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
             "a part of the task's notes has the form of a handoff and is no task's: "
             "nothing on record says which one it was written for. Read it, and if it is "
@@ -3199,6 +3209,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND: (
             "nel giro che stai verificando non è stata scritta una consegna; una precedente, se "
             "c'è:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED: (
+            "più di quanti il budget possa elencare uno per uno; la chiamata li elenca, dal "
+            "primo non dato:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
+            "{count} rimasti fuori o tagliati, ciascuno elencato in omitted con la chiamata o "
+            "il cursore che lo dà."
         ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
             "una parte delle note del task ha la forma di una consegna e non è di nessun task: "

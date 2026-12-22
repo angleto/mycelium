@@ -180,7 +180,31 @@ class Composed(dict[str, Any]):
     composer's, not this module's: it gives no text whole past its budget,
     and cuts each with the cursor that reads it on. The start context of a
     task gave a checker its handoff and the send-back whole, and a take
-    answered 446,682 bytes (task 0fa73a5c)."""
+    answered 446,682 bytes (task 0fa73a5c).
+
+    ``declared_bytes`` is the size on the wire the composer holds the part
+    to, when it holds it to one: the render measures the part against it
+    and logs one past it as a warning naming the tool, which fails the test
+    in which it happened. A list beside the text that its budget did not
+    charge is what it catches: the start context's list of what it left
+    out made a take answer 39,005 bytes (task 0fa73a5c)."""
+
+    def __init__(self, data: dict[str, Any], *, declared_bytes: int | None = None) -> None:
+        super().__init__(data)
+        self.declared_bytes = declared_bytes
+
+
+def _composed_past(node: Any) -> list[tuple[int, int]]:
+    """``(size, declared)`` of each composed part past what it declares."""
+    if isinstance(node, Composed):
+        size = text_window.wire_size(node)
+        declared = node.declared_bytes
+        return [(size, declared)] if declared is not None and size > declared else []
+    if isinstance(node, dict):
+        return [p for v in node.values() for p in _composed_past(v)]
+    if isinstance(node, list | tuple):
+        return [p for v in node for p in _composed_past(v)]
+    return []
 
 
 #: What the texts of an answer keep however much a composed part took: enough
@@ -402,6 +426,14 @@ def render(result: Any, *, tool: str | None = None) -> Any:
     warning naming ``tool`` and its size: what made it so long is not a
     text the budget could cut but a list paged by count (or not at all), or
     a composed part past its own budget."""
+    for size, declared in _composed_past(result):
+        _log.warning(
+            "read budget: %s composed a part of %d bytes, past the %d it declares",
+            tool,
+            size,
+            declared,
+            extra={"read_budget_tool": tool, "read_budget_composed_over": (size, declared)},
+        )
     budget = _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result)))
     out = budget.spend(result)
     if budget.uncursored:

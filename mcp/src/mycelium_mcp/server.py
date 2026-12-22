@@ -4341,7 +4341,8 @@ async def task_pull(
         context = await _context_of_take(s, org, user, lease, include_context)
         if context is not None:
             out["context"] = read_budget.Composed(
-                context.model_dump(mode="json", exclude_none=True)
+                context.model_dump(mode="json", exclude_none=True),
+                declared_bytes=context.wire_bound(),
             )
             # A result is charged for the whole session (docs/adr/0064), so
             # the description is not sent twice; kept where the context cut it.
@@ -4403,7 +4404,8 @@ async def task_lease_acquire(
         context = await _context_of_take(s, org, user, lease, include_context)
         if context is not None:
             out["context"] = read_budget.Composed(
-                context.model_dump(mode="json", exclude_none=True)
+                context.model_dump(mode="json", exclude_none=True),
+                declared_bytes=context.wire_bound(),
             )
         return out
 
