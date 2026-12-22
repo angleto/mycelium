@@ -35,14 +35,16 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import enum
+import json
 import re
 import unicodedata
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
@@ -53,10 +55,11 @@ from mycelium_core.errors import (
     ForbiddenError,
     NotFoundError,
     QuotaExceededError,
+    UnprocessableError,
 )
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.agent_token import AgentToken
-from mycelium_core.models.membership import Role
+from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.report_source import ReportSource
 from mycelium_core.models.system_settings import SystemSettings
 from mycelium_core.models.tag import TAG_ACTIVE, Tag, TagKind
@@ -73,7 +76,7 @@ from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import person_notify
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import workflow as workflow_svc
-from mycelium_core.services.rbac import require_role
+from mycelium_core.services.rbac import require_role, role_at_least
 
 #: The actor kind of what a report writes in the handling workspace.
 ACTOR_KIND = "user_report"
@@ -86,6 +89,10 @@ TITLE_MAX_CHARS = 120
 NOTIFY_KIND_NEW = "user_report_new"
 NOTIFY_KIND_FROM_REPORTER = "user_report_from_reporter"
 NOTIFY_KIND_TO_REPORTER = "user_report_to_reporter"
+# A kind of its own: the end of a report is one thing to say about each, and
+# neither a talkative operator nor other reports ended in the same hour may
+# use up its place (docs/adr/0130, decision 9).
+NOTIFY_KIND_ENDED = "user_report_ended"
 
 
 class ReportMode(enum.StrEnum):
@@ -307,9 +314,54 @@ def quoted(body: str) -> str:
     return f"{fence}text\n{body}\n{fence}"
 
 
+def inline(value: str) -> str:
+    """``value`` as inline code on one line, in a fence longer than any
+    backtick run in it: a name somebody outside the workspace chose sits in
+    prose, and must not become a paragraph, a mention, a reference or a link
+    there."""
+    value = " ".join(value.split())
+    fence = "`" * (max((len(run) for run in re.findall(r"`+", value)), default=0) + 1)
+    pad = " " if value.startswith("`") or value.endswith("`") else ""
+    return f"{fence}{pad}{value}{pad}{fence}"
+
+
+#: What a row of a report or a message costs besides its text: its ids, its
+#: instants and its index entries. Without it a message with an action and no
+#: text cost nothing, and sixty of them were stored for zero bytes.
+ROW_BYTES = 512
+
+
 def byte_size(*parts: str | bytes) -> int:
-    """What text costs against a daily limit: its UTF-8 bytes."""
+    """The UTF-8 bytes of a text."""
     return sum(len(p.encode() if isinstance(p, str) else p) for p in parts)
+
+
+def stored_size(*parts: str | dict[str, Any] | None) -> int:
+    """What a row counts for against a daily limit: everything its writer put
+    in it, the context and the declared names with the text, and the row."""
+    texts = [
+        json.dumps(p, ensure_ascii=False) if isinstance(p, dict) else p
+        for p in parts
+        if p is not None
+    ]
+    return ROW_BYTES + byte_size(*texts)
+
+
+async def one_at_a_time(
+    session: AsyncSession,
+    *,
+    reporter_id: uuid.UUID | None = None,
+    source_id: uuid.UUID | None = None,
+) -> None:
+    """Make the filings and messages of one reporter, or of one paired
+    installation, wait for each other until commit. The daily limit and the
+    idempotency key are both read and then written: six 60-byte reports sent
+    at once each read an empty day and all passed a 100-byte limit, and four
+    with one key left three on the unique constraint, answered 500."""
+    whose = f"source:{source_id}" if source_id is not None else f"reporter:{reporter_id}"
+    await session.execute(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"user_reports:{whose}", 0)))
+    )
 
 
 async def charge(
@@ -323,6 +375,7 @@ async def charge(
     a paired installation, would pass its daily limit. Read through the
     policy clause that lets that reporter or that installation read its own
     reports, so it counts every one of them wherever it is handled."""
+    await one_at_a_time(session, reporter_id=reporter_id, source_id=source_id)
     since = func.now() - dt.timedelta(days=1)
     if source_id is not None:
         whose_report = UserReport.source_id == source_id
@@ -355,12 +408,14 @@ async def charge(
 
 
 async def agent_label(session: AsyncSession, agent_token_id: uuid.UUID | None) -> str | None:
-    """The name of the agent token a call came with, or None for a person."""
+    """The name of the agent token a call came with, on one line, or None for
+    a person. Whoever minted the token chose it."""
     if agent_token_id is None:
         return None
-    return (
+    name = (
         await session.execute(select(AgentToken.name).where(AgentToken.id == agent_token_id))
-    ).scalar_one_or_none() or "agent"
+    ).scalar_one_or_none()
+    return " ".join(clean(name or "").split()) or "agent"
 
 
 async def _handle(session: AsyncSession, user_id: uuid.UUID) -> str:
@@ -399,7 +454,9 @@ async def file_into_destination(
             session,
             org_id=dest.org_id,
             actor_id=dest.user_id,
-            title=title_of(report.body) or report.reporter_handle,
+            # Marked as reported: the words after the mark are the
+            # reporter's, and a title is read alone, in lists and by agents.
+            title=render(MessageCode.REPORT_TASK_TITLE, language, title=title_of(report.body)),
             description=describe(language, dt.datetime.now(dt.UTC).date().isoformat()),
             tag_ids=[dest.project_tag_id],
             # The actor kind says it came from a report; the channel says the
@@ -419,8 +476,8 @@ async def file_into_destination(
             title=render(
                 MessageCode.REPORT_NOTIFY_NEW_TITLE,
                 language,
-                handle=report.reporter_handle,
-                title=task.title,
+                reporter=await _reporter_named(session, report, language),
+                title=title_of(report.body),
             ),
             body=person_notify.task_url(task.id, dest.org_id),
             dedupe_key=f"user_report:{report.id}:new",
@@ -442,7 +499,14 @@ async def file(
 ) -> ReportView:
     """File a report: the report and its task in one transaction, in the
     destination the platform settings name. Filing again with the same
-    ``idempotency_key`` returns the first report as it is now."""
+    ``idempotency_key`` and the same text returns the first report as it is
+    now; with another text it is refused, or the second problem would be
+    dropped and its reporter told it was filed. Where it was filed from may
+    differ between two attempts, so it is not compared."""
+    text_ = clean(body)[:BODY_MAX_CHARS]
+    if not text_:
+        raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty report")
+    await one_at_a_time(session, reporter_id=reporter_id)
     if idempotency_key is not None:
         earlier = (
             await session.execute(
@@ -453,23 +517,22 @@ async def file(
             )
         ).scalar_one_or_none()
         if earlier is not None:
+            if earlier.body != text_:
+                raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
             return await _view(session, earlier, as_reporter=True)
-    text_ = clean(body)
-    if not text_:
-        raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty report")
-    text_ = text_[:BODY_MAX_CHARS]
     dest = await destination(session)
-    size = byte_size(text_)
-    await charge(session, reporter_id=reporter_id, size=size)
     handle = await _handle(session, reporter_id)
     agent = await agent_label(session, agent_token_id)
+    where = context.model_dump(mode="json", exclude_none=True)
+    size = stored_size(text_, handle, agent, idempotency_key, where)
+    await charge(session, reporter_id=reporter_id, size=size)
 
     def describe(language: str, date: str) -> str:
         return render(
             MessageCode.REPORT_TASK_DESCRIPTION,
             language,
             handle=handle,
-            agent=f" ({agent})" if agent else "",
+            agent=f" ({inline(agent)})" if agent else "",
             interface=interface.value,
             date=date,
             quoted=quoted(text_),
@@ -486,7 +549,7 @@ async def file(
             filed_by_agent=agent,
             interface=interface.value,
             body=text_,
-            context=context.model_dump(mode="json", exclude_none=True),
+            context=where,
             stored_bytes=size,
             idempotency_key=idempotency_key,
         ),
@@ -776,6 +839,7 @@ async def write_from_reporter(
     author_handle: str,
     by_agent: str | None,
     charge_bytes: Callable[[int], Awaitable[None]],
+    idempotency_key: str | None = None,
 ) -> None:
     """What the reporter's side writes on a report, whoever carries it (a
     person here, a paired installation): the message, the questions it
@@ -783,14 +847,15 @@ async def write_from_reporter(
     a withdrawn report again changes nothing, so a retried request is not an
     error; anything else on a withdrawn report is refused."""
     text_ = clean(body)[:MESSAGE_MAX_CHARS]
-    if report.withdrawn_at is not None:
-        if action is ReporterAction.withdraw and not text_:
-            return
-        raise ConflictError(MessageCode.REPORT_WITHDRAWN)
+    if _already_withdrawn(report, action, text_):
+        return
     if not text_ and action is None:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
-    size = byte_size(text_)
+    size = stored_size(text_, author_handle, by_agent, idempotency_key)
     await charge_bytes(size)
+    await _hold(session, report)
+    if _already_withdrawn(report, action, text_):
+        return
     message = UserReportMessage(
         id=uuid.uuid4(),
         report_id=report.id,
@@ -801,6 +866,7 @@ async def write_from_reporter(
         author_handle=author_handle,
         by_agent=by_agent,
         stored_bytes=size,
+        idempotency_key=idempotency_key,
     )
     session.add(message)
     await session.execute(
@@ -823,12 +889,117 @@ async def write_from_reporter(
     await _tell_handler(session, report, message)
 
 
+def _already_withdrawn(report: UserReport, action: ReporterAction | None, text_: str) -> bool:
+    """True when there is nothing left to write: a withdrawn report withdrawn
+    again. Anything else on it is refused."""
+    if report.withdrawn_at is None:
+        return False
+    if action is ReporterAction.withdraw and not text_:
+        return True
+    raise ConflictError(MessageCode.REPORT_WITHDRAWN)
+
+
+async def _hold(session: AsyncSession, report: UserReport) -> None:
+    """Take the row of the report's task, then the report's, before anything
+    is written on the report by either side, and read the report again: a
+    withdrawal this call waited for has committed since, and nothing follows
+    a withdrawal, not the reopening of its task nor a question that would
+    hold it.
+
+    The task comes first because whoever moves the task takes its row first
+    and, through the trigger that tells the source, the report's row in the
+    feed second. A message written first took them the other way round, and
+    ``still_broken`` then waited for the task: the two deadlocked, and the
+    move of the person handling the report was the one undone. The lock that
+    orders a source's changes is taken at the commit, after every row."""
+    user_id = await _handler_user(session, report)
+    async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
+        await session.execute(select(Task.id).where(Task.id == report.task_id).with_for_update())
+    await session.refresh(report, with_for_update={"key_share": True})
+
+
+async def _reporter_named(session: AsyncSession, report: UserReport, language: str) -> str:
+    """The reporter as a notification names them: a person here by their
+    handle, one another installation declares with that installation beside
+    it, or a name nobody here checked would read as a person of this one."""
+    if report.source_id is None:
+        return f"@{report.reporter_handle}"
+    return render(
+        MessageCode.REPORT_DECLARED_REPORTER,
+        language,
+        handle=report.reporter_handle,
+        source=" ".join((await _source_name(session, report.source_id) or "?").split()),
+    )
+
+
+async def _accountable(session: AsyncSession, *, org_id: uuid.UUID, task: Task | None) -> uuid.UUID:
+    """Who answers for the task: its owner, or an owner of the workspace when
+    that person has left it or is a guest in it, who can only read, and when
+    the task is gone. Neither leaving a workspace nor becoming a guest hands
+    over the tasks one owns, and what a reporter writes must reach somebody
+    who is there and can act on it."""
+    members = (
+        await session.execute(
+            select(Membership.user_id, Membership.role)
+            .where(Membership.org_id == org_id)
+            .order_by(Membership.created_at, Membership.user_id)
+        )
+    ).all()
+    if task is not None and any(
+        user_id == task.owner_id and role_at_least(role, Role.member) for user_id, role in members
+    ):
+        return task.owner_id
+    owner: uuid.UUID = next(user_id for user_id, role in members if role is Role.owner)
+    return owner
+
+
+async def _asked_back(
+    session: AsyncSession, *, org_id: uuid.UUID, task: Task, actor_id: uuid.UUID
+) -> bool:
+    """Move a task whose work has ended back to its workflow's initial state,
+    as ``actor_id``, who answers for it. False when something refuses the
+    move, and for a task in the bin; True when it was made or there was
+    nothing to move back."""
+    if task.deleted_at is not None:
+        return False
+    task_id, version, state_id = task.id, task.version, task.state_id
+    ended = (
+        await session.execute(
+            select(or_(WorkflowState.is_terminal, WorkflowState.closes_work)).where(
+                WorkflowState.id == state_id
+            )
+        )
+    ).scalar_one()
+    if not ended:
+        return True
+    try:
+        # A refusal undoes the move alone, not the message being written.
+        async with session.begin_nested():
+            workflow = await workflow_svc.effective_workflow_for_task(session, org_id, task_id)
+            initial = await workflow_svc.get_initial_state(session, workflow.id)
+            await tasks_svc.set_state(
+                session,
+                org_id=org_id,
+                actor_id=actor_id,
+                task_id=task_id,
+                expected_version=version,
+                state_id=initial.id,
+            )
+    except DomainError:
+        return False
+    return True
+
+
 async def _tell_handler(
     session: AsyncSession, report: UserReport, message: UserReportMessage
 ) -> None:
     """Tell the handling workspace what the reporter wrote, and carry out the
-    one action that moves the task: ``still_broken`` asks it back to the
-    initial state, and when the workflow refuses, the message says so."""
+    one action that moves the task: ``still_broken`` asks a task whose work
+    has ended back to the initial state. A task still being worked stays with
+    whoever works it. The reporter's message is kept whatever comes of the
+    move: what refuses it (the workflow, a holder, the bin) is the handling
+    workspace's to settle, so who answers for the task is told and the
+    reporter is not."""
 
     user_id = await _handler_user(session, report)
     async with _in_handler(session, org_id=report.handler_org_id, user_id=user_id):
@@ -838,7 +1009,7 @@ async def _tell_handler(
         # Told is the task's owner, the person accountable for it, as an
         # escalation is: it follows a transfer of the task, and an assignee
         # may be a model. The person reports were filed under only writes.
-        told = task.owner_id if task is not None else user_id
+        told = await _accountable(session, org_id=report.handler_org_id, task=task)
         language = await person_notify.language_of(session, told)
         lines = [message.body] if message.body else []
         action = ReporterAction(message.action) if message.action else None
@@ -853,44 +1024,30 @@ async def _tell_handler(
                     language,
                 )
             )
-        if action is ReporterAction.still_broken and task is not None:
-            workflow = await workflow_svc.effective_workflow_for_task(
-                session, report.handler_org_id, task.id
-            )
-            initial = await workflow_svc.get_initial_state(session, workflow.id)
-            if task.state_id != initial.id:
-                if await workflow_svc.can_transition(
-                    session, workflow.id, task.state_id, initial.id
-                ):
-                    await tasks_svc.set_state(
-                        session,
-                        org_id=report.handler_org_id,
-                        actor_id=user_id,
-                        task_id=task.id,
-                        expected_version=task.version,
-                        state_id=initial.id,
-                    )
-                else:
-                    lines.append(
-                        render(
-                            MessageCode.REPORT_NOTIFY_REOPEN_REFUSED, language, state=initial.name
-                        )
-                    )
-        if task is not None:
-            await person_notify.tell(
-                session,
-                org_id=report.handler_org_id,
-                person_id=told,
-                kind=NOTIFY_KIND_FROM_REPORTER,
-                title=render(
-                    MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE,
-                    language,
-                    handle=report.reporter_handle,
-                    title=task.title,
-                ),
-                body="\n".join([*lines, person_notify.task_url(task.id, report.handler_org_id)]),
-                dedupe_key=f"user_report:{report.id}:from:{message.id}",
-            )
+        if task is None:
+            # Deleted for good, after the bin: there is nothing to open or to
+            # ask back, and the words still reach somebody.
+            lines.append(render(MessageCode.REPORT_NOTIFY_TASK_DELETED, language))
+        else:
+            if action is ReporterAction.still_broken and not await _asked_back(
+                session, org_id=report.handler_org_id, task=task, actor_id=told
+            ):
+                lines.append(render(MessageCode.REPORT_NOTIFY_REOPEN_REFUSED, language))
+            lines.append(person_notify.task_url(task.id, report.handler_org_id))
+        await person_notify.tell(
+            session,
+            org_id=report.handler_org_id,
+            person_id=told,
+            kind=NOTIFY_KIND_FROM_REPORTER,
+            title=render(
+                MessageCode.REPORT_NOTIFY_FROM_REPORTER_TITLE,
+                language,
+                reporter=await _reporter_named(session, report, language),
+                title=task.title if task is not None else title_of(report.body),
+            ),
+            body="\n".join(lines),
+            dedupe_key=f"user_report:{report.id}:from:{message.id}",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -916,6 +1073,9 @@ async def answer(
     text_ = clean(body)[:MESSAGE_MAX_CHARS]
     if not text_:
         raise DomainError(MessageCode.REPORT_SETTINGS_INVALID, detail="empty message")
+    await _hold(session, report)
+    if report.withdrawn_at is not None:
+        raise ConflictError(MessageCode.REPORT_WITHDRAWN)
     agent = await agent_label(session, agent_token_id)
     message = UserReportMessage(
         id=uuid.uuid4(),
@@ -926,7 +1086,7 @@ async def answer(
         author_user_id=actor_id,
         author_handle=await _handle(session, actor_id),
         by_agent=agent,
-        stored_bytes=byte_size(text_),
+        stored_bytes=stored_size(text_),
     )
     session.add(message)
     report.updated_at = dt.datetime.now(dt.UTC)
@@ -941,27 +1101,87 @@ async def _tell_reporter(
     """Tell the reporter, in the workspace they filed from, on the channels
     they proved there. A reporter whose workspace is gone reads the reply
     when they next open their reports."""
-    if report.reporter_org_id is None or report.reporter_user_id is None:
-        # A paired installation reads the reply in its feed; a reporter whose
-        # workspace is gone reads it when they next open their reports.
-        return
-    async with as_tenant(session, org_id=report.reporter_org_id, user_id=report.reporter_user_id):
-        language = await person_notify.language_of(session, report.reporter_user_id)
-        code = (
+    await _notify_reporter(
+        session,
+        report,
+        code=(
             MessageCode.REPORT_NOTIFY_QUESTION_TITLE
             if message.asks_answer
             else MessageCode.REPORT_NOTIFY_TO_REPORTER_TITLE
-        )
+        ),
+        body=message.body,
+        dedupe_key=f"user_report:{report.id}:to:{message.id}",
+    )
+
+
+async def _notify_reporter(
+    session: AsyncSession,
+    report: UserReport,
+    *,
+    code: MessageCode,
+    body: str,
+    dedupe_key: str,
+    kind: str = NOTIFY_KIND_TO_REPORTER,
+    capped_within: str | None = None,
+) -> None:
+    if report.reporter_org_id is None or report.reporter_user_id is None:
+        # A paired installation reads its feed; a reporter whose workspace is
+        # gone reads the report when they next open their reports.
+        return
+    async with as_tenant(session, org_id=report.reporter_org_id, user_id=report.reporter_user_id):
+        language = await person_notify.language_of(session, report.reporter_user_id)
         base = get_settings().frontend_base_url.rstrip("/")
+        url = f"{base}/reports/{report.id}"
         await person_notify.tell(
             session,
             org_id=report.reporter_org_id,
             person_id=report.reporter_user_id,
-            kind=NOTIFY_KIND_TO_REPORTER,
+            kind=kind,
             title=render(code, language, title=title_of(report.body)),
-            body=f"{message.body}\n{base}/reports/{report.id}",
-            dedupe_key=f"user_report:{report.id}:to:{message.id}",
+            body=f"{body}\n{url}" if body else url,
+            dedupe_key=dedupe_key,
+            capped_within=capped_within,
         )
+
+
+async def tell_ended(
+    session: AsyncSession, *, task_id: uuid.UUID, state_id: uuid.UUID, version: int
+) -> None:
+    """Tell the reporter that the task their report became has ended, solved
+    or not, with the last thing they were told. Called by the one place a
+    task changes state, for a move into a terminal state; a task that came
+    from no report costs one indexed read. ``version`` is the task's after
+    the move: a task that ends twice is told twice."""
+    report = (
+        await session.execute(select(UserReport).where(UserReport.task_id == task_id))
+    ).scalar_one_or_none()
+    if report is None or report.withdrawn_at is not None:
+        return
+    state = (
+        await session.execute(select(WorkflowState).where(WorkflowState.id == state_id))
+    ).scalar_one()
+    ended = phase(withdrawn=False, open_question=False, task_gone=False, state=state, started=True)
+    last = next(
+        (
+            m.body
+            for m in reversed(await _messages(session, report.id))
+            if m.direction == MessageDirection.to_reporter.value
+        ),
+        "",
+    )
+    await _notify_reporter(
+        session,
+        report,
+        code=(
+            MessageCode.REPORT_NOTIFY_RESOLVED_TITLE
+            if ended is Phase.resolved
+            else MessageCode.REPORT_NOTIFY_WONT_DO_TITLE
+        ),
+        body=last,
+        dedupe_key=f"user_report:{report.id}:ended:{version}",
+        kind=NOTIFY_KIND_ENDED,
+        capped_within=f"user_report:{report.id}:",
+    )
 
 
 async def withdraw_question(
@@ -979,6 +1199,7 @@ async def withdraw_question(
     from mycelium_core.services import caller as caller_svc
 
     report = await _handled(session, org_id=org_id, actor_id=actor_id, task_id=task_id)
+    await _hold(session, report)
     message = (
         await session.execute(
             select(UserReportMessage).where(
@@ -1022,6 +1243,7 @@ async def open_question_task_ids(
 
 __all__ = [
     "ACTOR_KIND",
+    "ROW_BYTES",
     "Destination",
     "MessageView",
     "Phase",
@@ -1029,7 +1251,6 @@ __all__ = [
     "ReportMode",
     "ReportView",
     "answer",
-    "byte_size",
     "charge",
     "clean",
     "configure",
@@ -1046,6 +1267,7 @@ __all__ = [
     "reply",
     "reporter_view",
     "settings",
+    "stored_size",
     "tasks_with_report",
     "title_of",
     "withdraw_question",

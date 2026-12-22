@@ -1,11 +1,14 @@
 """Outbound HTTP to a URL a person chose: only to the public internet.
 
-Two callers fetch URLs that someone outside the server's code picked: the
-client metadata documents of OAuth clients (``oauth.cimd``, unauthenticated
-callers) and the remote MCP servers a person connects
-(``services.mcp_connections``, authenticated members). Both need the same
-answer to one question, "does a connection to this address reach the public
-internet", and :func:`is_global_address` is the one implementation of it.
+Four callers send requests to URLs that someone outside the server's code
+picked: the client metadata documents of OAuth clients (``oauth.cimd``,
+unauthenticated callers), the remote MCP servers a person connects
+(``services.mcp_connections``), the outbound webhooks (``services.webhooks``)
+and the browser push endpoints a person's device registered
+(``services.notifications_webpush``). All need the same answer to one
+question, "does a connection to this address reach the public internet":
+:func:`is_global_address` is the one implementation of it, and
+:func:`resolve_public` the one place a name becomes addresses to judge.
 
 :class:`PublicOnlyTransport` applies it to EVERY request a client sends, not
 only to the URL a person typed: an MCP server's metadata names further URLs
@@ -27,9 +30,9 @@ are ignored for the same reason.
 
 What this does NOT protect against: a public host is reachable by design, so a
 person can make the server talk to any public service, as they could from
-their own browser; the request is bounded in time and size by the caller. It
-does not cover the outbound webhooks (``services.webhooks``), which have an
-older check of their own that resolves at send time but connects by name.
+their own browser; the request is bounded in time and size by the caller. A
+caller that must reach only some public hosts (web push reaches only the
+browsers' push services) says which on top of this.
 """
 
 from __future__ import annotations
@@ -114,6 +117,35 @@ async def system_resolve(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
+async def resolve_public(host: str, port: int, *, resolve: Resolve = system_resolve) -> list[str]:
+    """The addresses ``host`` resolves to, or :class:`OutboundRefused` unless
+    EVERY one of them is public.
+
+    The one place a name becomes addresses for a connection to a URL a person
+    chose: the transport below, the webhook check at create time and the
+    client metadata fetch all ask here, so no two of them can disagree about
+    what "public" means. An IP literal is classified as written, with no
+    lookup. A name the system resolver accepts as a number (``2852039166``,
+    ``0251.0376.0251.0376``) is not a literal to :mod:`ipaddress` and is
+    resolved, which turns it into the address it spells and is then judged
+    by that address."""
+    if not host:
+        raise OutboundRefused("no host")
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+        addresses = [host]
+    except ValueError:
+        try:
+            addresses = await resolve(host, port)
+        except OSError as exc:
+            raise OutboundRefused(f"cannot resolve {host}: {exc}") from exc
+    if not addresses:
+        raise OutboundRefused(f"{host} has no address")
+    if not all(is_global_address(a) for a in addresses):
+        raise OutboundRefused(f"{host} resolves to a non-public address among {addresses}")
+    return addresses
+
+
 class PublicOnlyTransport(httpx.AsyncBaseTransport):
     """Wraps a transport so every request goes to a checked public address.
 
@@ -135,21 +167,7 @@ class PublicOnlyTransport(httpx.AsyncBaseTransport):
         if url.scheme != "https":
             raise OutboundRefused(f"scheme {url.scheme!r} is not https")
         host = url.host
-        if not host:
-            raise OutboundRefused("no host")
-        port = url.port or 443
-        try:
-            ipaddress.ip_address(host)
-            addresses = [host]
-        except ValueError:
-            try:
-                addresses = await self._resolve(host, port)
-            except OSError as exc:
-                raise OutboundRefused(f"cannot resolve {host}: {exc}") from exc
-        if not addresses:
-            raise OutboundRefused(f"{host} has no address")
-        if not all(is_global_address(a) for a in addresses):
-            raise OutboundRefused(f"{host} resolves to a non-public address among {addresses}")
+        addresses = await resolve_public(host, url.port or 443, resolve=self._resolve)
         # Connect to the address just checked. ``Host`` was set from the URL
         # when the request was built and stays the name; SNI carries the name
         # so the certificate is verified against it, not against the address.
@@ -179,5 +197,6 @@ __all__ = [
     "Resolve",
     "is_global_address",
     "read_capped",
+    "resolve_public",
     "system_resolve",
 ]

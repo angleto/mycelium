@@ -12,6 +12,7 @@ packages would otherwise duplicate.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json as _json
 import secrets
@@ -23,6 +24,8 @@ from typing import Any
 
 import httpx
 import uvicorn
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +34,22 @@ from mycelium_core.models.ai_assistant import AiAssistant, AssistantRuntime
 from mycelium_core.models.identity import Identity
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE, acting_as
+
+#: What ``tasks.set_state`` adds to every refusal of a move it names: the
+#: move refused and where the task may go instead (task 774fed68).
+MOVE_PARAMS = frozenset(
+    {"from_state", "from_state_id", "to_state", "to_state_id", "allowed", "allowed_ids"}
+)
+
+
+def refusal_params(params: dict[str, Any]) -> dict[str, Any]:
+    """A refusal's own parameters, once it is asserted that it names the
+    move it refuses: a pin on the reason stays exact, and a refusal that
+    stopped naming the move fails here."""
+    if not params.keys() >= MOVE_PARAMS:
+        raise AssertionError(f"the refusal does not name its move: {params}")
+    return {k: v for k, v in params.items() if k not in MOVE_PARAMS}
+
 
 # A fully-capable NON-DANGER assistant (every read + every write) for tests that
 # need a writable agent. Deliberately DECOUPLED from the product DEFAULT_SCOPES,
@@ -132,6 +151,26 @@ def random_ula48() -> str:
     without one run spending the next one's."""
     a, b, c = secrets.randbelow(0xFF), secrets.randbelow(0xFFFF), secrets.randbelow(0xFFFF)
     return f"fd{a:02x}:{b:x}:{c:x}"
+
+
+def web_push_keys() -> tuple[str, str]:
+    """The ``p256dh`` and ``auth`` of a browser push subscription (RFC 8291),
+    made now: a fresh P-256 public point, uncompressed, and 16 random bytes,
+    both base64url without padding as a browser hands them out.
+
+    Generated rather than written down so that no test carries a key-shaped
+    literal: the secret scan reads every committed value, and a fixed one
+    would have to be allowed by value, file after file."""
+    point = (
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    )
+    return _b64url(point), _b64url(secrets.token_bytes(16))
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 #: The worker ``stdio_agent`` opened for each agent token it minted, by token.

@@ -1631,9 +1631,9 @@ async def set_state(
         )
     task = await get_task(session, org_id=org_id, task_id=task_id)
     workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
-    if not await wf.state_in_workflow(session, workflow.id, state_id):
-        raise DomainError(MessageCode.TRANSITION_NOT_ALLOWED)
     old_state_id = task.state_id
+    if not await wf.state_in_workflow(session, workflow.id, state_id):
+        raise await wf.refuse_transition(session, workflow.id, old_state_id, state_id)
     if old_state_id != state_id:
         await wf.assert_transition(session, workflow.id, old_state_id, state_id)
     # Terminal detection reuses the SAME notion the scheduler uses
@@ -1657,7 +1657,11 @@ async def set_state(
     now_terminal, closes_work, into_station, evidence = flags.get(state_id, none)
     closing = closes_work and old_state_id != state_id
     if not closing and (duplicate_of is not None or decision_id is not None):
-        raise DomainError(MessageCode.TASK_CLOSE_EVIDENCE_INVALID, reason="not_a_close")
+        raise DomainError(
+            MessageCode.TASK_CLOSE_EVIDENCE_INVALID,
+            reason="not_a_close",
+            **await wf.move_params(session, workflow.id, old_state_id, state_id),
+        )
     # A check ends when the task leaves a station for a state that is not
     # one, closing the work or sending it back; a move into a final state
     # that closes nothing is neither, and is not a check's outcome.
@@ -1695,19 +1699,29 @@ async def set_state(
     # Declaring the work done is checked even on the pull path
     # (``_lease_checked``): that is the path that let an agent take a task
     # and close it in one call.
-    check = (
-        await _leases.assert_may_close(
-            session,
-            org_id=org_id,
-            task_id=task_id,
-            into_state_id=state_id,
-            worker_id=worker_id,
-            duplicate_of=duplicate_of,
-            decision_id=decision_id,
-        )
-        if closing
-        else None
-    )
+    check = None
+    if closing:
+        try:
+            check = await _leases.assert_may_close(
+                session,
+                org_id=org_id,
+                task_id=task_id,
+                into_state_id=state_id,
+                worker_id=worker_id,
+                duplicate_of=duplicate_of,
+                decision_id=decision_id,
+            )
+        except DomainError as exc:
+            # A refused close is a refused move, and says which: the guard
+            # is asked about a target state and knows neither where the
+            # task comes from nor where else it may go, so the move is
+            # named here, the one place that knows it (task 774fed68). Same
+            # class, code and reason: only the context is added.
+            raise type(exc)(
+                exc.code,
+                **exc.params,
+                **await wf.move_params(session, workflow.id, old_state_id, state_id),
+            ) from exc
     # What the check is judged against: the task's contract and the
     # attempt's commitment (``contracts.check_close``), once the caller is
     # one that may close at all: a refusal of who closes comes before one of
@@ -1920,6 +1934,12 @@ async def set_state(
         channel="system",
         edit_session_id=None,
     )
+    if old_state_id != state_id and now_terminal:
+        # A function-local import: ``user_reports`` files its reports through
+        # this module, as ``task_leases`` above moves tasks through it.
+        from mycelium_core.services import user_reports as _reports
+
+        await _reports.tell_ended(session, task_id=task_id, state_id=state_id, version=new_version)
     if old_state_id != state_id:
         # Workspace webhooks (ADR-0090): task.state_changed, plus task.closed
         # into a terminal state. A no-op move (same state) is not an event.
