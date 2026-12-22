@@ -16,8 +16,8 @@ is emptied; ``evidence_ref`` keeps the part. Downgrade: nothing to restore,
 the quotes are not kept anywhere, and a proposal shown after the downgrade
 quotes nothing until the proposer runs again.
 
-Revision ID: 0123
-Revises: 0122
+Revision ID: 0124
+Revises: 0123
 Create Date: 2026-12-22
 """
 
@@ -29,8 +29,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0123"
-down_revision: str | None = "0122"
+revision: str = "0124"
+down_revision: str | None = "0123"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -46,7 +46,7 @@ def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     emptied = op.get_bind().execute(sa.text(_FORGET_QUOTES)).rowcount
     logging.getLogger("alembic.runtime.migration").info(
-        "0123: the evidence of %s mention proposal(s) emptied", emptied
+        "0124: the evidence of %s mention proposal(s) emptied", emptied
     )
 
 

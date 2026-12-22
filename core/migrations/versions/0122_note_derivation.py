@@ -158,8 +158,8 @@ by the erasure, reads as an empty message, and an upgrade again does not
 make it a tombstone. Nothing erased comes back through the round trip; the
 marker does not either.
 
-Revision ID: 0120
-Revises: 0119
+Revision ID: 0122
+Revises: 0121
 Create Date: 2026-12-07
 """
 
@@ -174,8 +174,8 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
 
-revision: str = "0120"
-down_revision: str | None = "0119"
+revision: str = "0122"
+down_revision: str | None = "0121"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -330,12 +330,12 @@ def upgrade() -> None:
     )
     log = logging.getLogger("alembic.runtime.migration")
     (log.warning if orphans else log.info)(
-        "0120: %d generated note(s) record no source: what they were written from "
+        "0122: %d generated note(s) record no source: what they were written from "
         "was deleted before the derivation was recorded",
         sum(int(n) for _, n in orphans),
     )
     for org_id, n in orphans:
-        log.warning("0120: workspace %s: %d generated note(s) with no recorded source", org_id, n)
+        log.warning("0122: workspace %s: %d generated note(s) with no recorded source", org_id, n)
     op.execute(_GENERATED_HAVE_A_SOURCE)
     op.execute(
         "CREATE CONSTRAINT TRIGGER trg_notes_generated_have_a_source "

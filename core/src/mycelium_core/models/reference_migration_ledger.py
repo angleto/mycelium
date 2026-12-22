@@ -4,7 +4,7 @@ rewrite can be taken back body by body.
 
 The row is a copy of the body, so it lives no longer than the body: the body
 is named by a foreign key that deletes the row with it, one column per kind
-of body, exactly one set, the one ``source`` says (migration 0122,
+of body, exactly one set, the one ``source`` says (migration 0123,
 docs/adr/0106 point 12). A task that becomes a tombstone stays, and the
 erasure of a note deletes the rows of such a task itself (``note_erasure``)."""
 

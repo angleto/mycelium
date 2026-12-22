@@ -551,7 +551,7 @@ async def _erase_task_writes(
         )
         # The ledger of the ``@`` migration copies the description it
         # rewrote, and the anchors it moved; its row goes with a body that
-        # goes (migration 0122), and the tombstone is a body that stays.
+        # goes (migration 0123), and the tombstone is a body that stays.
         await session.execute(
             delete(ReferenceMigrationLedger)
             .where(ReferenceMigrationLedger.task_id.in_(task_ids))

@@ -1,5 +1,5 @@
 """The ledger of the ``@`` migration of references lives no longer than the
-body it copies (migration 0122, docs/adr/0106 point 12).
+body it copies (migration 0123, docs/adr/0106 point 12).
 
 A row copies a body whole, before and after the rewrite. It named the body
 by an id the database did not follow, so a body that went left its text in

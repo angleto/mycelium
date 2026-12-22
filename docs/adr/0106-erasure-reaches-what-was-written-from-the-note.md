@@ -8,8 +8,8 @@ of a text was held where a later ordinary act overwrote or deleted it, and on
 2026-12-22, from a complete list of the places that keep a note's text and of
 the acts that move it (the matrix, point 12), and again the same day, when a
 check found two places that list missed and the list became the schema's
-(point 12); task ef7d062d, project mycelium, branch 2.6; migrations 0120,
-0122 and 0123).
+(point 12); task ef7d062d, project mycelium, branch 2.6; migrations 0122,
+0123 and 0124).
 Relates to: [ADR-0005](0005-hierarchical-memory-pgvector-hybrid-rrf.md)
 (erasure by provenance), [ADR-0039](0039-fungal-decomposition-pipeline.md)
 (the distillation), [ADR-0041](0041-autonomous-retention-spares-originals.md)
@@ -79,7 +79,7 @@ context retrieved from memory. It also observed that inside one transaction
 the application can declare a note it never erased, purge it and redact its
 log rows; that a mailbox whose UIDVALIDITY is reset lists a tombstoned message
 under a new provider id, and the tombstone, having emptied the `Message-ID`,
-could not recognise it; and that a downgrade and upgrade of migration 0120
+could not recognise it; and that a downgrade and upgrade of migration 0122
 loses the tombstone markers.
 
 The verification of 21 December 2026 (revision f2f4dcb5) measured four
@@ -239,7 +239,7 @@ found:
   revisions are deleted, and so are the notifications quoting its title (a
   reminder names the task in `task_id`, which dispatch gates on; a
   coordination offer, claim, decline or handoff in `subject_task_id`, which
-  dispatch does not read, backfilled by migration 0120 from the
+  dispatch does not read, backfilled by migration 0122 from the
   `dedupe_key` whose format the code has written unchanged since the history
   began), the message of every handoff from it is emptied, every revision of
   its contract is emptied (a take freezes the description, and the assertions
@@ -559,19 +559,19 @@ true: that is the reader's, as it is the reviewer's of any other line.
 The two places the list had missed are rows now, each fixed where the text
 was copied. The ledger names its body by one of four foreign keys (a part, a
 task, a comment or a suggestion, a checklist item), exactly one set, that
-delete its row with the body (migration 0122), so every way a body leaves the
+delete its row with the body (migration 0123), so every way a body leaves the
 database takes the copy with it; a task that becomes a tombstone stays, and
 the erasure deletes its rows. The ledger keeps the body because taking the
 rewrite back needs it, and a checklist item and the text a suggestion
 proposes have no history of their own. An unlinked mention keeps the part it
 read, not its words; the queue reads the passage around the target's title
 from that part each time it is shown, so the quote goes when the part goes,
-by any path (migration 0123 empties the quotes stored before).
+by any path (migration 0124 empties the quotes stored before).
 
 | place or act | test |
 |---|---|
 | the ledger of the `@` migration of references, for the source's part, a distillation's part, a task that becomes a tombstone, and a task deleted for good | `test_verify_ef7d062d_r5_attacks.py::test_the_reference_migration_ledger_keeps_no_words_of_an_erased_note[<case>]`, `test_reference_ledger_lifetime.py::test_the_ledger_rows_of_a_task_that_becomes_a_tombstone_go`, `::test_a_ledger_row_goes_with_a_task_deleted_for_good` |
-| the evidence of an unlinked mention quoting a part merged into a host, and quotes stored before migration 0123 | `test_verify_ef7d062d_r5_attacks.py::test_a_mention_proposal_quoting_a_merged_part_keeps_no_words_of_it`, `test_link_proposals.py::test_an_unlinked_mention_stores_the_part_and_none_of_its_words`, `::test_the_migration_forgets_the_quotes_a_mention_proposal_stored` |
+| the evidence of an unlinked mention quoting a part merged into a host, and quotes stored before migration 0124 | `test_verify_ef7d062d_r5_attacks.py::test_a_mention_proposal_quoting_a_merged_part_keeps_no_words_of_it`, `test_link_proposals.py::test_an_unlinked_mention_stores_the_part_and_none_of_its_words`, `::test_the_migration_forgets_the_quotes_a_mention_proposal_stored` |
 | a browser whose recent items are still under the key of the build before the rename | `web/src/lib/recents.test.ts::rewrites the titled rows a browser still holds under the name before the rename, when it loads` |
 | every table that can hold text, and every reference with no foreign key | `test_note_erasure_places.py` |
 
@@ -629,18 +629,18 @@ by any path (migration 0123 empties the quotes stored before).
   the person confirms it.
 - A test fixture that stamps `origin_model_id` on a hand-made note must record
   a source (`tests_helpers.written_by_a_model`).
-- Migration 0120 counts the generated notes that record no source (their
+- Migration 0122 counts the generated notes that record no source (their
   source was deleted for good before the derivation was recorded) and declares
   them in its log as a warning, per workspace. They are found again with
   `SELECT id FROM notes n WHERE origin_model_id IS NOT NULL AND NOT EXISTS
   (SELECT 1 FROM note_derivation d WHERE d.derived_note_id = n.id)`.
 - A part moved to the bin leaves `note_part`, and its row in the ledger of
   the `@` migration goes with it: restored, the part's rewrite is refused as
-  never written by the migration. Migration 0122 deletes the ledger rows
-  whose body was already gone, which no undo could use; migration 0123
+  never written by the migration. Migration 0123 deletes the ledger rows
+  whose body was already gone, which no undo could use; migration 0124
   empties the quotes the mention proposer had stored. Neither downgrade
   brings them back.
-- The downgrade of migration 0120 is lossy by design: the code before it has
+- The downgrade of migration 0122 is lossy by design: the code before it has
   no place for what the revision records. The records go with their tables;
   the upgrade rebuilds `note_derivation` only from `hypha_of` links and
   revisions, so a note an agent or the assistant wrote reads, after a round
@@ -764,19 +764,19 @@ What this does not reach, measured or by construction:
   commit, the hold and the reply's record are not, and only the writer's own
   test can show it;
 - Telegram turns and replies, and email drafts, stored before migration
-  0120: they name no source, so an erasure of a note does not reach them.
+  0122: they name no source, so an erasure of a note does not reach them.
   While valid they stay as long as they are valid, as any valid content does
   (point 11): that is the owner's choice. They go when deleted, after at
   most 90 days, and with the account. A reply or conversation of a chat
   already bound to nobody at the migration, and a reply of a user no longer
   a member of its workspace at the migration, counts its 90 days from the
   migration, since the unlink or the removal was never recorded. A draft
-  stored before 0120 does not say whether a person asked for it: the sync
+  stored before 0122 does not say whether a person asked for it: the sync
   and an on-demand request record the same `user_id`. Every such draft
   counts as the mailbox's, the reading that never deletes a valid draft, so
   one a removed member had asked for stays while its message, account and
   workspace stay.
-  A turn stored before 0120
+  A turn stored before 0122
   names no job: it no longer enters a new turn's context, does not go with
   its workspace, and goes with the chat's conversation, by user, by unlink or
   by rotation (twelve turns per chat, two per reply);
@@ -785,7 +785,7 @@ What this does not reach, measured or by construction:
 - revisions of a host taken before revisions recorded their parts (August
   2026, before the migration history was folded into the baseline schema),
   which hold the body only as flat text with no part ids;
-- the title of a proposal removed for good before migration 0120, in its
+- the title of a proposal removed for good before migration 0122, in its
   `garden_review:remove` log row: the proposal is gone, and with it the
   derivation that would lead an erasure of its source to the row;
 - the upstream the note was taken from: the source a connector reads and the
@@ -797,9 +797,9 @@ What this does not reach, measured or by construction:
   its text;
 - the note's own `audio_ref` object, which the erasure returns for the caller
   to delete; a note a model generated has none;
-- a generated note whose source was deleted before migration 0120: what its
+- a generated note whose source was deleted before migration 0122: what its
   source was is recorded nowhere (see Consequences);
-- a part merged twice before migration 0120, when no revision of the first
+- a part merged twice before migration 0122, when no revision of the first
   note photographed it: the part named only the second note, and the
   migration rebuilds the first from the revisions alone. A part merged back
   into a note that held it before keeps that note's first photograph, so the

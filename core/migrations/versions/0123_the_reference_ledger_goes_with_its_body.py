@@ -31,8 +31,8 @@ Upgrade: rows whose body is no longer in its table are deleted, and counted
 in the log. Downgrade: ``doc_id`` comes back from the four columns; the rows
 the upgrade deleted do not.
 
-Revision ID: 0122
-Revises: 0120
+Revision ID: 0123
+Revises: 0122
 Create Date: 2026-12-22
 """
 
@@ -45,8 +45,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
-revision: str = "0122"
-down_revision: str | None = "0120"
+revision: str = "0123"
+down_revision: str | None = "0122"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -78,7 +78,7 @@ def upgrade() -> None:
         )
     gone = op.get_bind().execute(sa.text(f"DELETE FROM {_T} WHERE {_DOC} IS NULL")).rowcount
     logging.getLogger("alembic.runtime.migration").info(
-        "0122: %s ledger row(s) deleted: their body is no longer in its table", gone
+        "0123: %s ledger row(s) deleted: their body is no longer in its table", gone
     )
     op.drop_index("uq_reference_migration_ledger_live", table_name=_T)
     op.drop_column(_T, "doc_id")

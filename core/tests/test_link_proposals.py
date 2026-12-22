@@ -243,7 +243,7 @@ async def test_an_unlinked_mention_stores_the_part_and_none_of_its_words() -> No
 def _mention_migration() -> ModuleType:
     versions = Path(__file__).resolve().parents[2] / "core" / "migrations" / "versions"
     spec = importlib.util.spec_from_file_location(
-        "mention_quote_migration", next(versions.glob("0123_*.py"))
+        "mention_quote_migration", next(versions.glob("0124_*.py"))
     )
     assert spec is not None and spec.loader is not None
     mig = importlib.util.module_from_spec(spec)
@@ -252,7 +252,7 @@ def _mention_migration() -> ModuleType:
 
 
 async def test_the_migration_forgets_the_quotes_a_mention_proposal_stored() -> None:
-    """A proposal of the old shape keeps its quote until migration 0123 runs;
+    """A proposal of the old shape keeps its quote until migration 0124 runs;
     an outside proposer's evidence is its own and stays."""
     w = await _ws()
     a, b, c = await _note(w, "A"), await _note(w, "B"), await _note(w, "C")

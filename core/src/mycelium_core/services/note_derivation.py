@@ -28,7 +28,7 @@ edited while the model was reading it is refused rather than written from
 a text the note no longer has.
 
 The database holds :func:`record` for every session: a note carrying
-``origin_model_id`` with no row here is refused at commit (migration 0120).
+``origin_model_id`` with no row here is refused at commit (migration 0122).
 Nothing holds :func:`hold_sources`: a new generator that writes without it is
 exposed to the race above, and only its own test can say so.
 
