@@ -217,7 +217,9 @@ path. Everything specific to Claude Code is in the relay, a client of the two
 relay operations like any other. Another host whose session can receive text
 from a local process gets a relay of its own against the same operations; on
 the server it adds only its value to the `agent` type, which is closed by
-design (a value nobody declared must fail, not pass as a default). A host
+design (a value nobody declared must fail, not pass as a default; amended
+2026-12-22: decided to become registered data, matched and never branched on,
+[ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md)). A host
 with no such path opens its sessions without `accepts_messages`, and they
 show no composer.
 
@@ -260,6 +262,9 @@ that already closes stale sessions, and with the session if it is erased.
   for its person, which is the session the page lists first.
 - **One relay per machine.** It would have to hold every session's token.
 - **Sending from the CLI or over MCP.** Both are model-reachable; see §1.
+  (Amended 2026-12-22: the CLI in an unlocked terminal is the person, and
+  may send; [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md), task
+  3bc9000d. Over MCP stays rejected.)
 - **Messages in the sessions list.** Every member and their agents read it;
   see §1.
 - **Automatic retry of an unconfirmed message.** An instruction is not
@@ -279,7 +284,11 @@ that already closes stale sessions, and with the session if it is erased.
 - **Answering a permission prompt from the page.** The inbox cannot approve
   anything, by Claude Code's design; a session blocked on a permission still
   needs its terminal. The route is the channel permission relay, which needs
-  sessions launched with `--channels`; it is the next record.
+  sessions launched with `--channels`; it is the next record. (Amended
+  2026-12-22: a session started by the orchestrator of
+  [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md) has its prompts
+  answered as decision requests, and its messages written on its own input
+  instead of the inbox. The gap stays for a session started in a terminal.)
 - **Processes of the same user.** Any of them can claim, read or swallow a
   message meant for a session on that machine, using the CLI token; see the
   last rejected alternative. The boundary this design holds is between

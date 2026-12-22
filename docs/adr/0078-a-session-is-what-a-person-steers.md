@@ -85,7 +85,9 @@ agent-host session, opened by the host's hooks. It carries:
   as the retry key per opening credential, so a resume or a lost reply finds
   the same row. Never an authority input, and never matched across
   credentials.
-- `agent`: which host it is (`claude_code` today), a closed type.
+- `agent`: which host it is (`claude_code` today), a closed type. (Amended
+  2026-12-22: decided to become registered data, no longer a closed type;
+  [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md), task 693520a9.)
 - `project`: the basename of the git toplevel, else of the working directory.
   Never the path: a path carries the user's home directory into a store every
   member of the workspace reads.
@@ -491,7 +493,9 @@ applies for Claude Code).
 - Sessions from `claude_code`, `codex`, `gemini_cli`, and `agy` appear together
   on the sessions page and in `workers_list` with honest capability gaps.
 - Adding another harness means dropping one adapter module and widening the
-  closed `SessionAgent` enum, without rewriting hook routing or UI logic.
+  closed `SessionAgent` enum, without rewriting hook routing or UI logic. (Amended
+  2026-12-22: the enum goes, and only the adapter module is added; task
+  693520a9.)
 
 **Alternatives rejected.**
 
