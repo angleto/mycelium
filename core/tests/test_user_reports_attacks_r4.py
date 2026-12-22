@@ -47,8 +47,8 @@ async def _channel(w: _World, uid: uuid.UUID) -> None:
     async with w.operator() as s:  # type: ignore[attr-defined]
         await s.execute(
             text(
-                "INSERT INTO notification_prefs (org_id, user_id, channel, enabled, target)"
-                " VALUES (:o, :u, 'email', true, 'x@example.test')"
+                "INSERT INTO notification_prefs (org_id, user_id, channel, enabled)"
+                " VALUES (:o, :u, 'email', true)"
                 " ON CONFLICT (org_id, user_id, channel) DO UPDATE SET enabled = true"
             ),
             {"o": w.op_org, "u": uid},
