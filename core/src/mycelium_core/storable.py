@@ -29,10 +29,13 @@ cleaned like any other JPEG:
   untouched and a file that is already clean comes back byte for byte: the
   operation is idempotent, which keeps a re-upload's bytes and size stable.
 - When EXIF says the picture is rotated (orientation 2 to 8), dropping EXIF
-  alone would turn it on its side. Those images are decoded, transposed and
-  re-encoded with Pillow (JPEG with the original quantisation tables, WebP
-  lossless when the source was), and the result goes through the same
-  container walk, which must find nothing to drop.
+  alone would turn it on its side. A still JPEG or PNG whose orientation every
+  reader applies is decoded, transposed and re-encoded with Pillow (JPEG with
+  the original quantisation tables), and the result goes through the same
+  container walk, which must find nothing to drop. One whose orientation the
+  readers apply differently is refused: any WebP or animated PNG with one, an
+  entry that is not one SHORT value, two that differ, a JPEG Exif block that
+  is not the first APP1 (ADR-0111, point 3).
 - The ICC colour profile is kept (JPEG ``APP2 ICC_PROFILE``, PNG ``iCCP``,
   WebP ``ICCP``): it is colour data, and dropping it shifts the colours of a
   wide-gamut photo. Its description can name a device model; that is the one
@@ -59,8 +62,10 @@ What this does not protect against:
   writes metadata there, and finding it needs a full decode.
 - Bytes in a table or a field that is kept and that the picture does not use:
   palette entries no pixel names (up to 765 bytes in each GIF colour table and
-  in a PNG ``PLTE``), a JPEG table no scan reads, the transparent index of a
-  GIF control whose flag is off. Clearing the entries needs every pixel
+  in a PNG ``PLTE``, and up to 255 alphas in a PNG ``tRNS``), a JPEG table no
+  scan reads, the transparent index of a GIF control whose flag is off, and
+  fields kept whatever their value: a PNG ``pHYs`` (9 bytes) and a JFIF's
+  density (5 bytes). Clearing the entries needs every pixel
   decoded, and Pillow paints one no pixel names when a GIF frame is disposed
   to its background.
 - A picture the walk cannot keep as each of its readers draws it is refused
@@ -72,10 +77,9 @@ What this does not protect against:
 Limits, which protect the memory and the time of the process that decodes:
 
 - ``max_pixels`` bounds the canvas (width times height, read from the
-  container before anything is decoded) of every image, and the sum over the
-  frames when an animated image has to be decoded to be rotated, each frame
-  counted for at least ``_FRAME_MIN_PIXELS``. A decoded
-  pixel costs three to four bytes, twice while it is being transposed.
+  container before anything is decoded) of every image. Only a still is ever
+  decoded, so the canvas is what a decode costs: a pixel costs three to four
+  bytes, twice while it is being transposed.
 - ``_MAX_DECODE_PASSES`` and ``_MAX_PIECES`` bound the time, which the canvas
   does not: a small file can draw the same picture thousands of times.
 - A streamed image is held in memory to be cleaned, so it is bounded by the
@@ -313,15 +317,12 @@ class _Walked:
     data: bytes
     width: int
     height: int
-    # The raw EXIF payload (a TIFF structure, possibly behind "Exif\0\0"),
-    # kept only to read the orientation; never written anywhere.
-    exif: bytes | None
-    lossless: bool = False
+    # The EXIF orientation every reader applies (1 when none does). A walk
+    # refuses a file whose readers would apply different ones.
+    orientation: int = 1
     # What decoding costs, in samples written: a progressive JPEG writes the
     # whole picture again at every scan. None where one pass draws it.
     decode_samples: int | None = None
-    # How many frames an animation has, as pieces of the file: 1 for a still.
-    frames: int = 1
 
 
 # How many pieces (segments, chunks, sub-blocks) one image may be made of.
@@ -396,7 +397,6 @@ _JPEG_TABLES = frozenset({0xC4, 0xCC, 0xDB, 0xDC, 0xDD})
 _JPEG_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
 _JPEG_SEARCH_WINDOW = 1024 * 1024
 _ICC_LABEL = b"ICC_PROFILE\x00"
-_ICC_SEGMENT_BYTES = 0xFFFF - 2 - len(_ICC_LABEL) - 2
 
 
 def _jpeg_segment(marker: int, payload: bytes) -> bytes:
@@ -436,28 +436,22 @@ def _jpeg_tables_are_exact(marker: int, payload: bytes) -> bool:
     return n == 2  # DNL, DRI
 
 
-def _jpeg_place_icc(out: list[bytes], parts: list[tuple[int, bytes]]) -> None:
-    """Keep the colour profile whose segments stand in ``out`` at the indexes
-    of ``parts``. Segments that hold exactly one profile stay as they are; a
-    profile with something after it is written again without it; what is not
-    a profile goes."""
-    ordered = sorted(parts, key=lambda part: part[1][0])
-    joined = b"".join(body[2:] for _, body in ordered)
-    in_sequence = [body[0] for _, body in ordered] == list(range(1, len(ordered) + 1))
-    counted = all(body[1] == len(ordered) for _, body in ordered)
-    profile = _icc_profile(joined) if in_sequence and counted else None
-    if profile == joined:
-        return
-    for index, _ in parts:
-        out[index] = b""
-    if profile is not None:
-        pieces = [
-            profile[i : i + _ICC_SEGMENT_BYTES] for i in range(0, len(profile), _ICC_SEGMENT_BYTES)
-        ]
-        out[parts[0][0]] = b"".join(
-            _jpeg_segment(0xE2, _ICC_LABEL + bytes((k, len(pieces))) + piece)
-            for k, piece in enumerate(pieces, start=1)
-        )
+def _jpeg_icc_is_one_profile(parts: list[bytes]) -> bool:
+    """Whether the ``ICC_PROFILE`` segments, each its number, its count and its
+    piece, are one profile: numbered 1 to n in some order, each counting n,
+    joined exactly one profile.
+
+    Anything else is refused, never cut or dropped: readers resolve it
+    differently (measured on Chrome 159, Firefox 153 and Pillow 12.2). Of two
+    whole profiles each numbered 1 of 1, Chrome applies the first and Firefox
+    neither; Firefox applies a profile without its ``acsp`` signature and
+    Chrome does not; and whether a reader applies a profile followed by bytes
+    its header leaves out depends on what its tags point at."""
+    ordered = sorted(parts, key=lambda body: body[0])
+    joined = b"".join(body[2:] for body in ordered)
+    in_sequence = [body[0] for body in ordered] == list(range(1, len(ordered) + 1))
+    counted = all(body[1] == len(ordered) for body in ordered)
+    return in_sequence and counted and _icc_profile(joined) == joined
 
 
 def _jpeg_relabel(out: list[bytes], labelled: dict[int, int], marker: int) -> None:
@@ -505,8 +499,12 @@ def _walk_jpeg(data: bytes) -> _Walked:
     out = [b"\xff\xd8"]
     pos = 2
     width = height = 0
-    exif: bytes | None = None
-    icc: list[tuple[int, bytes]] = []
+    # The APP1 segments before the first scan: the only ones a reader looks
+    # for an orientation in (measured: an Exif segment between the scans of a
+    # progressive picture is applied by none of them).
+    app1: list[bytes] = []
+    scanned = False
+    icc: list[bytes] = []
     # Component id to the share of the picture's samples it holds.
     components: dict[int, float] = {}
     progress = _JpegScans(progressive=False)
@@ -546,6 +544,7 @@ def _walk_jpeg(data: bytes) -> _Walked:
             end = _jpeg_scan_end(data, end)
             out.append(data[pos:end])
             unused.clear()
+            scanned = True
         elif marker in _JPEG_SOF:
             count = payload[5] if len(payload) > 5 else 0
             if components or count == 0 or len(payload) != 6 + 3 * count:
@@ -564,16 +563,19 @@ def _walk_jpeg(data: bytes) -> _Walked:
             unused.append(len(out))
             out.append(data[pos:end])
         elif marker == 0xE0:
-            # JFIF without a thumbnail stays, its fourteen bytes and no more; a
-            # JFIF thumbnail or a JFXX extension goes (the density it carries
-            # is not worth a parser).
-            jfif = payload[:5] == b"JFIF\x00" and len(payload) >= 14
-            if jfif and payload[12:14] == b"\0\0":
+            # JFIF stays, its fourteen bytes with no thumbnail: its presence
+            # tells libjpeg (Chrome, Firefox and Pillow decode with it) that
+            # three components are YCbCr, and without it components named R,
+            # G and B are decoded as RGB. A JFXX extension and a JFIF shorter
+            # than fourteen bytes go, as libjpeg ignores both.
+            if payload[:5] == b"JFIF\x00" and len(payload) >= 14:
                 _jpeg_relabel(out, labelled, marker)
-                out.append(_jpeg_segment(marker, payload[:14]))
+                out.append(_jpeg_segment(marker, payload[:12] + b"\0\0"))
         elif marker == 0xE2:
-            if payload[:12] == _ICC_LABEL and len(payload) >= 14:
-                icc.append((len(out), payload[12:]))
+            if payload[:12] == _ICC_LABEL:
+                if len(payload) < 14:  # Pillow cannot open it
+                    raise _Malformed
+                icc.append(payload[12:])
                 out.append(data[pos:end])
         elif marker == 0xEE:
             # Adobe: the colour transform a CMYK or RGB JPEG needs to decode
@@ -582,8 +584,8 @@ def _walk_jpeg(data: bytes) -> _Walked:
                 _jpeg_relabel(out, labelled, marker)
                 out.append(_jpeg_segment(marker, payload[:12]))
         elif marker == 0xE1:
-            if payload[:6] == b"Exif\x00\x00" and exif is None:
-                exif = payload
+            if not scanned:
+                app1.append(payload)
         elif 0xE3 <= marker <= 0xEF or marker == 0xFE:
             pass  # APP3..APP15 and COM: dropped
         else:
@@ -593,9 +595,11 @@ def _walk_jpeg(data: bytes) -> _Walked:
         raise _Malformed
     for index in unused:
         out[index] = b""
-    if icc:
-        _jpeg_place_icc(out, icc)
-    return _Walked(b"".join(out), width, height, exif, decode_samples=int(samples))
+    if icc and not _jpeg_icc_is_one_profile(icc):
+        raise _Malformed
+    return _Walked(
+        b"".join(out), width, height, _jpeg_orientation(app1), decode_samples=int(samples)
+    )
 
 
 # The channels of a picture, by its colour type: grey, colour, palette, grey
@@ -620,6 +624,12 @@ _PNG_FIXED = {
 }
 # What a decoder needs to show the colours as meant, beside the profile.
 _PNG_COLOUR = frozenset({b"cHRM", b"gAMA", b"sRGB", b"cICP", b"mDCV", b"cLLI"})
+# The ancillary chunks that are kept, before the picture and once each.
+_PNG_KNOWN = frozenset(_PNG_FIXED) | {b"iCCP", b"bKGD", b"sBIT", b"tRNS"}
+# Those Pillow parses wherever they stand: one of another length makes it
+# fail (a cHRM of 33 bytes) or read what the browsers ignore, so the file is
+# refused. Of another length, the others are ignored by every reader and go.
+_PNG_PILLOW_READS = frozenset({b"cHRM", b"gAMA", b"sRGB", b"pHYs"})
 
 
 def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
@@ -627,24 +637,24 @@ def _png_chunk(ctype: bytes, payload: bytes) -> bytes:
     return struct.pack(">I", len(payload)) + ctype + payload + struct.pack(">I", crc)
 
 
-def _png_icc(chunk: bytes) -> bytes:
-    """An ``iCCP`` chunk that holds one colour profile and nothing else: as it
-    came when it already does, written again when something follows the
-    profile, empty when there is no profile in it."""
-    name, separator, rest = chunk[8:-4].partition(b"\x00")
+def _png_icc_is_one_profile(payload: bytes) -> bool:
+    """Whether an ``iCCP`` chunk is a name of 1 to 79 bytes, the one compression
+    method, and a stream that inflates whole to exactly one colour profile.
+
+    Anything else is refused, never cut or dropped (measured on Chrome 159,
+    Firefox 153 and Pillow 12.2): Chrome applies a profile whose name is 80
+    bytes long and the others do not, Pillow cannot open a file whose method
+    is not zero, and whether a reader applies a profile followed by bytes its
+    header leaves out depends on what its tags point at."""
+    name, separator, rest = payload.partition(b"\x00")
     if not separator or not 1 <= len(name) <= 79 or rest[:1] != b"\x00":
-        return b""
+        return False
     unpacker = zlib.decompressobj()
     try:
         raw = unpacker.decompress(rest[1:], _ICC_MAX_BYTES)
     except zlib.error:
-        return b""
-    profile = _icc_profile(raw)
-    if profile is None:
-        return b""
-    if unpacker.eof and not unpacker.unused_data and profile == raw:
-        return chunk
-    return _png_chunk(b"iCCP", name + b"\x00\x00" + zlib.compress(profile))
+        return False
+    return unpacker.eof and not unpacker.unused_data and _icc_profile(raw) == raw
 
 
 def _png_chunks(data: bytes, pieces: _Pieces) -> Iterator[tuple[bytes, bytes, bytes]]:
@@ -660,6 +670,11 @@ def _png_chunks(data: bytes, pieces: _Pieces) -> Iterator[tuple[bytes, bytes, by
         if end > len(data):
             raise _Malformed
         ctype = data[pos + 4 : pos + 8]
+        # Pillow refuses a file with a chunk whose checksum is wrong, and the
+        # browsers skip such a chunk or fail: dropping it, or reading what it
+        # says, would change the picture for some of them.
+        if zlib.crc32(data[pos + 4 : end - 4]) != int.from_bytes(data[end - 4 : end], "big"):
+            raise _Malformed
         yield ctype, data[pos + 8 : end - 4], data[pos:end]
         pos = end
 
@@ -688,6 +703,8 @@ def _png_header(payload: bytes) -> _PngHeader:
 def _png_ancillary_fits(ctype: bytes, length: int, header: _PngHeader, palette: int) -> bool:
     """Whether an ancillary chunk has the length its specification gives it in
     this picture, and so can be what its name says."""
+    if ctype == b"iCCP":
+        return True
     if ctype == b"tRNS":
         if header.colour == 3:
             return 1 <= length <= palette
@@ -705,21 +722,26 @@ def _walk_png(data: bytes) -> _Walked:
 
     A chunk that a decoder needs and that is out of its place makes the file
     unreadable. A chunk that no decoder draws is dropped whatever its label:
-    an ancillary one after the picture, of another length or a second time; a
-    palette in a picture without one; frames when there is no animation, or
-    past the number it declares. A transparency that some decoders draw and
-    others do not makes the file refused, since dropping it or keeping it
-    would change the picture for some of them."""
+    an ancillary one after the picture or a second time; a palette in a
+    picture without one; frames when there is no animation, or past the
+    number it declares. A chunk that some readers draw and others do not, or
+    that one of them cannot open, makes the file refused, since dropping it
+    or keeping it would change the picture for some of them: a transparency
+    out of its place, a second palette or animation header, a known chunk of
+    another length, a colour chunk after a palette the picture does not use
+    (libpng, which Firefox decodes with, ignores it there and Chrome does not,
+    so dropping the palette would move it)."""
     chunks = _png_chunks(data, _Pieces())
     first, payload, whole = next(chunks)
     if first != b"IHDR":
         raise _Malformed
     header = _png_header(payload)
     out = [_PNG_SIGNATURE, whole]
-    exif: bytes | None = None
+    # Each eXIf, and whether it stands before the picture.
+    exif: list[tuple[bytes, bool]] = []
     seen: set[bytes] = set()
     palette = declared = 0
-    transparent = False
+    transparent = suggested = animation = False
     # The picture is one run of IDAT; ``closed`` when another chunk ends it.
     pictured = closed = False
     # Frames of the animation, and whether the last one has its pixels: a
@@ -741,9 +763,13 @@ def _walk_png(data: bytes) -> _Walked:
             colours, broken = divmod(len(payload), 3)
             if broken or not 1 <= colours <= 256:
                 raise _Malformed
-            if header.colour == 3:  # elsewhere it is a suggestion, or forbidden
-                if palette or pictured:
-                    raise _Malformed
+            if palette or suggested:
+                raise _Malformed  # Chrome fails on a second one, libpng reads the first
+            if header.colour != 3:
+                # A suggestion, or forbidden: dropped. One after the picture
+                # is read by no reader, nor is what follows it.
+                suggested = not pictured
+            else:
                 # Entries past what the depth can name are ignored by libpng.
                 palette = min(colours, 1 << header.depth)
                 out.append(
@@ -752,10 +778,15 @@ def _walk_png(data: bytes) -> _Walked:
         elif ctype == b"acTL":
             if len(payload) != 8:
                 raise _Malformed
-            if not pictured and not declared:
+            if not pictured:
+                # Of two, Pillow draws no animation and the browsers the
+                # first; of none, the browsers draw a still and Pillow keeps
+                # the timing of the frame that follows.
+                if animation or not int.from_bytes(payload[:4], "big"):
+                    raise _Malformed
+                animation = True
                 declared = int.from_bytes(payload[:4], "big")
-                if declared:
-                    out.append(whole)
+                out.append(whole)
         elif ctype == b"fcTL":
             if frames < declared:
                 if not filled or len(payload) != 26 or (frames and not pictured):
@@ -774,8 +805,7 @@ def _walk_png(data: bytes) -> _Walked:
                 filled = True
                 out.append(whole)
         elif ctype == b"eXIf":
-            if exif is None:
-                exif = payload
+            exif.append((payload, not pictured))
         elif ctype == b"tRNS" and header.colour in (0, 2, 3):
             # Readers agree on one transparency only: alone, between the
             # palette and the picture, of its length. Measured on Chrome 159,
@@ -801,15 +831,21 @@ def _walk_png(data: bytes) -> _Walked:
             out.append(whole)
         elif ctype[:1].isupper():
             raise _Malformed
-        elif not pictured and ctype not in seen:
-            if ctype == b"iCCP":
-                out.append(_png_icc(whole))
-            elif _png_ancillary_fits(ctype, len(payload), header, palette):
+        elif ctype in _PNG_KNOWN and ctype != b"tRNS":
+            fits = _png_ancillary_fits(ctype, len(payload), header, palette)
+            if not fits and ctype in _PNG_PILLOW_READS:
+                raise _Malformed
+            if ctype == b"iCCP" and not _png_icc_is_one_profile(payload):
+                raise _Malformed
+            if fits and not pictured and ctype not in seen:
+                if suggested and (ctype in _PNG_COLOUR or ctype == b"iCCP"):
+                    raise _Malformed
                 out.append(whole)
-            seen.add(ctype)
+                seen.add(ctype)
     if not pictured or not filled or frames != declared:
         raise _Malformed
-    return _Walked(b"".join(out), header.width, header.height, exif, frames=max(1, frames))
+    orientation = _png_orientation(exif, animated=declared > 0)
+    return _Walked(b"".join(out), header.width, header.height, orientation)
 
 
 def _png_frame_fits(payload: bytes, header: _PngHeader, *, whole_canvas: bool) -> bool:
@@ -823,55 +859,30 @@ def _png_frame_fits(payload: bytes, header: _PngHeader, *, whole_canvas: bool) -
     )
 
 
-def _png_apart(data: bytes) -> tuple[bytes, bytes] | None:
-    """For a walked animation whose picture is none of its frames: the picture
-    alone, and the animation alone, its first frame become its picture. None
-    for any other PNG.
-
-    Pillow draws the first frame over that picture, where the specification
-    starts from a clear canvas, so the two are decoded one by one. A first
-    frame smaller than the canvas cannot be a picture, and is refused."""
-    head: list[bytes] = []
-    picture: list[bytes] = []
-    animation: list[bytes] = []
-    count = b""
-    sequence = frames = 0
-    for ctype, payload, whole in _png_chunks(data, _Pieces()):
-        if ctype == b"acTL":
-            count = whole
-        elif ctype == b"IDAT":
-            if frames:
-                return None
-            picture.append(whole)
-        elif ctype == b"fcTL":
-            frames += 1
-            if frames == 1 and picture:
-                header = _png_header(data[16:29])
-                if not _png_frame_fits(payload, header, whole_canvas=True):
-                    raise _Malformed
-            animation.append(_png_chunk(ctype, struct.pack(">I", sequence) + payload[4:]))
-            sequence += 1
-        elif ctype == b"fdAT":
-            if frames == 1:
-                animation.append(_png_chunk(b"IDAT", payload[4:]))
-            else:
-                animation.append(_png_chunk(ctype, struct.pack(">I", sequence) + payload[4:]))
-                sequence += 1
-        elif ctype != b"IEND":
-            head.append(whole)
-    if not frames:
-        return None
-    end = _png_chunk(b"IEND", b"")
-    start = _PNG_SIGNATURE + b"".join(head)
-    return start + b"".join(picture) + end, start + count + b"".join(animation) + end
-
-
 def _png_with_colour_of(source: bytes, rotated: bytes) -> bytes:
-    """``rotated`` with the colour chunks of ``source``, both already walked.
-    Pillow's encoder writes the profile and none of these."""
-    colour = [w for c, _, w in _png_chunks(source, _Pieces()) if c in _PNG_COLOUR]
-    after_header = 8 + 12 + 13
-    return rotated[:after_header] + b"".join(colour) + rotated[after_header:]
+    """``rotated`` with the colour chunks and the profile of ``source``, both
+    already walked, each on the side of the palette it stood on: libpng
+    (Firefox) ignores one after the palette and Chrome does not. Pillow's
+    encoder is passed none of them."""
+    before: list[bytes] = []
+    after: list[bytes] = []
+    side = before
+    for ctype, _, whole in _png_chunks(source, _Pieces()):
+        if ctype == b"PLTE":
+            side = after
+        elif ctype in _PNG_COLOUR or ctype == b"iCCP":
+            side.append(whole)
+    out: list[bytes] = [_PNG_SIGNATURE]
+    for ctype, _, whole in _png_chunks(rotated, _Pieces()):
+        out.append(whole)
+        if ctype == b"IHDR":
+            out.extend(before)
+        elif ctype == b"PLTE":
+            out.extend(after)
+            after = []
+    if after:  # the encoder wrote no palette where the source had one
+        raise _Malformed
+    return b"".join(out)
 
 
 def _gif_skip_subblocks(data: bytes, p: int, pieces: _Pieces) -> int:
@@ -891,22 +902,27 @@ _GIF_LOOP_APPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
 
 
 def _gif_extension(block: bytes) -> bytes:
-    """What stays of an extension: the four bytes of a graphic control (timing
-    and transparency) and the loop count, in the one sub-block each is
-    defined as. Dropped: comments (FE), plain text (01), every other
-    application extension, XMP and the GIF ICC extension among them, and any
-    sub-block added to the two that stay.
+    """What stays of an extension: a graphic control (timing and
+    transparency) and a loop count, each exactly as it is defined. Dropped:
+    comments (FE), plain text (01), every other application extension, XMP
+    and the GIF ICC extension among them.
 
-    A loop count in a sub-block of another size is refused: Firefox 153 and
-    Pillow 12.2 read one of five bytes, Chrome 159 does not, and Firefox
-    fails on one of two, so no form of it is seen the same by all."""
-    if block[1] == 0xF9 and block[2] == 4:
-        return block[:7] + b"\x00"
-    if block[1] == 0xFF and block[2] == 11 and block[3:14] in _GIF_LOOP_APPS:
-        if block[14:16] == b"\x03\x01":
-            return block[:18] + b"\x00"
-        if block[14] and block[15:16] == b"\x01":
+    A control or a loop count of any other form is refused, because its
+    readers part ways on it (measured on Chrome 159, Firefox 153 and Pillow
+    12.2). Chrome fails on a control that is not four bytes and a terminator,
+    Firefox applies one of five or three bytes. Firefox reads every
+    sub-block of a loop block, by its id masked to three bits, and takes the
+    last count it finds; Chrome the first sub-block only; Pillow any block
+    whose label merely starts with ``NETSCAPE2.0``. So a loop block stays only
+    as one label of eleven bytes and one ``03 01`` sub-block."""
+    if block[1] == 0xF9:
+        if block[2] != 4 or len(block) != 8:
             raise _Malformed
+        return block
+    if block[1] == 0xFF and block[3 : 3 + block[2]].startswith(_GIF_LOOP_APPS):
+        if block[2] != 11 or block[14:16] != b"\x03\x01" or len(block) != 19:
+            raise _Malformed
+        return block
     return b""
 
 
@@ -923,8 +939,7 @@ def _walk_gif(data: bytes) -> _Walked:
         raise _Malformed
     out = [data[:pos]]
     frames = 0
-    # Where the control of the next frame stands in ``out``: the last one
-    # before the frame is the one a decoder applies, and stays in its place.
+    # Where the control of the next frame stands in ``out``.
     control: int | None = None
     # Where each label's loop count stands in ``out``. A player applies the
     # last count it reads: Chrome 159 and gif2webp read the whole file,
@@ -962,10 +977,14 @@ def _walk_gif(data: bytes) -> _Walked:
                 raise _Malformed
             end = _gif_skip_subblocks(data, pos + 2, pieces)
             kept = _gif_extension(data[pos:end])
-            if data[pos + 1] in (0xF9, 0x01) and control is not None:
-                out[control] = b""  # replaced, or about plain text, which is dropped
-                control = None
             if data[pos + 1] == 0xF9:
+                # Of two controls before one frame the browsers apply the
+                # last, and Pillow the timing of the last with the
+                # transparency of any. A plain text block between a control
+                # and its frame takes nothing from it: all three apply it to
+                # the frame.
+                if control is not None:
+                    raise _Malformed
                 control = len(out)
                 out.append(kept)
             elif kept:
@@ -981,7 +1000,7 @@ def _walk_gif(data: bytes) -> _Walked:
         out[control] = b""
     if frames == 0 or width == 0 or height == 0:
         raise _Malformed
-    return _Walked(b"".join(out), width, height, None)
+    return _Walked(b"".join(out), width, height)
 
 
 def _riff_chunk(fourcc: bytes, payload: bytes) -> bytes:
@@ -1036,21 +1055,38 @@ def _webp_alpha_is_one(payload: bytes, width: int, height: int) -> bool:
 
 
 def _webp_picture(
-    chunks: list[tuple[bytes, bytes]], *, transparent: bool
-) -> tuple[bytes, int, int, bool]:
-    """The one picture among ``chunks``, with its size and whether it is
-    lossless: the first bitstream, and for a lossy one the transparency
-    before it. A second picture, or a plane with no picture to apply to, is
-    not kept: only its label says what it is. A plane the file's header denies
-    is refused: libwebp's own decoder draws it and Pillow does not, so neither
-    keeping it nor dropping it leaves the picture as it was seen."""
+    chunks: list[tuple[bytes, bytes]], *, transparent: bool, extended: bool
+) -> tuple[bytes, int, int]:
+    """The one picture among ``chunks``, with its size: its bitstream, and for
+    a lossy one the transparency before it.
+
+    In a file with a ``VP8X`` header, or in a frame, libwebp fails on a
+    second bitstream, a second plane, a plane after the bitstream, before a
+    lossless one or apart from its bitstream (measured on Chrome 159,
+    Firefox 153 and Pillow 12.2), so the file is refused rather than
+    repaired. In a simple file the readers
+    draw the first bitstream and ignore what follows. A plane the file's
+    header denies is refused too: Chrome 159, Firefox 153 and Pillow 12.2
+    ignore it, but libwebp drew it when it was measured on 0f37c9e7, so a
+    reader built on it may show what the browsers do not."""
     alpha: bytes | None = None
+    found: tuple[bytes, int, int] | None = None
     for fourcc, payload in chunks:
-        if fourcc == b"ALPH" and alpha is None:
-            alpha = payload
+        if extended and alpha is not None and found is None:
+            if fourcc not in (b"ALPH", b"VP8 ", b"VP8L"):
+                raise _Malformed  # libwebp fails when the plane does not precede its bitstream
+        if fourcc == b"ALPH" and found is None:
+            if alpha is not None and extended:
+                raise _Malformed
+            alpha = payload if alpha is None else alpha
+        elif fourcc in (b"ALPH", b"VP8L", b"VP8 ") and found is not None:
+            if extended:
+                raise _Malformed
         elif fourcc == b"VP8L":
+            if alpha is not None:
+                raise _Malformed
             width, height = _vp8l_size(payload)
-            return _riff_chunk(fourcc, payload), width, height, True
+            found = _riff_chunk(fourcc, payload), width, height
         elif fourcc == b"VP8 ":
             width, height = _vp8_size(payload)
             picture = _riff_chunk(fourcc, payload)
@@ -1058,8 +1094,10 @@ def _webp_picture(
                 if not transparent or not _webp_alpha_is_one(alpha, width, height):
                     raise _Malformed
                 picture = _riff_chunk(b"ALPH", alpha) + picture
-            return picture, width, height, False
-    raise _Malformed
+            found = picture, width, height
+    if found is None:
+        raise _Malformed
+    return found
 
 
 def _walk_webp(data: bytes) -> _Walked:
@@ -1069,7 +1107,6 @@ def _walk_webp(data: bytes) -> _Walked:
     out: list[bytes] = []
     width = height = 0
     exif: bytes | None = None
-    lossless = False
     header: bytes | None = None
     has_profile = has_animation = False
     frames = 0
@@ -1082,58 +1119,63 @@ def _walk_webp(data: bytes) -> _Walked:
     transparent = bool(flags & _VP8X_ALPHA)
     for index, (fourcc, payload) in enumerate(chunks):
         if fourcc == b"VP8X":
-            # First, once, and written last: its flags say what was kept.
-            if len(payload) < 10 or index:
+            # First, once, its ten bytes (libwebp fails on any other length),
+            # and written last: its flags say what was kept.
+            if len(payload) != 10 or index:
                 raise _Malformed
-            header = payload[:10]
+            header = payload
             width, height = _u24le(payload, 4) + 1, _u24le(payload, 7) + 1
         elif fourcc == b"ANIM":
-            if animated and not has_animation:
+            if not animated:
+                raise _Malformed  # libwebp fails on it in a picture
+            if not has_animation:
                 if len(payload) < 6:
                     raise _Malformed
                 out.append(_riff_chunk(fourcc, payload[:6]))
                 has_animation = True
         elif fourcc == b"ANMF":
-            if not animated:
-                continue
-            if len(payload) < 16:
-                raise _Malformed
+            if not animated or len(payload) < 16:
+                raise _Malformed  # a frame in a picture: libwebp fails on it
             # An animation's bitstreams live inside its frames, one in each.
             inner = _riff_chunks(payload, 16, len(payload), pieces)
             # The players draw a frame's plane without asking the header, so
             # one the header denies can be neither dropped nor believed.
             if not transparent and any(c == b"ALPH" for c, _ in inner):
                 raise _Malformed
-            picture, w, h, frame_lossless = _webp_picture(inner, transparent=transparent)
+            picture, w, h = _webp_picture(inner, transparent=transparent, extended=True)
             if (w, h) != (_u24le(payload, 6) + 1, _u24le(payload, 9) + 1):
                 raise _Malformed
-            lossless = lossless or frame_lossless
             frames += 1
             out.append(_riff_chunk(fourcc, payload[:16] + picture))
-        elif fourcc == b"ICCP":
-            profile = _icc_profile(payload)
-            if profile is not None and not has_profile:
-                out.append(_riff_chunk(fourcc, profile))
-                has_profile = True
+        elif fourcc == b"ICCP" and not has_profile:
+            # The readers apply the first, or none when it is not one profile.
+            if _icc_profile(payload) != payload:
+                raise _Malformed
+            out.append(_riff_chunk(fourcc, payload))
+            has_profile = True
         elif fourcc == b"EXIF" and exif is None:
             exif = payload
     if animated:
         if not frames:
             raise _Malformed
     else:
-        picture, w, h, lossless = _webp_picture(chunks, transparent=transparent)
+        picture, w, h = _webp_picture(chunks, transparent=transparent, extended=header is not None)
         if header is not None and (w, h) != (width, height):
             raise _Malformed
         width, height = w, h
         out.append(picture)
     if width == 0 or height == 0:
         raise _Malformed
+    # Neither browser applies a WebP's orientation and Pillow applies the one
+    # the header flags: one other than 1 is seen two ways, so it is refused.
+    if exif is not None and flags & _VP8X_EXIF and _orientation(_unlabelled(exif)) != 1:
+        raise _Malformed
     if header is not None:
         dropped = _VP8X_EXIF | _VP8X_XMP | (0 if has_profile else _VP8X_ICC)
         out.insert(0, _riff_chunk(b"VP8X", bytes([header[0] & ~dropped]) + header[1:]))
     body = b"".join(out)
     rebuilt = b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
-    return _Walked(rebuilt, width, height, exif, lossless, frames=max(1, frames))
+    return _Walked(rebuilt, width, height)
 
 
 _WALKERS: dict[ImageFormat, Callable[[bytes], _Walked]] = {
@@ -1149,39 +1191,95 @@ _WALKERS: dict[ImageFormat, Callable[[bytes], _Walked]] = {
 # --------------------------------------------------------------------------
 
 
-def _orientation(exif: bytes) -> int:
-    """EXIF orientation (1..8), or 1 when absent or unreadable: a value this
-    cannot read is dropped with the rest of the block, as a viewer that
-    cannot read it would ignore it.
+# What three readers apply, measured on Chrome 159, Firefox 153 and Pillow 12.2
+# (``ImageOps.exif_transpose``, what a Python program calls to apply it) on
+# 2026-12-22, one file for each case:
+#
+# - Inside the block: Chrome and Firefox apply one orientation entry of type
+#   SHORT and count 1, Chrome the first such entry and Firefox the last. Pillow
+#   applies the last entry, also when it is a LONG, an SSHORT or a SHORT of
+#   count 2. None applies an entry of the second directory, of another type,
+#   or a value outside 1 to 8.
+# - In a JPEG: Firefox reads the first APP1 only, and only when it is labelled
+#   ``Exif\0\0``; Chrome the first APP1 labelled ``Exif\0`` and any sixth byte;
+#   Pillow the first labelled ``Exif\0\0``. None reads one after the first scan.
+# - In a PNG: the browsers read the first ``eXIf`` before the picture and as
+#   the specification writes it; Pillow the last ``eXIf`` anywhere, also one
+#   that opens with ``Exif\0\0``. Firefox applies none to an animated PNG,
+#   Chrome does.
+# - In a WebP: neither browser applies one, still or animated; Pillow applies
+#   the first ``EXIF`` chunk when the header flags it.
+#
+# So a picture is turned only when every reader would turn it the same way,
+# kept as it is when none would, and refused otherwise.
+
+
+def _orientation(tiff: bytes) -> int | None:
+    """The orientation every reader takes from this EXIF block (a TIFF
+    structure), 1 when none takes one, None when they may take different ones.
 
     Only the twelve-byte entries of the first directory are read, and the
     value stands in its entry. Pillow's reader copies what every entry points
     at, and entries may all point at the same bytes: 1 MB of EXIF with 2,000
     of them took 1.9 GB (measured on 2026-12-21)."""
-    raw = exif[6:] if exif[:6] == b"Exif\x00\x00" else exif
-    order = {b"II*\x00": "<", b"MM\x00*": ">"}.get(raw[:4])
-    if order is None or len(raw) < 8:
+    order = {b"II*\x00": "<", b"MM\x00*": ">"}.get(tiff[:4])
+    if order is None or len(tiff) < 8:
         return 1
-    start = struct.unpack_from(order + "I", raw, 4)[0]
-    if start + 2 > len(raw):
+    start = struct.unpack_from(order + "I", tiff, 4)[0]
+    if start + 2 > len(tiff):
         return 1
-    count = struct.unpack_from(order + "H", raw, start)[0]
-    for at in range(start + 2, min(start + 2 + 12 * count, len(raw) - 11), 12):
-        tag, kind, values = struct.unpack_from(order + "HHI", raw, at)
+    count = struct.unpack_from(order + "H", tiff, start)[0]
+    found: set[int] = set()
+    for at in range(start + 2, min(start + 2 + 12 * count, len(tiff) - 11), 12):
+        tag, kind, values = struct.unpack_from(order + "HHI", tiff, at)
         if tag != 0x0112:
             continue
-        size = {3: "H", 4: "I"}.get(kind)  # SHORT by the specification; some writers use LONG
-        if size is None or values != 1:
-            return 1
-        value = int(struct.unpack_from(order + size, raw, at + 8)[0])
-        return value if 1 <= value <= 8 else 1
-    return 1
+        short = int(struct.unpack_from(order + "H", tiff, at + 8)[0])
+        if kind == 3 and values == 1:  # SHORT, as the specification writes it
+            found.add(short if 1 <= short <= 8 else 1)
+        elif kind in (3, 4, 8, 9):  # what Pillow reads as a number and the browsers do not
+            wide = int(struct.unpack_from(order + "I", tiff, at + 8)[0])
+            value = short if kind in (3, 8) else wide
+            if values != 1 or 2 <= value <= 8:
+                return None
+    if len(found) > 1:
+        return None
+    return found.pop() if found else 1
+
+
+def _unlabelled(block: bytes) -> bytes:
+    return block[6:] if block[:6] == b"Exif\x00\x00" else block
+
+
+def _jpeg_orientation(app1: list[bytes]) -> int:
+    """The orientation of a JPEG, from its APP1 segments before the first scan."""
+    if app1 and app1[0][:6] == b"Exif\x00\x00":
+        found = _orientation(app1[0][6:])  # the one segment all three read
+    elif any(_orientation(block[6:]) != 1 for block in app1 if block[:4] == b"Exif"):
+        found = None  # Firefox finds none, the others may
+    else:
+        found = 1
+    if found is None:
+        raise _Malformed
+    return found
+
+
+def _png_orientation(blocks: list[tuple[bytes, bool]], animated: bool) -> int:
+    """The orientation of a PNG, from its ``eXIf`` chunks, each with whether
+    it stands before the picture. Where the readers would read different
+    chunks, an orientation in any of them is refused."""
+    if len(blocks) == 1 and blocks[0][1] and blocks[0][0][:6] != b"Exif\x00\x00":
+        found = _orientation(blocks[0][0])
+    else:
+        found = 1 if all(_orientation(_unlabelled(b)) == 1 for b, _ in blocks) else None
+    if found is None or (animated and found != 1):
+        raise _Malformed
+    return found
 
 
 _PIL_FORMAT = {
     ImageFormat.JPEG: "JPEG",
     ImageFormat.PNG: "PNG",
-    ImageFormat.WEBP: "WEBP",
 }
 
 
@@ -1199,89 +1297,36 @@ def _transpose_method(orientation: int) -> Any:
     }[orientation]
 
 
-# What one frame of an animation costs whatever its size, as pixels: decoding
-# and encoding one takes about 0.1 ms with nothing in it, the time of some
-# 3,000 pixels of a large picture (Pillow 12.2, under load). Counted as five
-# times that because the time of a WebP grows faster than its frames: one of
-# 4 MB in 1x1 frames took 220 s. A rotated animation may so have 3,000 frames
-# at the default limit.
-_FRAME_MIN_PIXELS = 16_384
-
-
-def _refuse_too_many_frames(walked: _Walked, frames: int, max_pixels: int) -> None:
-    if frames > 1 and frames * max(walked.width * walked.height, _FRAME_MIN_PIXELS) > max_pixels:
-        raise ImageRefused(RefusalReason.TOO_MANY_PIXELS)
-
-
-def _rotate(fmt: ImageFormat, walked: _Walked, orientation: int, max_pixels: int) -> bytes:
-    """Decode the already-walked bytes, apply the orientation to the pixels and
-    encode them again. Only what is passed explicitly reaches the encoder:
-    each frame's ``info`` is emptied first, because Pillow's JPEG encoder
-    copies a comment from it (measured with Pillow 12.2)."""
+def _rotate(fmt: ImageFormat, walked: _Walked) -> bytes:
+    """Decode the already-walked bytes, a still JPEG or PNG (the walks refuse
+    any other picture that has an orientation), apply the orientation to the
+    pixels and encode them again. Only what is passed explicitly reaches the
+    encoder: the picture's ``info`` is emptied first, because Pillow's JPEG
+    encoder copies a comment from it and its PNG encoder a profile (measured
+    with Pillow 12.2)."""
     from PIL import Image, JpegImagePlugin
 
-    # Before the file is opened: a decoder reads every frame's header then.
-    _refuse_too_many_frames(walked, walked.frames, max_pixels)
-    method = _transpose_method(orientation)
+    method = _transpose_method(walked.orientation)
     try:
-        # An animated PNG may open with a picture for readers that do not play
-        # it, which is no frame of the animation.
-        apart = _png_apart(walked.data) if fmt is ImageFormat.PNG else None
-        opening = []
-        if apart is not None:
-            with Image.open(io.BytesIO(apart[0]), formats=["PNG"]) as still:
-                still.load()
-                turned = still.transpose(method)
-                turned.info = {
-                    k: v for k, v in still.info.items() if k == "transparency" and v is not None
-                }
-                opening.append(turned)
-        moving = walked.data if apart is None else apart[1]
-        with Image.open(io.BytesIO(moving), formats=[_PIL_FORMAT[fmt]]) as im:
+        with Image.open(io.BytesIO(walked.data), formats=[_PIL_FORMAT[fmt]]) as im:
             if im.size != (walked.width, walked.height):
                 raise _Malformed
-            n_frames = int(getattr(im, "n_frames", 1))
-            _refuse_too_many_frames(walked, n_frames, max_pixels)
-            icc = im.info.get("icc_profile")
-            loop = im.info.get("loop", 0)
-            frames = []
-            durations = []
-            for index in range(n_frames):
-                im.seek(index)
-                # Pillow's WebP reader fills in the duration when it decodes
-                # the frame, not when it seeks to it.
-                im.load()
-                durations.append(int(im.info.get("duration", 0) or 0))
-                frame = im.transpose(method)
-                transparency = im.info.get("transparency")
-                frame.info = {}
-                if transparency is not None:
-                    frame.info["transparency"] = transparency
-                frames.append(frame)
+            im.load()
+            turned = im.transpose(method)
+            turned.info = {}
             options: dict[str, Any] = {}
-            if icc:
-                options["icc_profile"] = icc
             if fmt is ImageFormat.JPEG:
+                if im.info.get("icc_profile"):
+                    options["icc_profile"] = im.info["icc_profile"]
                 options["qtables"] = im.quantization  # type: ignore[attr-defined]  # JpegImageFile
                 sampling = JpegImagePlugin.get_sampling(im)
                 if sampling != -1:
                     options["subsampling"] = sampling
-            elif fmt is ImageFormat.WEBP:
-                options["lossless"] = walked.lossless
-                if not walked.lossless:
-                    options["quality"] = 90
-            pictures = opening + frames
-            if fmt is ImageFormat.PNG and "transparency" in pictures[0].info:
-                options["transparency"] = pictures[0].info["transparency"]
-            if len(pictures) > 1:
-                options.update(
-                    save_all=True, append_images=pictures[1:], duration=durations, loop=loop
-                )
-                if opening:
-                    options["default_image"] = True
+            elif im.info.get("transparency") is not None:
+                options["transparency"] = im.info["transparency"]
             buffer = io.BytesIO()
-            pictures[0].save(buffer, _PIL_FORMAT[fmt], **options)
-    except (ImageRefused, _Malformed):
+            turned.save(buffer, _PIL_FORMAT[fmt], **options)
+    except _Malformed:
         raise
     except Exception as exc:
         raise _Malformed from exc
@@ -1322,16 +1367,15 @@ def make_storable(data: bytes, *, max_pixels: int) -> StorableBytes:
     if (walked.decode_samples or 0) > max_pixels * _MAX_DECODE_PASSES:
         raise ImageRefused(RefusalReason.TOO_MANY_PIXELS)
     cleaned = walked.data
-    orientation = _orientation(walked.exif) if walked.exif is not None else 1
-    if orientation != 1:
+    if walked.orientation != 1:
         try:
-            rotated = _rotate(kind, walked, orientation, max_pixels)
+            rotated = _rotate(kind, walked)
             again = walk(rotated)
         except _Malformed as exc:
             raise ImageRefused(RefusalReason.UNREADABLE) from exc
         # The encoder's output must already be clean: if the walk would drop
         # anything from it, the encoder wrote something nobody passed it.
-        if again.data != rotated or again.exif is not None:
+        if again.data != rotated:
             raise RuntimeError(f"the {kind.name} encoder wrote metadata into a rotated image")
         cleaned = rotated
     return StorableBytes(cleaned, kind.mime, _MINT)

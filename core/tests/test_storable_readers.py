@@ -151,6 +151,11 @@ def test_a_loop_count_players_read_differently_is_refused(odd: bytes) -> None:
         _store(_gif(_loop(0) + b"\x21\xff\x0bNETSCAPE2.0" + odd))
 
 
-def test_a_netscape_block_that_is_not_a_loop_count_goes() -> None:
+def test_a_netscape_block_that_is_not_one_loop_count_is_refused() -> None:
+    """Firefox reads a loop count from a block Chrome reads none from, and
+    Chrome fails on one with no sub-block: a NETSCAPE block other than one
+    ``03 01`` sub-block is no structure the walk can keep or drop as every
+    reader reads it (``gif-loop-*`` in ADR-0111's inventory)."""
     buffering = b"\x21\xff\x0bNETSCAPE2.0\x05\x02\x00\x10\x00\x00\x00"
-    assert _store(_gif(_loop(3) + buffering)) == _gif(_loop(3))
+    with pytest.raises(ImageRefused):
+        _store(_gif(_loop(3) + buffering))

@@ -157,6 +157,35 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 _OWN_DB = pytest.StashKey[tuple[str, str]]()
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Mark the adversarial cases whose input is now refused as expected to
+    fail, strictly and with the exception their entry names; the list and the
+    measurement behind each entry are in ``_adversarial_exceptions.py``. An
+    entry naming no test of a suite collected whole is stale, and fails the
+    collection. This runs before ``-k`` and ``-m`` deselect anything."""
+    from _adversarial_exceptions import EXCEPTIONS
+
+    from mycelium_core.errors import DomainError
+    from mycelium_core.storable import ImageRefused
+
+    raised = {
+        "ImageRefused": ImageRefused,
+        "AssertionError": AssertionError,
+        "DomainError": DomainError,
+    }
+    collected = set()
+    for item in items:
+        collected.add(item.nodeid.split("::", 1)[0])
+        entry = EXCEPTIONS.get(item.nodeid)
+        if entry is not None:
+            mark = pytest.mark.xfail(strict=True, raises=raised[entry.raises], reason=entry.why)
+            item.add_marker(mark)
+    ids = {item.nodeid for item in items}
+    stale = [n for n in EXCEPTIONS if n.split("::", 1)[0] in collected and n not in ids]
+    if stale and not any("::" in arg for arg in config.args):
+        raise pytest.UsageError(f"adversarial exceptions naming no test: {stale}")
+
+
 @pytest.fixture
 def own_migrated_database() -> Iterator[str]:
     """A database of the test's own, migrated from nothing to head, for the

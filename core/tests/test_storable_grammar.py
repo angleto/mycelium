@@ -7,14 +7,12 @@ rather than to a list of the chunks found so far."""
 from __future__ import annotations
 
 import io
-import itertools
 import struct
 
 import _image_fixtures as fx
 import pytest
 from _apng_fixtures import (
     BLUE,
-    CLEAR,
     EXIF,
     GREEN,
     MAX_PIXELS,
@@ -33,45 +31,6 @@ from mycelium_core.storable import ImageRefused, make_storable
 
 def _store(data: bytes) -> bytes:
     return bytes(make_storable(data, max_pixels=MAX_PIXELS))
-
-
-def _played(data: bytes) -> list[bytes]:
-    with Image.open(io.BytesIO(data)) as im:
-        skipped = int(bool(getattr(im, "default_image", False)))
-        frames = []
-        for index in range(skipped, getattr(im, "n_frames", 1)):
-            im.seek(index)
-            im.load()
-            frames.append(im.convert("RGBA").tobytes())
-    return frames
-
-
-OPS = [dispose << 8 | blend for dispose, blend in itertools.product((0, 1, 2), (0, 1))]
-
-
-@pytest.mark.parametrize("first", OPS)
-@pytest.mark.parametrize("second", OPS)
-def test_a_rotated_animation_plays_the_same_with_and_without_a_default_picture(
-    first: int, second: int
-) -> None:
-    """Every disposal and blend of the first two frames of three. The oracle
-    is the same animation whose first frame is the picture itself."""
-    last = pixels(GREEN, 3, 2)
-    apart = png(
-        count(3), STILL, control(0, ops=first), frame(1, pixels(CLEAR)),
-        control(2, 2, 2, ops=second), frame(3, pixels(BLUE, 2, 2)),
-        control(4, 3, 2, ops=1), frame(5, last), orientation=6,
-    )  # fmt: skip
-    plain = png(
-        count(3), control(0, ops=first), chunk(b"IDAT", pixels(CLEAR)),
-        control(1, 2, 2, ops=second), frame(2, pixels(BLUE, 2, 2)),
-        control(3, 3, 2, ops=1), frame(4, last), orientation=6,
-    )  # fmt: skip
-    got = _store(apart)
-    assert _played(got) == _played(_store(plain))
-    with Image.open(io.BytesIO(got)) as im:  # what a still reader shows
-        im.load()
-        assert im.convert("RGB").getpixel((0, 0)) == (255, 0, 0)
 
 
 def test_a_well_formed_animation_is_stored_as_it_came() -> None:
@@ -153,18 +112,27 @@ def _exif(entries: list[tuple[int, int, int, bytes]], order: str = "<") -> bytes
 
 @pytest.mark.parametrize("order", ["<", ">"])
 @pytest.mark.parametrize(
-    ("kind", "values", "value", "turned"),
-    [(3, 1, 6, True), (4, 1, 6, True), (3, 1, 9, False), (3, 1, 0, False), (2, 1, 6, False),
-     (3, 2, 6, False)],
+    ("kind", "values", "value", "shown"),
+    [(3, 1, 6, "turned"), (4, 1, 6, "refused"), (3, 1, 9, "upright"), (3, 1, 0, "upright"),
+     (2, 1, 6, "upright"), (3, 2, 6, "refused")],
 )  # fmt: skip
 def test_the_orientation_is_read_from_its_entry(
-    order: str, kind: int, values: int, value: int, turned: bool
+    order: str, kind: int, values: int, value: int, shown: str
 ) -> None:
+    """A file is turned only by an entry every reader turns it by: one SHORT
+    value from 1 to 8. A LONG, or two values, Chrome and Firefox ignore and
+    Pillow applies, so the file is refused; an ASCII entry or a value out of
+    range every reader ignores (``*-exif-*`` in ADR-0111's inventory). The
+    sixth round turned by a LONG and stored two values upright."""
     packed = struct.pack(order + ("I" if kind == 4 else "Hxx"), value)
     block = _exif([(0x010F, 2, 4, b"abc\x00"), (0x0112, kind, values, packed)], order)
     source = png(chunk(b"eXIf", block), STILL)
+    if shown == "refused":
+        with pytest.raises(ImageRefused):
+            _store(source)
+        return
     with Image.open(io.BytesIO(_store(source))) as im:
-        assert im.size == ((6, 8) if turned else (8, 6))
+        assert im.size == ((6, 8) if shown == "turned" else (8, 6))
 
 
 @pytest.mark.parametrize("length", range(0, 24))
@@ -181,17 +149,29 @@ def _gif() -> bytes:
     return buffer.getvalue()
 
 
-def test_a_gif_keeps_one_control_for_each_frame_and_the_loops_players_read() -> None:
+def test_a_gif_keeps_the_control_of_each_frame_and_the_loops_players_read() -> None:
     """Of two loop counts after the first frame Chrome applies the last, and
-    Firefox and Pillow none: the last stays, in its place."""
+    Firefox and Pillow none: the last stays, in its place. A plain text block
+    between a control and its frame goes, and the control stays: every reader
+    applies it to the frame (``gif-control-then-plain-text``)."""
     clean = _store(_gif())
     assert clean == _gif()
-    control = b"\x21\xf9\x04GPS!\x00"
     loop = b"\x21\xff\x0bNETSCAPE2.0\x03\x01GP\x00"
     text = b"\x21\x01\x0c" + bytes(12) + b"\x02hi\x00"
     first = clean.index(b"\x21\xf9")
-    crowded = clean[:first] + control * 3 + text + clean[first:-1] + loop * 2 + control + b";"
+    crowded = (
+        clean[: first + 8] + text + clean[first + 8 : -1] + loop * 2 + b"\x21\xf9\x04GPS!\x00;"
+    )
     assert _store(crowded) == clean[:-1] + loop + b";"
+
+
+def test_two_controls_before_one_frame_are_refused() -> None:
+    """Chrome and Firefox apply the last; Pillow merges them, taking the
+    transparency of the first that has one (``gif-control-twice``)."""
+    clean = _store(_gif())
+    first = clean.index(b"\x21\xf9")
+    with pytest.raises(ImageRefused):
+        _store(clean[:first] + b"\x21\xf9\x04\x01\x05\x00\x01\x00" + clean[first:])
 
 
 @pytest.mark.parametrize("marker", [b"\xff\xe0\x00\x10JFIF\x00GPS!GPS\x00\x00",

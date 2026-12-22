@@ -58,34 +58,65 @@ logos, by reportlab's decode check.
    `EXIF`/`XMP` and their header flags, GIF comment and application
    extensions, JPEG MPF images and anything after the end of the image. The
    pixels are not decoded, so they are unchanged, and a clean file comes
-   back byte for byte. What is kept is held to the form its specification
-   gives it, because a label is not evidence of what follows it: a JFIF
-   header is fourteen bytes and an Adobe one twelve, a JPEG table fills its
-   segment, a PNG ancillary chunk has its own length and appears once, a GIF
-   loop count is one sub-block, and a colour profile carries its signature
-   and ends where its header says. What exceeds the form is cut; a chunk
-   that is not what its name says is dropped, or the file is refused when it
-   could not be drawn without it. Where readers resolve a kept piece
-   differently, it stays where each of them reads it, or the file is refused:
-   a GIF keeps, for each of its two labels, the last loop count before the
-   first frame (Firefox and Pillow read no further) and the last after it
-   (Chrome reads the last of the file), and a PNG keeps a transparency only
-   when it is the only one, stands between the palette and the picture and
-   has its length. A WebP keeps one picture, or one in each
-   frame when its header says it is an animation: a second one is drawn by no
-   decoder, and only its label says what it is. A PNG is held to the order its
-   specification gives: one picture, the palette only of a picture that uses
-   one, as many frames as the animation declares, and nothing that describes
-   the picture after it. A JPEG has the scans its kind of picture has room
-   for (one for each component, or, when it is progressive, one for each bit
-   of a coefficient), and a table that no scan follows is dropped. A GIF frame
-   covers some of the canvas and has one control before it.
-3. When EXIF orientation is 2 to 8 the image is decoded, the orientation is
-   applied to the pixels and the image is encoded again (JPEG with its own
-   quantisation tables, WebP lossless when it was), and the result must pass
-   the same container walk with nothing to drop, or the request fails as an
-   internal error. The timing of an animation and the colour chunks of a PNG
-   are carried over.
+   back byte for byte.
+
+   The stored file must look as the upload did, to each reader that draws
+   it: Chrome, Firefox and Pillow are the readers measured. Every structure
+   the walk keeps, drops, moves or rewrites is listed below in the
+   inventory, crossed with each variation of position, count, length, form
+   and encoding that a reader may treat apart, and each cell was drawn by the
+   three as uploaded and as stored. A structure is **kept** in place byte for
+   byte; **dropped** only where every reader ignores it; **moved or
+   rewritten** only where every reader draws the result as it drew the
+   original (a JFIF loses its thumbnail and keeps its fourteen bytes, a PNG
+   palette loses the entries its depth cannot name, a WebP profile after the
+   bitstream moves before it); and the file is **refused** where the walk
+   would have to resolve a structure the readers read apart, or cannot keep
+   it equivalently (a colour profile is kept only when its parts join into
+   exactly one profile; a GIF loop block only as one `03 01` sub-block; a GIF
+   control only as four bytes, one to a frame; a PNG colour chunk only on
+   its side of the palette, once, of its length; a WebP only in the shape
+   libwebp accepts).
+
+   Readers that disagree about a structure the walk keeps byte for byte in
+   place are not a reason to refuse: each of them reads the stored file as
+   it read the upload, which is the property. Ten kept cells are of this
+   kind (a `gAMA` after the palette of a palette PNG, which Chrome
+   applies and Firefox ignores; a loop count after the first GIF frame,
+   which Chrome alone reads; a `bKGD` before the palette, on which Chrome
+   fails), besides the colour chunks Pillow ignores because it applies no
+   colour management. Refusing every disagreement instead is not something
+   a walk can do: whether a PNG pixel names an entry past the palette, which
+   readers draw differently, is known only by decoding every pixel.
+3. The orientation is applied only where every reader applies it. A still
+   JPEG whose first APP1 segment is an `Exif\0\0` block, or a still PNG with
+   one `eXIf` before its picture, whose first directory holds orientation
+   entries that are each one SHORT value and agree, is decoded, the
+   orientation applied to the pixels, and encoded again (JPEG with its own
+   quantisation tables, PNG with its colour chunks and profile in their
+   places), and the result must pass the same container walk with nothing to
+   drop, or the request fails as an internal error. Where every reader draws
+   the picture upright (an entry of another type that no reader reads, a
+   value outside 1 to 8, an orientation only in the second directory), the
+   tag goes with the EXIF and nothing turns. Everything else with an
+   orientation other than 1 is refused, because the readers apply it
+   differently: a LONG or SSHORT entry or one of two values (Pillow alone
+   applies it), two entries that differ (Chrome the first, Firefox and
+   Pillow the last), an Exif block behind an APP1 that is not one (Firefox
+   reads only the first APP1), a label `Exif\0\xff` (Chrome alone), an `eXIf` after the
+   picture, labelled or repeated (Pillow alone), an animated PNG (Firefox
+   draws it upright, Chrome and Pillow turn it), and any WebP (Chrome and
+   Firefox never turn one, Pillow turns one whose header flags its EXIF).
+
+   Until the seventh round the walk turned every orientation it could read:
+   a LONG entry, an animated PNG, a WebP. Each of those files looked turned
+   in the reader that applied the orientation and upright in the others, and
+   the stored file looked turned in all of them, so it changed what the
+   others showed; an Exif block after an XMP APP1 was turned for Firefox,
+   which had shown it upright. The task's own words, "so the image does not
+   rotate", are kept by refusing what the readers rotate apart. The
+   measurements are the `*-exif-*`, `png-eXIf-*` and `png-acTL-turned*`
+   cells of the inventory.
 4. The ICC profile is kept: it is colour data, and dropping it shifts the
    colours of a wide-gamut photo.
 5. HEIC/HEIF, AVIF, TIFF, JPEG XL, JPEG XR, JPEG 2000, camera raw files (those
@@ -99,15 +130,14 @@ logos, by reportlab's decode check.
    has its EXIF at the start.
 7. A canvas over `attachment_image_max_pixels` (50 million, read from the
    header before anything is decoded) is refused
-   (`attachment.image_too_large`), and so is a rotated animation whose frames
-   total more, each frame
-   counted for at least 16,384 pixels, because a frame costs time whatever its
-   size. A streamed image is held whole to be cleaned, so it is
-   bounded by `attachment_max_bytes_ceiling`, not by the streaming cap. The
-   pixel limit bounds memory and not work, so two more limits bound that: the
-   scans of a JPEG may write in all 24 times the samples of the largest
-   canvas (an ordinary progressive picture writes 14), and an image may be
-   made of a million segments, chunks or sub-blocks.
+   (`attachment.image_too_large`). Only a still is ever decoded, so the
+   canvas is what a decode costs. A streamed image is held whole to be
+   cleaned, so it is bounded by `attachment_max_bytes_ceiling`, not by the
+   streaming cap. The pixel limit bounds memory and not work, so two more
+   limits bound that: the scans of a JPEG may write in all 24 times the
+   samples of the largest canvas (an ordinary progressive picture writes
+   14), and an image may be made of a million segments, chunks or
+   sub-blocks.
 8. The stored type of an image is the type of its content, and the size
    recorded is the size of what was stored.
 9. The maintenance commands write through `storable` like an upload: a
@@ -143,27 +173,26 @@ What this does not protect against, and where it stops holding:
   before a scan, the common palette of a GIF whose frames all have their own.
 - Bytes in a field that is kept and that no pixel uses: the palette entries
   no pixel names, up to 765 bytes in each GIF colour table (so in each frame
-  that has its own) and in a PNG `PLTE`; the transparent index of a GIF
-  graphic control whose transparency flag is off; reserved bits. Clearing
-  the entries would need every pixel decoded, 3.6 s for a 49-megapixel
-  palette PNG and 8.4 s for a GIF against milliseconds for the walk, would
-  change 166 of this machine's 279 still palette GIFs and 286 of its 4,924
-  palette PNGs, and would not be what Pillow draws: it paints the background
-  entry, which no pixel need name, where a frame is disposed to background.
-- A picture that decoders draw differently is refused rather than changed: a
-  WebP whose header denies the transparency it holds; a PNG transparency
-  that is not the only one, stands after the picture or before the palette,
-  or is longer than the palette or of another length; a GIF loop count in a
-  sub-block of another size than three bytes. None of this machine's 4,483
-  PNGs with a transparency nor of its 294 GIFs is refused for it.
+  that has its own) and in a PNG `PLTE`, and their alphas, up to 255 bytes
+  in a PNG `tRNS`; the transparent index of a GIF graphic control whose
+  transparency flag is off; reserved bits. Clearing the entries would need
+  every pixel decoded, 3.6 s for a 49-megapixel palette PNG and 8.4 s for a
+  GIF against milliseconds for the walk, would change 166 of this machine's
+  279 still palette GIFs and 286 of its 4,924 palette PNGs, and would not be
+  what Pillow draws: it paints the background entry, which no pixel need
+  name, where a frame is disposed to background.
+- Bytes in a field that is kept whatever its value, because a reader may
+  read it and no rule says which values are honest: a PNG `pHYs` (9 bytes)
+  and the density of a JFIF (5 bytes).
+- A picture whose readers draw differently a structure the walk would
+  have to change is refused rather than changed (point 2), and so is an
+  orientation they apply differently (point 3): those files are not
+  stored, though a browser shows them. On this machine's 102,208 distinct
+  pictures the seventh round refuses 5 more than the sixth (below).
 - The ICC profile's description, which can name a device model.
 - Rows and objects stored before this record, except those the maintenance
   commands move. Cleaning them in place, and deciding what to do with a
   stored HEIC, is not part of this record.
-- An animated PNG with an orientation, a default picture that is not a frame
-  and a first frame smaller than the canvas is refused as unreadable: the
-  decoder used to rotate it draws that frame over the default picture. An
-  upright one is stored.
 - A 16-bit-per-channel RGB PNG with an orientation is reduced to 8 bits when
   it is rotated (Pillow decodes it as 8-bit); an upright one is untouched.
 - Past 50 million pixels nothing is stored; the limit is a deployment
@@ -212,18 +241,25 @@ same tool had no EXIF property at all and its dimensions transposed where
 the input was rotated. Decoding and rotating every upload, the rejected
 alternative, would have cost the upright rows the rotated rows' figure.
 
-What readers resolve differently was measured on Chrome 159 and Firefox 153
-(the pixels of a canvas and `ImageDecoder`'s repetition count), ImageMagick
-7.1.1 with libpng 1.6.48, gif2webp and Pillow 12.2. A PNG `tRNS` longer than
-the palette is applied by Chrome and Pillow and ignored by libpng; of two,
-the browsers and libpng apply the first and Pillow the last; one after the
-picture or before the palette is applied by Pillow alone; an empty one
-followed by a good one, the second by all. A GIF loop count is the last of
-the file for Chrome and gif2webp, the last before the first frame for Firefox
-and Pillow, and Pillow reads only `NETSCAPE2.0`. A `gAMA` repeated or after
-the picture is read first and in place by both browsers, which is what the
-walk keeps. Of twenty-five such files, the sixteen stored are read by both
-browsers as their sources were, and the nine others are refused.
+What readers resolve differently is the inventory at the end of this
+record. Before it, six rounds each fixed the cases a check had found, and
+each next check found their neighbours. On the inventory the sixth round
+stored 78 cells otherwise than the upload, in at least one reader: the
+cases of the sixth round's check (a GIF loop block of other sub-blocks, a
+GIF control of five or three bytes, a PNG colour chunk on the other side
+of the palette, an Exif block after an XMP one or labelled `Exif\0\xff`)
+and cases no check had named, among them a JFIF dropped with its thumbnail
+(without one, libjpeg reads three components named R, G and B as RGB: a red
+of 201,60,40 became 100,94,200 in all three readers), a PNG `eXIf` with a
+broken checksum that the walk turned and no reader applies, and WebP files
+libwebp refuses that the walk repaired.
+
+On this machine's pictures, 102,208 distinct files (63,444 JPEG, 37,579
+PNG, 761 GIF, 424 WebP), the seventh round refuses 5 that the sixth stored:
+2 JPEGs whose colour profile is shorter than the data its segments join,
+and 3 PNGs with a broken checksum, test files of two PNG decoders' suites
+of corrupt images. It stores none that the sixth refused, and of the files
+both store none comes back the same in one and changed in the other.
 
 Cost of files built to be slow, before and after the limits of point 7, on
 the same machine under load, `make_storable` alone:
@@ -235,4 +271,428 @@ the same machine under load, `make_storable` alone:
 | GIF, 94 MB of one-byte sub-blocks | 8.2 s | refused in 0.4 s |
 | PNG, 94 MB of empty chunks | 6.3 s | refused in 1.9 s |
 | PNG, orientation 6, 357 bytes, no picture of its own | never ended | refused before any decode |
-| WebP, orientation 6, 4 MB of 1x1 frames | 220 s | refused before any decode |
+| WebP, orientation 6, 4 MB of 1x1 frames | 220 s | refused: a WebP's orientation is refused (point 3) |
+
+## Inventory
+
+Every structure the walks of `mycelium_core.storable` keep, drop, move or
+rewrite, crossed with the variations a reader may treat apart: its
+position, its count, its length, its form and, for an orientation, its
+encoding. Each cell is a file built by `core/tests/test_storable_inventory.py`
+(the cell's name is its case there), drawn as uploaded and as stored by
+Chrome 159.0.8154.112 and Firefox 153.9.0esr, headless, through an `<img>`
+on a canvas and through `ImageDecoder`, and by Pillow 12.2.0 with
+`ImageOps.exif_transpose`; `scripts/measure_image_readers.py` draws them and
+writes this table. In no cell does a reader draw the stored file otherwise
+than the upload; the script fails when one does.
+
+What each reader column says about the upload: **applies** or **ignores**
+the structure (against the same file without it; Pillow applies no colour
+management, so it ignores every colour chunk and profile), **applies N** an
+orientation or **none**, **rep N** the repetitions a browser plays and
+**loop N** the count Pillow reads, **draws** the file (and **draws a** or
+**draws b** where the readers draw it apart), or **fails** to open it. The
+decision is what the walk does: **keep** the file byte for byte, **drop**
+or **rewrite** a piece, **move** one, **rotate** the picture, or **refuse**
+the file. `test_the_walk_decides_as_the_inventory_records` holds the walk to
+the decision of every row, and `test_the_inventory_lists_every_cell_once`
+holds the table to the cells.
+
+Of the 380 cells, 68 are kept as they came, 125 lose a piece, 52 are
+rewritten, moved or rotated, and 135 are refused. Seen on ca90e9ec, the
+sixth round: in 78 of them a reader drew the stored file otherwise.
+
+Cells that cannot be built, and why:
+
+- An orientation in a GIF: GIF89a has no EXIF block, and an XMP one is an
+  application extension, dropped as all of them are (`gif-xmp`).
+- An EXIF or ICC chunk inside a WebP frame: a frame holds only its picture,
+  and anything else in it is an unknown chunk (`webp-anim-frame-unknown-inside`).
+- A PNG palette pixel past the palette made equal for every reader: it is
+  found only by decoding every pixel (`png-PLTE-index-past-palette` is kept,
+  and the readers draw it apart).
+
+<!-- inventory:begin -->
+| Cell | Structure | Variation | Chrome | Firefox | Pillow | Decision |
+|---|---|---|---|---|---|---|
+| `png-gAMA-pal-before-plte` | PNG gAMA | palette, before PLTE | applies | applies | ignores | keep |
+| `png-gAMA-pal-after-plte` | PNG gAMA | palette, after PLTE | applies | ignores | ignores | keep |
+| `png-gAMA-pal-after-idat` | PNG gAMA | palette, after IDAT | ignores | ignores | ignores | drop gAMA |
+| `png-gAMA-pal-twice` | PNG gAMA | palette, twice before PLTE | applies | applies | ignores | drop gAMA |
+| `png-gAMA-pal-across-plte` | PNG gAMA | palette, before and after PLTE | applies | applies | ignores | drop gAMA |
+| `png-gAMA-pal-wrong-length` | PNG gAMA | palette, wrong length | ignores | ignores | ignores | refuse |
+| `png-gAMA-rgb` | PNG gAMA | RGB | applies | applies | ignores | keep |
+| `png-gAMA-rgb-after-suggested` | PNG gAMA | RGB, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-gAMA-rgba-after-suggested` | PNG gAMA | RGBA, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-gAMA-rgb-before-suggested` | PNG gAMA | RGB, before a suggested PLTE | applies | applies | ignores | drop PLTE |
+| `png-gAMA-rgb-after-idat` | PNG gAMA | RGB, after IDAT | ignores | ignores | ignores | drop gAMA |
+| `png-gAMA-rgb-twice` | PNG gAMA | RGB, twice | applies | applies | ignores | drop gAMA |
+| `png-gAMA-rgb-bad-crc` | PNG gAMA | RGB, wrong CRC | ignores | ignores | fails | refuse |
+| `png-gAMA-pal-turned-before-plte` | PNG gAMA | palette, orientation 6, before PLTE | applies | applies | ignores | rotate to 8x16 |
+| `png-gAMA-pal-turned-after-plte` | PNG gAMA | palette, orientation 6, after PLTE | applies | ignores | ignores | rotate to 8x16 |
+| `png-gAMA-rgb-turned` | PNG gAMA | RGB, orientation 6 | applies | applies | ignores | rotate to 8x16 |
+| `png-sRGB-pal-before-plte` | PNG sRGB | palette, before PLTE | applies | ignores | ignores | keep |
+| `png-sRGB-pal-after-plte` | PNG sRGB | palette, after PLTE | applies | ignores | ignores | keep |
+| `png-sRGB-pal-after-idat` | PNG sRGB | palette, after IDAT | ignores | ignores | ignores | drop sRGB |
+| `png-sRGB-pal-twice` | PNG sRGB | palette, twice before PLTE | applies | ignores | ignores | drop sRGB |
+| `png-sRGB-pal-across-plte` | PNG sRGB | palette, before and after PLTE | applies | ignores | ignores | drop sRGB |
+| `png-sRGB-pal-wrong-length` | PNG sRGB | palette, wrong length | ignores | ignores | ignores | refuse |
+| `png-sRGB-rgb` | PNG sRGB | RGB | applies | ignores | ignores | keep |
+| `png-sRGB-rgb-after-suggested` | PNG sRGB | RGB, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-sRGB-rgba-after-suggested` | PNG sRGB | RGBA, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-sRGB-rgb-before-suggested` | PNG sRGB | RGB, before a suggested PLTE | applies | ignores | ignores | drop PLTE |
+| `png-sRGB-rgb-after-idat` | PNG sRGB | RGB, after IDAT | ignores | ignores | ignores | drop sRGB |
+| `png-sRGB-rgb-twice` | PNG sRGB | RGB, twice | applies | ignores | ignores | drop sRGB |
+| `png-sRGB-rgb-bad-crc` | PNG sRGB | RGB, wrong CRC | ignores | ignores | fails | refuse |
+| `png-sRGB-pal-turned-before-plte` | PNG sRGB | palette, orientation 6, before PLTE | applies | ignores | ignores | rotate to 8x16 |
+| `png-sRGB-pal-turned-after-plte` | PNG sRGB | palette, orientation 6, after PLTE | applies | ignores | ignores | rotate to 8x16 |
+| `png-sRGB-rgb-turned` | PNG sRGB | RGB, orientation 6 | applies | ignores | ignores | rotate to 8x16 |
+| `png-cHRM-pal-before-plte` | PNG cHRM | palette, before PLTE | applies | applies | ignores | keep |
+| `png-cHRM-pal-after-plte` | PNG cHRM | palette, after PLTE | applies | ignores | ignores | keep |
+| `png-cHRM-pal-after-idat` | PNG cHRM | palette, after IDAT | ignores | ignores | ignores | drop cHRM |
+| `png-cHRM-pal-twice` | PNG cHRM | palette, twice before PLTE | applies | applies | ignores | drop cHRM |
+| `png-cHRM-pal-across-plte` | PNG cHRM | palette, before and after PLTE | applies | applies | ignores | drop cHRM |
+| `png-cHRM-pal-wrong-length` | PNG cHRM | palette, wrong length | ignores | ignores | fails | refuse |
+| `png-cHRM-rgb` | PNG cHRM | RGB | applies | applies | ignores | keep |
+| `png-cHRM-rgb-after-suggested` | PNG cHRM | RGB, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-cHRM-rgba-after-suggested` | PNG cHRM | RGBA, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-cHRM-rgb-before-suggested` | PNG cHRM | RGB, before a suggested PLTE | applies | applies | ignores | drop PLTE |
+| `png-cHRM-rgb-after-idat` | PNG cHRM | RGB, after IDAT | ignores | ignores | ignores | drop cHRM |
+| `png-cHRM-rgb-twice` | PNG cHRM | RGB, twice | applies | applies | ignores | drop cHRM |
+| `png-cHRM-rgb-bad-crc` | PNG cHRM | RGB, wrong CRC | ignores | ignores | fails | refuse |
+| `png-cHRM-pal-turned-before-plte` | PNG cHRM | palette, orientation 6, before PLTE | applies | applies | ignores | rotate to 8x16 |
+| `png-cHRM-pal-turned-after-plte` | PNG cHRM | palette, orientation 6, after PLTE | applies | ignores | ignores | rotate to 8x16 |
+| `png-cHRM-rgb-turned` | PNG cHRM | RGB, orientation 6 | applies | applies | ignores | rotate to 8x16 |
+| `png-iCCP-pal-before-plte` | PNG iCCP | palette, before PLTE | applies | applies | ignores | keep |
+| `png-iCCP-pal-after-plte` | PNG iCCP | palette, after PLTE | applies | ignores | ignores | keep |
+| `png-iCCP-pal-after-idat` | PNG iCCP | palette, after IDAT | ignores | ignores | ignores | drop iCCP |
+| `png-iCCP-pal-twice` | PNG iCCP | palette, twice before PLTE | applies | applies | ignores | drop iCCP |
+| `png-iCCP-pal-across-plte` | PNG iCCP | palette, before and after PLTE | applies | applies | ignores | drop iCCP |
+| `png-iCCP-pal-wrong-length` | PNG iCCP | palette, wrong length | ignores | ignores | ignores | refuse |
+| `png-iCCP-rgb` | PNG iCCP | RGB | applies | applies | ignores | keep |
+| `png-iCCP-rgb-after-suggested` | PNG iCCP | RGB, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-iCCP-rgba-after-suggested` | PNG iCCP | RGBA, after a suggested PLTE | applies | ignores | ignores | refuse |
+| `png-iCCP-rgb-before-suggested` | PNG iCCP | RGB, before a suggested PLTE | applies | applies | ignores | drop PLTE |
+| `png-iCCP-rgb-after-idat` | PNG iCCP | RGB, after IDAT | ignores | ignores | ignores | drop iCCP |
+| `png-iCCP-rgb-twice` | PNG iCCP | RGB, twice | applies | applies | ignores | drop iCCP |
+| `png-iCCP-rgb-bad-crc` | PNG iCCP | RGB, wrong CRC | ignores | applies | fails | refuse |
+| `png-iCCP-pal-turned-before-plte` | PNG iCCP | palette, orientation 6, before PLTE | applies | applies | ignores | rotate to 8x16 |
+| `png-iCCP-pal-turned-after-plte` | PNG iCCP | palette, orientation 6, after PLTE | applies | ignores | ignores | rotate to 8x16 |
+| `png-iCCP-rgb-turned` | PNG iCCP | RGB, orientation 6 | applies | applies | ignores | rotate to 8x16 |
+| `png-cICP-pal-before-plte` | PNG cICP | palette, before PLTE | applies | applies | ignores | keep |
+| `png-cICP-pal-after-plte` | PNG cICP | palette, after PLTE | ignores | ignores | ignores | keep |
+| `png-cICP-pal-after-idat` | PNG cICP | palette, after IDAT | ignores | ignores | ignores | drop cICP |
+| `png-cICP-pal-twice` | PNG cICP | palette, twice before PLTE | applies | applies | ignores | drop cICP |
+| `png-cICP-pal-across-plte` | PNG cICP | palette, before and after PLTE | applies | applies | ignores | drop cICP |
+| `png-cICP-pal-wrong-length` | PNG cICP | palette, wrong length | ignores | ignores | ignores | drop cICP |
+| `png-cICP-rgb` | PNG cICP | RGB | applies | applies | ignores | keep |
+| `png-cICP-rgb-after-suggested` | PNG cICP | RGB, after a suggested PLTE | ignores | ignores | ignores | refuse |
+| `png-cICP-rgba-after-suggested` | PNG cICP | RGBA, after a suggested PLTE | ignores | ignores | ignores | refuse |
+| `png-cICP-rgb-before-suggested` | PNG cICP | RGB, before a suggested PLTE | applies | applies | ignores | drop PLTE |
+| `png-cICP-rgb-after-idat` | PNG cICP | RGB, after IDAT | ignores | ignores | ignores | drop cICP |
+| `png-cICP-rgb-twice` | PNG cICP | RGB, twice | applies | applies | ignores | drop cICP |
+| `png-cICP-rgb-bad-crc` | PNG cICP | RGB, wrong CRC | ignores | ignores | fails | refuse |
+| `png-cICP-pal-turned-before-plte` | PNG cICP | palette, orientation 6, before PLTE | applies | applies | ignores | rotate to 8x16 |
+| `png-cICP-pal-turned-after-plte` | PNG cICP | palette, orientation 6, after PLTE | ignores | ignores | ignores | rotate to 8x16 |
+| `png-cICP-rgb-turned` | PNG cICP | RGB, orientation 6 | applies | applies | ignores | rotate to 8x16 |
+| `png-mDCV-pal-before-plte` | PNG mDCV | palette, before PLTE | ignores | ignores | ignores | keep |
+| `png-mDCV-pal-after-plte` | PNG mDCV | palette, after PLTE | ignores | ignores | ignores | keep |
+| `png-mDCV-pal-after-idat` | PNG mDCV | palette, after IDAT | ignores | ignores | ignores | drop mDCV |
+| `png-mDCV-pal-twice` | PNG mDCV | palette, twice before PLTE | ignores | ignores | ignores | drop mDCV |
+| `png-mDCV-pal-across-plte` | PNG mDCV | palette, before and after PLTE | ignores | ignores | ignores | drop mDCV |
+| `png-mDCV-pal-wrong-length` | PNG mDCV | palette, wrong length | ignores | ignores | ignores | drop mDCV |
+| `png-mDCV-rgb` | PNG mDCV | RGB | ignores | ignores | ignores | keep |
+| `png-mDCV-rgb-after-suggested` | PNG mDCV | RGB, after a suggested PLTE | ignores | ignores | ignores | refuse |
+| `png-mDCV-rgba-after-suggested` | PNG mDCV | RGBA, after a suggested PLTE | ignores | ignores | ignores | refuse |
+| `png-mDCV-rgb-before-suggested` | PNG mDCV | RGB, before a suggested PLTE | ignores | ignores | ignores | drop PLTE |
+| `png-mDCV-rgb-after-idat` | PNG mDCV | RGB, after IDAT | ignores | ignores | ignores | drop mDCV |
+| `png-mDCV-rgb-twice` | PNG mDCV | RGB, twice | ignores | ignores | ignores | drop mDCV |
+| `png-mDCV-rgb-bad-crc` | PNG mDCV | RGB, wrong CRC | ignores | ignores | fails | refuse |
+| `png-mDCV-pal-turned-before-plte` | PNG mDCV | palette, orientation 6, before PLTE | ignores | ignores | ignores | rotate to 8x16 |
+| `png-mDCV-pal-turned-after-plte` | PNG mDCV | palette, orientation 6, after PLTE | ignores | ignores | ignores | rotate to 8x16 |
+| `png-mDCV-rgb-turned` | PNG mDCV | RGB, orientation 6 | ignores | ignores | ignores | rotate to 8x16 |
+| `png-cLLI-pal-before-plte` | PNG cLLI | palette, before PLTE | ignores | ignores | ignores | keep |
+| `png-cLLI-pal-after-plte` | PNG cLLI | palette, after PLTE | ignores | ignores | ignores | keep |
+| `png-cLLI-pal-after-idat` | PNG cLLI | palette, after IDAT | ignores | ignores | ignores | drop cLLI |
+| `png-cLLI-pal-twice` | PNG cLLI | palette, twice before PLTE | ignores | ignores | ignores | drop cLLI |
+| `png-cLLI-pal-across-plte` | PNG cLLI | palette, before and after PLTE | ignores | ignores | ignores | drop cLLI |
+| `png-cLLI-pal-wrong-length` | PNG cLLI | palette, wrong length | ignores | ignores | ignores | drop cLLI |
+| `png-cLLI-rgb` | PNG cLLI | RGB | ignores | ignores | ignores | keep |
+| `png-cLLI-rgb-after-suggested` | PNG cLLI | RGB, after a suggested PLTE | ignores | ignores | ignores | refuse |
+| `png-cLLI-rgba-after-suggested` | PNG cLLI | RGBA, after a suggested PLTE | ignores | ignores | ignores | refuse |
+| `png-cLLI-rgb-before-suggested` | PNG cLLI | RGB, before a suggested PLTE | ignores | ignores | ignores | drop PLTE |
+| `png-cLLI-rgb-after-idat` | PNG cLLI | RGB, after IDAT | ignores | ignores | ignores | drop cLLI |
+| `png-cLLI-rgb-twice` | PNG cLLI | RGB, twice | ignores | ignores | ignores | drop cLLI |
+| `png-cLLI-rgb-bad-crc` | PNG cLLI | RGB, wrong CRC | ignores | ignores | fails | refuse |
+| `png-cLLI-pal-turned-before-plte` | PNG cLLI | palette, orientation 6, before PLTE | ignores | ignores | ignores | rotate to 8x16 |
+| `png-cLLI-pal-turned-after-plte` | PNG cLLI | palette, orientation 6, after PLTE | ignores | ignores | ignores | rotate to 8x16 |
+| `png-cLLI-rgb-turned` | PNG cLLI | RGB, orientation 6 | ignores | ignores | ignores | rotate to 8x16 |
+| `png-sRGB-then-iCCP` | PNG sRGB and iCCP | sRGB then iCCP | applies | applies | ignores | keep |
+| `png-iCCP-then-sRGB` | PNG sRGB and iCCP | iCCP then sRGB | applies | applies | ignores | keep |
+| `png-gAMA-then-iCCP` | PNG sRGB and iCCP | gAMA then iCCP | applies | applies | ignores | keep |
+| `png-iCCP-name-empty` | PNG iCCP | name empty | ignores | ignores | ignores | refuse |
+| `png-iCCP-name-80` | PNG iCCP | name 80 | applies | ignores | ignores | refuse |
+| `png-iCCP-method-1` | PNG iCCP | method 1 | ignores | ignores | fails | refuse |
+| `png-iCCP-bytes-after-profile` | PNG iCCP | bytes after profile | applies | applies | ignores | refuse |
+| `png-iCCP-bytes-after-stream` | PNG iCCP | bytes after stream | applies | applies | ignores | refuse |
+| `png-iCCP-header-shorter` | PNG iCCP | header shorter | ignores | ignores | ignores | refuse |
+| `png-iCCP-header-longer` | PNG iCCP | header longer | ignores | ignores | ignores | refuse |
+| `png-iCCP-stream-cut` | PNG iCCP | stream cut | ignores | ignores | ignores | refuse |
+| `png-iCCP-no-acsp` | PNG iCCP | no acsp | ignores | ignores | ignores | refuse |
+| `png-iCCP-not-a-profile-after-idat` | PNG iCCP | not a profile after idat | ignores | ignores | ignores | refuse |
+| `png-pHYs-rgb` | PNG pHYs | RGB | ignores | ignores | ignores | keep |
+| `png-pHYs-after-idat` | PNG pHYs | RGB, after IDAT | ignores | ignores | ignores | drop pHYs |
+| `png-pHYs-twice` | PNG pHYs | RGB, twice | ignores | ignores | ignores | drop pHYs |
+| `png-pHYs-wrong-length` | PNG pHYs | RGB, wrong length | ignores | ignores | ignores | refuse |
+| `png-pHYs-after-suggested` | PNG pHYs | RGB, after a suggested PLTE | ignores | ignores | ignores | drop PLTE |
+| `png-sBIT-rgb` | PNG sBIT | RGB | ignores | ignores | ignores | keep |
+| `png-sBIT-after-idat` | PNG sBIT | RGB, after IDAT | ignores | ignores | ignores | drop sBIT |
+| `png-sBIT-twice` | PNG sBIT | RGB, twice | ignores | ignores | ignores | drop sBIT |
+| `png-sBIT-wrong-length` | PNG sBIT | RGB, wrong length | ignores | ignores | ignores | drop sBIT |
+| `png-sBIT-after-suggested` | PNG sBIT | RGB, after a suggested PLTE | ignores | ignores | ignores | drop PLTE |
+| `png-bKGD-rgb` | PNG bKGD | RGB | ignores | ignores | ignores | keep |
+| `png-bKGD-after-idat` | PNG bKGD | RGB, after IDAT | ignores | ignores | ignores | drop bKGD |
+| `png-bKGD-twice` | PNG bKGD | RGB, twice | ignores | ignores | ignores | drop bKGD |
+| `png-bKGD-wrong-length` | PNG bKGD | RGB, wrong length | ignores | ignores | ignores | drop bKGD |
+| `png-bKGD-after-suggested` | PNG bKGD | RGB, after a suggested PLTE | ignores | ignores | ignores | drop PLTE |
+| `png-gAMA-wrong-length-after-idat` | PNG gAMA | wrong length, after IDAT | ignores | ignores | fails | refuse |
+| `png-sBIT-pal-after-plte` | PNG sBIT | palette, after PLTE | ignores | ignores | ignores | keep |
+| `png-bKGD-pal-before-plte` | PNG bKGD | palette, before PLTE | fails | ignores | ignores | keep |
+| `png-bKGD-rgba-clear` | PNG bKGD | RGBA, transparent pixels | draws a | draws a | draws b | keep |
+| `png-PLTE-palette` | PNG PLTE | palette (control) | draws | draws | draws | keep |
+| `png-PLTE-rgb-suggested` | PNG PLTE | RGB, suggested | ignores | ignores | ignores | drop PLTE |
+| `png-PLTE-rgba-suggested` | PNG PLTE | RGBA, suggested | ignores | ignores | ignores | drop PLTE |
+| `png-PLTE-grey` | PNG PLTE | grey, forbidden | ignores | ignores | ignores | drop PLTE |
+| `png-PLTE-grey-alpha` | PNG PLTE | grey and alpha, forbidden | ignores | ignores | ignores | drop PLTE |
+| `png-PLTE-palette-twice` | PNG PLTE | palette, twice | fails | fails | draws | refuse |
+| `png-PLTE-palette-after-idat` | PNG PLTE | palette, again after IDAT | draws | fails | draws | refuse |
+| `png-PLTE-rgb-suggested-twice` | PNG PLTE | RGB, suggested twice | fails | ignores | ignores | refuse |
+| `png-PLTE-rgb-suggested-after-idat` | PNG PLTE | RGB, suggested after IDAT | ignores | ignores | ignores | drop PLTE |
+| `png-PLTE-past-depth` | PNG PLTE | depth 1, three entries | draws | draws | draws | rewrite PLTE |
+| `png-PLTE-length-7` | PNG PLTE | length 7 | draws | fails | draws | refuse |
+| `png-PLTE-bad-crc` | PNG PLTE | wrong CRC | fails | fails | fails | refuse |
+| `png-PLTE-index-past-palette` | PNG PLTE | a pixel names an entry past it | draws a | draws b | draws b | keep |
+| `png-tRNS-palette` | PNG tRNS | palette (control) | applies | applies | applies | keep |
+| `png-tRNS-palette-twice` | PNG tRNS | palette, twice | applies | applies | applies | refuse |
+| `png-tRNS-before-plte` | PNG tRNS | palette, before PLTE | ignores | ignores | applies | refuse |
+| `png-tRNS-after-idat` | PNG tRNS | palette, after IDAT | ignores | ignores | applies | refuse |
+| `png-tRNS-longer` | PNG tRNS | palette, longer than PLTE | applies | ignores | applies | refuse |
+| `png-tRNS-bad-crc` | PNG tRNS | palette, wrong CRC | ignores | ignores | fails | refuse |
+| `png-tRNS-rgb` | PNG tRNS | RGB (control) | applies | applies | applies | keep |
+| `png-tRNS-rgb-length-4` | PNG tRNS | RGB, length 4 | ignores | ignores | fails | refuse |
+| `png-tRNS-rgb-after-suggested` | PNG tRNS | RGB, after a suggested PLTE | applies | applies | applies | drop PLTE |
+| `png-tRNS-rgba` | PNG tRNS | RGBA, forbidden | ignores | ignores | ignores | drop tRNS |
+| `png-tRNS-grey-alpha` | PNG tRNS | grey and alpha, forbidden | ignores | ignores | ignores | drop tRNS |
+| `png-tRNS-grey` | PNG tRNS | grey (control) | applies | applies | applies | keep |
+| `png-drop-tEXt` | PNG ancillary dropped | tEXt | ignores | ignores | ignores | drop tEXt |
+| `png-drop-zTXt` | PNG ancillary dropped | zTXt | ignores | ignores | ignores | drop zTXt |
+| `png-drop-iTXt` | PNG ancillary dropped | iTXt | ignores | ignores | ignores | drop iTXt |
+| `png-drop-tIME` | PNG ancillary dropped | tIME | ignores | ignores | ignores | drop tIME |
+| `png-drop-sPLT` | PNG ancillary dropped | sPLT | ignores | ignores | ignores | drop sPLT |
+| `png-drop-oFFs` | PNG ancillary dropped | oFFs | ignores | ignores | ignores | drop oFFs |
+| `png-drop-sTER` | PNG ancillary dropped | sTER | ignores | ignores | ignores | drop sTER |
+| `png-drop-dSIG` | PNG ancillary dropped | dSIG | ignores | ignores | ignores | drop dSIG |
+| `png-drop-prVt` | PNG ancillary dropped | prVt | ignores | ignores | ignores | drop prVt |
+| `png-drop-hIST` | PNG ancillary dropped | hIST | ignores | ignores | ignores | drop hIST |
+| `png-critical-unknown` | PNG critical chunks | unknown critical chunk | fails | fails | draws | refuse |
+| `png-IDAT-split` | PNG critical chunks | IDAT split in two | draws | draws | draws | keep |
+| `png-IDAT-interrupted` | PNG critical chunks | IDAT split by a tEXt | draws | fails | fails | refuse |
+| `png-IDAT-empty-after` | PNG critical chunks | an empty IDAT after a tEXt | draws | draws | draws | refuse |
+| `png-IHDR-twice` | PNG critical chunks | IHDR twice | fails | fails | draws | refuse |
+| `png-IEND-trailer` | PNG critical chunks | bytes after IEND | ignores | ignores | ignores | drop bytes after IEND |
+| `png-IEND-payload` | PNG critical chunks | IEND with a payload | draws | draws | draws | refuse |
+| `png-eXIf-short-II` | PNG eXIf orientation | short II | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-eXIf-short-MM` | PNG eXIf orientation | short MM | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-eXIf-long` | PNG eXIf orientation | long | none | none | applies 6 | refuse |
+| `png-eXIf-long-count-2` | PNG eXIf orientation | long count 2 | none | none | none | refuse |
+| `png-eXIf-sshort` | PNG eXIf orientation | sshort | none | none | applies 6 | refuse |
+| `png-eXIf-byte` | PNG eXIf orientation | byte | none | none | none | drop eXIf |
+| `png-eXIf-ascii` | PNG eXIf orientation | ascii | none | none | none | drop eXIf |
+| `png-eXIf-count-2` | PNG eXIf orientation | count 2 | none | none | applies 6 | refuse |
+| `png-eXIf-value-9` | PNG eXIf orientation | value 9 | none | none | none | drop eXIf |
+| `png-eXIf-value-0` | PNG eXIf orientation | value 0 | none | none | none | drop eXIf |
+| `png-eXIf-two-entries-6-then-3` | PNG eXIf orientation | two entries 6 then 3 | applies 6 | applies 3 | applies 3 | refuse |
+| `png-eXIf-after-another-tag` | PNG eXIf orientation | after another tag | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-eXIf-second-directory-only` | PNG eXIf orientation | second directory only | none | none | none | drop eXIf |
+| `png-eXIf-directory-at-16` | PNG eXIf orientation | directory at 16 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-eXIf-orientation-1` | PNG eXIf orientation | orientation 1 | none | none | none | drop eXIf |
+| `png-eXIf-after-idat` | PNG eXIf orientation | after IDAT | none | none | applies 6 | refuse |
+| `png-eXIf-labelled` | PNG eXIf orientation | with an Exif\0\0 label | none | none | applies 6 | refuse |
+| `png-eXIf-twice-6-3` | PNG eXIf orientation | twice, 6 then 3 | applies 6 | applies 6 | applies 3 | refuse |
+| `png-eXIf-twice-1-6` | PNG eXIf orientation | twice, 1 then 6 | none | none | applies 6 | refuse |
+| `png-eXIf-bad-crc` | PNG eXIf orientation | wrong CRC | none | none | fails | refuse |
+| `png-eXIf-palette` | PNG eXIf orientation | palette, after PLTE | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-eXIf-palette-before-plte` | PNG eXIf orientation | palette, before PLTE | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-acTL-control` | PNG acTL | 3 plays (control) | rep 2 | rep 2 | loop 3 | keep |
+| `png-acTL-twice` | PNG acTL | twice, 3 then 5 plays | rep 2 | rep 2 | loop 3, 1 frames | refuse |
+| `png-acTL-after-idat` | PNG acTL | after IDAT | rep 0, 1 frames | rep 0, 1 frames | loop 0, 1 frames | drop acTL |
+| `png-acTL-no-frames` | PNG acTL | 0 frames | rep 0, 1 frames | rep 0, 1 frames | loop None, 1 frames | refuse |
+| `png-acTL-fewer` | PNG acTL | 1 frame declared of 2 | rep 0, 1 frames | rep Infinity, 1 frames | loop 0, 1 frames | drop fcTL; drop fdAT |
+| `png-acTL-more` | PNG acTL | 3 frames declared of 2 | rep Infinity | draws a still | fails | refuse |
+| `png-acTL-length-9` | PNG acTL | length 9 | rep 0, 1 frames | rep 0, 1 frames | loop 0 | refuse |
+| `png-acTL-turned` | PNG acTL | orientation 6, after acTL | applies 6 | none | applies 6 | refuse |
+| `png-acTL-turned-exif-first` | PNG acTL | orientation 6, before acTL | applies 6 | none | applies 6 | refuse |
+| `gif-loop-control` | GIF loop block | 03 01, count 3 (control) | rep 3 | rep 3 | loop 3 | keep |
+| `gif-loop-absent` | GIF loop block | none | rep 0 | rep 0 | loop None | keep |
+| `gif-loop-two-sub-blocks` | GIF loop block | two loop sub-blocks, 0 then 3 | rep Infinity | rep 3 | loop 0 | refuse |
+| `gif-loop-id-9` | GIF loop block | sub-block id 9 | rep 0 | rep 3 | loop None | refuse |
+| `gif-loop-buffering-only` | GIF loop block | a buffering sub-block only | rep 0 | rep 0 | loop None | refuse |
+| `gif-loop-buffering-then-loop` | GIF loop block | buffering, then loop | rep 0 | rep 3 | loop None | refuse |
+| `gif-loop-loop-then-buffering` | GIF loop block | loop, then buffering | rep 3 | rep 3 | loop 3 | refuse |
+| `gif-loop-size-5` | GIF loop block | loop sub-block of 5 bytes | rep 0 | rep 3 | loop 3 | refuse |
+| `gif-loop-size-2` | GIF loop block | loop sub-block of 2 bytes | rep 0 | fails | loop None | refuse |
+| `gif-loop-size-1` | GIF loop block | loop sub-block of 1 byte | rep 0 | fails | loop None | refuse |
+| `gif-loop-no-sub-block` | GIF loop block | no sub-block | fails | rep 0 | fails | refuse |
+| `gif-loop-label-12` | GIF loop block | label of 12 bytes, NETSCAPE2.0X | rep 0 | rep 0 | loop 3 | refuse |
+| `gif-loop-label-10` | GIF loop block | label of 10 bytes, NETSCAPE2. | rep 0 | rep 0 | loop None | drop application NETSCAPE2. |
+| `gif-loop-netscape-2-1` | GIF loop block | label NETSCAPE2.1 | rep 0 | rep 0 | loop None | drop application NETSCAPE2.1 |
+| `gif-loop-lower-case` | GIF loop block | label netscape2.0 | rep 0 | rep 0 | loop None | drop application netscape2.0 |
+| `gif-loop-animexts` | GIF loop block | label ANIMEXTS1.0 | rep 3 | rep 3 | loop None | keep |
+| `gif-loop-twice` | GIF loop block | twice before the first frame, 3 then 5 | rep 5 | rep 5 | loop 5 | drop application NETSCAPE2.0 |
+| `gif-loop-after-xmp` | GIF loop block | after an XMP block | rep 3 | rep 3 | loop 3 | drop application XMP DataXMP |
+| `gif-loop-after-first-frame` | GIF loop block | after the first frame | rep 3 | rep 0 | loop None | keep |
+| `gif-loop-before-and-after` | GIF loop block | 3 before and 5 after the first frame | rep 5 | rep 3 | loop 3 | keep |
+| `gif-control-control` | GIF graphic control | 4 bytes, 500 ms, transparent (control) | applies | applies | applies | keep |
+| `gif-control-size-5` | GIF graphic control | 5 bytes | fails | applies | applies | refuse |
+| `gif-control-size-3` | GIF graphic control | 3 bytes | fails | applies | fails | refuse |
+| `gif-control-size-6` | GIF graphic control | 6 bytes | fails | applies | applies | refuse |
+| `gif-control-size-0` | GIF graphic control | 0 bytes | fails | ignores | applies | refuse |
+| `gif-control-extra-sub-block` | GIF graphic control | 4 bytes and another sub-block | fails | applies | applies | refuse |
+| `gif-control-twice` | GIF graphic control | twice, the second opaque for 1 s | applies | applies | applies | refuse |
+| `gif-control-twice-reversed` | GIF graphic control | twice, the first opaque for 1 s | applies | applies | applies | refuse |
+| `gif-control-then-comment` | GIF graphic control | a comment between it and the frame | applies | applies | applies | drop comment |
+| `gif-control-then-application` | GIF graphic control | an application block between it and the frame | applies | applies | applies | drop application XMP DataXMP |
+| `gif-control-then-plain-text` | GIF graphic control | a plain text block between it and the frame | applies | applies | applies | drop plain text |
+| `gif-control-then-plain-text-then-another` | GIF graphic control | plain text, then a second control | applies | applies | applies | refuse |
+| `gif-control-flag-off` | GIF graphic control | transparency flag off, index set | applies | applies | applies | keep |
+| `gif-control-disposal-7` | GIF graphic control | disposal 7, reserved | applies | applies | applies | keep |
+| `gif-control-after-last-frame` | GIF graphic control | after the last frame | ignores | ignores | ignores | drop control |
+| `gif-comment` | GIF other blocks | comment | ignores | ignores | ignores | drop comment |
+| `gif-plain-text` | GIF other blocks | plain text | ignores | ignores | ignores | drop plain text |
+| `gif-extension-02` | GIF other blocks | extension label 02 | ignores | ignores | ignores | drop extension 02 |
+| `gif-xmp` | GIF other blocks | XMP block | ignores | ignores | ignores | drop application XMP DataXMP |
+| `gif-trailer-bytes` | GIF other blocks | bytes after the trailer | ignores | ignores | ignores | drop bytes after the trailer |
+| `gif-no-trailer` | GIF other blocks | no trailer | ignores | ignores | ignores | refuse |
+| `gif-frame-partly-outside` | GIF other blocks | first frame partly outside the canvas | applies | applies | applies | keep |
+| `gif-frame-outside` | GIF other blocks | first frame outside the canvas | applies | applies | applies | refuse |
+| `jpeg-exif-short-II` | JPEG Exif orientation | short II | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-short-MM` | JPEG Exif orientation | short MM | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-long` | JPEG Exif orientation | long | none | none | applies 6 | refuse |
+| `jpeg-exif-long-count-2` | JPEG Exif orientation | long count 2 | none | none | none | refuse |
+| `jpeg-exif-sshort` | JPEG Exif orientation | sshort | none | none | applies 6 | refuse |
+| `jpeg-exif-byte` | JPEG Exif orientation | byte | none | none | none | drop APP1 Exif |
+| `jpeg-exif-ascii` | JPEG Exif orientation | ascii | none | none | none | drop APP1 Exif |
+| `jpeg-exif-count-2` | JPEG Exif orientation | count 2 | none | none | applies 6 | refuse |
+| `jpeg-exif-value-9` | JPEG Exif orientation | value 9 | none | none | none | drop APP1 Exif |
+| `jpeg-exif-value-0` | JPEG Exif orientation | value 0 | none | none | none | drop APP1 Exif |
+| `jpeg-exif-two-entries-6-then-3` | JPEG Exif orientation | two entries 6 then 3 | applies 6 | applies 3 | applies 3 | refuse |
+| `jpeg-exif-after-another-tag` | JPEG Exif orientation | after another tag | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-second-directory-only` | JPEG Exif orientation | second directory only | none | none | none | drop APP1 Exif |
+| `jpeg-exif-directory-at-16` | JPEG Exif orientation | directory at 16 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-orientation-1` | JPEG Exif orientation | orientation 1 | none | none | none | drop APP1 Exif |
+| `jpeg-exif-label-00ff` | JPEG Exif orientation | label Exif\0\xff | applies 6 | none | none | refuse |
+| `jpeg-exif-label-0058` | JPEG Exif orientation | label Exif\0X | applies 6 | none | none | refuse |
+| `jpeg-exif-label-lower-case` | JPEG Exif orientation | label exif\0\0 | none | none | none | drop APP1 |
+| `jpeg-exif-no-label` | JPEG Exif orientation | no label | none | none | none | drop APP1 |
+| `jpeg-exif-after-xmp` | JPEG Exif orientation | after an XMP APP1 | applies 6 | none | applies 6 | refuse |
+| `jpeg-exif-before-xmp` | JPEG Exif orientation | before an XMP APP1 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-twice-6-3` | JPEG Exif orientation | two Exif APP1, 6 then 3 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-twice-1-6` | JPEG Exif orientation | two Exif APP1, 1 then 6 | none | none | none | drop APP1 Exif |
+| `jpeg-exif-00ff-then-0000` | JPEG Exif orientation | Exif\0\xff with 3, then Exif\0\0 with 6 | applies 3 | none | applies 6 | refuse |
+| `jpeg-exif-directory-count-past-segment` | JPEG Exif orientation | a directory counting more entries than the segment holds | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-after-sof` | JPEG Exif orientation | after SOF | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-after-jfif` | JPEG Exif orientation | after JFIF | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-exif-between-scans` | JPEG Exif orientation | between the scans of a progressive picture | none | none | none | drop APP1 Exif |
+| `jpeg-jfif-rgb-named` | JPEG JFIF | components named R, G, B, a JFIF (control) | applies | applies | applies | keep |
+| `jpeg-jfif-rgb-named-none` | JPEG JFIF | components named R, G, B, no JFIF | ignores | ignores | ignores | keep |
+| `jpeg-jfif-rgb-named-thumbnail` | JPEG JFIF | components named R, G, B, a JFIF with a thumbnail | applies | applies | applies | rewrite APP0 JFIF |
+| `jpeg-jfif-rgb-named-13` | JPEG JFIF | components named R, G, B, a JFIF of 13 bytes | ignores | ignores | ignores | drop APP0 JFIF |
+| `jpeg-jfif-rgb-named-jfxx` | JPEG JFIF | components named R, G, B, a JFXX only | ignores | ignores | ignores | drop APP0 JFXX |
+| `jpeg-jfif-rgb-named-version-9` | JPEG JFIF | components named R, G, B, a JFIF of version 9.9 | applies | applies | applies | keep |
+| `jpeg-jfif-rgb-named-after-sof` | JPEG JFIF | components named R, G, B, a JFIF after SOF | applies | applies | applies | keep |
+| `jpeg-jfif-twice` | JPEG JFIF | twice | ignores | ignores | ignores | drop APP0 JFIF |
+| `jpeg-jfif-longer` | JPEG JFIF | bytes after its fourteen | ignores | ignores | ignores | rewrite APP0 JFIF |
+| `jpeg-adobe-0` | JPEG Adobe | transform 0 on YCbCr data | applies | applies | applies | keep |
+| `jpeg-adobe-1` | JPEG Adobe | transform 1 (control) | ignores | ignores | ignores | keep |
+| `jpeg-adobe-11` | JPEG Adobe | transform 0, 11 bytes | ignores | ignores | ignores | drop APP14 Adobe |
+| `jpeg-adobe-14` | JPEG Adobe | transform 0, 14 bytes | applies | applies | applies | rewrite APP14 Adobe |
+| `jpeg-adobe-twice-1-0` | JPEG Adobe | twice, 1 then 0 | applies | applies | applies | drop APP14 Adobe |
+| `jpeg-adobe-twice-0-1` | JPEG Adobe | twice, 0 then 1 | ignores | ignores | ignores | drop APP14 Adobe |
+| `jpeg-adobe-after-sof` | JPEG Adobe | transform 0, after SOF | applies | applies | applies | keep |
+| `jpeg-adobe-between-scans` | JPEG Adobe | transform 0, between progressive scans | ignores | ignores | ignores | keep |
+| `jpeg-adobe-with-jfif` | JPEG Adobe | transform 0 beside a JFIF | ignores | ignores | ignores | keep |
+| `jpeg-icc-one` | JPEG ICC | one segment (control) | applies | applies | ignores | keep |
+| `jpeg-icc-two` | JPEG ICC | two segments in order | applies | applies | ignores | keep |
+| `jpeg-icc-two-reversed` | JPEG ICC | two segments, 2 then 1 | applies | applies | ignores | keep |
+| `jpeg-icc-three-shuffled` | JPEG ICC | three segments, 3, 1, 2 | applies | applies | ignores | keep |
+| `jpeg-icc-numbered-1-twice` | JPEG ICC | two segments both numbered 1 | ignores | ignores | ignores | refuse |
+| `jpeg-icc-one-of-two` | JPEG ICC | one segment that says 1 of 2 | ignores | ignores | ignores | refuse |
+| `jpeg-icc-numbered-0` | JPEG ICC | one segment numbered 0 | ignores | ignores | ignores | refuse |
+| `jpeg-icc-bytes-after` | JPEG ICC | bytes after the profile | applies | applies | ignores | refuse |
+| `jpeg-icc-no-acsp` | JPEG ICC | no acsp signature | ignores | applies | ignores | refuse |
+| `jpeg-icc-two-profiles` | JPEG ICC | two profiles, each 1 of 1 | applies | ignores | ignores | refuse |
+| `jpeg-icc-header-shorter` | JPEG ICC | a header size short of the data | ignores | ignores | ignores | refuse |
+| `jpeg-icc-label-only` | JPEG ICC | a label with no number, then a profile | applies | applies | fails | refuse |
+| `jpeg-icc-after-sof` | JPEG ICC | after SOF | applies | applies | ignores | keep |
+| `jpeg-icc-between-scans` | JPEG ICC | between progressive scans | ignores | ignores | ignores | keep |
+| `jpeg-com` | JPEG other segments | COM | ignores | ignores | ignores | drop COM |
+| `jpeg-app13` | JPEG other segments | APP13 Photoshop | ignores | ignores | ignores | drop APP13 |
+| `jpeg-app15` | JPEG other segments | APP15 | ignores | ignores | ignores | drop APP15 |
+| `jpeg-mpf` | JPEG other segments | APP2 MPF and a second picture after EOI | ignores | ignores | ignores | drop APP2 MPF; drop bytes after EOI |
+| `jpeg-trailer` | JPEG other segments | bytes after EOI | ignores | ignores | ignores | drop bytes after EOI |
+| `jpeg-table-after-scan` | JPEG other segments | DQT after the last scan | ignores | ignores | ignores | drop DQT |
+| `jpeg-table-byte-after` | JPEG other segments | DQT with a byte after its table | fails | fails | fails | refuse |
+| `jpeg-no-eoi` | JPEG other segments | no EOI | applies | applies | fails | refuse |
+| `webp-exif-short-II` | WebP EXIF orientation | short II | none | none | applies 6 | refuse |
+| `webp-exif-short-MM` | WebP EXIF orientation | short MM | none | none | applies 6 | refuse |
+| `webp-exif-long` | WebP EXIF orientation | long | none | none | applies 6 | refuse |
+| `webp-exif-long-count-2` | WebP EXIF orientation | long count 2 | none | none | none | refuse |
+| `webp-exif-sshort` | WebP EXIF orientation | sshort | none | none | applies 6 | refuse |
+| `webp-exif-byte` | WebP EXIF orientation | byte | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-ascii` | WebP EXIF orientation | ascii | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-count-2` | WebP EXIF orientation | count 2 | none | none | applies 6 | refuse |
+| `webp-exif-value-9` | WebP EXIF orientation | value 9 | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-value-0` | WebP EXIF orientation | value 0 | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-two-entries-6-then-3` | WebP EXIF orientation | two entries 6 then 3 | none | none | applies 3 | refuse |
+| `webp-exif-after-another-tag` | WebP EXIF orientation | after another tag | none | none | applies 6 | refuse |
+| `webp-exif-second-directory-only` | WebP EXIF orientation | second directory only | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-directory-at-16` | WebP EXIF orientation | directory at 16 | none | none | applies 6 | refuse |
+| `webp-exif-orientation-1` | WebP EXIF orientation | orientation 1 | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-labelled` | WebP EXIF orientation | with an Exif\0\0 label | none | none | applies 6 | refuse |
+| `webp-exif-flag-off` | WebP EXIF orientation | EXIF flag off | none | none | none | drop EXIF |
+| `webp-exif-before-bitstream` | WebP EXIF orientation | before the bitstream | none | none | applies 6 | refuse |
+| `webp-exif-lossy` | WebP EXIF orientation | lossy, as cwebp -metadata exif writes it | none | none | applies 6 | refuse |
+| `webp-exif-twice-1-6` | WebP EXIF orientation | twice, 1 then 6 | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-iccp-control` | WebP ICCP | before the bitstream (control) | applies | applies | ignores | keep |
+| `webp-iccp-flag-off` | WebP ICCP | ICC flag off | ignores | ignores | ignores | keep |
+| `webp-iccp-flag-without-chunk` | WebP ICCP | ICC flag on, no ICCP | ignores | ignores | ignores | rewrite VP8X |
+| `webp-iccp-after-bitstream` | WebP ICCP | after the bitstream | applies | applies | ignores | move VP8L, ICCP |
+| `webp-iccp-twice` | WebP ICCP | twice | applies | applies | ignores | drop ICCP |
+| `webp-iccp-not-a-profile` | WebP ICCP | not a profile | ignores | ignores | ignores | refuse |
+| `webp-iccp-bytes-after` | WebP ICCP | bytes after the profile | applies | applies | ignores | refuse |
+| `webp-iccp-not-a-profile-then-profile` | WebP ICCP | not a profile, then a profile | ignores | ignores | ignores | refuse |
+| `webp-alph-control` | WebP ALPH | before VP8, alpha flag on (control) | applies | applies | applies | keep |
+| `webp-alph-flag-off` | WebP ALPH | alpha flag off | ignores | ignores | ignores | refuse |
+| `webp-alph-twice` | WebP ALPH | twice | fails | fails | fails | refuse |
+| `webp-alph-after-vp8` | WebP ALPH | after VP8 | fails | fails | fails | refuse |
+| `webp-alph-before-vp8l` | WebP ALPH | before VP8L | fails | fails | fails | refuse |
+| `webp-alph-apart` | WebP ALPH | an unknown chunk between it and VP8 | fails | fails | fails | refuse |
+| `webp-simple-lossy` | WebP chunks | simple lossy (control) | ignores | ignores | ignores | keep |
+| `webp-second-bitstream` | WebP chunks | a second VP8L | fails | fails | fails | refuse |
+| `webp-simple-second-bitstream` | WebP chunks | a simple file, a second VP8L | ignores | ignores | ignores | drop VP8L |
+| `webp-unknown` | WebP chunks | an unknown chunk | ignores | ignores | ignores | drop ABCD |
+| `webp-xmp` | WebP chunks | XMP | ignores | ignores | ignores | rewrite VP8X; drop XMP |
+| `webp-vp8x-12` | WebP chunks | a VP8X of 12 bytes | fails | fails | fails | refuse |
+| `webp-vp8x-canvas` | WebP chunks | a VP8X canvas of 17x8 | fails | fails | fails | refuse |
+| `webp-frame-in-picture` | WebP chunks | an ANMF, animation flag off | fails | fails | fails | refuse |
+| `webp-anim-in-picture` | WebP chunks | an ANIM, animation flag off | fails | fails | fails | refuse |
+| `webp-riff-trailer` | WebP chunks | bytes after the RIFF size | ignores | ignores | ignores | drop bytes after the RIFF |
+| `webp-anim-control` | WebP ANIM and ANMF | loop 3 (control) | rep 2 | rep 2 | loop 3 | keep |
+| `webp-anim-anim-twice` | WebP ANIM and ANMF | ANIM twice, 3 then 5 | rep 2 | rep 2 | loop 3 | drop ANIM |
+| `webp-anim-anim-missing` | WebP ANIM and ANMF | no ANIM | fails | fails | fails | keep |
+| `webp-anim-anim-8` | WebP ANIM and ANMF | an ANIM of 8 bytes | rep 2 | rep 2 | loop 3 | rewrite ANIM |
+| `webp-anim-anim-after-frames` | WebP ANIM and ANMF | ANIM after the frames | fails | fails | fails | keep |
+| `webp-anim-frame-unknown-inside` | WebP ANIM and ANMF | an unknown chunk inside a frame | rep 2 | rep 2 | loop 3 | rewrite ANMF |
+| `webp-anim-flag-off` | WebP ANIM and ANMF | animation flag off, frames present | fails | fails | fails | refuse |
+| `webp-anim-turned` | WebP ANIM and ANMF | orientation 6 | none | none | applies 6 | refuse |
+<!-- inventory:end -->

@@ -116,12 +116,17 @@ def test_jpeg_loses_exif_gps_thumbnail_xmp_iptc_comment_and_trailer() -> None:
     assert out.endswith(b"\xff\xd9")
 
 
-def test_a_jfif_thumbnail_goes_with_its_segment() -> None:
+def test_a_jfif_thumbnail_goes_and_its_segment_stays() -> None:
+    """Whether a JFIF is there decides how libjpeg reads three components: as
+    YCbCr with one, as RGB without when they are named R, G and B. Dropped
+    with its thumbnail, it turned a red of 201,60,40 into 100,94,200 in
+    Chrome, Firefox and Pillow (ADR-0111's inventory, ``jpeg-jfif-*``)."""
     raw = fx.jpeg_with_jfif_thumbnail()
     assert fx.SENTINEL in raw
     out = make_storable(raw, max_pixels=BIG)
     assert fx.SENTINEL not in out
-    assert 0xE0 not in _jpeg_markers(out)
+    at = bytes(out).index(b"\xff\xe0")
+    assert out[at + 2 : at + 4] == b"\x00\x10" and out[at + 16 : at + 18] == b"\x00\x00"
     with Image.open(io.BytesIO(raw)) as a, Image.open(io.BytesIO(out)) as b:
         assert a.tobytes() == b.tobytes()
 
@@ -205,14 +210,17 @@ def test_png_with_orientation_is_rotated() -> None:
         assert im.convert("RGB").getpixel((10, 35)) == (20, 20, 220)
 
 
-def test_animated_png_keeps_its_frames_with_and_without_rotation() -> None:
-    for orientation, size in ((1, (40, 20)), (6, (20, 40))):
-        raw = fx.png_with_everything(orientation=orientation, frames=3)
-        out = make_storable(raw, max_pixels=BIG)
-        _clean_everywhere(out)
-        assert b"acTL" in _png_chunks(out)
-        with Image.open(io.BytesIO(out)) as im:
-            assert (im.size, im.n_frames) == (size, 3)  # type: ignore[attr-defined]
+def test_animated_png_keeps_its_frames_and_a_turned_one_is_refused() -> None:
+    """Firefox draws an animated PNG upright whatever its orientation, and
+    Chrome and Pillow turn it: no stored file looks as the upload did in all
+    three (``png-acTL-turned`` in ADR-0111's inventory)."""
+    out = make_storable(fx.png_with_everything(orientation=1, frames=3), max_pixels=BIG)
+    _clean_everywhere(out)
+    assert b"acTL" in _png_chunks(out)
+    with Image.open(io.BytesIO(out)) as im:
+        assert (im.size, im.n_frames) == ((40, 20), 3)  # type: ignore[attr-defined]
+    with pytest.raises(ImageRefused):
+        make_storable(fx.png_with_everything(orientation=6, frames=3), max_pixels=BIG)
 
 
 # --- WebP ------------------------------------------------------------------
@@ -237,14 +245,14 @@ def test_animated_webp_keeps_its_frames() -> None:
         assert im.n_frames == 3  # type: ignore[attr-defined]
 
 
-def test_rotated_lossless_webp_stays_lossless_and_animated() -> None:
-    out = make_storable(
-        fx.webp_with_everything(orientation=8, frames=2, lossless=True), max_pixels=BIG
-    )
-    _clean_everywhere(out)
-    assert b"VP8L" in out
-    with Image.open(io.BytesIO(out)) as im:
-        assert (im.size, im.n_frames) == ((20, 40), 2)  # type: ignore[attr-defined]
+@pytest.mark.parametrize("frames", [1, 2])
+def test_a_webp_with_an_orientation_is_refused(frames: int) -> None:
+    """Chrome and Firefox never turn a WebP, and Pillow does when the header
+    flags its EXIF (``webp-exif-*`` in ADR-0111's inventory)."""
+    with pytest.raises(ImageRefused):
+        make_storable(
+            fx.webp_with_everything(orientation=8, frames=frames, lossless=True), max_pixels=BIG
+        )
 
 
 # --- GIF -------------------------------------------------------------------
@@ -354,29 +362,6 @@ def test_the_pixel_limit_is_inclusive() -> None:
         make_storable(fx.png_canvas(100, 100), max_pixels=9_999)
 
 
-def _rotated_animation_costs(width: int, height: int, frames: int, pixels: int) -> None:
-    stills = [Image.new("RGB", (width, height), (i * 80, 0, 0)) for i in range(frames)]
-    buffer = io.BytesIO()
-    stills[0].save(
-        buffer, "PNG", save_all=True, append_images=stills[1:], exif=fx.build_exif(orientation=6)
-    )
-    raw = buffer.getvalue()
-    assert make_storable(raw, max_pixels=pixels)
-    with pytest.raises(ImageRefused) as caught:
-        make_storable(raw, max_pixels=pixels - 1)
-    assert caught.value.reason is RefusalReason.TOO_MANY_PIXELS
-
-
-def test_a_rotated_animation_is_charged_for_every_frame() -> None:
-    _rotated_animation_costs(200, 100, 3, 3 * 200 * 100)
-
-
-def test_a_small_frame_is_charged_for_the_time_it_takes() -> None:
-    """A frame costs its decoding whatever its size: one of 1x1 pixels, counted
-    by its pixels, let a 1.5 MB file hold a worker for minutes."""
-    _rotated_animation_costs(20, 10, 3, 3 * storable._FRAME_MIN_PIXELS)
-
-
 # --- a chunk whose label no decoder believes -------------------------------
 
 
@@ -397,14 +382,14 @@ def _lossless(width: int, height: int) -> bytes:
     return data[20 : 20 + struct.unpack("<I", data[16:20])[0]]
 
 
-def test_the_frames_of_a_webp_that_is_no_animation_are_dropped() -> None:
+def test_the_frames_of_a_webp_that_is_no_animation_are_refused() -> None:
+    """libwebp refuses a still that carries a frame, so Chrome and Firefox
+    draw nothing where Pillow draws the still: dropping the frame repaired a
+    file the browsers do not show (``webp-frame-in-picture``)."""
     frame = b"ANMF", bytes(16) + b"VP8L" + struct.pack("<I", 20) + b"\x2f" + fx.SENTINEL[:19]
     raw = _webp(_webp_header(0, 40, 20), (b"VP8L", _lossless(40, 20)), frame)
-    assert raw.count(fx.SENTINEL[:19]) == 1
-    out = make_storable(raw, max_pixels=BIG)
-    assert fx.SENTINEL[:19] not in out
-    with Image.open(io.BytesIO(out)) as im:
-        assert im.size == (40, 20)
+    with pytest.raises(ImageRefused):
+        make_storable(raw, max_pixels=BIG)
 
 
 def test_a_transparency_plane_that_is_not_one_is_refused() -> None:
@@ -468,9 +453,9 @@ def test_the_column_type_refuses_plain_bytes() -> None:
         fx.jpeg_with_everything,
         lambda: fx.jpeg_with_everything(orientation=1),
         fx.png_with_everything,
-        lambda: fx.png_with_everything(orientation=6, frames=2),
+        lambda: fx.png_with_everything(orientation=6),
+        lambda: fx.png_with_everything(frames=2),
         fx.webp_with_everything,
-        lambda: fx.webp_with_everything(orientation=6),
         fx.gif_with_everything,
     ],
 )
@@ -589,14 +574,18 @@ def test_a_jpeg_profile_split_over_segments_stays_as_it_came() -> None:
     assert make_storable(split, max_pixels=BIG) == split
 
 
-def test_a_jpeg_profile_loses_what_follows_it_and_an_incomplete_one_goes() -> None:
+def test_a_jpeg_profile_that_is_not_exactly_one_is_refused() -> None:
+    """Bytes past the profile, or a part missing. What follows a profile can
+    carry anything, so it cannot be kept, and cutting it would rewrite a
+    profile the browsers read apart: Chrome alone applies the first of two,
+    Firefox alone one without its signature (``jpeg-icc-*`` in ADR-0111's
+    inventory)."""
     icc, jpeg = fx.srgb_icc(), _plain("JPEG")
     tail = jpeg[:2] + _labelled(1, 2, icc) + _labelled(2, 2, fx.SENTINEL) + jpeg[2:]
-    out = make_storable(tail, max_pixels=BIG)
-    assert _icc_segments(out) == [b"ICC_PROFILE\x00\x01\x01" + icc]
-    assert make_storable(bytes(out), max_pixels=BIG) == out
     missing = jpeg[:2] + _labelled(1, 2, icc) + jpeg[2:]
-    assert _icc_segments(make_storable(missing, max_pixels=BIG)) == []
+    for source in (tail, missing):
+        with pytest.raises(ImageRefused):
+            make_storable(source, max_pixels=BIG)
 
 
 def _png_piece(ctype: bytes, payload: bytes) -> bytes:
@@ -605,7 +594,10 @@ def _png_piece(ctype: bytes, payload: bytes) -> bytes:
 
 
 @pytest.mark.parametrize("tail", ["after_profile", "after_stream", "no_profile"])
-def test_a_png_profile_loses_what_follows_it(tail: str) -> None:
+def test_a_png_profile_that_is_not_exactly_one_is_refused(tail: str) -> None:
+    """What follows a profile can carry anything, so it cannot be kept, and
+    cutting it would rewrite a profile the browsers read apart: Chrome alone
+    applies one named in 80 bytes (``png-iCCP-*`` in ADR-0111's inventory)."""
     icc, png = fx.srgb_icc(), _plain("PNG")
     body = {
         "after_profile": zlib.compress(icc + fx.SENTINEL),
@@ -613,17 +605,13 @@ def test_a_png_profile_loses_what_follows_it(tail: str) -> None:
         "no_profile": zlib.compress(fx.SENTINEL * 20),
     }[tail]
     source = png[:33] + _png_piece(b"iCCP", b"name\x00\x00" + body) + png[33:]
-    out = make_storable(source, max_pixels=BIG)
-    with Image.open(io.BytesIO(out)) as im:
-        assert im.info.get("icc_profile") == (None if tail == "no_profile" else icc)
-    assert fx.SENTINEL not in out
-    assert make_storable(bytes(out), max_pixels=BIG) == out
+    with pytest.raises(ImageRefused):
+        make_storable(source, max_pixels=BIG)
 
 
-def test_a_webp_profile_that_is_not_one_goes_with_its_flag() -> None:
-    out = make_storable(_plain("WEBP", icc_profile=fx.SENTINEL * 20), max_pixels=BIG)
-    assert b"ICCP" not in out and fx.SENTINEL not in out
-    assert not out[20] & 0x20
+def test_a_webp_profile_that_is_not_one_is_refused() -> None:
+    with pytest.raises(ImageRefused):
+        make_storable(_plain("WEBP", icc_profile=fx.SENTINEL * 20), max_pixels=BIG)
     kept = _plain("WEBP", icc_profile=fx.srgb_icc())
     assert make_storable(kept, max_pixels=BIG) == kept
 
