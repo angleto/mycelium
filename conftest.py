@@ -471,3 +471,9 @@ def _no_text_cut_without_a_cursor(request: pytest.FixtureRequest) -> Iterator[No
             f"read: {handler.cuts}. Address the text for read_text (a read_budget.Long with a "
             "kind and a ref, or a Mark on a bound tool) or shorten what the answer carries."
         )
+    if handler.over and request.node.get_closest_marker("over_budget") is None:
+        pytest.fail(
+            "an MCP answer, once its texts were spent, was still longer than the read budget "
+            f"and its envelope: {handler.over}. Page the list it carries by the bytes of its "
+            "rows (mycelium_core.text_window.page) rather than by a count."
+        )

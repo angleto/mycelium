@@ -301,6 +301,10 @@ async def test_write_race_tournament_ledger_oracle() -> None:
     assert all(r.extra["final_body_valid"] for r in races)
 
 
+# list_notes still pages by a count of rows (declared in ADR-0064's limits,
+# task 0fa73a5c); this probe reads every surface of a seeded workspace, so its
+# answer passes the read budget by design of the probe, not of the read.
+@pytest.mark.over_budget
 async def test_review_gate_leak_probe_all_surfaces() -> None:
     """A6: a proposed atom is invisible on EVERY peer read surface across
     cycles; the double-approve yields one effective transition; the TOCTOU
