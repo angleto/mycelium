@@ -260,6 +260,9 @@ that already closes stale sessions, and with the session if it is erased.
   for its person, which is the session the page lists first.
 - **One relay per machine.** It would have to hold every session's token.
 - **Sending from the CLI or over MCP.** Both are model-reachable; see §1.
+  (Amended 2026-12-22: the CLI in an unlocked terminal is the person, and
+  may send; [ADR-0121](0121-a-run-executes-in-a-client-of-the-hub.md), task
+  3bc9000d. Over MCP stays rejected.)
 - **Messages in the sessions list.** Every member and their agents read it;
   see §1.
 - **Automatic retry of an unconfirmed message.** An instruction is not

@@ -445,26 +445,33 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
 | two such processes killed | their rows stayed open on the sessions list, waiting for the person |
 | a killed one resumed by its id with `--resume` | it said what it had been asked and that the call had been refused |
 | a folder never trusted | `--bg` refused to start; `-p` started without asking |
-| `agy acp`, the `initialize` call | protocol version 1, with load, resume, fork, close and MCP over HTTP; no turn was run |
+| `agy acp`, the `initialize` call | protocol version 1, with load, resume, fork, close and MCP over HTTP |
+| the starting process killed while a command ran | the agent did not end: 35 s later it was alive, and the command had completed |
+| the agent's own process group killed, or the agent alone terminated or killed, while a command ran | the agent and the command ended, and the command's file was never written |
+| a message written while a turn ran | the agent took it up in that turn, and skipped the step it was told to skip; one result for both |
+| `claude agents --json` while a `-p` session was open | the session was listed |
+| `agy acp`, one turn, on an account out of quota | the quota notice came as the answer's text, and the turn ended as `end_turn`, the same as a success |
 
 **Decision.**
 
 1. **A third executor: the orchestrator.** `mycelium agent-orchestrator` is
-   one process per machine, installed with the CLI, in the foreground or as
-   a service of the user. It is a client of the hub: outbound HTTPS only,
-   no database credential, no agent framework. The hub decides and records;
-   the orchestrator starts, drives and ends processes. It does not plan,
-   and keeps no state of the work: tasks, leases, handoffs, questions and
-   checks stay where they are. A lock lets one run per machine and user.
+   a process on the person's machine, installed with the CLI, in the
+   foreground or as a service of the user. It is a client of the hub:
+   outbound HTTPS only, no database credential, no agent framework. The hub
+   decides and records; the orchestrator starts, drives and ends sessions.
+   It does not plan, and keeps no state of the work: tasks, leases,
+   handoffs, questions and checks stay where they are. It runs under one
+   CLI profile, so in one workspace, and a lock lets one run per profile.
 2. **A service is a driver behind one contract, and the hub holds no list
-   of services.** A driver starts or resumes a session, sends a turn,
-   answers a permission, interrupts, stops, and yields a closed set of
-   events (session known, turn begun, turn ended with its answer,
-   permission asked, usage, ended with a cause). The contract speaks of
-   sessions, never of processes, so a service reached through its API fits
-   it as a local program does. A driver declares which parts it supports; a
-   part it lacks is shown as missing, never imitated. There are three ways
-   to add one, and none is a release of the hub:
+   of services.** Every driver starts a session, sends a turn, stops the
+   session, and yields a closed set of events: session known, turn begun,
+   turn ended, permission asked, usage, session ended with a cause. The
+   contract speaks of sessions, never of processes, so a service reached
+   through its API fits it as a local program does. What only some services
+   can do is a declared capability: resume a session, ask for a permission,
+   take a message during a turn. These join the closed capability type of
+   ADR-0078, and one that is missing is shown as missing, never imitated.
+   There are three ways to add a service, and none is a release of the hub:
    - an agent that speaks the Agent Client Protocol: an entry in the local
      file with its name and command, served by one generic driver;
    - anything else: a package that publishes a driver in an entry-point
@@ -474,15 +481,15 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
      unmodified `claude` binary with JSON streams under the person's own
      login. agy goes through the generic driver.
 
-   The machine registers with the hub the services it can run and what
-   each declares. The hub stores a service's key, name and capabilities
-   as data; the capabilities stay a closed type, because the hub acts on
-   them; the key does not, because the hub only shows it and matches a
-   session by it. This replaces the closed `agent` value of a session
-   (ADR-0079 section 6): measured on 2.6 at 062028bc, a new service
-   today needs a change to an enum, a database constraint, a capability
-   table and two catalogues, and a release. An order for a service its
-   machine did not register is refused, so an unknown name still fails.
+   The machine registers the services it can run, each with its models,
+   permission modes and capabilities. The hub stores a service's key and
+   name as data, shows them and matches a session by the key, and never
+   branches on one. This replaces the closed `agent` type that ADR-0078
+   chose, and ADR-0079 section 6 with it: measured on 2.6 at 062028bc, a
+   new service today needs a change to an enum, a database constraint, a
+   capability table and two catalogues, and a release. An order for a
+   service its machine did not register is refused, so an unknown name
+   still fails.
 
    Decision 3 keeps engine code out of this repository. A shipped driver
    respects it: it speaks a published interface to a program the person
@@ -490,52 +497,84 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    package elsewhere.
 3. **An order to start is a record, and in this phase only a person writes
    one.** It names the machine, the project, a task or an instruction, the
-   service, the model, the permission mode, and whether to work in a worktree
-   of its own. Its states: queued, claimed, started, refused with a reason,
-   failed, withdrawn, expired. It is claimed at most once and never started
-   again on its own. An order to a machine that is not being heard is
-   refused, and one nobody claims expires, so an agent never starts at a
-   time its person no longer expects.
+   service, the model, the permission mode, and whether to work in a
+   worktree of its own. Its states: queued, claimed, started, refused with
+   a reason, failed, withdrawn, expired, uncertain. It is claimed at most
+   once and never started again on its own. An order to a machine that is
+   not being heard is refused, and one nobody claims expires, so an agent
+   never starts at a time its person no longer expects. One claimed and
+   never reported is uncertain, as a message is in ADR-0079, and the person
+   decides. Two driven sessions never share a folder: an order without a
+   worktree is refused while another holds it. The instruction is read by
+   its author and by the credential that claims it, not by other members
+   and not over MCP, as ADR-0079 section 1 has it for messages.
 4. **The machine sets a ceiling the hub cannot raise.** A local file maps
-   each allowed project to a folder and bounds services, permission mode and
-   number of sessions. An order outside it is refused with the reason.
-   Bypassing permissions is off unless that file turns it on. The file is
-   read once at start and may not live inside an allowed folder. Folder
-   paths stay on the machine; the hub sees project names. This list is the
-   only gate on a folder, since `-p` asks no trust question.
+   each allowed project to a folder and bounds services, permission mode
+   and number of sessions. An order outside it is refused with the reason.
+   Permission modes are one closed, ordered type of ours: read only, ask
+   before acting, edit without asking, never ask. A driver maps each to its
+   service's own and registers only those it can honour, so the ceiling
+   compares the same thing for every service. "Never ask" is off unless
+   the file turns it on. The file is read once at start and may not live
+   inside an allowed folder. Folder paths stay on the machine; the hub sees
+   project names. This list is the only gate on a folder, since `-p` asks
+   no trust question. The mode does not undo what the person already allows
+   in the service's own settings: such a call runs with no question, as in
+   their terminal.
 5. **A permission prompt becomes a decision request** (ADR-0122) with the
    session as its subject, written by the server from what the orchestrator
-   reports: the tool, its input redacted by the rules of ADR-0079 and, when
-   too long to show, marked as cut with its size. Two options, allow this
-   call and refuse it with words that go back to the agent; the server
-   recommends refusing, because it cannot judge the call and a refusal can
-   be asked again. The process waits. Silence never allows, and a request
-   whose process ended is withdrawn. Only a person's channel answers, as
-   ADR-0122 says. A service with no way to ask is started only in a mode
-   where it need not, within the ceiling.
+   reports: the tool, its input and the reason. Two options, allow this
+   call and refuse it; words typed instead of an option are a refusal, and
+   go back to the agent. The server recommends refusing, because it cannot
+   judge the call and a refusal can be asked again. **Allow is offered only
+   on an input shown whole.** Where it was too long to store, or a secret
+   in it was redacted, only refusal is offered, and the page says why: a
+   model writes that input, and what the person confirms must be what runs.
+   The process waits. Silence never allows, and a request whose session
+   ended is withdrawn. Only a person's channel answers; the orchestrator
+   reads the answer with the credential that asked. A service that cannot
+   ask is started only in a mode where it need not, within the ceiling.
 6. **A message from the person is a turn of the person.** The record and
    states are ADR-0079's; the orchestrator writes the text on the agent's
-   own input, not in the inbox where it reads as a peer's. One deliverer
-   and one reporter per session: the orchestrator opens the session in the
-   hub and reports it from the driver's events, for every service alike, and
-   in a session it drives the hooks report nothing and start no relay. A
-   `wake` keeps its fixed prompt and its conditions.
-7. **Ends are explicit.** The person stops one session, every session of
-   a machine, or all of theirs. The orchestrator reports the end of each
-   child, killed ones included, so no row stays open for a process that
-   is gone. After its own restart it resumes its sessions by id where
-   the service can, sends them nothing, and marks a turn that was cut as
-   interrupted for the person to decide. Handing a session to a terminal
-   ends the child; the person resumes it there by id.
-8. **The credential is the CLI's until P4.** With it a process can claim an
-   order, not write one. A child has no controlling terminal, so the CLI it
-   runs acts as the agent even when the person's shell is unlocked
-   (ADR-0084). The personal workspace is reached only with P4.
-9. **The contract is the same.** An agent it starts opens a worker, takes
-   its task under a lease and hands it to the verification station; another
-   session closes it. A service on the person's own login or key calls
-   its provider directly and declares its spend through P2; one that uses
-   the workspace's keys calls through P5, and waits for it.
+   own input, not in the inbox where it reads as a peer's. During a turn it
+   is written at once if the service takes messages then, and otherwise
+   held until the turn ends; it is delivered when written, not before.
+7. **One deliverer and one reporter per session.** The orchestrator opens
+   the session in the hub and reports it from the driver's events, for
+   every service alike. In a session it drives the hooks report nothing,
+   start no relay and draw no arm of the ADR-0119 experiment. The hub
+   records who reports a session, and a reconcile by a host's hooks never
+   closes one the orchestrator reports, because a host's list need not name
+   it. A driven session is idle when its turn has ended and no permission
+   is open: nobody types into it, so the idle signal ADR-0079 waits for
+   before a `wake` would never come. A turn that ended says only that: work
+   is done when the task is handed over, never because an agent stopped.
+8. **Ends are explicit.** The person stops one session, every session of a
+   machine, or all of theirs. A stop for a machine that is not heard is
+   kept, shown as not carried out, and carried out at its first contact
+   before anything else. Each local agent runs in a process group of its
+   own, recorded on the machine with its start time, and ending it ends the
+   group. **An orchestrator that dies leaves its agents running**, so at
+   its next start it ends the groups it finds alive before it resumes any
+   session: otherwise two agents would work in one conversation. It then
+   resumes by id where the service can, sends nothing, and marks a turn
+   that was cut as interrupted for the person to decide. Every end is
+   reported, killed agents included. To go on in a terminal the person
+   stops the session and resumes it there by the id its row shows.
+9. **The credential is the CLI's until P4.** With it a process can claim an
+   order or register a machine, not write an order or answer a permission.
+   Each agent runs in a terminal session of its own with no controlling
+   terminal, so the CLI it runs acts as the agent even when the person's
+   shell is unlocked (ADR-0084). From an unlocked terminal the CLI writes
+   orders and messages: ADR-0079 rejected sending from the CLI because a
+   model reaches it, and the unlocked terminal, which came later, is the
+   person. A personal workspace is served by a profile signed in there with
+   a credential bound to it, as ADR-0101 decision 4 allows.
+10. **The work contract is the same.** An agent it starts opens a worker,
+    takes its task under a lease and hands it to the verification station;
+    another session closes it. A service on the person's own login or key
+    calls its provider directly and declares its spend through P2; one that
+    uses the workspace's keys calls through P5, and waits for it.
 
 **Phases.** This amendment authorises the first: a person starts, sees,
 instructs, answers and stops agents from the web app and the CLI. Taking
@@ -550,8 +589,11 @@ start agents, need P4 (task 8ef65960) and delegation (task 8a35f199).
   for a session a person starts in a terminal.
 - Mycelium can now cause execution on a person's machine from nothing,
   where until now it could only write to a session already open.
-- An orchestrator that dies ends the local programs it drives, since their
-  input closes with it.
+- Between an orchestrator's death and its next start its agents work with
+  nobody hearing them. Installed as a service of the user on Linux, the
+  service manager's default is to end them with it; that is documented
+  behaviour, not measured here, and does not hold on macOS for groups of
+  their own.
 - `docs/executor-contract.md` gains the driver contract, with a suite every
   driver runs: a fake service that implements it, refusals and deaths
   included, then each real one behind a flag.
@@ -578,7 +620,11 @@ start agents, need P4 (task 8ef65960) and delegation (task 8a35f199).
   2026-12-17, decision 5), and services behind an API do not speak it.
 - **The host's hooks as the reporter of a driven session.** They worked in
   the measurement. But a service without hooks would need a second path,
-  and two killed sessions stayed open because no hook runs at a kill.
+  no hook runs at a kill, and the reconcile that closes a dead session
+  later needs a host that lists its live ones.
+- **An act that interrupts a turn and keeps the session.** A message during
+  a turn already redirects it, and a stop ends it. It can be added when a
+  person needs it.
 - **An orchestrator that plans locally.** A second home for the state of
   the work, which no other interface would see.
 - **Waiting for the hosted executor.** It answers another need, and would
@@ -603,5 +649,10 @@ start agents, need P4 (task 8ef65960) and delegation (task 8a35f199).
   through subscription credentials. It says nothing explicit about
   unattended use. Read it again before offering this to other people; the
   terms for agy were not read.
-- **Not measured:** a whole turn through `agy acp`, a message sent while a
-  turn runs, macOS, and many sessions against a subscription's limits.
+- **An agent's own child that leaves its process group** survives a stop
+  made by group. Under a service manager it does not, on Linux.
+- **A service may report a failure as a finished turn**, as agy did when
+  out of quota. The generic driver cannot tell; the person reads the text.
+- **Not measured:** a turn of agy that does work, macOS, and many sessions
+  against a subscription's limits. The endings and the message during a
+  turn were measured once each, on one version.
