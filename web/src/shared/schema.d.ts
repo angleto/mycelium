@@ -8392,7 +8392,8 @@ export interface paths {
          *     your own words where admitted. An option that runs an act runs it now,
          *     as yours. Refused if the text you read was revised (the current one
          *     comes back), if it was answered already (the answer that won comes
-         *     back), or if it expired.
+         *     back), if it expired, or if the act's terms are no longer the ones you
+         *     read (what changed comes back).
          */
         post: operations["answer_decision_decisions_answer_post"];
         delete?: never;
@@ -11157,6 +11158,13 @@ export interface components {
              * @description Its arguments, in the person's words.
              */
             fields: components["schemas"]["FieldOut"][];
+            /**
+             * Terms
+             * @description What it settles from things that may change meanwhile, a client's rate for one, by name. Send it back with the answer: it names the terms you read.
+             */
+            terms: {
+                [key: string]: string;
+            };
         };
         /**
          * ActorOut
@@ -24928,6 +24936,13 @@ export interface components {
              */
             params?: {
                 [key: string]: unknown;
+            } | null;
+            /**
+             * Terms
+             * @description The terms of the act you pick, as you read them.
+             */
+            terms?: {
+                [key: string]: string;
             } | null;
         };
         /** DecisionOut */

@@ -466,6 +466,7 @@ class MessageCode(enum.StrEnum):
     DECISION_PARAMS_NOT_ASKED = "decision.params_not_asked"
     DECISION_ARGUMENTS_CHANGED = "decision.arguments_changed"
     DECISION_TARGET_CHANGED = "decision.target_changed"
+    DECISION_TERMS_CHANGED = "decision.terms_changed"
     DECISION_ACT_INVALID = "decision.act_invalid"
     # A request a person could not decide without asking back (docs/adr/0122).
     DECISION_CONTEXT_MISSING = "decision.unreadable.context_missing"
@@ -744,6 +745,7 @@ class MessageCode(enum.StrEnum):
     ACT_ARG_LABEL = "act_arg.label"
     ACT_ARG_OTHER = "act_arg.other"
     ACT_ARG_PARAMS = "act_arg.params"
+    ACT_ARG_TERMS = "act_arg.terms"
     ACT_ARG_TASKS_DECIDE_KIND = "act_arg.tasks.decide.kind"
     ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND = "act_arg.tasks.decide_and_close.kind"
     ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES = "act_arg.tasks.decide_and_close.closes"
@@ -1687,6 +1689,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Something this act touches changed after it was proposed ({table} {id}), so it "
             "is not the act you were shown. Ask for a new request."
         ),
+        MessageCode.DECISION_TERMS_CHANGED: (
+            "Nothing was done: this act no longer does what you read. {changes}. Read the "
+            "request again."
+        ),
         MessageCode.DECISION_ACT_INVALID: (
             "This act cannot be offered to a person ({reason}): it must be an operation "
             "reserved to a person, and its editable arguments must be its own and name no "
@@ -2620,6 +2626,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_LABEL: "Option's label",
         MessageCode.ACT_ARG_OTHER: "Answer in words",
         MessageCode.ACT_ARG_PARAMS: "Arguments of the act",
+        MessageCode.ACT_ARG_TERMS: "Terms of the act, as read",
         MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decision",
         MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND: "Decision",
         MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES: "Closes",
@@ -3473,6 +3480,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_LABEL: "Etichetta dell'opzione",
         MessageCode.ACT_ARG_OTHER: "Risposta a parole",
         MessageCode.ACT_ARG_PARAMS: "Argomenti dell'atto",
+        MessageCode.ACT_ARG_TERMS: "Termini dell'atto, come letti",
         MessageCode.ACT_ARG_TASKS_DECIDE_KIND: "Decisione",
         MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_KIND: "Decisione",
         MessageCode.ACT_ARG_TASKS_DECIDE_AND_CLOSE_CLOSES: "Chiude",

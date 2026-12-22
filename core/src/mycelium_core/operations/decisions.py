@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -100,6 +100,10 @@ class ActOut(BaseModel):
     summary: str = Field(description="What the act does, in a few words of the person's language.")
     description: str = Field(description="What the act does, whole.")
     fields: list[FieldOut] = Field(description="Its arguments, in the person's words.")
+    terms: dict[str, str] = Field(
+        description="What it settles from things that may change meanwhile, a client's rate "
+        "for one, by name. Send it back with the answer: it names the terms you read."
+    )
 
 
 class OptionOut(BaseModel):
@@ -243,6 +247,10 @@ async def _act(ctx: OpCtx, option: dict[str, Any], who: Reader) -> ActOut:
             )
             for f in await person_acts.describe(ctx.session, op.id, option["params"], who)
         ],
+        terms={
+            term.name: term.value
+            for term in await person_acts.terms(ctx.session, op.id, option["params"], who)
+        },
     )
 
 
@@ -375,6 +383,9 @@ class AnswerIn(BaseModel):
     params: dict[str, Any] | None = Field(
         default=None, description="The editable arguments of the act you pick, as you set them."
     )
+    terms: dict[str, Annotated[str, Field(max_length=80)]] | None = Field(
+        default=None, max_length=20, description="The terms of the act you pick, as you read them."
+    )
 
 
 @operation(
@@ -392,7 +403,8 @@ async def answer(ctx: OpCtx, p: AnswerIn) -> DecisionOut:
     your own words where admitted. An option that runs an act runs it now,
     as yours. Refused if the text you read was revised (the current one
     comes back), if it was answered already (the answer that won comes
-    back), or if it expired."""
+    back), if it expired, or if the act's terms are no longer the ones you
+    read (what changed comes back)."""
     row = await svc.answer(
         ctx.session,
         org_id=ctx.org_id,
@@ -403,6 +415,7 @@ async def answer(ctx: OpCtx, p: AnswerIn) -> DecisionOut:
         label=p.label,
         other=p.other,
         params=p.params,
+        terms=p.terms,
     )
     return await decision_out(ctx, row)
 

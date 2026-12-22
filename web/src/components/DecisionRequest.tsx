@@ -26,8 +26,11 @@ import { WaitWhy } from './Waits'
 // so a request revised after it was read is refused rather than answered
 // blind. Each refusal is branched on by its code and said in the
 // catalogue's words; where the request may have moved on (revised,
-// answered elsewhere, expired, withdrawn, its act's objects changed) the
-// component reads it again and shows what is true now.
+// answered elsewhere, expired, withdrawn, its act's objects or terms
+// changed) the component reads it again and shows what is true now.
+//
+// An act's terms (a client's rate) go back as they were read: the server
+// refuses them once they changed, and says what did.
 
 type Option = components['schemas']['OptionOut']
 type Field = components['schemas']['FieldOut']
@@ -109,6 +112,11 @@ function refusal(t: TFunction, error: unknown): { text: string; reread: boolean 
       return { text: t('decisionRequest.error.argumentsChanged'), reread: true }
     case 'decision.target_changed':
       return { text: t('decisionRequest.error.targetChanged'), reread: true }
+    case 'decision.terms_changed':
+      return {
+        text: t('decisionRequest.error.termsChanged', { changes: errParam(error, 'changes') ?? '' }),
+        reread: true,
+      }
     case 'decision.not_found':
       return { text: t('decisionRequest.missing'), reread: false }
     case 'decision.person_only':
@@ -349,9 +357,14 @@ function changedParams(option: Option, edits: Record<string, string>): Record<st
 export function DecisionRequest({
   decision,
   onAnswered,
+  onReread,
 }: {
   decision: Decision
   onAnswered?: (d: Decision) => void
+  /** A refusal brought back a newer version, still open: a parent that
+   *  draws the request too (Oggi's row) reads it again. Not told of one no
+   *  longer open, whose row would go and take the refusal's words along. */
+  onReread?: () => void
 }) {
   const { t } = useTranslation()
   const when = useWhen()
@@ -364,7 +377,11 @@ export function DecisionRequest({
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
 
-  async function send(body: { key: string; params: Record<string, unknown> | null } | { other: string }) {
+  async function send(
+    body:
+      | { key: string; params: Record<string, unknown> | null; terms?: Record<string, string> }
+      | { other: string },
+  ) {
     setBusy(true)
     setNotice(null)
     const { data, error } = await api.POST('/decisions/answer', {
@@ -379,6 +396,7 @@ export function DecisionRequest({
         if (fresh.state === 'ready') {
           setD(fresh.decision)
           setEdits({})
+          if (fresh.decision.status === 'open') onReread?.()
         }
       }
       setBusy(false)
@@ -413,7 +431,13 @@ export function DecisionRequest({
                 type="button"
                 className={isRecommended ? 'btn btn--primary' : 'btn'}
                 disabled={busy}
-                onClick={() => void send({ key: o.key, params: changedParams(o, edits[o.key] ?? {}) })}
+                onClick={() =>
+                  void send({
+                    key: o.key,
+                    params: changedParams(o, edits[o.key] ?? {}),
+                    terms: o.act?.terms,
+                  })
+                }
               >
                 {o.label}
               </button>
