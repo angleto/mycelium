@@ -44,7 +44,7 @@ from test_verify_ef7d062d_r3_attacks import (  # type: ignore[import-not-found]
 from mycelium_core import migrate_references as mr
 from mycelium_core.db import tenant_session
 from mycelium_core.models.note_part import NotePart
-from mycelium_core.services import link_proposers
+from mycelium_core.services import link_proposals, link_proposers
 from mycelium_core.services import tasks as tasks_svc
 
 
@@ -91,8 +91,16 @@ async def test_a_mention_proposal_quoting_a_merged_part_keeps_no_words_of_it(
     async with tenant_session(str(org), str(user), actor_kind="system") as s:
         report = await link_proposers.run_unlinked_mention(s, org_id=org)
     assert report.submitted == 1, report
-    assert "link_proposal.evidence" in _where(owner, m)
+    # Precondition changed by the round that fixed it (gdpr-derivatives-r3):
+    # the proposal no longer stores the quote, it keeps the part and the
+    # queue reads the passage from it, so the plant is checked where a member
+    # reads it. On 575de057 this line passes as well, the quote being stored.
+    async with tenant_session(str(org), str(user)) as s:
+        (shown,) = await link_proposals.queue(s, org_id=org)
+    assert m in str(shown.evidence), shown.evidence
 
     await _erase(org, user, src)
 
     assert _where(owner, m) == []
+    async with tenant_session(str(org), str(user)) as s:
+        assert m not in str([p.evidence for p in await link_proposals.queue(s, org_id=org)])

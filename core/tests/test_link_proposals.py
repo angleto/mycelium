@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import datetime
+import importlib.util
+import os
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType
 
 import pytest
+import sqlalchemy as sa
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select, update
 
@@ -17,8 +22,9 @@ from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ConflictError
 from mycelium_core.models.link_proposal import LinkProposal
 from mycelium_core.models.note import NoteKind
+from mycelium_core.models.note_part import NotePart
 from mycelium_core.services import link_proposals as lp
-from mycelium_core.services import link_proposers, note_links
+from mycelium_core.services import link_proposers, note_links, note_parts
 from mycelium_core.services import notes as nt
 from mycelium_core.services.auth import signup
 
@@ -203,6 +209,68 @@ async def test_unlinked_mention_proposes_a_title_written_in_another_note() -> No
         target,
     )
     assert "mycorrhizal networks" in item.evidence["quote"]
+
+
+async def test_an_unlinked_mention_stores_the_part_and_none_of_its_words() -> None:
+    """The quote is read from the part each time the queue is shown, so it
+    goes with the part, by whatever path (docs/adr/0106 point 12). Observed
+    failing on 575de057: the evidence held the title and the quote."""
+    w = await _ws()
+    await _note(w, "Mycorrhizal networks", "what the fungus trades")
+    citing = await _note(w, "Forest", "Yesterday we discussed mycorrhizal networks.")
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await link_proposers.run_unlinked_mention(s, org_id=w.org)
+        row = (await s.execute(select(LinkProposal))).scalar_one()
+        (part,) = (await s.execute(select(NotePart).where(NotePart.note_id == citing))).scalars()
+    assert (row.evidence, row.evidence_ref) == ({}, f"note_part:{part.id}")
+    (item,) = await _queue(w)
+    assert item.evidence["title"] == "Mycorrhizal networks"
+    assert "discussed mycorrhizal networks" in item.evidence["quote"]
+
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        await note_parts.update_part(
+            s,
+            org_id=w.org,
+            actor_id=w.user,
+            part_id=part.id,
+            expected_version=part.version,
+            body="Yesterday we talked about something else.",
+        )
+    (item,) = await _queue(w)
+    assert item.evidence == {"title": "Mycorrhizal networks", "quote": ""}
+
+
+def _mention_migration() -> ModuleType:
+    versions = Path(__file__).resolve().parents[2] / "core" / "migrations" / "versions"
+    spec = importlib.util.spec_from_file_location(
+        "mention_quote_migration", next(versions.glob("0123_*.py"))
+    )
+    assert spec is not None and spec.loader is not None
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+    return mig
+
+
+async def test_the_migration_forgets_the_quotes_a_mention_proposal_stored() -> None:
+    """A proposal of the old shape keeps its quote until migration 0123 runs;
+    an outside proposer's evidence is its own and stays."""
+    w = await _ws()
+    a, b, c = await _note(w, "A"), await _note(w, "B"), await _note(w, "C")
+    old = await _submit(w, a, b, proposer=link_proposers.UNLINKED_MENTION)
+    outside = await _submit(w, a, c)
+    mig = _mention_migration()
+    # As the migration runs: the schema owner, every workspace.
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql(mig._FORGET_QUOTES)
+    finally:
+        engine.dispose()
+    async with tenant_session(str(w.org), str(w.user)) as s:
+        kept = dict(
+            (await s.execute(select(LinkProposal.id, LinkProposal.evidence))).tuples().all()
+        )
+    assert kept == {old.proposal_id: {}, outside.proposal_id: {"quote": "q"}}
 
 
 async def test_unlinked_mention_refuses_a_title_too_common_to_be_evidence() -> None:
