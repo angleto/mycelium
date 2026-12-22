@@ -65,7 +65,13 @@ logos, by reportlab's decode check.
    loop count is one sub-block, and a colour profile carries its signature
    and ends where its header says. What exceeds the form is cut; a chunk
    that is not what its name says is dropped, or the file is refused when it
-   could not be drawn without it. A WebP keeps one picture, or one in each
+   could not be drawn without it. Where readers resolve a kept piece
+   differently, it stays where each of them reads it, or the file is refused:
+   a GIF keeps, for each of its two labels, the last loop count before the
+   first frame (Firefox and Pillow read no further) and the last after it
+   (Chrome reads the last of the file), and a PNG keeps a transparency only
+   when it is the only one, stands between the palette and the picture and
+   has its length. A WebP keeps one picture, or one in each
    frame when its header says it is an animation: a second one is drawn by no
    decoder, and only its label says what it is. A PNG is held to the order its
    specification gives: one picture, the palette only of a picture that uses
@@ -135,8 +141,21 @@ What this does not protect against, and where it stops holding:
 - Bytes in a table that is well formed and that the picture does not use: a
   JPEG quantisation or Huffman table no scan names or that another replaces
   before a scan, the common palette of a GIF whose frames all have their own.
+- Bytes in a field that is kept and that no pixel uses: the palette entries
+  no pixel names, up to 765 bytes in each GIF colour table (so in each frame
+  that has its own) and in a PNG `PLTE`; the transparent index of a GIF
+  graphic control whose transparency flag is off; reserved bits. Clearing
+  the entries would need every pixel decoded, 3.6 s for a 49-megapixel
+  palette PNG and 8.4 s for a GIF against milliseconds for the walk, would
+  change 166 of this machine's 279 still palette GIFs and 286 of its 4,924
+  palette PNGs, and would not be what Pillow draws: it paints the background
+  entry, which no pixel need name, where a frame is disposed to background.
 - A picture that decoders draw differently is refused rather than changed: a
-  WebP whose header denies the transparency it holds.
+  WebP whose header denies the transparency it holds; a PNG transparency
+  that is not the only one, stands after the picture or before the palette,
+  or is longer than the palette or of another length; a GIF loop count in a
+  sub-block of another size than three bytes. None of this machine's 4,483
+  PNGs with a transparency nor of its 294 GIFs is refused for it.
 - The ICC profile's description, which can name a device model.
 - Rows and objects stored before this record, except those the maintenance
   commands move. Cleaning them in place, and deciding what to do with a
@@ -192,6 +211,19 @@ a MakerNote and a thumbnail with GPS of its own, read by ImageMagick
 same tool had no EXIF property at all and its dimensions transposed where
 the input was rotated. Decoding and rotating every upload, the rejected
 alternative, would have cost the upright rows the rotated rows' figure.
+
+What readers resolve differently was measured on Chrome 159 and Firefox 153
+(the pixels of a canvas and `ImageDecoder`'s repetition count), ImageMagick
+7.1.1 with libpng 1.6.48, gif2webp and Pillow 12.2. A PNG `tRNS` longer than
+the palette is applied by Chrome and Pillow and ignored by libpng; of two,
+the browsers and libpng apply the first and Pillow the last; one after the
+picture or before the palette is applied by Pillow alone; an empty one
+followed by a good one, the second by all. A GIF loop count is the last of
+the file for Chrome and gif2webp, the last before the first frame for Firefox
+and Pillow, and Pillow reads only `NETSCAPE2.0`. A `gAMA` repeated or after
+the picture is read first and in place by both browsers, which is what the
+walk keeps. Of twenty-five such files, the sixteen stored are read by both
+browsers as their sources were, and the nine others are refused.
 
 Cost of files built to be slow, before and after the limits of point 7, on
 the same machine under load, `make_storable` alone:

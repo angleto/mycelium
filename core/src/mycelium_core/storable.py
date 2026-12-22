@@ -57,6 +57,14 @@ What this does not protect against:
 - Bytes hidden inside the picture data (after the last coded block of a scan or
   of a compressed stream) or inside a colour profile. No camera or editor
   writes metadata there, and finding it needs a full decode.
+- Bytes in a table or a field that is kept and that the picture does not use:
+  palette entries no pixel names (up to 765 bytes in each GIF colour table and
+  in a PNG ``PLTE``), a JPEG table no scan reads, the transparent index of a
+  GIF control whose flag is off. Clearing the entries needs every pixel
+  decoded, and Pillow paints one no pixel names when a GIF frame is disposed
+  to its background.
+- A picture the walk cannot keep as each of its readers draws it is refused
+  rather than changed, so some files a browser shows are not stored.
 - Rows and objects stored before this module existed. They are cleaned when a
   maintenance command moves them (``migrate_attachments``, ``rekey_attachments``),
   not otherwise.
@@ -699,7 +707,9 @@ def _walk_png(data: bytes) -> _Walked:
     unreadable. A chunk that no decoder draws is dropped whatever its label:
     an ancillary one after the picture, of another length or a second time; a
     palette in a picture without one; frames when there is no animation, or
-    past the number it declares."""
+    past the number it declares. A transparency that some decoders draw and
+    others do not makes the file refused, since dropping it or keeping it
+    would change the picture for some of them."""
     chunks = _png_chunks(data, _Pieces())
     first, payload, whole = next(chunks)
     if first != b"IHDR":
@@ -709,6 +719,7 @@ def _walk_png(data: bytes) -> _Walked:
     exif: bytes | None = None
     seen: set[bytes] = set()
     palette = declared = 0
+    transparent = False
     # The picture is one run of IDAT; ``closed`` when another chunk ends it.
     pictured = closed = False
     # Frames of the animation, and whether the last one has its pixels: a
@@ -765,6 +776,25 @@ def _walk_png(data: bytes) -> _Walked:
         elif ctype == b"eXIf":
             if exif is None:
                 exif = payload
+        elif ctype == b"tRNS" and header.colour in (0, 2, 3):
+            # Readers agree on one transparency only: alone, between the
+            # palette and the picture, of its length. Measured on Chrome 159,
+            # Firefox 153 (libpng), ImageMagick 7.1 (libpng 1.6.48) and
+            # Pillow 12.2: a second one is read first by the browsers and
+            # last by Pillow; one after the picture or before the palette
+            # only by Pillow; one longer than the palette, or of another
+            # length beside a palette, by Chrome and Pillow and not by
+            # libpng. Keeping it or dropping it changes the picture for
+            # some of them, so the file is refused. No PNG with a tRNS among
+            # this machine's 4,483 is.
+            if (
+                transparent
+                or pictured
+                or not _png_ancillary_fits(ctype, len(payload), header, palette)
+            ):
+                raise _Malformed
+            transparent = True
+            out.append(whole)
         elif ctype == b"IEND":
             if payload:
                 raise _Malformed
@@ -774,8 +804,6 @@ def _walk_png(data: bytes) -> _Walked:
         elif not pictured and ctype not in seen:
             if ctype == b"iCCP":
                 out.append(_png_icc(whole))
-            elif ctype == b"tRNS" and header.colour == 3 and palette < len(payload) <= 256:
-                out.append(_png_chunk(ctype, payload[:palette]))
             elif _png_ancillary_fits(ctype, len(payload), header, palette):
                 out.append(whole)
             seen.add(ctype)
@@ -867,16 +895,18 @@ def _gif_extension(block: bytes) -> bytes:
     and transparency) and the loop count, in the one sub-block each is
     defined as. Dropped: comments (FE), plain text (01), every other
     application extension, XMP and the GIF ICC extension among them, and any
-    sub-block added to the two that stay."""
+    sub-block added to the two that stay.
+
+    A loop count in a sub-block of another size is refused: Firefox 153 and
+    Pillow 12.2 read one of five bytes, Chrome 159 does not, and Firefox
+    fails on one of two, so no form of it is seen the same by all."""
     if block[1] == 0xF9 and block[2] == 4:
         return block[:7] + b"\x00"
-    if (
-        block[1] == 0xFF
-        and block[2] == 11
-        and block[3:14] in _GIF_LOOP_APPS
-        and block[14:16] == b"\x03\x01"
-    ):
-        return block[:18] + b"\x00"
+    if block[1] == 0xFF and block[2] == 11 and block[3:14] in _GIF_LOOP_APPS:
+        if block[14:16] == b"\x03\x01":
+            return block[:18] + b"\x00"
+        if block[14] and block[15:16] == b"\x01":
+            raise _Malformed
     return b""
 
 
@@ -896,7 +926,13 @@ def _walk_gif(data: bytes) -> _Walked:
     # Where the control of the next frame stands in ``out``: the last one
     # before the frame is the one a decoder applies, and stays in its place.
     control: int | None = None
-    looped = False
+    # Where each label's loop count stands in ``out``. A player applies the
+    # last count it reads: Chrome 159 and gif2webp read the whole file,
+    # Firefox 153 and Pillow 12.2 stop at the first frame, Pillow reads only
+    # NETSCAPE. So each label keeps its last count before the first frame and
+    # its last after it, in their places; one that another of its label
+    # follows on the same side is read by none of them.
+    loops: dict[bytes, int] = {}
     pieces = _Pieces()
     while True:
         pieces.one()
@@ -918,6 +954,8 @@ def _walk_gif(data: bytes) -> _Walked:
             end = _gif_skip_subblocks(data, end + 1, pieces)
             out.append(data[pos:end])
             control = None
+            if not frames:
+                loops = {}
             frames += 1
         elif block == 0x21:  # extension
             if pos + 2 > n:
@@ -930,8 +968,11 @@ def _walk_gif(data: bytes) -> _Walked:
             if data[pos + 1] == 0xF9:
                 control = len(out)
                 out.append(kept)
-            elif kept and not looped:
-                looped = True
+            elif kept:
+                label = kept[3:14]
+                if label in loops:
+                    out[loops[label]] = b""
+                loops[label] = len(out)
                 out.append(kept)
         else:
             raise _Malformed

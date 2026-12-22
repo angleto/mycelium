@@ -85,7 +85,7 @@ def test_a_well_formed_animation_is_stored_as_it_came() -> None:
 
 @pytest.mark.parametrize(
     ("name", "colour_type", "payload"),
-    [(b"tRNS", 2, EXIF), (b"tRNS", 6, b"\x00" * 6), (b"bKGD", 6, EXIF), (b"sBIT", 6, EXIF)],
+    [(b"tRNS", 6, b"\x00" * 6), (b"bKGD", 6, EXIF), (b"sBIT", 6, EXIF)],
 )
 def test_an_ancillary_chunk_of_another_length_goes(
     name: bytes, colour_type: int, payload: bytes
@@ -93,6 +93,15 @@ def test_an_ancillary_chunk_of_another_length_goes(
     data = pixels((255, 0, 0, 255) if colour_type == 6 else (255, 0, 0))
     source = png(chunk(name, payload), chunk(b"IDAT", data), colour_type=colour_type)
     assert name not in _store(source)
+
+
+def test_a_transparency_of_another_length_is_refused() -> None:
+    """Chrome 159 and Pillow 12.2 apply the first six bytes of a longer tRNS
+    in an RGB picture, libpng ignores it: dropping it would change the
+    picture for the first two."""
+    source = png(chunk(b"tRNS", EXIF), chunk(b"IDAT", pixels((255, 0, 0))), colour_type=2)
+    with pytest.raises(ImageRefused):
+        _store(source)
 
 
 @pytest.mark.parametrize(
@@ -172,7 +181,9 @@ def _gif() -> bytes:
     return buffer.getvalue()
 
 
-def test_a_gif_keeps_one_control_for_each_frame_and_one_loop() -> None:
+def test_a_gif_keeps_one_control_for_each_frame_and_the_loops_players_read() -> None:
+    """Of two loop counts after the first frame Chrome applies the last, and
+    Firefox and Pillow none: the last stays, in its place."""
     clean = _store(_gif())
     assert clean == _gif()
     control = b"\x21\xf9\x04GPS!\x00"
@@ -180,7 +191,7 @@ def test_a_gif_keeps_one_control_for_each_frame_and_one_loop() -> None:
     text = b"\x21\x01\x0c" + bytes(12) + b"\x02hi\x00"
     first = clean.index(b"\x21\xf9")
     crowded = clean[:first] + control * 3 + text + clean[first:-1] + loop * 2 + control + b";"
-    assert _store(crowded) == clean
+    assert _store(crowded) == clean[:-1] + loop + b";"
 
 
 @pytest.mark.parametrize("marker", [b"\xff\xe0\x00\x10JFIF\x00GPS!GPS\x00\x00",
