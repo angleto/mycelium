@@ -1447,32 +1447,36 @@ export interface paths {
          * @description What happened on the tasks of a client or project in a window: the
          *     material of a progress report, collected, not summarised.
          *
-         *     Every task with something in ``[start_from, start_to)``, in the order
-         *     the tasks were created, each with its events in the order they were
-         *     recorded: created, state changes,
-         *     description edits (consecutive ones folded, ``count``), work-diary
-         *     comments in full, and the time entries started in the window with their
-         *     memo: every person's for the owner, the caller's own otherwise. Hours
-         *     count completed entries only; a running timer is listed with
-         *     ``running``. Tasks in the bin are left out, archived ones kept.
-         *     Without client or project, the whole workspace. Sections the
-         *     credential may not read (tasks, comments, time) are named in
-         *     ``withheld``. To write the report, compose from this and cite each task.
+         *     Every task with something in ``[start_from, start_to)``, each with its
+         *     events: created, state changes, description edits (consecutive ones
+         *     folded, ``count``), work-diary comments in full, and the time entries
+         *     started in the window with their memo: every person's for the owner,
+         *     the caller's own otherwise. Hours count completed entries only; a
+         *     running timer is listed with ``running``. Tasks in the bin are left
+         *     out, archived ones kept. Without client or project, the whole
+         *     workspace. Sections the credential may not read (tasks, comments, time)
+         *     are named in ``withheld``. To write the report, compose from this and
+         *     cite each task.
+         *
+         *     Over REST, which the web reads whole, it is one page, every task with
+         *     all its events, most recent activity first, each task's events in the
+         *     order they happened; a cursor there is refused, since none is issued.
          *
          *     Over MCP the answer comes in pages of at most 24,000 bytes, as many
          *     tasks as fit: pass ``next_cursor`` back as ``cursor`` for the next,
-         *     until it is null. Over REST, which the web reads whole, it is one page,
-         *     every task with all its events. The hours are the whole window's on
-         *     every page. A task whose events do not fit one page goes on over the
-         *     next: ``events_total`` says how many it has, and the page that
+         *     until it is null. The pages list the tasks in the order they were
+         *     created, each task's events in the order they were recorded, an order
+         *     no write moves. The first page fixes ``as_of`` and the cursor carries
+         *     it: every page reads the digest as of that instant, so every event
+         *     recorded by then is on exactly one page, whatever is written during the
+         *     walk, and what is recorded after it is on none. The hours are the whole
+         *     window's on every page. A task whose events do not fit one page goes on
+         *     over the next: ``events_total`` says how many it has, and the page that
          *     continues it says ``events_from`` and leaves out the description it
-         *     already gave. The first page fixes ``as_of`` and the cursor carries it:
-         *     every page reads the digest as of that instant, so every event recorded
-         *     by then is on exactly one page, whatever is written during the walk, and
-         *     what is recorded after it is on none. One event larger than
-         *     a page is a page of its own, and over MCP the texts are cut to fit: a
-         *     text cut says ``<field>_truncated`` and its whole ``<field>_bytes``,
-         *     and read_text with its ``<field>_cursor`` reads on.
+         *     already gave. One event larger than a page is a page of its own, and
+         *     its texts are cut to fit: a text cut says ``<field>_truncated`` and its
+         *     whole ``<field>_bytes``, and read_text with its ``<field>_cursor`` reads
+         *     on.
          */
         get: operations["work_digest_tasks_digest_get"];
         put?: never;

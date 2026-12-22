@@ -44,7 +44,7 @@ import dataclasses
 import datetime as dt
 import enum
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from sqlalchemy import Select, func, select
@@ -411,6 +411,15 @@ def _fold_description_edits(events: Sequence[DigestEvent]) -> list[DigestEvent]:
     return out
 
 
+def _event_order(paged: bool) -> Callable[[DigestEvent], tuple[dt.datetime, str]]:
+    """A task's events by when they happened, or, paged, by when their rows
+    were recorded (``DigestEvent.key``): a time entry's start is corrected
+    after the fact, its recording is not."""
+    if paged:
+        return lambda e: e.key
+    return lambda e: (e.at, e.key[1])
+
+
 async def digest(
     session: AsyncSession,
     *,
@@ -422,6 +431,7 @@ async def digest(
     project_tag_id: uuid.UUID | None = None,
     readable: frozenset[Section] = frozenset(Section),
     as_of: dt.datetime | None = None,
+    paged: bool = False,
 ) -> WorkDigest:
     """The digest of ``[start_from, start_to)`` over the tasks carrying
     ``client_tag_id`` and/or ``project_tag_id`` (every task of the workspace
@@ -430,12 +440,16 @@ async def digest(
     left out, so a walk over pages that passes the same instant reads one
     digest, whatever is written while it walks.
 
-    Tasks come in the order they were created, each task's events in the
-    order they were recorded: both keys are what no later write changes, so
-    a page's cursor is never passed by a row that moved. Most recent activity
-    first was the order before, and a comment on a task the walk had not
+    The order depends on whether the reader pages (``paged``), and is
+    decided here only. Read whole, the tasks come most recent activity first,
+    each with its events in the order they happened: what a report opens
+    with is what is moving. Read in pages, the tasks come in the order they
+    were created and each task's events in the order they were recorded,
+    keys no later write changes, so a page's cursor is never passed by a row
+    that moved: ordered by activity, a comment on a task the walk had not
     reached moved it before the cursor and off every page (task 0fa73a5c:
-    39 of 40 tasks read).
+    39 of 40 tasks read). Even with the events fixed at ``as_of``, a task's
+    latest activity moves when its last event is deleted.
 
     The window is validated by the caller's argument model; this function
     trusts it."""
@@ -492,7 +506,7 @@ async def digest(
         show_task = Section.tasks in readable
         for task, state_name, is_terminal in rows:
             ctx = ctxs.get(task.id)
-            events = sorted(by_task[task.id], key=lambda e: e.key)
+            events = sorted(by_task[task.id], key=_event_order(paged))
             acc = seconds.get(task.id, [0, 0])
             tasks.append(
                 TaskDigest(
@@ -512,7 +526,10 @@ async def digest(
                     events=_fold_description_edits(events),
                 )
             )
-    tasks.sort(key=lambda t: (t.created_at, str(t.task_id)))
+    if paged:
+        tasks.sort(key=lambda t: (t.created_at, str(t.task_id)))
+    else:
+        tasks.sort(key=lambda t: (t.events[-1].at, str(t.task_id)), reverse=True)
 
     return WorkDigest(
         start_from=start_from,

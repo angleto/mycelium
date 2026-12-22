@@ -585,6 +585,33 @@ async def test_only_billable_time_counts_as_billable() -> None:
         ]
 
 
+async def test_a_cursor_is_refused_where_the_digest_is_read_whole() -> None:
+    """REST answers the digest whole, most recent activity first, and issues
+    no cursor; a cursor from a paged read is a key in another order (the
+    creation order MCP pages by), so it is refused rather than applied to
+    this one. On 9a3f49e5 it was accepted, 200."""
+    from mycelium_core.operations.paging import encode_cursor
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _owner(c)
+        now = await _now()
+        cursor = encode_cursor(
+            [
+                now.isoformat(),
+                now.isoformat(),
+                "00000000-0000-4000-8000-000000000001",
+                now.isoformat(),
+                "x",
+            ]
+        )
+        r = await c.get(
+            "/tasks/digest",
+            headers=h,
+            params={**_window(now - dt.timedelta(days=1), now), "cursor": cursor},
+        )
+        assert r.status_code == 422, r.text
+
+
 async def test_an_archived_task_is_kept_and_says_so() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _owner(c)
@@ -600,9 +627,10 @@ async def test_an_archived_task_is_kept_and_says_so() -> None:
 
 
 async def test_terminal_state_order_and_reply_are_reported() -> None:
-    """The tasks in the order they were created; a finished task says it is
-    finished; a reply names the comment it answers. The newest activity came
-    first until task 0fa73a5c: that order moves while a digest is paged."""
+    """The newest activity first, as REST answers the digest whole; a
+    finished task says it is finished; a reply names the comment it answers.
+    Only a paged read (MCP) orders by creation; on 9a3f49e5 REST did too,
+    and this read older before newer."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Order")
@@ -635,7 +663,7 @@ async def test_terminal_state_order_and_reply_are_reported() -> None:
         )
         assert r.status_code == 200, r.text
         d = await _digest(c, h, **_window(start, await _now(), client_tag_id=cli))
-        assert [x["title"] for x in d["tasks"]] == ["older", "newer"]
+        assert [x["title"] for x in d["tasks"]] == ["newer", "older"]
         by_title = {x["title"]: x for x in d["tasks"]}
         assert by_title["older"]["state_is_terminal"] is True
         assert by_title["newer"]["state_is_terminal"] is False

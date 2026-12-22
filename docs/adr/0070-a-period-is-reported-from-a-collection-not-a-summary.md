@@ -48,8 +48,8 @@ The existing reads could not do it together. Measured on 2026-11-16:
    are the caller's, so the elapsed span can exceed 92 days by at most 26
    hours. It answers
    every task of that scope with something in the window, most recent
-   activity first, each with its events in order and its hours (in the
-   order the tasks were created since the amendment below).
+   activity first, each with its events in order and its hours (read in
+   pages, in the order the tasks were created: see the amendment below).
 
 2. **The events and their sources.**
    - Created, state changed, description edited: the activity log, which is
@@ -112,39 +112,51 @@ The existing reads could not do it together. Measured on 2026-11-16:
   the reader's job. Work done on a task in another client's scope is not in
   this client's digest, and work recorded nowhere is in no digest.
 
-## Amendment (2026-12-22, task 0fa73a5c): an order that does not move, read as of one instant
+## Amendment (2026-12-22, task 0fa73a5c): a paged walk orders by what does not move, read as of one instant
 
 Decision 1's order, most recent activity first, moves while the digest is
-read: over MCP the digest comes in pages (docs/adr/0064), and a page's
-cursor is a key in that order. A second check of task 0fa73a5c measured
-it: 40 tasks, a comment on a task the walk had not reached, and 13 pages
-read 39 tasks. The comment made the task the most recent, before the
+read in pages: over MCP the digest comes in pages (docs/adr/0064), and a
+page's cursor is a key in that order. A second check of task 0fa73a5c
+measured it: 40 tasks, a comment on a task the walk had not reached, and 13
+pages read 39 tasks. The comment made the task the most recent, before the
 cursor, and every one of its events, the earlier ones included, was on no
 page.
 
-**Decision.** The tasks come in the order they were created, and each
-task's events in the order they were recorded, by the row's own creation
-time and id (a time entry's start can be corrected, so it is not the key;
-a time entry entered by hand for an earlier day comes where it was
-entered). Both are what no later write changes. The first page fixes the
-instant the digest is read as of (`as_of`, the database's clock), the
-cursor carries it, and every page leaves out what was recorded after it.
-So every event recorded when the walk began is on exactly one page,
-whatever is written while it walks, and the answer says the instant, so a
-reader knows a later comment is in a later digest. REST answers in one
-page with the same order, so the web Diary lists tasks by creation too.
+**Decision.** The order depends on whether the reader pages, and one
+function decides it (`work_digest.digest`, from `paged`, which the
+operation sets from the reader's page budget).
 
-**What it does not cover.** A row is read as it is at each page: a comment
-edited or a timer stopped during the walk shows its new text or duration
-on the page that carries it, and the hours are those of the page's read.
-A row deleted during the walk is on no later page. An event deleted
-between two description edits by one actor can fold them into one, which
-then shows again with its count on the page after. A row written by a
-transaction still open when a page passed its key, with a creation time
-before that key, is on no page.
+- Read whole (REST, the web Diary), nothing moves between pages, so decision
+  1 stands: most recent activity first, each task's events in the order they
+  happened. A cursor there is refused, since none is issued.
+- Read in pages (MCP), the tasks come in the order they were created, and
+  each task's events in the order they were recorded, by the row's own
+  creation time and id (a time entry's start can be corrected, so it is not
+  the key; a time entry entered by hand for an earlier day comes where it
+  was entered). Both are what no later write changes. The first page fixes
+  the instant the digest is read as of (`as_of`, the database's clock), the
+  cursor carries it, and every page leaves out what was recorded after it.
+  So every event recorded when the walk began is on exactly one page,
+  whatever is written while it walks, and the answer says the instant, so a
+  reader knows a later comment is in a later digest.
 
-**Alternative rejected.** Most recent activity first with the event set
-fixed at `as_of`: the last event of a task then moves only when it is
-deleted, which reads the task twice rather than losing it. It still moves,
-and the order is the only thing it buys; a reader composing a report
-orders the tasks as the report needs.
+**What it does not cover.** In a paged walk a row is read as it is at each
+page: a comment edited or a timer stopped during the walk shows its new
+text or duration on the page that carries it, and the hours are those of
+the page's read. A row deleted during the walk is on no later page. An
+event deleted between two description edits by one actor can fold them into
+one, which then shows again with its count on the page after. A row written
+by a transaction still open when a page passed its key, with a creation
+time before that key, is on no page. The two transports list the same tasks
+in different orders; a reader composing a report orders them as the report
+needs.
+
+**Alternatives rejected.**
+
+- Most recent activity first for the paged walk too, with the event set
+  fixed at `as_of`: the last event of a task then moves only when it is
+  deleted, which reads the task twice rather than losing it. It still moves,
+  and a keyset on a key that moves is the defect this corrects.
+- Creation order for the whole answer too: one order on both transports, at
+  the price of the order the person reads the Diary in, which nothing about
+  paging requires.
