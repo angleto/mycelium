@@ -35,10 +35,11 @@ read.
    the catalogue and any order; writes to the hub do not belong in it.
    `services/work_handoff` is the one place that writes, recognises and reads
    it.
-2. **Attributed by the database.** Who wrote it and when is the activity row
-   of the part's creation, which carries the worker of the call
-   ([0115](0115-every-write-by-a-model-names-its-worker.md)). No column and no
-   migration: every fact the rule reads was already recorded.
+2. **Attributed by the database.** Who wrote it and when is an activity row
+   of the part, which carries the worker of the call
+   ([0115](0115-every-write-by-a-model-names-its-worker.md)). The same row
+   says whose handoff it is: see the amendment of 2026-12-21. There is no
+   column for either.
 3. **A model does not leave without one.** Moving a task into a checking
    station, releasing it, and closing the worker that holds it are refused
    (`task.handoff_missing`) to a model that has written no handoff of its own
@@ -100,3 +101,106 @@ read.
   which this section names and whose crash is the limit above.
 - **Exempting a possession in which nothing was written.** It is the one the
   next worker can tell least about, and "nothing done" is one line.
+
+## Amendment (2026-12-21, task 210eddd0): a handoff is of one task
+
+As first written, decision 2 held that every fact the rule reads was already
+recorded. One was not: whose handoff a part is. It was looked for in every
+note linked to the task, and a note is linked to as many tasks as link it. Two
+tasks working from one design note both wrote their handoffs into it; each read
+back the one written last, and a model could leave one task with the other's.
+
+Nor is it settled when the part is added. A part is added as a plan and edited
+into a handoff later, by which time its note may serve another task. What has a
+task is the text, from the write that makes it a handoff.
+
+- **The question is asked when a text takes the shape, and answered once.**
+  The write that gives a part's text the five headings it did not have records
+  the task the handoff is written for; when the writer names none, the only
+  task the note is linked to as `artifact` at that moment; when there is none
+  or more than one, nobody. A write that keeps the shape records nothing, so a
+  handoff corrected by hand stays whose it was. One that removes the shape
+  records nothing either: what is not a handoff is read from the text. One that
+  gives it back is a new answer. Links, unlinks, purges, a merge and the bin
+  change no text and no answer.
+- **The answer is an activity row of the part**, action `handoff`, appended in
+  the transaction of the write, beside the row of the write itself and by the
+  same caller. The reading and the gate ask for that row and for nothing else.
+  Its `n` counts the answers of the part, under the part's lock, and the
+  highest is in force: `ts` is one for a whole transaction, and a part's
+  version is not raised by an edit of the note's body. Its `at` is the clock at
+  the write and says which of a task's handoffs, in different parts, is the
+  latest.
+- **It is no act of anybody.** No reader of the log takes it for a touch, an
+  event or an edit: the ones that pick actions do not name it, and the ones
+  that count every row find beside it the row of the write, with the same
+  caller and instant.
+- **One module writes the text of a part** (`note_part_rows`), and a test
+  searches the source for any other. A call that links a note and writes its
+  text links first.
+- **A handoff put back from a revision is whose it was.** The snapshot of a
+  note carries, for each part, `handoff`: the id of the row in force. Putting
+  the text back repeats that row with its first writer and its first `at`, so
+  today's links do not claim it, an old handoff does not pass a newer one, and
+  who restores it has not written one. The id is looked up as an answer of the
+  same part in the same workspace. When it is not one, when the part was purged
+  after it, or in a snapshot taken before the id was there, the text put back
+  is nobody's. A text that a restore leaves as it was keeps its answer,
+  unless the snapshot names an earlier one.
+  Only the restore reads the key. What else reads a snapshot, the notes a
+  handoff was written on (0126) and the endpoint that shows a revision, reads
+  the ids and texts beside it or passes it on whole; nothing exports or imports
+  revisions.
+- **A handoff of nobody is told, not passed over.** Whoever typed it takes it
+  for handed over. The refusal at the gate, what `tasks.handoff_get` answers
+  and the context a taker gets name the note and the part, say why it is not
+  read as the task's, and ask for it to be written again if it is. They stop
+  once the task has a newer handoff of its own. The editor does not say it.
+- **The tool writes into a note of the task alone**, the oldest one the caller
+  may write, or a new one: a design note other tasks work from is not the place
+  for one task's state.
+- **The parts already there**, in notes and in the bin, are given a row by
+  migration 0111, from what the log dates. A part not written since its insert
+  is of the one task its note was then linked to, or of the one of its tasks
+  whose lease the writing worker held. A part written since is of the task its
+  note was linked to alone at every moment from the insert to the last write,
+  because the log does not say which write made it a handoff. The rest are
+  nobody's, and told as above; the migration lists the cases. Read over the API
+  on 2026-12-21, production had 97 handoffs in 888 parts of 426 notes, archived
+  ones included and the bin not: none had been written since its insert, so the
+  stricter rule for those costs nothing there, and the only two in a note of
+  several tasks are left to the lease.
+
+What it does not cover: **a handoff overwritten in one write by the text of
+another task's handoff keeps the shape, and so its task.** Nothing in the text
+names a task, and the server cannot tell this from a correction. The first task
+keeps a handoff whose text is not its own: whoever takes it reads the second's
+state as its own, and the worker who wrote the first can still leave. The
+second task has none: its worker is refused, and is not told of this part,
+which is not nobody's. Written with the tool, or in a part of its own, a
+handoff does not meet this case.
+
+Rejected:
+
+- **The task its note had when the part was added.** This was the rule until
+  the fourth check of the task: a plan added for one task and edited into the
+  handoff of a second was read as the first's, whose worker could leave with
+  it, while the second was refused.
+- **The tasks linked today.** When a task is purged or unlinked, the one left
+  alone on the note inherits a handoff that was never its own.
+- **Asking the links at every edit.** A comma corrected after an unlink would
+  give a handoff that was nobody's, or another's, to the task that is left.
+  Asking only when the text takes the shape does not: that correction keeps it.
+- **Naming the task when the note is linked.** The link would claim whatever
+  the note held, another task's work included.
+- **A column, on the part or on `work_handoff_bases`.** With a foreign key, the
+  purge of the task makes a part that had an owner read as one that never did,
+  or deletes the row; without one it is the activity row again, less who and
+  when. A handoff shaped by hand has no row in that table at all.
+- **Asking who overwrote it**, to close the limit above: a correction may come
+  from another worker too, and a person's edit names none.
+- **Only writing into the task's own note.** Any note can be linked to a second
+  task afterwards.
+
+The cost of the log is an id in `jsonb` that no constraint checks and that may
+name a task that is gone. Nothing asks for a task that is gone.

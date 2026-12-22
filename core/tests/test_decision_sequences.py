@@ -44,6 +44,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 from test_verify_round9_attacks import (  # type: ignore[import-not-found]
     _org_with_reopen_of_wontfix,
 )
+from tests_helpers import refusal_params
 
 from mycelium_core.errors import DomainError
 from mycelium_core.models.person_decision import PersonDecision, PersonDecisionTask
@@ -175,7 +176,7 @@ async def test_any_sequence_keeps_every_decision_within_its_round(
                     "another_round": "decision_of_another_round",
                     "another_task": "decision_not_about_the_task",
                 }[case]
-                assert exc.params == {"reason": why}, (step, exc.params)
+                assert refusal_params(exc.params) == {"reason": why}, (step, exc.params)
                 seen[case] += 1
                 where = "checking"
             else:

@@ -12,7 +12,6 @@ the schema stepped down below 0085 with rows in it and back up.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import uuid
 
@@ -30,6 +29,7 @@ from test_session_row import (  # type: ignore[import-not-found]  # a sibling te
     _token,
     _turn,
 )
+from tests_helpers import step_schema
 
 from mycelium_core.db import tenant_session
 from mycelium_core.models.agent_session import Attention
@@ -189,16 +189,6 @@ async def test_deleting_the_delivered_message_keeps_the_turn_and_clears_its_name
     assert row.turn.prompt == "messaggio da cancellare"
 
 
-def _alembic(direction: str, rev: str) -> None:
-    from pathlib import Path
-
-    from alembic import command
-    from alembic.config import Config
-
-    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    getattr(command, direction)(cfg, rev)
-
-
 @pytest.mark.usefixtures("own_migrated_database")
 async def test_the_schema_steps_down_below_0085_with_rows_and_back_up(
     _embedder: None,  # noqa: F811
@@ -215,7 +205,7 @@ async def test_the_schema_steps_down_below_0085_with_rows_and_back_up(
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0083")
+        await step_schema("downgrade", "0083")
         with engine.connect() as conn:
             assert (
                 conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one()
@@ -237,7 +227,7 @@ async def test_the_schema_steps_down_below_0085_with_rows_and_back_up(
                 {"s": sid},
             ).scalar_one()
             assert kept == "prima del downgrade"
-        await asyncio.to_thread(_alembic, "upgrade", "head")
+        await step_schema("upgrade", "head")
         with engine.connect() as conn:
             fk = conn.execute(
                 sa.text(

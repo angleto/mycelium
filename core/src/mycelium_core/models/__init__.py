@@ -186,7 +186,7 @@ from mycelium_core.models.person_decision import (
 from mycelium_core.models.precomputed_suggestion import PrecomputedSuggestion
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.proposal_check import ProposalCheck
-from mycelium_core.models.push_subscription import PushSubscription
+from mycelium_core.models.push_subscription import PushEndpointOwner, PushSubscription
 from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
 from mycelium_core.models.report_source import ReportFeedEntry, ReportSource, ReportSourceToken
 from mycelium_core.models.schedule import Schedule
@@ -393,6 +393,7 @@ __all__ = [
     "PrecomputedSuggestion",
     "ProjectProfile",
     "ProposalCheck",
+    "PushEndpointOwner",
     "PushSubscription",
     "RateCard",
     "RateUnit",

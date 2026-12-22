@@ -36,6 +36,7 @@ import math
 import os
 import re
 import uuid
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -55,6 +56,13 @@ from mycelium_core.errors import DomainError, jsonable_params
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.services import billing
+from mycelium_mcp.arg_shape import (
+    ClosedArgsFastMCP,
+    Nested,
+    Shape,
+    render_call,
+    unknown_argument_error,
+)
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import (
     _INSTRUCTIONS_BODY,
@@ -89,10 +97,38 @@ _CALLING_GATEWAY = (
     "execute_tool(name='help', arguments={'topic': '<topic>'})."
 )
 
+
 # The convention comes FIRST here, unlike on the registry surface. The body's
 # second sentence is an imperative -- run 'whoami' -- and an instruction on how
 # to act is worth nothing after the instruction to act.
-gateway: FastMCP = FastMCP("mycelium", instructions=f"{_CALLING_GATEWAY} {_INSTRUCTIONS_BODY}")
+def _target_shape(outer: Mapping[str, Any]) -> Shape:
+    """What the tool an ``execute_tool`` call names takes, for the example of a
+    refused call. The credential pair is always supplied by this surface, so a
+    value written for it is neither moved nor repeated. The keys are left
+    unknown for a tool that does not exist or that the caller's scope refuses:
+    a refusal does not hand out the schema ``describe_tools`` would not."""
+    name = outer.get("name")
+    tool = _registry._tool_manager.get_tool(name) if isinstance(name, str) else None
+    if tool is None or not _scope_permits(tool.name):
+        return Shape(tool=str(name), accepted=None, injected=AUTH_PARAMS)
+    return Shape(
+        tool=tool.name,
+        accepted=[p for p in tool.parameters.get("properties", {}) if p not in AUTH_PARAMS],
+        injected=AUTH_PARAMS,
+    )
+
+
+# Closed arguments, as on the registry (task 675955a7; see ``arg_shape``), with
+# one difference in the refusal: a key written beside ``execute_tool``'s
+# ``name`` is almost always an argument of the tool being run, written one
+# level too high, so the refusal says it goes inside ``arguments`` and shows
+# the call with it moved there. It is never moved for the caller: the call is
+# refused, and nothing runs.
+gateway: FastMCP = ClosedArgsFastMCP(
+    "mycelium",
+    instructions=f"{_CALLING_GATEWAY} {_INSTRUCTIONS_BODY}",
+    nested_arguments={"execute_tool": Nested("arguments", _target_shape)},
+)
 
 # A platform usage fee denominated in payload tokens for the MCP gateway
 # path (decision 2026-06-02; 90e4db3e §6/§13.2, task e30d188e). It is NOT a
@@ -708,6 +744,35 @@ def _catalog() -> list[dict[str, Any]]:
     return _catalog_cache
 
 
+def _own_tools() -> dict[str, Any]:
+    """The tools of this surface itself, by name: the way in to every other.
+    Discovery answers for them too, because a caller that misnames an argument
+    of ``execute_tool`` has no other way, from inside, to read the right one
+    (measured: ``describe_tools(['execute_tool'])`` said the tool was unknown).
+    A name the registry also has is the registry's."""
+    return {
+        t.name: t
+        for t in gateway._tool_manager.list_tools()
+        if _registry._tool_manager.get_tool(t.name) is None
+    }
+
+
+def _searchable() -> list[dict[str, Any]]:
+    """What ``search_tools`` ranks: the catalogue, and this surface's tools."""
+    own = []
+    for t in _own_tools().values():
+        summary = _summary(t.description)
+        own.append(
+            {
+                "name": t.name,
+                "summary": summary,
+                "domain": _domain_for(t.name),
+                "text": _searchable_text(t.name, _domain_for(t.name), summary),
+            }
+        )
+    return [*_catalog(), *own]
+
+
 def _normalize(vec: list[float]) -> list[float]:
     norm = math.sqrt(sum(x * x for x in vec))
     return [x / norm for x in vec] if norm > 0 else vec
@@ -733,7 +798,7 @@ async def _ensure_index() -> None:
     async with _index_lock:
         if _index is None:  # still unbuilt after acquiring the lock
             emb = get_embedder()
-            cat = _catalog()
+            cat = _searchable()
             # Single batched forward pass: SentenceTransformer handles
             # ~140 short strings in one encode() call. The per-call
             # Python+tokenizer overhead dominated the previous sequential
@@ -843,7 +908,8 @@ async def search_tools(
     ``graph_focus_context``) are never penalized, so a domain-scoped query
     always reaches them.
     """
-    cat = {m["name"]: m for m in _catalog()}
+    cat = {m["name"]: m for m in _searchable()}
+    own = _own_tools()
     # Every tool is a candidate; ``domain`` only down-ranks off-domain tools
     # (task 26efb287). The old hard prefilter hid a strong cross-domain
     # answer outright; the penalty keeps it reachable while the requested
@@ -853,7 +919,7 @@ async def search_tools(
     # tool it could not call -- defence-in-depth over the ``execute_tool`` gate
     # and better ergonomics (no dead search hits). Full-access callers keep the
     # whole catalog.
-    names = [n for n in cat if _scope_permits(n)]
+    names = [n for n in cat if n in own or _scope_permits(n)]
     if embedder_available():
         await _ensure_index()
         index = _index or {}
@@ -895,12 +961,13 @@ async def describe_tools(names: list[str], minimal: bool = True) -> list[dict[st
     semantics. Pass ``minimal=False`` for the verbatim Pydantic output.
     """
     out: list[dict[str, Any]] = []
+    own = _own_tools()
     for name in names:
-        tool = _registry._tool_manager.get_tool(name)
+        tool = own.get(name) or _registry._tool_manager.get_tool(name)
         if tool is None:
             out.append({"name": name, "error": "unknown tool; call search_tools first"})
             continue
-        if not _scope_permits(name):
+        if name not in own and not _scope_permits(name):
             # Don't hand out the schema of a tool this assistant can't call
             # (task c19f2f63, enabler B).
             out.append(
@@ -932,16 +999,21 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     pattern-matching prose:
 
     - unknown tool name -> ``{"error": "unknown tool: ...; call search_tools first"}``
-    - wrong/missing/extra arguments -> ``{"error": {"code": "invalid_arguments",
-      "detail", "tool", "hint"}}`` pointing back at ``describe_tools`` for
-      the schema (args are validated against the signature *before* the
-      tool runs, so a typo never surfaces as a raw Python ``TypeError``)
+    - an argument the tool does not take, here or inside ``arguments`` ->
+      ``{"error": {"code": "invalid_arguments", "tool", "unknown", "accepted",
+      "detail", "example"}}``: it is refused, never ignored. ``example``
+      is your call in the right shape, present only when nothing you wrote
+      had to be left out of it. Keys are case-sensitive.
+    - a missing argument -> the same code, pointing back at ``describe_tools``
+      for the schema
     - a domain/validation failure -> ``{"error": {"code", "detail", "params"}}``
       mirroring the HTTP adapter's envelope: ``code`` is the stable
       ``MessageCode`` (e.g. ``note.link.kind_invalid``) and ``params``
       carries the constraint context (valid values, limits)."""
     tool = _registry._tool_manager.get_tool(name)
     if tool is None:
+        if name in _own_tools():
+            return {"error": f"{name} is a tool of this surface: call it directly"}
         return {"error": f"unknown tool: {name}; call search_tools first"}
     # Per-tool scope gate (task c19f2f63, enabler B). ``execute_tool`` is the
     # sole path to a concrete tool over the HTTP transport, so this is the
@@ -956,6 +1028,34 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     refusal = scope_refusal(name, args)
     if refusal is not None:
         return refusal
+    # Keys first, against the schema describe_tools publishes, so what a client
+    # reads and what is enforced are one list (task 675955a7). After the scope
+    # gate, because the refusal lists the accepted keys and a caller that may
+    # not run the tool must not get its schema from an error either; before
+    # prefix expansion, which would otherwise look ids up for a call that is
+    # about to be refused.
+    #
+    # The credential pair is never published here. With a principal bound
+    # (every HTTP call) a value written for it would be ignored in favour of
+    # the principal, so it is refused and the refusal says why. Without one,
+    # the in-process person path (the evaluation harness's human actors), the
+    # pair is how the call authenticates, so it passes.
+    props = (tool.parameters or {}).get("properties", {})
+    auth = [p for p in AUTH_PARAMS if p in props]
+    bound = _PRINCIPAL.get() is not None
+    refusal = unknown_argument_error(
+        args,
+        Shape(
+            tool=name,
+            accepted=[p for p in props if p not in AUTH_PARAMS],
+            injected=auth if bound else (),
+            tolerated=() if bound else auth,
+        ),
+        render=lambda fixed: render_call("execute_tool", {"name": name, "arguments": fixed}),
+        hint=f"call describe_tools(['{name}']) for the input schema",
+    )
+    if refusal is not None:
+        return refusal
     # Short ids are expanded here, AFTER the scope gate on purpose: a caller
     # that may not run this tool must not learn from the refusal whether an id
     # exists, which is the same reasoning that puts the gate before argument
@@ -963,13 +1063,11 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     prefix_error = await _expand_prefixes(args)
     if prefix_error is not None:
         return prefix_error
-    props = (tool.parameters or {}).get("properties", {})
-    for p in AUTH_PARAMS:
-        if p in props:
-            args.setdefault(p, "")
+    for p in auth:
+        args.setdefault(p, "")
     # Validate the call shape against the real signature BEFORE running:
-    # a wrong/missing/extra argument otherwise leaks as a raw Python
-    # ``TypeError`` from ``fn(**args)``. Point the caller at describe_tools
+    # a missing argument otherwise leaks as a raw Python ``TypeError`` from
+    # ``fn(**args)`` (an extra one was refused above, by name). Point the caller at describe_tools
     # (the schema), not at search_tools (names only). ``signature`` can
     # fail on exotic callables -> skip the precheck rather than block.
     try:

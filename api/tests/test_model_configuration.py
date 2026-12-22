@@ -108,7 +108,6 @@ async def test_member_and_agent_read_the_billed_choice_and_no_secret() -> None:
     assert got["embedder"]["hosted_provider"] == "scaleway"
     assert got["embedder"]["hosted_basis"] == CostBasis.byok
     work = {w["job"]: w for w in got["autonomous"]}
-    assert work["revision_summary"]["spends_tokens"] is True
     assert work["search_embedding"]["spends_tokens"] is True
     # The test settings leave the garden loop off: on is false, so nothing billed.
     assert work["kg_extraction"]["on"] is False
@@ -138,7 +137,6 @@ _CALLS_A_MODEL = re.compile(
 # Which declared work each such job is, and the jobs that call a model only
 # when a person asks (a message to the assistant), which are not autonomous.
 _JOB_IS = {
-    "revisions_summary": config_svc.REVISION_SUMMARY,
     "garden": config_svc.KG_EXTRACTION,
     "email_responder": config_svc.EMAIL_DRAFTING,
     "embedding_migration": config_svc.SEARCH_EMBEDDING,
@@ -151,7 +149,7 @@ _ON_A_PERSONS_ASK = {"telegram_assistant"}
 def test_every_worker_job_that_calls_a_model_is_declared() -> None:
     # The instrument first: it must find the jobs known to call a model.
     calling = {p.stem for p in _WORKER.glob("*.py") if _CALLS_A_MODEL.search(p.read_text())}
-    assert {"revisions_summary", "garden", "embedding_migration"} <= calling, calling
+    assert {"garden", "embedding_migration"} <= calling, calling
     undeclared = calling - set(_JOB_IS) - _ON_A_PERSONS_ASK
     assert not undeclared, f"declare these in AUTONOMOUS_MODEL_WORK: {sorted(undeclared)}"
     assert set(_JOB_IS.values()) == set(config_svc.AUTONOMOUS_MODEL_WORK)

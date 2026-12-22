@@ -1,7 +1,7 @@
 """Minimal OpenAI Chat Completions client implementing ``LLMProvider``.
 
 httpx-only (no ``openai`` SDK dependency), same shape as
-:mod:`mycelium_core.llm_ollama`. Selected per-org by
+:mod:`mycelium_core.llm_anthropic`. Selected per-org by
 ``services.llm_resolver.resolve_provider`` when an org configures a
 hosted ``openai`` provider; the key is either the org's own (BYOK) or
 ours (``settings.openai_api_key``, the "on our key" mode). Token counts

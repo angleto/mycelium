@@ -74,7 +74,7 @@ export function EndedWaits({
       <ul className="connections__list">
         {items.map((e) => (
           <li key={e.id} className="connections__row connections__row--ended">
-            <div className="connections__name">
+            <div className="connections__body">
               <span>
                 {t(`waits.endedList.was.${e.type}`, {
                   successor: e.successor_title,

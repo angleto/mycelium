@@ -327,7 +327,8 @@ def registry_instructions(permits: Callable[[str], bool]) -> str:
 _INSTRUCTIONS = _INSTRUCTIONS_BODY + _CALLING_REGISTRY
 
 # Its write tools take ``worker_id``, accepted there once for every tool
-# (``worker_arg``, docs/adr/0115).
+# (``worker_arg``, docs/adr/0115), and every tool refuses by name a key it does
+# not publish (``arg_shape``, task 675955a7).
 mcp: Registry = Registry("mycelium", instructions=_INSTRUCTIONS)
 
 
@@ -5426,7 +5427,13 @@ async def email_to_task(
     message_id: str,
     project_tag_id: str | None = None,
 ) -> dict[str, Any]:
-    """Create a task from a message, with a source link."""
+    """Create a task from a message, with a source link.
+
+    A message becomes one task at most: calling again answers with the task
+    the first call made. A project the task does not already carry is
+    refused with ``email.task_exists`` and the task's id (move the task
+    itself); a task in the trash is refused with ``email.task_in_trash`` --
+    restore it instead."""
     async with _tenant(token, org_id) as (s, org, user):
         task_id = await email_svc.email_to_task(
             s,
@@ -5446,7 +5453,14 @@ async def email_to_note(
     tag_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Create a note from a message (WS-3), with a back-link. The account's
-    default tags are applied automatically; ``tag_ids`` adds more."""
+    default tags are applied automatically; ``tag_ids`` adds more.
+
+    A message becomes one note at most: calling again answers with the note
+    the first call made, with the free-form ``tag_ids`` attached to it; a
+    project or client it does not already carry is refused with
+    ``email.note_exists`` and the note's id (move the note itself). A note in
+    the trash is refused with ``email.note_in_trash`` -- restore it instead;
+    a note merged into another answers with the note it was merged into."""
     async with _tenant(token, org_id) as (s, org, user):
         note_id = await email_svc.email_to_note(
             s,
@@ -7212,8 +7226,11 @@ async def merge_notes(
     """Fold the source note's parts into the target (task 7070a456
     Phase 3 / 71c9d670 Phase 2b). Soft-deletes the source, stamps
     every moved part with ``merged_from_note_id``, records target
-    supersedes source via NoteNoteLink. Idempotent on a source that
-    has already been merged or soft-deleted."""
+    supersedes source via NoteNoteLink. Repeating a merge into the same
+    target answers with the target and changes nothing; a source in the
+    trash that was not merged into this target is refused with
+    ``note.not_found``, as any note in the trash is. An email that became
+    the source now answers with the target."""
     from mycelium_core.services import note_parts as parts_svc_local
 
     async with _tenant(token, org_id) as (s, org, user):
@@ -9668,7 +9685,8 @@ async def set_notification_pref(
             channel=NotificationChannelKind(channel),
             enabled=enabled,
         )
-        return {"channel": p.channel.value, "enabled": p.enabled, "target": p.target}
+        target = await notif_svc.proved_destination(s, user_id=user, channel=p.channel)
+        return {"channel": p.channel.value, "enabled": p.enabled, "target": target or ""}
 
 
 @mcp.tool()
@@ -9830,37 +9848,10 @@ async def task_workflow(token: str, org_id: str, task_id: str) -> dict[str, Any]
             "is_org_default": wf.is_default,
             "states": [_state(st) for st in states],
             "current_state": _state(current) if current is not None else None,
-            "allowed_next": _allowed_next(states, transitions, current),
+            "allowed_next": [
+                _state(st) for st in workflow_svc.allowed_next(states, transitions, current)
+            ],
         }
-
-
-def _allowed_next(
-    states: Sequence[WorkflowState],
-    transitions: Sequence[WorkflowTransition],
-    current: WorkflowState | None,
-) -> list[dict[str, Any]]:
-    """The states one transition away from ``current``, in the board's order.
-
-    A module-level function rather than a comprehension inside the tool
-    because it is the only reasoning that tool does, and a tool body reached
-    only through a session and a tenant is a tool body no unit test runs.
-    That is not hypothetical: the first version of ``task_workflow`` called
-    an import that did not exist in this module, the whole suite passed, and
-    the linter is what caught it.
-
-    ``current`` of ``None`` yields nothing, which is the honest answer for a
-    task sitting in no state: there is no row to read transitions from. It is
-    not the same as a state with no way out, and the caller can tell the two
-    apart because ``current_state`` is null in one and not in the other.
-
-    Ordered by ``states`` rather than by the transition table, so a board
-    reads down the columns the way a human sees them.
-    """
-    if current is None:
-        return []
-
-    reachable = {tr.to_state_id for tr in transitions if tr.from_state_id == current.id}
-    return [_state(st) for st in states if st.id in reachable]
 
 
 @mcp.tool()

@@ -50,7 +50,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.util import await_only
 
 from mycelium_core.config import get_settings
-from mycelium_core.errors import ConflictError, ForbiddenError, UnprocessableError
+from mycelium_core.errors import AuthError, ConflictError, ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 
 if TYPE_CHECKING:  # import-time cost + no runtime need: typing only
@@ -298,6 +298,11 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # the round the service read before the decision was written (migration
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
+# What the trigger on ``capability_tokens`` raises when the authority minting
+# a capability is not live at the mint (migration 0117,
+# ``capability_tokens_born_usable``): the minting credential is refused as
+# it would be at its next authentication.
+_MINT_WITHOUT_AUTHORITY_SQLSTATE = "MW003"
 # What the triggers on ``tasks`` and ``comments`` raise when a model with a
 # credential of its own writes on a task naming no worker (migration 0079).
 _NEEDS_WORKER_SQLSTATE = "MW005"
@@ -339,13 +344,17 @@ def _refusal_from_trigger(context: Any) -> None:
     becomes ``memory.project_tag_mismatch`` (422), and its refusal of a
     model starting a held-back task becomes ``task.held_back`` (409,
     migration 0088) or, held by a question to its reporter,
-    ``task.awaits_reporter`` (409, migration 0109), and its refusal of a
+    ``task.awaits_reporter`` (409, migration 0109), its refusal of a
     write by a worker that lost the
-    task becomes ``task.lease.fence_stale`` (409, migration 0098). Raising
+    task becomes ``task.lease.fence_stale`` (409, migration 0098), and its
+    refusal of a capability whose minter is not live becomes
+    ``auth.token_invalid`` (401). Raising
     from this hook replaces the driver error; any other error is left as it
     was."""
     seen: BaseException | None = context.original_exception
     while seen is not None:
+        if getattr(seen, "sqlstate", None) == _MINT_WITHOUT_AUTHORITY_SQLSTATE:
+            raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
         if getattr(seen, "sqlstate", None) == _PROJECT_TAG_SQLSTATE:
             text_ = str(seen)
             parts = (
@@ -906,6 +915,10 @@ _REARM_GUCS = text(
     "       set_config('app.lease_fence', :fence, true)"
 )
 
+#: What a request says of itself in its own workspace, put down: the values
+#: :func:`as_tenant` sets while the session acts in another one.
+_NO_REQUEST = {"prj": "", "role": "", "wrk": "", "nw": "", "fence": ""}
+
 #: ``session.info`` key of the tenant settings to re-arm when the session's
 #: next transaction begins (:func:`_rearm_at_begin`).
 _GUCS_AT_NEXT_BEGIN = "tenant_gucs_at_next_begin"
@@ -1183,29 +1196,41 @@ async def as_tenant(
     The caller is responsible for having established, from stored state
     rather than from the request, WHICH tenant this is: here, the
     approver recorded on the row when they answered.
+
+    What the request says of ITSELF in its own workspace is put down for the
+    window: the role it acts as, the project it is confined to, its worker,
+    that worker's fence. They were left in place until 21 December 2026, and
+    decided in the other workspace: a reporter acting as a guest at home was
+    refused there, and one acting as a member passed the check of a person
+    who had left it (task 83019a33). With no role published the person's
+    stored membership decides (``rbac.acting_role``). The actor kind stays:
+    it says what the caller is, which no workspace changes.
     """
-    saved = (
-        await session.execute(
-            text(
-                "SELECT current_setting('app.current_org', true),"
-                "       current_setting('app.current_user', true)"
-            )
-        )
-    ).one()
+    org, usr, prj, kind, subject, role, worker, needs_worker, fence = await _capture_gucs(session)
     await session.execute(
-        text(
-            "SELECT set_config('app.current_org', :org, true),"
-            "       set_config('app.current_user', :usr, true)"
-        ),
-        {"org": str(org_id), "usr": str(user_id)},
+        _REARM_GUCS,
+        {
+            **_NO_REQUEST,
+            "org": str(org_id),
+            "usr": str(user_id),
+            "ak": kind,
+            "asubj": subject,
+        },
     )
     try:
         yield
     finally:
         await session.execute(
-            text(
-                "SELECT set_config('app.current_org', :org, true),"
-                "       set_config('app.current_user', :usr, true)"
-            ),
-            {"org": saved[0] or "", "usr": saved[1] or ""},
+            _REARM_GUCS,
+            {
+                "org": org,
+                "usr": usr,
+                "prj": prj,
+                "ak": kind,
+                "asubj": subject,
+                "role": role,
+                "wrk": worker,
+                "nw": needs_worker,
+                "fence": fence,
+            },
         )

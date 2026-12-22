@@ -18,6 +18,7 @@ from mycelium_core.models.budget import BudgetPeriod
 from mycelium_core.models.dependency import REASON_MAX, DependencyType
 from mycelium_core.models.dispatch_request import AutonomousDispatch, DispatchStatus
 from mycelium_core.models.email import EmailAccountStatus, EmailProvider
+from mycelium_core.models.entity_revision import RevisionLabelAuthor
 from mycelium_core.models.executor import ExecutorKind
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.ingest_connector import (
@@ -494,10 +495,13 @@ class RevisionOut(BaseModel):
     last_edit_at: datetime.datetime
     sealed_at: datetime.datetime | None
     restored_from: uuid.UUID | None
-    # Free-text "speaking name" the user (or the LLM sweep, when wired)
-    # can attach to a revision. NULL = no label; SPA falls back to the
-    # ``changed_fields`` list. See migration 0010.
+    # Free-text "speaking name" of the revision. NULL = no label; the SPA
+    # falls back to the ``changed_fields`` list.
     summary: str | None = None
+    # Who wrote ``summary`` (person, model or system), NULL with it. A label
+    # older than this column reads ``model`` even when a person wrote it:
+    # nothing recorded the difference until then.
+    summary_author: RevisionLabelAuthor | None = None
 
 
 class RevisionSummaryIn(BaseModel):
@@ -2183,6 +2187,17 @@ class SyncResultOut(BaseModel):
 
 
 class EmailToTaskIn(BaseModel):
+    """Body of ``POST /email/messages/{id}/to-task`` (FR-7). The account's
+    default tags are applied automatically; ``project_tag_id``, ``tag_ids``
+    and ``assignee_ids`` add to them.
+
+    A message becomes one task at most. Calling again answers 200 with that
+    task, with the free-form ``tag_ids`` and the ``assignee_ids`` of the
+    repeat applied to it (both idempotent, so a retry changes nothing). A
+    project or client the task does not already carry is refused with 409
+    ``email.task_exists``, the task's id and the tags: moving the task is
+    done on the task. A task in the trash gets 409 ``email.task_in_trash``."""
+
     project_tag_id: uuid.UUID | None = None
     tag_ids: list[uuid.UUID] = Field(default_factory=list)
     assignee_ids: list[uuid.UUID] = Field(default_factory=list)
@@ -2190,7 +2205,15 @@ class EmailToTaskIn(BaseModel):
 
 class EmailToNoteIn(BaseModel):
     """Body of ``POST /email/messages/{id}/to-note`` (WS-3). The account's
-    default tags are applied automatically; ``tag_ids`` adds more."""
+    default tags are applied automatically; ``tag_ids`` adds more.
+
+    A message becomes one note at most. Calling again answers 200 with that
+    note, with the free-form ``tag_ids`` of the repeat attached to it
+    (idempotent, so a retry changes nothing). A project or client the note
+    does not already carry is refused with 409 ``email.note_exists``, the
+    note's id and the tags: moving the note is done on the note. A note in
+    the trash gets 409 ``email.note_in_trash``; a note merged into another
+    answers with the note it was merged into."""
 
     tag_ids: list[uuid.UUID] = Field(default_factory=list)
 
@@ -3557,16 +3580,23 @@ class NotificationPrefOut(BaseModel):
 
 
 class PushSubscriptionKeys(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     p256dh: str = Field(max_length=256)
     auth: str = Field(max_length=256)
 
 
 class PushSubscriptionIn(BaseModel):
     """A browser PushManager subscription in its ``toJSON()`` shape:
-    endpoint + encryption keys. ``expirationTime`` is ignored."""
+    endpoint + encryption keys, registered for the CALLER. ``expirationTime``
+    is accepted and ignored. Any other key is refused, not ignored: there is
+    no ``user_id`` to name, and a client sending one must learn so."""
+
+    model_config = ConfigDict(extra="forbid")
 
     endpoint: str = Field(max_length=2048)
     keys: PushSubscriptionKeys
+    expirationTime: float | None = None  # the browser's field name
 
 
 class PushUnsubscribeIn(BaseModel):

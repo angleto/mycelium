@@ -8,8 +8,9 @@ is a person's (``workflow.WORKFLOW_PERSON_ONLY``, docs/adr/0072).
 from __future__ import annotations
 
 import uuid
+from typing import Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.workflow import CloseEvidence
@@ -78,6 +79,11 @@ class WorkflowCreateIn(BaseModel):
         None, description="What the workflow is for.", json_schema_extra=null(NullMeans.keeps)
     )
 
+    @model_validator(mode="after")
+    def _is_one(self) -> Self:
+        svc.check_shape(self.states, self.transitions)
+        return self
+
 
 def _spec(st: StateIn) -> svc.StateSpec:
     return svc.StateSpec(
@@ -136,6 +142,11 @@ class WorkflowUpdateIn(BaseModel):
     description: str | None = Field(
         None, description="What the workflow is for.", json_schema_extra=null(NullMeans.clears)
     )
+
+    @model_validator(mode="after")
+    def _is_one(self) -> Self:
+        svc.check_shape(self.states, self.transitions)
+        return self
 
 
 class WorkflowRefOut(BaseModel):

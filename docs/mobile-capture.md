@@ -134,7 +134,7 @@ is wired. The `transcribe` service calls `get_stt().transcribe(...)`;
 the default `LocalSTT` raises `RuntimeError` unless the
 `faster-whisper` extra is installed. Two prod options:
 
-- **faster-whisper on Ollama / GPU pod**: install the extra,
+- **faster-whisper in the worker or on a GPU pod**: install the extra,
   configure the model id, point Mycelium at it. Self-hosted.
 - **External Whisper API**: implement an `OpenAIWhisperProvider` (or
   similar) that returns the same `TranscriptResult` shape. Set the

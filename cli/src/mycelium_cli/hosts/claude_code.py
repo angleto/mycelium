@@ -32,6 +32,92 @@ _BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
 _IDLE_NOTIFICATION = "idle_prompt"
 _TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "StopFailure"})
 
+#: How much of the end of the transcript is read for the person's last
+#: prompt: the first size, and the second only when the first holds none. A
+#: transcript is append-only JSON lines and the prompt is near its end, but a
+#: turn can write more than 8 MiB after it (1 of 2,394 turns on one machine),
+#: and that turn's end would then begin no wait. Past 64 MiB it still would:
+#: the bound is the memory a hook may take.
+_TAIL_BYTES = (8 * 1024 * 1024, 64 * 1024 * 1024)
+
+#: The origin the transcript gives a prompt the person typed. Claude Code
+#: writes it in two fields, ``turnOrigin`` and ``origin.kind``; neither is
+#: documented. Counted over every transcript on one machine, 21 December
+#: 2026 (2.1.331 to 2.1.353): ``human`` on 3,381 prompts typed or accepted
+#: by the person; ``task_notification``, ``peer``, ``scheduled``,
+#: ``system``, ``auto_continuation`` and ``sdk`` on the rest; neither field
+#: only on what is no prompt at all (a compaction's summary, a reminder, a
+#: local command's output).
+_PERSON = "human"
+
+
+def person_prompt_at(transcript_path: str | None) -> str | None:
+    """When the person last prompted in the session, from the end of its
+    transcript, as the transcript writes it (ISO 8601).
+
+    Why the transcript, and at the end of a turn: a background task's
+    notification fires ``UserPromptSubmit`` like a prompt of the person,
+    with no field telling the two apart, and the prompt's entry, which does,
+    is written after that hook has run (measured on Claude Code 2.1.353, 21
+    December 2026, in a synchronous and an asynchronous hook: 0 of 4). By
+    ``Stop``, or a permission prompt, the turn's prompt is in the file.
+
+    A transcript whose prompts carry no origin at all (a release that drops
+    the fields, or writes them in another shape) is read as before origins
+    existed: its last prompt is the person's. Wrong for a background
+    notification, as every prompt was before, and never silent about a
+    prompt of the person.
+
+    Nothing the file holds raises: the time travels with the report that the
+    session waits, and a line this cannot read must not lose the report."""
+    if not transcript_path:
+        return None
+    found: str | None = None
+    for window in _TAIL_BYTES:
+        try:
+            with open(transcript_path, "rb") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                f.seek(max(0, size - window))
+                tail = f.read()
+        except OSError:
+            return None
+        found = _last_person_prompt(tail)
+        if found is not None or size <= window:
+            break
+    return found
+
+
+def _last_person_prompt(tail: bytes) -> str | None:
+    unmarked: str | None = None
+    marked = False
+    for line in reversed(tail.splitlines()):
+        if b'"type":"user"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (ValueError, RecursionError):
+            continue  # the first line of the window, cut in half, or no entry
+        if not isinstance(entry, dict) or entry.get("isSidechain") or entry.get("isMeta"):
+            continue
+        stamp = entry.get("timestamp")
+        if not isinstance(stamp, str) or not entry.get("promptId"):
+            continue
+        origin, message = entry.get("origin"), entry.get("message")
+        kinds = [entry.get("turnOrigin"), origin.get("kind") if isinstance(origin, dict) else None]
+        if _PERSON in kinds:
+            return stamp
+        if any(isinstance(k, str) for k in kinds):
+            marked = True
+        elif (
+            unmarked is None
+            and isinstance(message, dict)
+            and isinstance(message.get("content"), str)
+        ):
+            unmarked = stamp
+    return None if marked else unmarked
+
+
 #: The events and how each hook runs: ``(event, is_async, timeout in seconds,
 #: mode flag)``. SessionStart is synchronous because it hands the agent its
 #: join key in the session's context, which an async hook cannot; SessionEnd
@@ -156,6 +242,7 @@ class ClaudeCodeHost:
                 agent_id=agent_id,
                 transcript_path=transcript,
                 source=str(payload.get("source") or "").strip() or None,
+                reports_person_prompts=True,
                 raw_event=event,
             )
         if event == "SessionEnd":
@@ -217,6 +304,7 @@ class ClaudeCodeHost:
                     blocked_on=mapped[1],
                     model=model,
                     agent_id=agent_id,
+                    person_prompt_at=person_prompt_at(transcript),
                     raw_event=event,
                 )
             return HookEvent(
@@ -241,6 +329,7 @@ class ClaudeCodeHost:
                 agent_id=agent_id,
                 transcript_path=transcript,
                 is_turn_end=True,
+                person_prompt_at=person_prompt_at(transcript),
                 raw_event=event,
             )
         if event == "StopFailure":
@@ -255,6 +344,7 @@ class ClaudeCodeHost:
                 agent_id=agent_id,
                 transcript_path=transcript,
                 is_turn_end=True,
+                person_prompt_at=person_prompt_at(transcript),
                 raw_event=event,
             )
         return HookEvent(

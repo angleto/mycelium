@@ -51,6 +51,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
+from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.lowlevel import Server
 from mcp.server.models import InitializationOptions
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
@@ -65,6 +66,7 @@ from mycelium_core import public_origin
 from mycelium_core.errors import AuthError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services import agent_tokens as agent_tokens_svc
+from mycelium_mcp.arg_shape import refusal_text
 from mycelium_mcp.gateway import gateway
 from mycelium_mcp.server import (
     AUTH_PARAMS,
@@ -231,6 +233,12 @@ class RegistryView(Server):
         refusal = scope_refusal(name, arguments)
         if refusal is not None:
             return refusal
+        # The keys against the schema ``_list`` publishes, without the pair this
+        # transport injects; after the scope gate, because the refusal lists
+        # what the tool takes (``arg_shape``, task 675955a7).
+        refusal = self._registry.argument_refusal(name, arguments, injected=AUTH_PARAMS)
+        if refusal is not None:
+            raise ToolError(refusal_text(refusal))
         injected = {p: "" for p in AUTH_PARAMS if p in self._registry.declares(name)}
         return await self._registry.call_tool(name, {**arguments, **injected})
 
