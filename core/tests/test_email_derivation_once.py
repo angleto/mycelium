@@ -10,7 +10,7 @@ being answered.
 The identity of what an email became is the message's own back-link
 column, and the database holds it two ways: the call locks the message row
 before reading the link, so a concurrent caller waits and is answered with
-the winner's id, and a trigger (migration 0113) refuses any UPDATE that
+the winner's id, and a trigger (migration 0116) refuses any UPDATE that
 moves a link from one target to another, whatever path writes it.
 
 The same shape, found by the inventory, in ``promote_note_to_task``: its
@@ -539,7 +539,7 @@ async def test_two_concurrent_promotions_of_a_note_make_one_task() -> None:
 
 
 async def test_the_database_holds_one_promotion_per_note() -> None:
-    """The partial unique index (migration 0113), reached without the
+    """The partial unique index (migration 0116), reached without the
     service: a second ``promoted_from`` link of one note is refused."""
     org, user = await _workspace()
     async with tenant_session(str(org), str(user)) as s:
