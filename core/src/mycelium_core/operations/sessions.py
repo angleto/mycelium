@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -45,6 +45,7 @@ from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import session_messages as messages_svc
 from mycelium_core.services import session_resets as resets_svc
 from mycelium_core.services import startup_context as startup_svc
+from mycelium_core.services.agent_orders import no_folder
 from mycelium_core.services.agent_sessions import Group
 from mycelium_core.services.session_messages import Status
 
@@ -205,6 +206,17 @@ class SessionOpenIn(BaseModel):
         "Its prompts then count as the person's only through it, since a background task's "
         "notification reaches a host's prompt hook as a prompt. Said on every opening.",
     )
+
+    @model_validator(mode="after")
+    def _an_orchestrator_names_no_folder(self) -> Self:
+        """The machine's folders stay on it (docs/adr/0121, amendment of
+        2026-12-22, decision 4). A host's hooks send what they always have:
+        their project is the directory's own name."""
+        if self.reported_by is SessionReporter.ORCHESTRATOR:
+            for name in (self.project, self.machine):
+                if name is not None:
+                    no_folder(name)
+        return self
 
 
 class SessionResumeOut(BaseModel):
