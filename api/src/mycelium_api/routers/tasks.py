@@ -2108,6 +2108,7 @@ def _revision_out(rev: Any, seq: int | None = None, *, grant: EconomicGrant | No
         sealed_at=rev.sealed_at,
         restored_from=rev.restored_from,
         summary=rev.summary,
+        summary_author=rev.summary_author,
     )
 
 
@@ -2171,8 +2172,8 @@ async def update_task_revision_summary(
 ) -> RevisionOut:
     """Set / clear the ``summary`` label on a revision. The summary is
     metadata decoupled from the snapshot: it can change on sealed
-    rows (the immutability trigger has a column allow-list since
-    migration 0010). No optimistic-lock guard: a stale write merely
+    rows (the immutability trigger compares a list of columns the
+    label is not in). No optimistic-lock guard: a stale write merely
     overwrites the previous label."""
     await svc.get_task(ctx.session, org_id=ctx.org_id, task_id=task_id, include_deleted=True)
     rev = await rev_svc.set_summary(

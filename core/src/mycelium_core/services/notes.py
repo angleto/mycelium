@@ -25,9 +25,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.ai_providers import (
     LLMProvider,
+    LocalLLM,
     TranscriptionProvider,
     TtsProvider,
-    get_llm,
     get_stt,
     get_tts,
 )
@@ -63,6 +63,7 @@ from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import lookup as lookup_svc
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import note_links as note_links_svc
+from mycelium_core.services.llm_resolver import resolve_provider
 from mycelium_core.services.note_effective import effective_note_clause, note_is_effective
 from mycelium_core.services.note_part_rows import (
     FromRevision,
@@ -2186,7 +2187,10 @@ async def append_message(
     llm: LLMProvider | None = None,
 ) -> NoteTurn:
     """Conversation turn: user message + a metered LLM reply, both
-    saved on the conversation note (ADR-0020)."""
+    saved on the conversation note (ADR-0020). The reply comes from the
+    workspace's own model provider and is metered on its cost basis;
+    ``llm`` replaces it (tests) on the ``local`` basis. A workspace with no
+    model is refused before anything is written."""
     await require_role(session, org_id, actor_id, Role.member)
     note = await get_note(session, org_id=org_id, note_id=note_id)
     # A conversation turn is content on the note, and this writer goes
@@ -2196,6 +2200,14 @@ async def append_message(
     await _assert_writable_by_this_credential(session, note)
     if note.kind is not NoteKind.conversation:
         raise DomainError(MessageCode.DOMAIN_ERROR)
+    provider, basis = (
+        (llm, CostBasis.local) if llm is not None else await resolve_provider(session, org_id)
+    )
+    # ``LocalLLM`` is what the resolver hands back when the workspace has no
+    # model it can run, and its ``complete`` raises a bare RuntimeError that
+    # reached the caller as an internal fault (task 160c6565).
+    if isinstance(provider, LocalLLM):
+        raise DomainError(MessageCode.LLM_NO_PROVIDER)
     turns = list(
         (
             await session.execute(
@@ -2218,7 +2230,6 @@ async def append_message(
     await session.flush()
     history: list[tuple[str, str]] = [(t.role.value, t.content) for t in turns]
     history.append(("user", content))
-    provider = llm or get_llm()
     res = await provider.complete(system=None, messages=history)
     await billing.meter(
         session,
@@ -2229,7 +2240,7 @@ async def append_message(
         model_id=res.model_id,
         units_in=Decimal(res.tokens_in),
         units_out=Decimal(res.tokens_out),
-        basis=CostBasis.local,
+        basis=basis,
     )
     reply = NoteTurn(
         org_id=org_id,

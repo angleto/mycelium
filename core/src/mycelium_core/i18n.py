@@ -309,6 +309,7 @@ class MessageCode(enum.StrEnum):
     AGENT_RUN_ALREADY_ACTIVE = "agent_run.already_active"
     AGENT_RUN_TERMINAL = "agent_run.terminal"
     AGENT_RUN_NO_PROVIDER = "agent_run.no_provider"
+    LLM_NO_PROVIDER = "llm.no_provider"
     HANDOFF_NOT_FOUND = "handoff.not_found"
     DISPATCH_NOT_FOUND = "dispatch.not_found"
     DISPATCH_NOT_PENDING = "dispatch.not_pending"
@@ -539,6 +540,7 @@ class MessageCode(enum.StrEnum):
     TELEGRAM_ASSISTANT_TIMEOUT = "telegram.assistant_timeout"
     TELEGRAM_ASSISTANT_ERROR = "telegram.assistant_error"
     TELEGRAM_ASSISTANT_BUDGET = "telegram.assistant_budget"
+    TELEGRAM_ASSISTANT_NO_PROVIDER = "telegram.assistant_no_provider"
     AGENT_TOKEN_NOT_FOUND = "agent_token.not_found"  # noqa: S105 (message code, not a secret)
     AGENT_TOKEN_INVALID = "agent_token.invalid"  # noqa: S105 (message code, not a secret)
     CAPABILITY_TOKEN_INVALID = "capability_token.invalid"  # noqa: S105 (message code, not a secret)
@@ -1362,6 +1364,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.AGENT_RUN_ALREADY_ACTIVE: ("An agent run for this task is already active"),
         MessageCode.AGENT_RUN_TERMINAL: ("Agent run has already finished and cannot be cancelled"),
+        MessageCode.LLM_NO_PROVIDER: (
+            "This workspace has no language model, so nothing can generate the reply. "
+            "An admin can choose one in the workspace settings."
+        ),
         MessageCode.AGENT_RUN_NO_PROVIDER: (
             "No language model provider is configured for this workspace, "
             "so an agent run would fail on its first step. Configure one, "
@@ -2096,6 +2102,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TELEGRAM_ASSISTANT_BUDGET: (
             "Budget for this turn is exhausted. Try a simpler request."
         ),
+        MessageCode.TELEGRAM_ASSISTANT_NO_PROVIDER: (
+            "This workspace has no language model, so the assistant cannot answer. "
+            "An admin can choose one in the workspace settings; meanwhile, "
+            "/note and /task still work."
+        ),
         MessageCode.AGENT_TOKEN_NOT_FOUND: "Agent token not found",
         MessageCode.AI_ASSISTANT_NOT_FOUND: "AI assistant not found",
         MessageCode.AI_ASSISTANT_WORKSPACE_RUNTIME: (
@@ -2441,6 +2452,32 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.LLM_NO_PROVIDER: (
+            "Questo workspace non ha un modello linguistico, quindi nessuno può "
+            "generare la risposta. Un amministratore può sceglierne uno nelle "
+            "impostazioni del workspace."
+        ),
+        MessageCode.TELEGRAM_ASSISTANT_NO_PROVIDER: (
+            "Questo workspace non ha un modello linguistico, quindi l'assistente non "
+            "può rispondere. Un amministratore può sceglierne uno nelle impostazioni "
+            "del workspace; intanto /note e /task funzionano."
+        ),
+        MessageCode.TELEGRAM_ASSISTANT_UNAVAILABLE: (
+            "L'assistente non è disponibile in questo momento. Riprova, oppure usa /note e /task."
+        ),
+        MessageCode.TELEGRAM_ASSISTANT_TIMEOUT: (
+            "Non sono riuscito a finire in tempo. Prova a riformulare, oppure usa /note e /task."
+        ),
+        MessageCode.TELEGRAM_ASSISTANT_ERROR: (
+            "Qualcosa è andato storto. Riprova, oppure usa /note e /task."
+        ),
+        MessageCode.TELEGRAM_ASSISTANT_BUDGET: (
+            "Il budget di questo turno è esaurito. Prova con una richiesta più semplice."
+        ),
+        MessageCode.INSUFFICIENT_CREDITS: (
+            "Crediti insufficienti per questa operazione; il proprietario del workspace "
+            "vede il saldo"
+        ),
         MessageCode.TRANSITION_NOT_ALLOWED: (
             "Il workflow di questo task non ha una mossa da {from_state} a {to_state}. Da "
             "{from_state} può andare in: {allowed:nessuno stato, nessuna mossa ne esce}"

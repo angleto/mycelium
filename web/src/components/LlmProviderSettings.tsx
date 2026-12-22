@@ -10,8 +10,9 @@ const PROVIDERS = ['local', 'openai', 'anthropic', 'scaleway'] as const
 
 // Platform-admin only (rendered behind the is_admin + admin-mode gate in
 // Settings). Selects the org's LLM provider behind the per-org seam:
-// local (bundled), or a hosted provider on our key (our_key) or the org's
-// own key (BYOK). The stored key is never returned by the API (only
+// none (stored as ``local``: the server runs no model since task 160c6565,
+// so a workspace on it generates nothing), or a hosted provider on our key
+// (our_key) or the org's own key (BYOK). The stored key is never returned by the API (only
 // has_key); a new key is fail-closed probed server-side before it is
 // persisted. The curated Scaleway roster is validated against live
 // /v1/models. NOT the same as AiAssistantsSettings (which labels external

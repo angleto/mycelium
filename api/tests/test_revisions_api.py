@@ -21,6 +21,8 @@ from sqlalchemy import select
 from mycelium_api.main import app
 from mycelium_core.db import tenant_session
 from mycelium_core.models.note import Note
+from mycelium_core.services import agent_tokens as tokens_svc
+from mycelium_core.services import ai_assistants as ai_svc
 
 
 def _email() -> str:
@@ -396,3 +398,48 @@ async def test_note_revision_seq_increments_while_row_version_is_flat() -> None:
         assert len({row["version_to"] for row in listing}) == 1
         # The part edits are tagged with the part position.
         assert any(f"parts[{ordv}].body" in row["changed_fields"] for row in listing)
+
+
+async def test_a_revision_label_says_who_wrote_it() -> None:
+    """The label carries its author, read from the caller (task 160c6565): a
+    person's own session writes ``person``, an agent token ``model``, and
+    clearing the label clears the author. Observed failing on 2026-12-21
+    before the change: the response had no ``summary_author``."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        a = await _signup(c, "RevLabelAuthor")
+        h = _auth(a)
+        org, user = uuid.UUID(a["workspace_id"]), uuid.UUID(a["user_id"])
+        async with tenant_session(str(org), str(user)) as s:
+            made = await ai_svc.create_assistant(
+                s, org_id=org, actor_id=user, label="Claude", scope=["tasks:read", "tasks:write"]
+            )
+            agent_token = (
+                await tokens_svc.mint(
+                    s,
+                    org_id=org,
+                    actor_id=user,
+                    name="rest",
+                    scope="cli",
+                    assistant_id=made.assistant.id,
+                )
+            ).raw
+        agent = {**h, "Authorization": f"Bearer {agent_token}", "X-Workspace-Role": "member"}
+
+        tid = (await c.post("/tasks", headers=h, json={"title": "T0"})).json()["id"]
+        rev_id = (await c.get(f"/tasks/{tid}/revisions", headers=h)).json()[0]["id"]
+        url = f"/tasks/{tid}/revisions/{rev_id}"
+
+        r = await c.patch(url, headers=h, json={"summary": "created by hand"})
+        assert r.status_code == 200, r.text
+        assert r.json()["summary_author"] == "person"
+
+        r = await c.patch(url, headers=agent, json={"summary": "an agent's label"})
+        assert r.status_code == 200, r.text
+        assert r.json()["summary_author"] == "model"
+        listed = (await c.get(f"/tasks/{tid}/revisions", headers=h)).json()[0]
+        assert (listed["summary"], listed["summary_author"]) == ("an agent's label", "model")
+
+        r = await c.patch(url, headers=h, json={"summary": None})
+        assert r.status_code == 200, r.text
+        assert (r.json()["summary"], r.json()["summary_author"]) == (None, None)

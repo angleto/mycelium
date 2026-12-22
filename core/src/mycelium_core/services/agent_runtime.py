@@ -503,6 +503,12 @@ async def start_run(
     #
     # The resolved provider is then handed to ``_drive``, so what was
     # checked and what runs cannot be two different objects.
+    #
+    # The process-wide seam, not the workspace's provider, on purpose: the
+    # in-process runtime is being retired (docs/adr/0121, task 5e163aa7) and
+    # has never served a run, so it is not routed to a hosted model that
+    # would start spending. With no in-process model any more (task
+    # 160c6565) this refuses every dispatch here, before a run row exists.
     resolved = provider or get_llm()
     if isinstance(resolved, LocalLLM):
         raise DomainError(MessageCode.AGENT_RUN_NO_PROVIDER)

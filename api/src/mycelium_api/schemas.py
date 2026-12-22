@@ -18,6 +18,7 @@ from mycelium_core.models.budget import BudgetPeriod
 from mycelium_core.models.dependency import REASON_MAX, DependencyType
 from mycelium_core.models.dispatch_request import AutonomousDispatch, DispatchStatus
 from mycelium_core.models.email import EmailAccountStatus, EmailProvider
+from mycelium_core.models.entity_revision import RevisionLabelAuthor
 from mycelium_core.models.executor import ExecutorKind
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.ingest_connector import (
@@ -494,10 +495,13 @@ class RevisionOut(BaseModel):
     last_edit_at: datetime.datetime
     sealed_at: datetime.datetime | None
     restored_from: uuid.UUID | None
-    # Free-text "speaking name" the user (or the LLM sweep, when wired)
-    # can attach to a revision. NULL = no label; SPA falls back to the
-    # ``changed_fields`` list. See migration 0010.
+    # Free-text "speaking name" of the revision. NULL = no label; the SPA
+    # falls back to the ``changed_fields`` list.
     summary: str | None = None
+    # Who wrote ``summary`` (person, model or system), NULL with it. A label
+    # older than this column reads ``model`` even when a person wrote it:
+    # nothing recorded the difference until then.
+    summary_author: RevisionLabelAuthor | None = None
 
 
 class RevisionSummaryIn(BaseModel):

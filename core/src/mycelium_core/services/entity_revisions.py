@@ -38,12 +38,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.entity_revision import EntityRevision
+from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
+from mycelium_core.services import caller
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.note_part_rows import handoff_rows_in_force
 
@@ -717,10 +718,18 @@ async def get_revision(
 
 
 # Human-friendly summary label per revision. Truncated to this many
-# characters before persisting so a chatty LLM can't blow up a row.
+# characters before persisting so a pasted paragraph can't blow up a row.
 # 200 is generous enough for "renamed task, dropped cost, switched
 # project to General" yet still fits on a single SPA line.
 SUMMARY_MAX_LEN = 200
+
+
+def _label_author(who: caller.Caller) -> RevisionLabelAuthor:
+    if who.is_person:
+        return RevisionLabelAuthor.person
+    if who.is_model:
+        return RevisionLabelAuthor.model
+    return RevisionLabelAuthor.system
 
 
 async def set_summary(
@@ -732,9 +741,15 @@ async def set_summary(
     entity_id: uuid.UUID | None = None,
 ) -> EntityRevision:
     """Set / clear the ``summary`` label on a revision. The sealed
-    immutability trigger has a column allow-list (migration 0010) so
+    immutability trigger (``trg_entity_revision_no_update_sealed``)
+    does not guard the label, so
     this UPDATE goes through on sealed rows too. ``None`` clears the
     summary back to its NULL "fallback to changed_fields" default.
+
+    Who wrote it is read from the session's caller, not taken from an
+    argument, so a call site cannot mislabel it: a person's own session is
+    ``person``, an agent or a person's words carried by a model is
+    ``model``, the server acting alone is ``system`` (``services.caller``).
     """
     row = await get_revision(
         session,
@@ -752,28 +767,9 @@ async def set_summary(
         else:
             trimmed = cleaned[:SUMMARY_MAX_LEN]
     row.summary = trimmed
+    row.summary_author = None if trimmed is None else _label_author(await caller.current(session))
     await session.flush()
     return row
-
-
-async def list_pending_summaries(
-    session: AsyncSession,
-    *,
-    limit: int = 50,
-) -> list[EntityRevision]:
-    """Return sealed revisions whose ``summary`` is still NULL, oldest
-    first. Used by the worker sweep to back-fill labels via the LLM in
-    chronological order so the timeline becomes "speaking" from the
-    earliest gap onwards.
-    """
-    stmt = (
-        select(EntityRevision)
-        .where(EntityRevision.sealed_at.is_not(None))
-        .where(EntityRevision.summary.is_(None))
-        .order_by(EntityRevision.sealed_at.asc())
-        .limit(limit)
-    )
-    return list((await session.execute(stmt)).scalars().all())
 
 
 async def erase_for_entity(

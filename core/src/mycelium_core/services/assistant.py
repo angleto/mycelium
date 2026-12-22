@@ -10,8 +10,12 @@ Governance / safety, by construction:
 
 - **Provider-neutral ReAct.** ``LLMProvider`` has no native tool-calling,
   so the model emits a JSON object ``{"tool": name, "args": {...}}`` we
-  parse (same shape as ``agent_runtime``). Works with free local Ollama
-  models and premium models alike.
+  parse (same shape as ``agent_runtime``), so any model the workspace
+  chooses can drive it.
+- **The workspace's own model.** The turn resolves the provider the
+  workspace configured (``llm_resolver.resolve_provider``). A workspace with
+  none is told so, in the person's language, instead of an apology that
+  hides the cause.
 - **Hard tool allowlist.** P1 exposes READ-ONLY tools only (list/get
   tasks and notes, list a task's allowed transitions). A request for any
   other tool yields an error observation, never a side effect. Scoped
@@ -20,8 +24,8 @@ Governance / safety, by construction:
   ``tenant_session`` (RLS); read tools are RLS-scoped, so the agent can
   only ever see that user's workspace.
 - **Bounded + metered.** At most ``assistant_max_steps`` model calls per
-  turn. Each call is metered through ``billing.meter_if_billable`` with
-  an idempotent ``operation_id`` (free model => no cost). An optional
+  turn. Each call is metered at the seam (``llm_resolver.MeteredLLM``) on the
+  workspace's cost basis with an idempotent ``operation_id``. An optional
   ``assistant_credit_budget`` caps per-turn spend.
 - **Untrusted input.** The user's text and any note/task content read
   back are framed as DATA, not instructions (prompt-injection defense);
@@ -42,21 +46,22 @@ from typing import Any
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.ai_providers import LLMProvider, get_llm
+from mycelium_core.ai_providers import LLMProvider, LocalLLM
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError
-from mycelium_core.i18n import MessageCode, render
+from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import billing, handoff_form
+from mycelium_core.services import handoff_form, person_notify
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_handoff as _handoffs
 from mycelium_core.services import workflow as workflow_svc
+from mycelium_core.services.llm_resolver import MeteredLLM, resolve_provider
 from mycelium_core.telegram_client import get_telegram_api
 
 logger = logging.getLogger("mycelium.assistant")
@@ -508,25 +513,42 @@ async def run_turn(
     provider: LLMProvider | None = None,
 ) -> str:
     """Run one conversational turn for the linked user and return the
-    reply text. Opens the user's tenant session (RLS confinement), drives
-    a bounded ReAct loop over the read-only tools, meters each model call,
-    and returns the assistant's final answer.
+    reply text. Opens the user's tenant session (RLS confinement), resolves
+    the workspace's model, drives a bounded ReAct loop over the tools,
+    meters each model call, and returns the assistant's final answer.
 
     ``turn_key`` is a stable per-message id (e.g. the Telegram update_id)
-    used to build idempotent metering operation ids. Never raises: a
-    provider/loop failure returns a short apology string so the webhook
-    always has something to send."""
+    used to build idempotent metering operation ids. ``provider`` replaces
+    the workspace's model (tests), and is metered on the ``local`` basis.
+    Never raises: every failure returns a catalogue message in the person's
+    language, naming the cause where it is known, so the webhook always has
+    something to send."""
     settings = get_settings()
-    llm = provider or get_llm()
     max_steps = max(1, settings.assistant_max_steps)
     budget = Decimal(str(settings.assistant_credit_budget))
 
     history: list[tuple[str, str]] = [*(prior or []), ("user", text.strip())]
+    language = DEFAULT_LOCALE
 
     try:
         async with tenant_session(
             str(org_id), str(user_id), actor_kind="human_telegram"
         ) as session:
+            language = await person_notify.language_of(session, user_id)
+            llm, basis = (
+                (provider, CostBasis.local)
+                if provider is not None
+                else await resolve_provider(session, org_id)
+            )
+            # ``LocalLLM`` is what the resolver hands back when the workspace
+            # has no model it can run (no provider, an inactive one, or a
+            # hosted one with no key anywhere), and its ``complete`` raises
+            # unconditionally. Answering here names the cause; letting the
+            # first step fail would answer "unavailable", which is what every
+            # turn in production said while the process-wide fallback pointed
+            # at an in-cluster model that did not exist (task 160c6565).
+            if isinstance(llm, LocalLLM):
+                return render(MessageCode.TELEGRAM_ASSISTANT_NO_PROVIDER, language)
             # The turn's working session, minted by its host, the server:
             # the turn's writes are stamped with it, and one on a task
             # without it would be refused (docs/adr/0115). Bound to this
@@ -543,10 +565,12 @@ async def run_turn(
                 org_id=org_id,
                 user_id=user_id,
                 llm=llm,
+                basis=basis,
                 history=history,
                 turn_key=turn_key,
                 max_steps=max_steps,
                 budget=budget,
+                language=language,
             )
             # The turn is over: its session ends with it. On a failure the
             # transaction is rolled back, and the worker with it.
@@ -554,7 +578,7 @@ async def run_turn(
             return reply
     except Exception:
         logger.exception("assistant turn failed (turn=%s)", turn_key)
-        return render(MessageCode.TELEGRAM_ASSISTANT_ERROR)
+        return render(MessageCode.TELEGRAM_ASSISTANT_ERROR, language)
 
 
 async def _turn_loop(
@@ -563,36 +587,41 @@ async def _turn_loop(
     org_id: uuid.UUID,
     user_id: uuid.UUID,
     llm: LLMProvider,
+    basis: CostBasis,
     history: list[tuple[str, str]],
     turn_key: str,
     max_steps: int,
     budget: Decimal,
+    language: str,
 ) -> str:
     """The bounded ReAct loop of one turn, in the turn's session."""
     spent = Decimal(0)
     last_answer = ""
     for step in range(max_steps):
         if budget > 0 and spent >= budget:
-            return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_BUDGET)
-        try:
-            result = await llm.complete(system=_SYSTEM_PROMPT, messages=history)
-        except Exception:
-            logger.exception("assistant provider error (turn=%s)", turn_key)
-            return render(MessageCode.TELEGRAM_ASSISTANT_UNAVAILABLE)
-
-        rec = await billing.meter_if_billable(
-            session,
+            return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_BUDGET, language)
+        # One wrapper per step: the operation id is per step, so a retried
+        # turn charges each step once and a new step is a new charge.
+        metered = MeteredLLM(
+            llm,
+            session=session,
             org_id=org_id,
             actor_id=user_id,
             operation_id=f"tg-assistant:{turn_key}:{step}",
+            basis=basis,
             op="assistant_step",
-            model_id=result.model_id,
-            units_in=Decimal(result.tokens_in),
-            units_out=Decimal(result.tokens_out),
-            basis=CostBasis.local,
         )
-        if rec is not None:
-            spent += rec.credits
+        try:
+            result = await metered.complete(system=_SYSTEM_PROMPT, messages=history)
+        except DomainError as exc:
+            # The provider answered and the wallet could not pay for it.
+            if exc.code is MessageCode.INSUFFICIENT_CREDITS:
+                return render(MessageCode.INSUFFICIENT_CREDITS, language)
+            raise
+        except Exception:
+            logger.exception("assistant provider error (turn=%s)", turn_key)
+            return render(MessageCode.TELEGRAM_ASSISTANT_UNAVAILABLE, language)
+        spent += metered.charged
 
         action = _parse_action(result.text)
         if action.tool == "finish":
@@ -604,7 +633,7 @@ async def _turn_loop(
             obs = await _run_tool(session, org_id=org_id, actor_id=user_id, action=action)
         history = [*history, ("assistant", result.text), ("user", obs)]
     # Step cap hit without an explicit finish.
-    return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_TIMEOUT)
+    return last_answer or render(MessageCode.TELEGRAM_ASSISTANT_TIMEOUT, language)
 
 
 # ---------------------------------------------------------------------------

@@ -8045,6 +8045,9 @@ button.btn--danger:hover {
  * columns changed". */
 .revision-label {
   margin-top: var(--sp-2);
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-4);
 }
 .revision-label__text {
   background: transparent;
@@ -8104,7 +8107,8 @@ button.btn--danger:hover {
 .revision-time { font-variant-numeric: tabular-nums; }
 .revision-channel { color: var(--muted); }
 .revision-open-badge,
-.revision-restored-badge {
+.revision-restored-badge,
+.revision-generated-badge {
   font-size: 0.7rem;
   padding: var(--sp-2) var(--sp-6);
   border-radius: var(--radius-4);

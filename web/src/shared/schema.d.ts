@@ -2451,8 +2451,8 @@ export interface paths {
          * Update Task Revision Summary
          * @description Set / clear the ``summary`` label on a revision. The summary is
          *     metadata decoupled from the snapshot: it can change on sealed
-         *     rows (the immutability trigger has a column allow-list since
-         *     migration 0010). No optimistic-lock guard: a stale write merely
+         *     rows (the immutability trigger compares a list of columns the
+         *     label is not in). No optimistic-lock guard: a stale write merely
          *     overwrites the previous label.
          */
         patch: operations["update_task_revision_summary_tasks__task_id__revisions__rev_id__patch"];
@@ -20905,6 +20905,14 @@ export interface components {
             dependency_id: string;
         };
         /**
+         * RevisionLabelAuthor
+         * @description Who wrote a revision's label: the class of the caller that set it
+         *     (``services.caller``). ``model`` covers an agent and a person's words
+         *     turned into calls by a model (Telegram, stdio).
+         * @enum {string}
+         */
+        RevisionLabelAuthor: "person" | "model" | "system";
+        /**
          * RevisionOut
          * @description One entry of the recovery-history timeline for a task or note.
          *
@@ -20964,6 +20972,7 @@ export interface components {
             restored_from: string | null;
             /** Summary */
             summary?: string | null;
+            summary_author?: components["schemas"]["RevisionLabelAuthor"] | null;
         };
         /**
          * RevisionRestoreIn

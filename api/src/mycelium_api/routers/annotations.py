@@ -716,6 +716,7 @@ def _revision_out(rev: Any, seq: int | None = None) -> RevisionOut:
         sealed_at=rev.sealed_at,
         restored_from=rev.restored_from,
         summary=rev.summary,
+        summary_author=rev.summary_author,
     )
 
 

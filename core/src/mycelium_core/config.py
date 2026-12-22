@@ -660,10 +660,11 @@ class Settings(BaseSettings):
     # it is stored on an ``email_responder_jobs`` row in state ``drafted``
     # and only SENT when a human approves it (the responder NEVER auto-sends
     # -- email is outward-facing/irreversible). Each draft is one metered LLM
-    # call through the per-org provider seam (``resolve_llm``), so a free
-    # local model costs nothing and a premium model debits credits exactly
-    # like the rest of the fleet. OFF by default: with no caller enabled no
-    # job is ever enqueued and behaviour is unchanged.
+    # call through the per-org provider seam (``resolve_llm``), debited in
+    # credits like the rest of the fleet; in a workspace with no provider
+    # the job ends ``failed`` with the reason and no draft. OFF by default:
+    # with no caller enabled no job is ever enqueued and behaviour is
+    # unchanged.
     # MYCELIUM_EMAIL_RESPONDER_ENABLED / MYCELIUM_EMAIL_RESPONDER_LOOP_INTERVAL_SECONDS.
     email_responder_enabled: bool = False
     email_responder_loop_interval_seconds: int = 60
@@ -872,14 +873,6 @@ class Settings(BaseSettings):
     # default so a large workspace drains without saturating the API.
     embedding_migration_interval_seconds: int = 60
 
-    # In-cluster open-model LLM for non-interactive labelling
-    # (revision summaries, future tag/title suggestions). Wired via
-    # ``ai_providers.set_llm_override`` at worker startup; the API
-    # process can opt in the same way. Empty URL = no override, the
-    # ``LocalLLM`` stub stays in place and the sweep is a no-op so
-    # CI / dev / unconfigured deploys never hit the network.
-    ollama_url: str = ""
-    open_model: str = "llama3.2:3b"
     # Hosted LLM providers behind the same ``LLMProvider`` seam (task
     # 8afda4e7). These keys are the "on our key" credentials: an org with
     # a hosted provider but NO own key bills on ``CostBasis.our_key``
@@ -898,12 +891,6 @@ class Settings(BaseSettings):
     # d2c60a83). Empty key => resolve_provider falls back to local.
     scaleway_api_key: str = ""
     scaleway_base_url: str = "https://api.scaleway.ai/v1"
-    # Revision-summary worker (LLM-generated labels for the
-    # recovery-history timeline). Cadence is slow because each
-    # generation is a multi-second LLM call; the sweep is also bounded
-    # by ``revisions_summary_batch`` per tick.
-    revisions_summary_interval_seconds: int = 30
-    revisions_summary_batch: int = 5
 
     # Cross-encoder reranker (task 27579d6a). Opt-in second-stage
     # scorer that re-orders the top-K from RRF using a cross-encoder
@@ -1080,9 +1067,8 @@ class Settings(BaseSettings):
     # Telegram message is handled by an in-process LLM agent that uses
     # Mycelium's tools (read/scoped-write on notes/tasks) and replies. Off by
     # default: OSS / dev / CI keep the safe "free-text -> hint" behavior
-    # unless a model is configured. Spend follows the configured model
-    # (free local Ollama costs nothing; a premium model debits credits via
-    # the existing metering); ``assistant_credit_budget`` caps per-turn
+    # unless a model is configured. Spend follows the workspace's own model
+    # provider, metered on its cost basis; ``assistant_credit_budget`` caps per-turn
     # spend (<= 0 means no cap) and ``assistant_max_steps`` bounds the
     # tool/think loop regardless of the script.
     assistant_enabled: bool = False
