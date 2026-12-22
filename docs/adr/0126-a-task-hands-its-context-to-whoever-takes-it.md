@@ -151,16 +151,41 @@ list beside it has rather than repeat them; and the budget charges the
 list as the longer of its two forms, as the answer's `omitted` and as lines
 written into one text (`TaskContext.one_text`, which the start of a session
 and the CLI print). A cut makes room for the lines it adds before it is
-made, and is made smaller when they do not fit. The list takes at most
-half the budget, so the text keeps the rest (a send-back of 50 attacks and
-60 comments, all cut, gave the list 17,938 of 20,505 bytes when only the
-budget held it). When the lines are more than that, the section with most
-of them keeps the first ones and one line per kind stands for the rest: the call that lists them from
-the first not named (`list_comments` from a keyset cursor, `task_checks`,
-`task_handoffs_list`), so whatever was cut stays one call away. The take
-declares the size its context may take on the wire (its budget in bytes and
-a fixed allowance for its other fields), and the read budget logs a
-composed part past what it declares, which fails the test in which it
+made, and is made smaller when they do not fit.
+
+The list takes at most half the budget, so the text keeps the rest (a
+send-back of 50 attacks and 60 comments, all cut, gave the list 17,938 of
+20,505 bytes when only the budget held it), and it holds to that half by
+construction rather than by the rows it happens to have. The fourth check
+measured why it must: 300 incoming handoffs whose notes the credential could
+not read were 300 lines, each its own `get_note` call, and the list was given
+whatever it cost (a take of 33,214 bytes, 16,892 tokens of 8,000). Two
+things close it:
+
+- A reason that applies to a whole section is one line however many things
+  it covers: the notes of incoming handoffs a credential without
+  `notes:read` may not read are one line counting them, with
+  `task_handoffs_list`. A line decided before the budget is its own call,
+  so nothing of its kind stands for it.
+- When the lines are more than the list's half, it is shortened a step at a
+  time until it fits: the section with most lines keeps its first ones and
+  one line per kind stands for the rest, the call that lists them from the
+  first not named (`list_comments` from a keyset cursor, `task_checks`,
+  `task_handoffs_list`); then every section one line per kind; then one
+  line per section, the call that has all of it, counting what it stands
+  for; then one line for everything, the call of the first section in the
+  order they are served, counting every line. That last line is a section
+  name, a reason, a count and a call of fixed form (a title in it is cut to
+  40 characters), so its cost does not follow the rows. The text never takes
+  its room while anything is left out, and a budget is at least 500 tokens
+  (`task_context.MIN_BUDGET_TOKENS`, the setting's floor and the least part
+  of a session's start), half of which that line fits in every locale with
+  the opening sentence beside it. So the list fits whatever is left out, and
+  the take fits its budget.
+
+The take declares the size its context may take on the wire (its budget in
+bytes and a fixed allowance for its other fields), and the read budget logs
+a composed part past what it declares, which fails the test in which it
 happened.
 
 This reverses the rejection of "cutting the send-back to the budget". What
@@ -174,3 +199,12 @@ so never less than the wire's bytes); the declared size is checked where an
 answer is rendered, not proved. A comment whose line stands for it is
 reached through a page of `list_comments`, not a cursor into its own text:
 from there `read_text` goes on as from any comment.
+The one line for everything names the call of one section: the others are
+named only by a budget that holds one line a section. At the default budget
+the list never gets there (one line a section at its longest is measured by
+`test_task_context_list_bound` well under half of 8,000), so it is the start
+of a session, whose parts may be 500 tokens, that can meet it, and the take
+of the task lists the rest. `task_handoffs_list`, which the line for
+unreadable notes names, is not paged: with thousands of handoffs its own
+answer is longer than the read budget, which the render logs and does not
+prevent.

@@ -65,8 +65,9 @@ from mycelium_core.services.billing import estimate_tokens
 from mycelium_core.services.quoting import short
 from mycelium_core.services.rbac import require_role
 
-#: A task's context below this says little more than its title.
-_MIN_TASK_TOKENS = 500
+#: A task's context below this says little more than its title, and the
+#: list of what it left out is held to its share only from here.
+_MIN_TASK_TOKENS = task_context.MIN_BUDGET_TOKENS
 #: The room is split among this many tasks of the queue; what they leave goes
 #: to the next ones. One task alone would use it all, and the session may be
 #: there for the second.

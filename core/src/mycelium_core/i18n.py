@@ -424,6 +424,8 @@ class MessageCode(enum.StrEnum):
     TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND = "task.context.left.no_handoff_this_round"
     TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK = "task.context.left.handoff_of_no_task"
     TASK_CONTEXT_LEFT_LISTED = "task.context.left.listed"
+    TASK_CONTEXT_LEFT_LISTED_SECTION = "task.context.left.listed_section"
+    TASK_CONTEXT_LEFT_LISTED_ALL = "task.context.left.listed_all"
     TASK_CONTEXT_LEFT_BESIDE = "task.context.left.beside"
     STARTUP_INTRO = "startup.intro"
     STARTUP_NO_PROJECT = "startup.no_project"
@@ -2029,6 +2031,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "more than the budget can list one by one; the call lists them, from the first "
             "not given:"
         ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION: (
+            "left out or cut in this section, more than the budget lists line by line; the "
+            "call has all of them:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
+            "left out or cut across the sections, more than this budget names call by call; "
+            "the call of the first section:"
+        ),
         MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
             "{count} left out or cut, each listed in omitted with the call or the cursor "
             "that has it."
@@ -3220,6 +3230,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_LEFT_LISTED: (
             "più di quanti il budget possa elencare uno per uno; la chiamata li elenca, dal "
             "primo non dato:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION: (
+            "rimasti fuori o tagliati in questa sezione, più di quanti il budget elenchi riga "
+            "per riga; la chiamata li dà tutti:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
+            "rimasti fuori o tagliati nelle sezioni, più di quanti questo budget nomini "
+            "chiamata per chiamata; la chiamata della prima sezione:"
         ),
         MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
             "{count} rimasti fuori o tagliati, ciascuno elencato in omitted con la chiamata o "

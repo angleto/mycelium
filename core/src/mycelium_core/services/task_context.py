@@ -50,8 +50,12 @@ beside the text (``omitted``, one call or one cursor a line), and the text
 says how many lines it has rather than repeat them; ``one_text`` writes it
 into the text for a reader of one text. A send-back of 60 comments made a
 take answer 39,005 bytes while the list was outside the budget (task
-0fa73a5c). The list takes at most half the budget, and lines past it are
-stood for by the call that lists the rest of their kind.
+0fa73a5c). The list takes at most half the budget, by construction: a
+reason that covers a section is one line with a count (the notes of
+incoming handoffs a credential may not read), and past its half the list
+gives way kind by kind, then section by section, then to one counted line
+whose length is fixed, which the text never takes the room of. A budget is
+at least :data:`MIN_BUDGET_TOKENS`, half of which holds that line.
 
 Text others wrote is framed as data (``quoting``), short fields included.
 """
@@ -168,6 +172,12 @@ class LeftOut(enum.StrEnum):
     # More of a kind than the budget lists one by one: one call lists them
     # from the first the context did not give.
     listed = "listed"
+    # More kinds in a section than the budget lists one line each: the
+    # section's own call has all of them.
+    listed_section = "listed_section"
+    # More sections than the budget lists one line each: the call of the
+    # first section the order serves, with how many lines it stands for.
+    listed_all = "listed_all"
 
 
 _WHY: dict[LeftOut, MessageCode] = {
@@ -183,6 +193,8 @@ _WHY: dict[LeftOut, MessageCode] = {
     LeftOut.no_handoff_this_round: MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND,
     LeftOut.handoff_of_no_task: MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK,
     LeftOut.listed: MessageCode.TASK_CONTEXT_LEFT_LISTED,
+    LeftOut.listed_section: MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION,
+    LeftOut.listed_all: MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL,
 }
 _NO_BASIS: dict[handoff_svc.NoBasis, LeftOut] = {
     handoff_svc.NoBasis.unrecorded: LeftOut.no_notes_recorded,
@@ -202,6 +214,11 @@ class ContextOmission(BaseModel):
         default=None,
         description="Where a text the context cut goes on: read_text(cursor=...) returns the "
         "rest, window by window.",
+    )
+    count: int | None = Field(
+        default=None,
+        description="How many things this one line stands for, when it stands for a section "
+        "or more rather than for one text.",
     )
 
     @model_validator(mode="after")
@@ -316,24 +333,32 @@ class _Piece:
 
 @dataclass(slots=True)
 class _Draft:
-    """The pieces gathered and what was already decided to be left out."""
+    """The pieces gathered, what was already decided to be left out, and
+    the call that has all of each section (:func:`_section_calls`)."""
 
+    calls: dict[ContextSection, str]
     pieces: list[_Piece] = field(default_factory=list)
     omitted: list[ContextOmission] = field(default_factory=list)
 
-    def leave(self, section: ContextSection, reason: LeftOut, ask: str) -> None:
-        self.omitted.append(ContextOmission(section=section, reason=reason, ask=ask))
+    def leave(
+        self, section: ContextSection, reason: LeftOut, ask: str, *, count: int | None = None
+    ) -> None:
+        self.omitted.append(ContextOmission(section=section, reason=reason, ask=ask, count=count))
 
 
 @dataclass(frozen=True, slots=True)
 class _Entry:
     """A line of the list of what was left out, with what stands for it and
     the rest of its kind when they are too many: ``family`` names the kind,
-    ``rest`` is the call that lists it and those after it."""
+    ``rest`` is the call that lists it and those after it. ``fixed``: a line
+    decided before the budget (``_Draft.leave``), which says why it is out
+    and is its own call, so no line of its kind stands for it; only a line
+    for its whole section does."""
 
     omission: ContextOmission
     family: str
     rest: str
+    fixed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,6 +376,38 @@ class _Reader:
 
     def say(self, code: MessageCode, **params: object) -> str:
         return render(code, self.locale, **params)
+
+
+#: How much of the title a section's call quotes: the call stands for a
+#: whole section when the list is at its shortest, so its length must not
+#: follow what somebody wrote (a title of 300 CJK characters is 1,800 bytes
+#: escaped, more than the list's share of a 500-token budget).
+_CALL_TITLE_CHARS = 40
+
+
+def _section_calls(task: Task) -> dict[ContextSection, str]:
+    """The call that has everything of a section, for each section: what a
+    line stands for when the list keeps one line a section. Every section
+    has one, and each is a fixed form around ids, so its length is bounded
+    whatever the task holds. The builders replace the ones a section's own
+    ids make more precise (the parent, the notes of a handoff, a stray
+    handoff)."""
+    t = task.id
+    return {
+        ContextSection.send_back: f"task_checks(task_id='{t}'), list_comments(task_id='{t}')",
+        ContextSection.description: f"get_task(task_id='{t}', full_description=True)",
+        ContextSection.contract: f"task_contract_get(task_id='{t}')",
+        ContextSection.parent: f"get_task(task_id='{t}')",
+        ContextSection.handoff: f"task_handoff_get(task_id='{t}')",
+        ContextSection.notes: f"task_handoff_get(task_id='{t}')",
+        ContextSection.incoming: f"task_handoffs_list(task_id='{t}')",
+        ContextSection.next_step: f"get_task(task_id='{t}')",
+        ContextSection.state: f"get_task(task_id='{t}')",
+        ContextSection.memory: (
+            f"memory_search(query={short(task.title, max_chars=_CALL_TITLE_CHARS)}, "
+            "operation_id='<a new one>', channel_key='agent')"
+        ),
+    }
 
 
 def _day(when: dt.datetime | None) -> str | None:
@@ -672,6 +729,7 @@ async def _parent(
     ).scalar_one_or_none()
     if parent is None or not (parent.description or "").strip():
         return
+    draft.calls[ContextSection.parent] = f"get_task(task_id='{parent.id}', full_description=True)"
     draft.pieces.append(
         _Piece(
             ContextSection.parent,
@@ -739,9 +797,9 @@ async def _handoff(
     section = ContextSection.handoff
     stray = await handoff_svc.of_no_task(session, org_id=org_id, task_id=task.id, since=found)
     if stray is not None:
-        draft.leave(
-            section, LeftOut.handoff_of_no_task, f"get_note_part(part_id='{stray.part_id}')"
-        )
+        part = f"get_note_part(part_id='{stray.part_id}')"
+        draft.leave(section, LeftOut.handoff_of_no_task, part)
+        draft.calls[section] = f"{ask}, {part}"
     if found is None or (reader.checking and not found.this_round):
         if reader.checking:
             draft.leave(section, LeftOut.no_handoff_this_round, ask)
@@ -811,6 +869,7 @@ async def _handoff(
         ask=f"get_note(note_id='{found.note_id}')",
         together=True,
     )
+    draft.calls[ContextSection.notes] = notes.ask
     draft.pieces += [piece, notes]
     return {b.id for b in basis.memories}
 
@@ -950,27 +1009,34 @@ async def _incoming(
     """What the finished predecessors of the task say to it
     (``coordination``, docs/adr/0025), while nobody has read it."""
     found = await coordination_svc.incoming_for_context(session, task_id=task.id, lock=lock)
+    listing = draft.calls[ContextSection.incoming]
+    readable = reader.may("notes:read")
+    # The notes the credential may not read are one line, however many:
+    # one line each made the list as long as the handoffs (300 of them took
+    # a take to 16,892 tokens of 8,000, task 0fa73a5c), and their get_note
+    # calls were ones the credential cannot make.
+    unread = 0
     for handoff, predecessor, note in found:
         quotes = [_Quote(handoff.message, "message", None, handoff.created_at)]
-        if note is not None and reader.may("notes:read"):
+        if note is not None and readable:
             body = (await notes_svc.get_body(session, note_id=note.id)).strip()
             if body:
                 quotes.append(_Quote(body, "work note", None, note.created_at))
         elif note is not None:
-            draft.leave(ContextSection.incoming, LeftOut.scope, f"get_note(note_id='{note.id}')")
+            unread += 1
         draft.pieces.append(
             _Piece(
                 ContextSection.incoming,
                 reader.say(MessageCode.TASK_CONTEXT_INCOMING, title=short(predecessor.title)),
                 quotes=quotes,
-                ask=f"get_note(note_id='{note.id}')"
-                if note is not None
-                else f"task_handoffs_list(task_id='{task.id}')",
-                rest=f"task_handoffs_list(task_id='{task.id}')",
+                ask=f"get_note(note_id='{note.id}')" if note is not None and readable else listing,
+                rest=listing,
                 max_tokens=_INCOMING_MAX_TOKENS,
                 incoming_id=handoff.id,
             )
         )
+    if unread:
+        draft.leave(ContextSection.incoming, LeftOut.scope, listing, count=unread)
 
 
 # ---------------------------------------------------------------------------
@@ -1106,6 +1172,12 @@ _CURSOR_LINES_KEPT = 30
 #: rest of their kind.
 _LIST_SHARE = 2
 
+#: The least budget a context is composed within: the opening sentence and
+#: the shortest list (one line, ``_Assembly._for_all``) must fit it, the
+#: list within its share. ``test_task_context_list_bound`` measures the
+#: longest that line can be, in every locale, against half of this.
+MIN_BUDGET_TOKENS = 500
+
 
 def _wire(value: object) -> int:
     """What ``value`` costs in the unit of :func:`estimate_tokens`, in bytes:
@@ -1125,9 +1197,13 @@ class _Assembly:
     (``omitted``) or into one text (:meth:`one_text`), whichever is longer,
     so its length is the budget's whatever the number of texts: a send-back
     of 60 comments made a take answer 39,005 bytes when it was not (task
-    0fa73a5c). When the list does not fit, the kind with most lines stands
-    for the rest of them with the one call that lists them from the first
-    not given, so nothing is out of reach."""
+    0fa73a5c). When the list does not fit its share, it is shortened a step
+    at a time (:meth:`_fit`), down to one line that counts everything, and
+    the text never takes that line's room, so the bound does not depend on
+    how many lines there are or of how many kinds: 300 lines each of a kind
+    of its own made a take 16,892 tokens of 8,000 when the shortest list was
+    given whatever it cost. Every step but the last keeps each section
+    named; the last names the first section's call and counts the rest."""
 
     def __init__(self, draft: _Draft, reader: _Reader, *, task: Task, budget: int) -> None:
         self._draft = draft
@@ -1140,11 +1216,17 @@ class _Assembly:
         say = reader.say
         self._head = f"## {say(MessageCode.TASK_CONTEXT_LEFT_OUT)}"
         self._sizes: dict[tuple[object, ...], tuple[int, int]] = {}
+        # The lines that do not change while the pieces are given: what was
+        # decided before, and the line of each piece left out, made once
+        # (a take of thousands of incoming handoffs builds the list for
+        # each piece it tries).
+        self._fixed = [_Entry(o, o.ask or "", o.ask or "", fixed=True) for o in draft.omitted]
+        self._lines: dict[tuple[int, LeftOut], _Entry] = {}
+        self._rooms: dict[tuple[object, ...], int] = {}
         self._fill()
-        raw = self._raw()
-        # The fill keeps it within the budget; a budget too small for even
-        # one line a section still gets the shortest list, never a lost call.
-        self._index = self._fit(raw, self._list_room()) or self._fit(raw, 1 << 30, shortest=True)
+        # The fill keeps the shortest list's room (:meth:`_room`), so this
+        # fits the budget whatever is left out.
+        self._index = self._fit(self._raw(), self._list_room())
 
     def _in_order(self) -> list[int]:
         order = list(ContextSection)
@@ -1153,31 +1235,38 @@ class _Assembly:
 
     def _raw(self) -> list[_Entry]:
         """Every line of the list, before any stands for others."""
-        out = [_Entry(o, o.ask or "", o.ask or "") for o in self._draft.omitted]
+        out = list(self._fixed)
         for i, p in enumerate(self._draft.pieces):
             why = self._why.get(i) if i in self._given else self._why.get(i, LeftOut.budget)
             if why is not None:
-                family = _INCOMING_FAMILY if p.section is ContextSection.incoming else p.ask
-                rest = p.rest or p.ask
-                out.append(
-                    _Entry(ContextOmission(section=p.section, reason=why, ask=p.ask), family, rest)
-                )
+                if (i, why) not in self._lines:
+                    family = _INCOMING_FAMILY if p.section is ContextSection.incoming else p.ask
+                    self._lines[i, why] = _Entry(
+                        ContextOmission(section=p.section, reason=why, ask=p.ask),
+                        family,
+                        p.rest or p.ask,
+                    )
+                out.append(self._lines[i, why])
             out += self._cursors.get(i, [])
-        order = list(ContextSection)
-        return sorted(out, key=lambda e: order.index(e.omission.section))
+        return sorted(out, key=lambda e: _ORDER[e.omission.section])
 
     def _line(self, e: _Entry) -> str:
         o = e.omission
-        return f"- {o.section.value}: {self._reader.say(_WHY[o.reason])} {o.how()}"
+        many = f" ({o.count})" if o.count is not None else ""
+        return f"- {o.section.value}{many}: {self._reader.say(_WHY[o.reason])} {o.how()}"
 
     def _size(self, e: _Entry) -> tuple[int, int]:
         """What one line costs as written into a text and as an item of
         ``omitted`` (every field, empty ones included, as REST writes it)."""
         o = e.omission
-        key = (o.section, o.reason, o.ask, o.cursor)
+        key = (o.section, o.reason, o.ask, o.cursor, o.count)
         if key not in self._sizes:
             self._sizes[key] = (
-                _wire(self._line(e)) - 1,  # its own quotes less the newline's escape
+                # Its own two quotes stand for the escaped newline that
+                # joins it to the next; the heading's two make up for the
+                # last line, which has none. Less one, ten lines made a
+                # text 8,001 tokens long within a budget of 8,000.
+                _wire(self._line(e)),
                 _wire(e.omission.model_dump(mode="json")) + 1,
             )
         return self._sizes[key]
@@ -1203,7 +1292,7 @@ class _Assembly:
         seen = 0
         standing: dict[str, _Entry] = {}
         for e in index:
-            if e.omission.section is not section:
+            if e.omission.section is not section or e.fixed:
                 out.append(e)
                 continue
             seen += 1
@@ -1219,21 +1308,65 @@ class _Assembly:
                 out.append(stand)
         return out
 
-    def _fit(self, raw: list[_Entry], room: int, *, shortest: bool = False) -> list[_Entry] | None:
-        """The longest list that fits ``room`` tokens: whole if it does, else
-        the section with most lines stands for the rest of them, then the
-        next. None when even that does not fit. ``shortest``: every section
-        stands for its lines, whatever it costs."""
+    def _for_section(
+        self, index: list[_Entry], section: ContextSection, count: int
+    ) -> list[_Entry]:
+        """``index`` with every line of ``section`` replaced by one: the
+        section's own call, with ``count``, the lines of the whole list it
+        stands for."""
+        call = self._draft.calls[section]
+        one = _Entry(
+            ContextOmission(section=section, reason=LeftOut.listed_section, ask=call, count=count),
+            f"section:{section.value}",
+            call,
+        )
+        out: list[_Entry] = []
+        for e in index:
+            if e.omission.section is not section:
+                out.append(e)
+            elif out[-1:] != [one]:
+                out.append(one)
+        return out
+
+    def _for_all(self, raw: list[_Entry]) -> list[_Entry]:
+        """The shortest list there is: one line, the call of the first
+        section the order serves, counting every line it stands for. Its
+        length does not follow the rows: a section's name, a reason, a count
+        and a call of fixed form (:func:`_section_calls`)."""
+        if not raw:
+            return []
+        present = {e.omission.section for e in raw}
+        first = next(x for x in _SERVED if x in present)
+        call = self._draft.calls[first]
+        return [
+            _Entry(
+                ContextOmission(section=first, reason=LeftOut.listed_all, ask=call, count=len(raw)),
+                "all",
+                call,
+            )
+        ]
+
+    def _fit(self, raw: list[_Entry], room: int) -> list[_Entry]:
+        """The longest list that fits ``room`` tokens, shortened a step at a
+        time: whole; the section with most lines keeps its first ones and one
+        line per kind stands for the rest, then the next section; one line a
+        section, from the section with most lines; one line for all
+        (:meth:`_for_all`). The last is returned whether or not it fits:
+        what the list can cost at most, whatever the rows, is its cost, and
+        :meth:`_room` keeps that much of the budget for it."""
+        if self._cost(raw) <= room:
+            return raw
         index = raw
-        if not shortest and self._cost(index) <= room:
-            return index
         counts: dict[ContextSection, int] = {}
         for e in raw:
             counts[e.omission.section] = counts.get(e.omission.section, 0) + 1
-        for section in sorted(counts, key=lambda x: -counts[x]):
-            if shortest:
-                index = self._stand_for(index, section, 0)
-                continue
+        by_count = sorted(counts, key=lambda x: -counts[x])
+        # Every kind collapsed first: when even that does not fit, no section
+        # keeping lines does, and the search below is skipped.
+        collapsed = raw
+        for section in by_count:
+            collapsed = self._stand_for(collapsed, section, 0)
+        for section in by_count if self._cost(collapsed) <= room else ():
             low, high = 0, counts[section] - 1
             best: list[_Entry] | None = None
             # The cost grows with what is kept, by one line at a time.
@@ -1247,7 +1380,19 @@ class _Assembly:
             if best is not None:
                 return best
             index = self._stand_for(index, section, 0)
-        return index if self._cost(index) <= room else None
+        index = collapsed
+        if self._cost(index) <= room:
+            return index
+        lines: dict[ContextSection, int] = {}
+        for e in index:
+            lines[e.omission.section] = lines.get(e.omission.section, 0) + 1
+        for section in sorted(lines, key=lambda x: -lines[x]):
+            if lines[section] < 2:
+                break
+            index = self._for_section(index, section, counts[section])
+            if self._cost(index) <= room:
+                return index
+        return self._for_all(raw)
 
     def _body(self) -> str:
         return "\n\n".join([self._intro, *(self._given[i] for i in self._in_order())])
@@ -1281,14 +1426,54 @@ class _Assembly:
     def _room(self, *, listed: bool = False) -> int:
         """What is left of the budget with the list as it would be now, or
         less than nothing when it no longer fits. Every line of the list
-        named one by one, unless ``listed``: then some may stand for others."""
+        named one by one, unless ``listed``: then some may stand for others.
+
+        The text never takes the room of the shortest list (one line,
+        :meth:`_for_all`) while anything is left out, so the list fits
+        whatever is left out at the end: the bound holds by construction,
+        not by the kinds of lines there are.
+
+        Measured once for each state of what is given: the fill asks it of
+        every piece it tries, and a piece that does not fit leaves the state
+        as it was."""
+        key = (self._state(), listed)
+        if key not in self._rooms:
+            self._rooms[key] = self._measure(listed=listed)
+        return self._rooms[key]
+
+    def _state(self) -> tuple[object, ...]:
+        """What the room depends on. A piece's cursors follow from the cut
+        given of it, which is in the key whole; their number and ends tell
+        two cuts' lines apart without reading thousands of them."""
+        return (
+            frozenset(self._given.items()),
+            frozenset(self._why.items()),
+            frozenset(
+                (i, len(lines), lines[0].omission.how(), lines[-1].omission.how())
+                for i, lines in self._cursors.items()
+                if lines
+            ),
+        )
+
+    def _measure(self, *, listed: bool) -> int:
         body = estimate_tokens(self._body())
         raw = self._raw()
+        floor = self._cost(self._for_all(raw))
         if not listed:
             cost = self._cost(raw)
-            return -1 if cost > self._budget // _LIST_SHARE else self._budget - body - cost
-        index = self._fit(raw, self._list_room())
-        return -1 if index is None else self._budget - body - self._cost(index)
+            if cost > self._budget // _LIST_SHARE:
+                return -1
+            return self._budget - body - max(cost, floor)
+        room = self._list_room()
+        cost = self._cost(self._fit(raw, room))
+        return -1 if cost > room else self._budget - body - max(cost, floor)
+
+    def _line_tokens(self, i: int) -> int:
+        """What the line of piece ``i``, left out, costs at most."""
+        line = self._lines.get((i, LeftOut.budget))
+        if line is None:
+            return 0
+        return math.ceil(max(self._size(line)) / BYTES_PER_TOKEN) + 1
 
     def _list_room(self) -> int:
         """What the list may take: the budget the text leaves, up to its
@@ -1344,8 +1529,18 @@ class _Assembly:
                     self._why |= dict.fromkeys(together, LeftOut.notes_over_budget)
                 continue
             text = p.render()
-            if (p.max_tokens is None or estimate_tokens(text) <= p.max_tokens) and self._fits(
-                {i: text}
+            whole = estimate_tokens(text)
+            # The most room the piece could have: what is left now with the
+            # list as short as it may be made, and the room of the piece's
+            # own line, which giving it takes away (four tokens for what
+            # rounding can save). A piece past it is not tried: trying
+            # measures the whole list again, for each of thousands of
+            # incoming handoffs once the budget is spent.
+            most = self._room(listed=True) + self._line_tokens(i) + 4
+            if (
+                whole <= most
+                and (p.max_tokens is None or whole <= p.max_tokens)
+                and self._fits({i: text})
             ):
                 continue
             # Less a few tokens for the line that says it was cut, and one
@@ -1404,6 +1599,7 @@ class _Assembly:
 #: The kind of line every incoming handoff left out shares: one call lists
 #: them all.
 _INCOMING_FAMILY = "incoming"
+_ORDER = {s: n for n, s in enumerate(ContextSection)}
 
 
 # ---------------------------------------------------------------------------
@@ -1487,6 +1683,10 @@ async def _compose(
     budget_tokens: int | None,
     lock: bool,
 ) -> tuple[TaskContext, set[uuid.UUID]]:
+    if (budget_tokens or get_settings().task_context_budget_tokens) < MIN_BUDGET_TOKENS:
+        # The callers keep to it (the setting's floor, the start of a
+        # session's least part): below it the list's bound does not hold.
+        raise ValueError(f"a context's budget is at least {MIN_BUDGET_TOKENS} tokens")
     await require_role(session, org_id, actor_id, Role.member)
     row = (
         await session.execute(
@@ -1509,7 +1709,7 @@ async def _compose(
     )
     budget = budget_tokens or get_settings().task_context_budget_tokens
 
-    draft = _Draft()
+    draft = _Draft(calls=_section_calls(task))
     sent_back = await _last_send_back(session, task.id)
     if sent_back is not None:
         await _send_back(session, draft, reader, org_id=org_id, v=sent_back)
@@ -1521,6 +1721,14 @@ async def _compose(
     next_step = await _state(session, draft, reader, actor_id=actor_id, task=task, state=state)
     await _memory(session, draft, reader, org_id=org_id, actor_id=actor_id, task=task, given=given)
 
+    return _assemble(draft, reader, task=task, budget=budget, next_step=next_step)
+
+
+def _assemble(
+    draft: _Draft, reader: _Reader, *, task: Task, budget: int, next_step: NextStep | None
+) -> tuple[TaskContext, set[uuid.UUID]]:
+    """The context the gathered pieces make within ``budget``, and the
+    incoming handoffs it gave."""
     made = _Assembly(draft, reader, task=task, budget=budget)
     context = TaskContext(
         task_id=task.id,
@@ -1536,6 +1744,7 @@ async def _compose(
 
 
 __all__ = [
+    "MIN_BUDGET_TOKENS",
     "ContextOmission",
     "ContextSection",
     "LeftOut",

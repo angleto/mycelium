@@ -12894,6 +12894,11 @@ export interface components {
              * @description Where a text the context cut goes on: read_text(cursor=...) returns the rest, window by window.
              */
             cursor?: string | null;
+            /**
+             * Count
+             * @description How many things this one line stands for, when it stands for a section or more rather than for one text.
+             */
+            count?: number | null;
         };
         /**
          * ContextSection
@@ -17476,7 +17481,7 @@ export interface components {
          * @description Why something is not in the context, or not whole.
          * @enum {string}
          */
-        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task" | "listed";
+        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task" | "listed" | "listed_section" | "listed_all";
         /**
          * Listing
          * @enum {string}
