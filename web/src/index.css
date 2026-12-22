@@ -19,6 +19,14 @@
   --bark: #6a4f33;
   --bloom: #c97b9f;
   --err: #a13322;
+  /* The pinned lists' breadth icon (components/PinnedBox.tsx): red is
+     --err, grey is --muted, and this is the yellow between them. A glyph
+     needs 3:1 against its ground (WCAG non-text contrast), and the pinned
+     box sits on --surface-2. Measured there: #facc15 1.25, #ca8a04 2.4,
+     #b07d05 2.97, this one 3.24; darker ones pass more easily but stop
+     reading as yellow beside the red (--err is 5.7 on the same ground). The
+     dark themes' #facc15 is 9.9:1 on their --surface-2. */
+  --pin-client: #a87704;
   --ok: #2f7d3f;
   /* Semantic chip/badge hues. Each flips per theme (see the dark blocks)
      so status/maturity chips stay legible on both the light and dark
@@ -143,6 +151,7 @@
   --bark: #a98963;
   --bloom: #d99cb8;
   --err: #f08a76;
+  --pin-client: #facc15;
   --ok: #6dc176;
   --violet: #b39ddb;
   --info: #7bb0e8;
@@ -173,6 +182,7 @@
     --bark: #a98963;
     --bloom: #d99cb8;
     --err: #f08a76;
+  --pin-client: #facc15;
     --ok: #6dc176;
     --violet: #b39ddb;
     --info: #7bb0e8;
@@ -4943,6 +4953,38 @@ button.btn--danger:hover {
   .pinbtn:not(.is-on) {
     opacity: 0.75;
   }
+}
+/* The header tools of a pinned list: the count of the pins its breadth
+   hides, and the breadth icon. The icon's colour is the breadth (red only
+   the focus, yellow the whole client, grey every client); its name says the
+   same thing in words, so the colour is never the only carrier. */
+.pinnedwidget__tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+}
+.pinnedwidget__hidden {
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.pinscope {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--sp-2) var(--sp-6);
+  line-height: 1;
+}
+.pinscope--focus {
+  color: var(--err);
+}
+.pinscope--client {
+  color: var(--pin-client);
+}
+.pinscope--all {
+  color: var(--muted);
+}
+.pinscope[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.6;
 }
 .recentwidget__head {
   display: flex;

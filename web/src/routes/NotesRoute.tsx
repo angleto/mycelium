@@ -42,8 +42,7 @@ export function NotesRoute() {
 
   const {
     projectId: focusProject,
-    clientId: focusClient,
-    focusIds,
+    scopeTagIds,
     active: focusActive,
   } = useFocus()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -58,17 +57,10 @@ export function NotesRoute() {
   // What the notes are (a recording, a text, a conversation): the field
   // every capture path sets, filtered by the server before paging.
   const [fKind, setFKind] = useState<Kind | ''>('')
-  // The focus, as the tags a note must carry at least one of: the
-  // project, or a client's projects plus the client itself. Sent to the
-  // server so a focused page is a full page of focused notes.
-  const focusTags = useMemo(
-    () =>
-      focusActive
-        ? [...focusIds, ...(!focusProject && focusClient ? [focusClient] : [])]
-        : [],
-    [focusActive, focusIds, focusProject, focusClient],
-  )
-  const focusKey = focusTags.join(',')
+  // The focus, as the tags a note must carry at least one of
+  // (lib/focusScope.ts). Sent to the server's any_tag_ids, which applies
+  // the same rule, so a focused page is a full page of focused notes.
+  const focusKey = scopeTagIds.join(',')
   const listQuery = useMemo(
     () => ({
       ...(fTag ? { tag_id: fTag } : {}),
