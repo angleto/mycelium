@@ -7,7 +7,7 @@ it (before the first deploy, or between a downgrade to 0116 and the upgrade
 again) is read as live without a break since its creation, so a grant minted
 before the lapse is accepted after the upgrade: ADR-0108 decision 4
 ("reactivation does not bring old grants back") does not hold for it, and the
-ADR's Limits name only the deleted-minter case of pre-0112 history.
+ADR's Limits name only the deleted-minter case of pre-0117 history.
 
 Observed failing at d067592b: for each source below the grant minted before
 the lapse authenticates after the upgrade (count 1, expected 0). Written by
