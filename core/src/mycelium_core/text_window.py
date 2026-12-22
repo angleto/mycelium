@@ -9,14 +9,23 @@ within a byte budget, each one saying where the next starts.
 Three properties are the contract, and they are why this is one module
 rather than a slice at every call site:
 
-- **Bytes, not characters.** The limit the client applies is on what the
-  wire carries. A budget in characters is four times larger in bytes on
-  text that is all four-byte characters, which is the case the budget is
-  for.
-- **A window ends at the end of a line** when the window holds one, so a
-  reader never gets half a line of markdown. A single line longer than the
-  budget is cut on a character boundary, never inside a UTF-8 sequence.
-  Joining the windows in order gives back the text exactly.
+- **Bytes on the wire, not characters.** The limit the client applies is on
+  what the wire carries, and the wire carries JSON: the gateway serializes
+  an answer with ``json.dumps(..., ensure_ascii=False)``, so a character
+  costs its UTF-8 bytes except a quote, a backslash and the five control
+  characters JSON names (two bytes each) and every other control character
+  (six, ``\\u0001``). A window is the longest piece whose JSON encoding,
+  without the quotes around it, fits the budget (:func:`wire_bytes`). A
+  budget in characters is four times larger on text that is all four-byte
+  characters, and a budget in UTF-8 bytes six times larger on text that is
+  all control characters: 120,000 bytes of U+0001 were measured at 720,018
+  on the wire when the budget counted UTF-8.
+- **A window ends at the end of a line** when the window holds one, and
+  outside a markdown code block when it can, so a reader never gets half a
+  line of markdown. A single line longer than the budget is cut on a
+  character boundary, never inside a UTF-8 sequence, and a window holds at
+  least one character whatever the budget. Joining the windows in order
+  gives back the text exactly.
 - **A cursor is bound to the text it was cut from.** It carries the offset
   and a prefix of the text's SHA-256; asked of a text that has changed
   since, it is refused as a stale read with the current version, so two
@@ -24,15 +33,17 @@ rather than a slice at every call site:
 
 What it does not do. It cuts on characters, not on grapheme clusters, so a
 combining sequence that straddles the budget lands on two windows; joining
-them restores it. And it counts the text's UTF-8 bytes, not its JSON: on the
-wire a newline or a quote takes two bytes and a control character six, so a
-text made of nothing else is up to six times its budget. Markdown is a few
-percent newlines, and the budget is a quarter of what a client was seen
-refusing, which is the margin that absorbs it.
+them restores it. It measures the text, not the answer around it: the key a
+text travels under, its markers and the rest of the answer are the
+caller's to charge (``mycelium_mcp/read_budget.py`` charges them). And a
+window of one character may exceed a budget smaller than that character's
+encoding (six bytes at most), since an empty window would hand back its own
+cursor and a reader following it would never end.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -42,11 +53,12 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.operations.paging import decode_cursor, encode_cursor
 from mycelium_core.services.text_patch import body_sha256
 
-#: What one MCP read may carry of free text, in UTF-8 bytes, all of its texts
-#: together. Below the ~95 kB a client was seen refusing (field report,
-#: 2026-11-25) by a wide margin, and equal to what ``garden_review_read``
-#: already gave its sources: a result stays in the caller's context for the
-#: rest of the session (ADR-0064), so the margin is not waste.
+#: What one MCP read may carry of free text, in bytes on the wire
+#: (:func:`wire_bytes`), all of its texts together. Below the ~95 kB a client
+#: was seen refusing (field report, 2026-11-25) by a wide margin, and equal
+#: to what ``garden_review_read`` already gave its sources: a result stays
+#: in the caller's context for the rest of the session (ADR-0064), so the
+#: margin is not waste.
 READ_BUDGET_BYTES = 24_000
 
 #: How much of the digest a cursor carries: enough that an edit is never
@@ -58,7 +70,9 @@ _DIGEST_CHARS = 16
 class Window:
     """``text`` is ``whole[start:end]``; ``truncated`` when it is not all
     of it, and then ``next_start`` is where the next window begins (None
-    once the window reaches the end)."""
+    once the window reaches the end). ``total_bytes`` is the size of the
+    whole text in UTF-8, which is what an answer reports as its ``K_bytes``;
+    every budget decision is in :attr:`wire_bytes`."""
 
     text: str
     start: int
@@ -75,32 +89,47 @@ class Window:
         return self.end if self.end < self.total_chars else None
 
     @property
-    def bytes(self) -> int:
-        return len(self.text.encode("utf-8"))
+    def wire_bytes(self) -> int:
+        """What the window costs on the wire (:func:`wire_bytes`)."""
+        return wire_bytes(self.text)
+
+
+def wire_bytes(text: str) -> int:
+    """What ``text`` costs on the wire: the bytes of its JSON encoding as the
+    gateway writes it (``ensure_ascii=False``), without the two quotes."""
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-8", "surrogatepass")) - 2
 
 
 def window(whole: str, *, start: int = 0, budget: int = READ_BUDGET_BYTES) -> Window:
-    """The longest piece of ``whole`` from ``start`` that fits ``budget``
-    bytes, ending after its last newline outside a markdown code block, or
-    after its last newline when there is none outside one. A budget of zero
-    gives an empty window, which is how a reading that has spent its budget
-    still says a text is there."""
+    """The longest piece of ``whole`` from ``start`` whose :func:`wire_bytes`
+    fit ``budget``, ending after its last newline outside a markdown code
+    block, or after its last newline when there is none outside one. A
+    budget of zero gives an empty window, which is how a reading that has
+    spent its budget still says a text is there."""
     total_chars = len(whole)
-    total_bytes = len(whole.encode("utf-8"))
+    total_bytes = len(whole.encode("utf-8", "surrogatepass"))
     if start < 0 or start > total_chars:
         raise ValueError("window start outside the text")
     if budget <= 0:
         return Window("", start, start, total_bytes, total_chars)
-    # ``budget`` characters hold at least ``budget`` bytes, so this slice
-    # holds the answer; trimming it on the encoded side and decoding with
-    # ``ignore`` drops only the partial sequence the cut left at the end.
+    # Every character costs at least one byte on the wire, so ``budget``
+    # characters hold the answer. The cost of a prefix grows with its
+    # length, so the longest one that fits is found by bisection, each step
+    # measured by the encoder the gateway uses rather than by a second
+    # model of JSON escaping here.
     piece = whole[start : start + budget]
-    raw = piece.encode("utf-8")
-    if len(raw) > budget:
+    if wire_bytes(piece) > budget:
+        fits, over = 0, len(piece)
+        while over - fits > 1:
+            mid = (fits + over) // 2
+            if wire_bytes(piece[:mid]) <= budget:
+                fits = mid
+            else:
+                over = mid
         # At least one character, though it be wider than what was asked: an
         # empty window hands back its own cursor, and a client that follows
         # it never ends.
-        piece = raw[:budget].decode("utf-8", errors="ignore") or piece[:1]
+        piece = piece[: max(fits, 1)]
     end = start + len(piece)
     if end < total_chars:
         end = start + _cut_point(piece, fence=_fence_at(whole, start))
@@ -209,16 +238,17 @@ def resume(
     token: str | None,
     whole: str,
     *,
-    version: int,
+    version: int | None,
     operation: str,
     address: Sequence[str] = (),
 ) -> int:
     """Where the window a cursor names starts, after checking the cursor was
     cut from ``whole`` as it is now, at ``address``. None starts at the
     beginning. A cursor from an earlier text is a stale read:
-    ``concurrency.stale_version`` with ``version``, so the caller re-reads
-    from the start. A cursor issued for another address is not one this
-    read issued, whatever its offset."""
+    ``concurrency.stale_version`` with ``version`` (without one for a text
+    whose row has none), so the caller re-reads from the start. A cursor
+    issued for another address is not one this read issued, whatever its
+    offset."""
     if token is None:
         return 0
     try:
@@ -246,4 +276,13 @@ def _invalid(operation: str) -> UnprocessableError:
     )
 
 
-__all__ = ["READ_BUDGET_BYTES", "Window", "address", "cursor", "resume", "shares", "window"]
+__all__ = [
+    "READ_BUDGET_BYTES",
+    "Window",
+    "address",
+    "cursor",
+    "resume",
+    "shares",
+    "window",
+    "wire_bytes",
+]

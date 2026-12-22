@@ -1056,6 +1056,28 @@ class State:
     spend: Spend
 
 
+async def get(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, escalation_id: uuid.UUID
+) -> TaskEscalation:
+    """One escalation, read as :func:`state_of` reads its task's: by a
+    member, on a task of the workspace that is not in the bin."""
+    await require_role(session, org_id, actor_id, Role.member)
+    row = (
+        await session.execute(
+            select(TaskEscalation)
+            .join(Task, Task.id == TaskEscalation.task_id)
+            .where(
+                TaskEscalation.id == escalation_id,
+                Task.org_id == org_id,
+                Task.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    return row
+
+
 async def state_of(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
 ) -> State:

@@ -87,6 +87,7 @@ from mycelium_core.services import billing as billing_svc
 from mycelium_core.services import budgets as budgets_svc
 from mycelium_core.services import calendar as calendars
 from mycelium_core.services import coordination as coordination_svc
+from mycelium_core.services import decision_requests as decision_requests_svc
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import dependencies, scheduler, tasks, taxonomy, text_patch
 from mycelium_core.services import dispatch_loop as dispatch_loop_svc
@@ -94,6 +95,7 @@ from mycelium_core.services import economics as economics_svc
 from mycelium_core.services import email as email_svc
 from mycelium_core.services import embedding_migration as embedding_svc
 from mycelium_core.services import entity_revisions as revisions_svc
+from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import executors as executors_svc
 from mycelium_core.services import focus_context as focus_context_svc
 from mycelium_core.services import invoice as invoice_svc
@@ -106,6 +108,7 @@ from mycelium_core.services import note_parts as note_parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
+from mycelium_core.services import person_decisions as person_decisions_svc
 from mycelium_core.services import startup_context as startup_context_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as task_context_svc
@@ -115,6 +118,7 @@ from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import time_tracking as time_svc
 from mycelium_core.services import verifications as verifications_svc
 from mycelium_core.services import waits as waits_svc
+from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services import workflow as workflow_svc
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import get_role
@@ -2909,6 +2913,12 @@ async def _annotation_dicts(
     return [_annotation_dict(a, can_change=a.id in changeable) for a in rows]
 
 
+#: The texts of a comment besides its body, each read on by the comment and
+#: its name (``read_text``): what it quotes, and what a suggestion replaces
+#: and proposes, none capped at write.
+_COMMENT_FIELDS = ("anchor_quote", "original_text", "proposed_text")
+
+
 def _annotation_dict(a: Any, *, can_change: bool) -> dict[str, Any]:
     """Serialise an annotation row for MCP. ``doc_id`` collapses the
     typed FKs back to the generic markdown-document handle."""
@@ -2920,9 +2930,12 @@ def _annotation_dict(a: Any, *, can_change: bool) -> dict[str, Any]:
         "kind": a.kind,
         "body": read_budget.long(a.body, read_budget.TextKind.comment, a.id),
         "status": a.status,
-        "anchor_quote": a.anchor_quote,
-        "original_text": a.original_text,
-        "proposed_text": a.proposed_text,
+        **{
+            field: read_budget.long(
+                getattr(a, field), read_budget.TextKind.comment_field, f"{a.id}/{field}"
+            )
+            for field in _COMMENT_FIELDS
+        },
         "parent_id": str(a.parent_id) if a.parent_id else None,
         "author_identity_id": (str(a.author_identity_id) if a.author_identity_id else None),
         "assigned_to_identity_id": (
@@ -7110,10 +7123,11 @@ async def _text_source(
     kind: read_budget.TextKind,
     ref: uuid.UUID,
     path: list[str],
-) -> tuple[str, int]:
+) -> tuple[str, int | None]:
     """The whole text a cursor addresses and the version a stale read is
-    told about, through the same service read as the tool that first showed
-    it: a text the caller may not read is not found, as it would be there."""
+    told about (None for a text whose row has none), through the same
+    service read as the tool that first showed it: a text the caller may
+    not read is not found, as it would be there."""
     match kind:
         case read_budget.TextKind.task:
             t = await tasks.get_task(s, org_id=org, task_id=ref)
@@ -7142,6 +7156,53 @@ async def _text_source(
             | read_budget.TextKind.note_revision
         ):
             return await _revision_text(s, org, user, kind, ref, path)
+        case read_budget.TextKind.handoff:
+            # The task, then the part of its work note that is the handoff,
+            # as ``task_handoff_get`` reads it; the fields by the names it
+            # answers them under.
+            await tasks.get_task(s, org_id=org, task_id=ref)
+            part_id, *field = path or [""]
+            try:
+                part = uuid.UUID(part_id)
+            except ValueError as exc:
+                raise NotFoundError(MessageCode.NOTE_NOT_FOUND) from exc
+            sections, version = await handoff_svc.of_part(s, org_id=org, task_id=ref, part_id=part)
+            return _field(handoff_svc.texts(sections), field, MessageCode.NOTE_NOT_FOUND), version
+        case read_budget.TextKind.escalation:
+            # The question an escalation asks, as ``task_escalations`` reads
+            # it: a request that asks no escalation is not found. A request
+            # has no version: a revised one is told apart by the digest the
+            # cursor carries.
+            row = await decision_requests_svc.of_id(s, org_id=org, request_id=ref)
+            if row is None or row.escalation_id is None:
+                raise NotFoundError(MessageCode.DECISION_NOT_FOUND)
+            await escalations_svc.get(s, org_id=org, actor_id=user, escalation_id=row.escalation_id)
+            return (
+                _field(decision_requests_svc.texts(row), path, MessageCode.DECISION_NOT_FOUND),
+                None,
+            )
+        case read_budget.TextKind.comment_field:
+            a = await annotations_svc.get_annotation(
+                s, org_id=org, annotation_id=ref, include_deleted=True
+            )
+            if len(path) != 1 or path[0] not in _COMMENT_FIELDS:
+                raise NotFoundError(MessageCode.ANNOTATION_NOT_FOUND)
+            return getattr(a, path[0]) or "", a.version
+        case read_budget.TextKind.checklist:
+            item = await checklist_svc.get_task_item(s, org_id=org, item_id=ref)
+            return item.text, item.version
+        case read_budget.TextKind.decision:
+            # Recorded once and never rewritten, so no version either.
+            d = await person_decisions_svc.get(s, org_id=org, actor_id=user, decision_id=ref)
+            return _field({"reason": d.reason}, path, MessageCode.DECISION_NOT_FOUND), None
+
+
+def _field(texts: dict[str, Any], path: list[str], missing: MessageCode) -> str:
+    """The text at ``path`` of a row's texts, or not found."""
+    text = read_budget.in_snapshot(texts, path)
+    if text is None:
+        raise NotFoundError(missing)
+    return text
 
 
 @mcp.tool()
@@ -7150,21 +7211,27 @@ async def read_text(
 ) -> dict[str, Any]:
     """Read on in a long text that an answer cut: a task's description, a
     comment, a note part, a note's summary, a conversation turn, a time
-    entry's memo, or a text in the snapshot of a revision of any of them.
+    entry's memo, a text in the snapshot of a revision of any of them, what
+    a comment quotes, replaces or proposes, a checklist item, a field of a
+    task's handoff, a text of an escalation's question, or the reason of a
+    person's decision.
 
-    Any answer that carries such a text spends one budget of 24,000 bytes
-    across all of them, and a text it cannot hold whole says so beside
-    itself: ``<field>_truncated``, the whole ``<field>_bytes`` and a
-    ``<field>_cursor`` (``next_cursor`` on a note part). Pass that cursor
-    here: the answer is the next window as ``text``, ending at the end of a
-    line and, where it can, outside a code block, with ``text_cursor`` for
-    the window after it until there is none. The windows joined in order are
-    the text exactly.
+    Every answer spends one budget of 24,000 bytes, counted as the wire
+    carries them (JSON, so a quote or a newline is two bytes and a control
+    character six), over all its strings: first those nothing else reads
+    on, then these texts, in the order the answer lists them. A text it
+    cannot hold whole says so beside itself: ``<field>_truncated``, the
+    whole ``<field>_bytes`` (UTF-8) and a ``<field>_cursor`` (``next_cursor``
+    on a note part). Pass that cursor here: the answer is the next window as
+    ``text``, ending at the end of a line and, where it can, outside a code
+    block, with ``text_cursor`` for the window after it until there is none.
+    The windows joined in order are the text exactly.
 
     ``max_bytes`` asks for a smaller window; more than 24,000 gets 24,000,
     and ``max_bytes`` in the answer is what was applied. If the text changed
-    since the cursor was given the answer is ``concurrency.stale_version``
-    with the current version: read it again from the tool that showed it."""
+    since the cursor was given the answer is ``concurrency.stale_version``,
+    with the current version where the text has one: read it again from the
+    tool that showed it."""
     operation = "read_text"
     raw_kind, raw_ref = text_window.address(cursor, length=2, operation=operation)
     try:
@@ -7183,13 +7250,12 @@ async def read_text(
         start = text_window.resume(
             cursor, whole, version=version, operation=operation, address=(raw_kind, raw_ref)
         )
-        return {
-            "kind": kind.value,
-            "id": raw_ref,
-            "version": version,
-            "max_bytes": budget,
-            "text": read_budget.long(whole, kind, raw_ref, start=start, cap=budget),
-        }
+        out: dict[str, Any] = {"kind": kind.value, "id": raw_ref}
+        if version is not None:
+            out["version"] = version
+        out["max_bytes"] = budget
+        out["text"] = read_budget.long(whole, kind, raw_ref, start=start, cap=budget)
+        return out
 
 
 @mcp.tool()
@@ -10533,7 +10599,7 @@ def _checklist_item(it: Any) -> dict[str, Any]:
     return {
         "id": str(it.id),
         "task_id": str(it.task_id),
-        "text": it.text,
+        "text": read_budget.long(it.text, read_budget.TextKind.checklist, it.id),
         "done": it.done,
         "position": it.position,
         "done_at": it.done_at.isoformat() if it.done_at else None,

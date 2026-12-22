@@ -82,22 +82,21 @@ class EscalationOut(BaseModel):
 
 
 async def _question(ctx: OpCtx, row: DecisionRequest) -> QuestionOut:
+    texts = requests_svc.texts(row)
     return QuestionOut(
         decision_id=row.id,
-        context=row.context,
-        question=row.question,
+        context=texts["context"],
+        question=texts["question"],
         options=[
-            QuestionOptionOut(
-                key=o["key"], kind=o["kind"], label=o["label"], consequence=o["consequence"]
-            )
-            for o in row.options
+            QuestionOptionOut(key=o["key"], kind=o["kind"], **text)
+            for o, text in zip(row.options, texts["options"], strict=True)
         ],
         recommended=(requests_svc.option(row, row.recommended_key) or {}).get("label", ""),
-        recommendation=row.recommendation,
+        recommendation=texts["recommendation"],
         admits_other=row.admits_other,
         digest=requests_svc.text_digest(row),
         status=await requests_svc.status(ctx.session, row),
-        answer=requests_svc.answer_label(row),
+        answer=texts["answer"],
         answered_via=row.answered_via,
         url=requests_svc.url(row.id, row.org_id),
     )

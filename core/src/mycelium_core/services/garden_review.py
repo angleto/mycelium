@@ -1049,7 +1049,7 @@ async def read_node(
     budgets: list[int | None] = (
         [None] * len(wholes)
         if budget is None
-        else list(text_window.shares([len(w.encode("utf-8")) for w in wholes], budget))
+        else list(text_window.shares([text_window.wire_bytes(w) for w in wholes], budget))
     )
     cuts = [_cut(w, b) for w, b in zip(wholes, budgets, strict=True)]
     own_cut = cuts.pop(0)

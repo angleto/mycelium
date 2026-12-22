@@ -188,7 +188,7 @@ class Registry(ClosedArgsFastMCP):
         if tool is not None:
             # After the schema was built from the tool's own function: what is
             # replaced is the callable every surface runs.
-            tool.fn = budgeted(tool.fn)
+            tool.fn = budgeted(tool.fn, name=tool.name)
 
     def declares(self, name: str) -> frozenset[str]:
         """The arguments the tool ``name`` takes, none for an unknown tool."""

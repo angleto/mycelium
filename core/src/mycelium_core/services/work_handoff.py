@@ -35,6 +35,7 @@ import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import ColumnElement, and_, func, or_, select
@@ -456,6 +457,40 @@ async def latest(
     return await _find(session, org_id=org_id, task_id=task_id)
 
 
+def texts(sections: Sections) -> dict[str, Any]:
+    """The texts of a handoff as its readers are given them, under the
+    names they have there: what ``tasks.handoff_get`` and
+    ``tasks.handoff_write`` answer, and what a cursor on one of them reads on
+    (``read_text``), so the two cannot name a field differently."""
+    text = sections.text
+    return {
+        "outside": [item.model_dump() for item in sections.outside],
+        "outside_text": text[HandoffSection.outside],
+        "done": text[HandoffSection.done],
+        "remaining": text[HandoffSection.remaining],
+        "decided": text[HandoffSection.decided],
+        "doubts": text[HandoffSection.doubts],
+    }
+
+
+async def of_part(
+    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID, part_id: uuid.UUID
+) -> tuple[Sections, int]:
+    """The handoff that ``part_id`` is, on the task ``task_id``, and the
+    part's version: the part must be of the task's work note and have the
+    form, anything else is not found. That the caller reads the task is the
+    caller's to check first (``tasks.get_task``), as ``tasks.handoff_get``
+    does: the task service imports this module."""
+    part = await parts_svc.get_part(session, org_id=org_id, part_id=part_id)
+    notes = await note_links_svc.notes_for_task(
+        session, org_id=org_id, task_id=task_id, kinds=("artifact",)
+    )
+    sections = parse(part.body or "") if part.note_id in notes else None
+    if sections is None:
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+    return sections, part.version
+
+
 def context_block(handoff: WorkHandoff, locale: str = DEFAULT_LOCALE) -> str:
     """The handoff as the context of a task carries it: what lives outside
     the hub first, with the instruction to read its state again, then the rest
@@ -720,6 +755,8 @@ __all__ = [
     "context_block",
     "from_model",
     "latest",
+    "of_part",
     "parse",
+    "texts",
     "write",
 ]

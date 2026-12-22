@@ -507,16 +507,10 @@ class LastWorkHandoffOut(BaseModel):
 
 
 def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
-    text = h.sections.text
-    outside = text[handoff_svc.HandoffSection.outside]
+    texts = handoff_svc.texts(h.sections)
     return WorkHandoffOut(
-        outside=list(h.sections.outside),
-        outside_text=outside,
-        reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if outside else None,
-        done=text[handoff_svc.HandoffSection.done],
-        remaining=text[handoff_svc.HandoffSection.remaining],
-        decided=text[handoff_svc.HandoffSection.decided],
-        doubts=text[handoff_svc.HandoffSection.doubts],
+        **texts,
+        reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if texts["outside_text"] else None,
         task_id=h.task_id,
         note_id=h.note_id,
         part_id=h.part_id,

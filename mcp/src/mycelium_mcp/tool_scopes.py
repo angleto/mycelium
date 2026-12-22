@@ -446,6 +446,12 @@ _READ_TEXT_SCOPES: dict[TextKind, str] = {
     TextKind.task_revision: "tasks:read",
     TextKind.comment_revision: "comments:read",
     TextKind.note_revision: "notes:read",
+    # As task_handoff_get, task_escalations and task_decisions read them.
+    TextKind.handoff: "tasks:read",
+    TextKind.escalation: "tasks:read",
+    TextKind.decision: "tasks:read",
+    TextKind.comment_field: "comments:read",
+    TextKind.checklist: "tasks:read",
 }
 
 

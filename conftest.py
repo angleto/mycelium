@@ -22,6 +22,7 @@ os.environ.setdefault("MYCELIUM_ISSUER_KEY_PEPPER", "test-only-issuer-key-pepper
 # variables explicitly (api/tests/test_oauth_open_endpoints_gate.py).
 os.environ.setdefault("MYCELIUM_OAUTH_UNATTRIBUTED_ORIGINS_OK", "true")
 
+import logging
 import pathlib
 from collections.abc import AsyncIterator, Iterator
 
@@ -95,6 +96,11 @@ def _db_name(url: str) -> str:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "uncursored_cut: the test cuts a text with no cursor on purpose and reads the "
+        "warning itself (the uncursored_cuts fixture), so the gate does not fail it",
+    )
     sync_url = os.environ.get("MYCELIUM_DATABASE_URL_SYNC")
     async_url = os.environ.get("MYCELIUM_DATABASE_URL")
     if not sync_url or not async_url:
@@ -382,3 +388,54 @@ def _empty_auth_throttle() -> Iterator[None]:
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("DELETE FROM auth_throttle")
     yield
+
+
+class _Uncursored(logging.Handler):
+    """The warnings of the MCP read budget that a text was cut with no
+    cursor, as ``(tool, where)`` pairs."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.cuts: list[tuple[str | None, str]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        where = getattr(record, "read_budget_uncursored", ())
+        self.cuts += [(getattr(record, "read_budget_tool", None), w) for w in where]
+
+
+@pytest.fixture
+def uncursored_cuts() -> Iterator[list[tuple[str | None, str]]]:
+    """What the read budget cut with no cursor during the test, for a test
+    marked ``uncursored_cut`` that cuts one on purpose."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield handler.cuts
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.fixture(autouse=True)
+def _no_text_cut_without_a_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fails a test in which any MCP tool's answer cut a text it gave no
+    cursor for (``mycelium_mcp.read_budget.render`` logs each such cut,
+    naming the tool and where the text stood): what was cut is lost for that
+    read, which no real text may be. So every test that sends a long text
+    through a tool is also a check that the tool addresses that text for
+    ``read_text``, hand-written tools included, whatever the field is called.
+    A test that cuts one on purpose says so with the ``uncursored_cut``
+    marker and reads the cuts from the ``uncursored_cuts`` fixture."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+    if handler.cuts and request.node.get_closest_marker("uncursored_cut") is None:
+        pytest.fail(
+            "an MCP answer cut a text it gives no cursor for, so the rest is lost for that "
+            f"read: {handler.cuts}. Address the text for read_text (a read_budget.Long with a "
+            "kind and a ref, or a Mark on a bound tool) or shorten what the answer carries."
+        )

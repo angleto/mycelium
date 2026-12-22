@@ -5,12 +5,13 @@ a client refuses a tool result long before that: on 2026-11-25 notes of 95
 to 137 kB could not be read at all, and on 2026-12-08 ``work_digest`` over
 one task with a 124 kB description and three comments as long answered
 513,059 bytes, ``get_task`` with ``full_description`` 128,629 and
-``task_pull`` 129,046. So every long text an answer carries is spent from
-one budget (``text_window.READ_BUDGET_BYTES``), in the order the answer
-lists it, and a text the budget does not hold whole says so beside itself,
-under its own key ``K``:
+``task_pull`` 129,046. So every string an answer carries is spent from one
+budget (``text_window.READ_BUDGET_BYTES``), counted in bytes as the wire
+carries them (``text_window.wire_bytes``: JSON, a quote two bytes, a control
+character six), and a text the budget does not hold whole says so beside
+itself, under its own key ``K``:
 
-- ``K_truncated`` and the whole text's ``K_bytes``;
+- ``K_truncated`` and the whole text's ``K_bytes`` (its UTF-8 size);
 - ``K_cursor`` when there is more to read, for ``read_text(cursor=...)``,
   which returns the next window. A note part's cursor is ``next_cursor``,
   the name it has had since note text was first windowed, and
@@ -23,25 +24,39 @@ tool (:func:`memories`), under the ``text_truncated`` and ``text_chars`` its
 snippet cap already speaks. A problem report is one text in reading order, its
 body and then its messages, none of which is ever rewritten, so it is read on
 by position (:func:`report`): ``next_offset`` counts the characters given so
-far, and the reading tools take it back as ``offset``.
+far, and the reading tools take it back as ``offset``. These, the start
+context of a task and ``garden_review_read`` compose their answers within
+budgets of their own (:class:`Composed`).
 
 Where the cut happens is the point of this module. A tool does not cut:
-its serializer wraps a long text in :class:`Long`, which is a ``str`` that
-also says where the rest of it is read, and :func:`render` spends the
-budget over the whole answer after the tool returns. The registry every tool
-is added to (``worker_arg.Registry``) applies :func:`budgeted` to each as it
-is added, so a tool cannot be reached on any surface without it. A tool bound to an operation does
-not see :class:`Long` at all: it names the texts of the operation's answer
-by path (:class:`Mark`) and the binding wraps them.
+:func:`render` spends the budget over the whole answer after the tool
+returns, and the registry every tool is added to (``worker_arg.Registry``)
+applies :func:`budgeted` to each as it is added, so a tool cannot be reached
+on any surface without it. The render sees every string, whatever its key
+and wherever it stands, so no answer is unbounded by construction: no list
+of field names decides what is a text. What a serializer adds is the way
+on: it wraps a long text in :class:`Long`, a ``str`` that also says where
+the rest of it is read, and a tool bound to an operation names those texts
+by path instead (:class:`Mark`). A string with no cursor that does not fit
+is still cut and declared, but the rest of it is lost for that read, so the
+render logs a warning naming the tool and where the text stood, and the
+tests fail on it (the root conftest's ``_no_text_cut_without_a_cursor``).
 
-What it does not cover. The budget is on the texts, not on the rows around
-them: a list of many short rows is as long as its rows, which is paging's
-business. A cut never makes an answer longer: a text no longer than what
-would be left of it with its markers goes whole. A text a serializer leaves
-as a plain ``str`` is not budgeted; ``core/tests/test_read_budget.py`` walks
-the registry for those and names the ones still open. The cut is
-presentation, not data: the operations return whole texts, and the web, which
-renders them, reads them whole.
+The order is the answer's, in two passes: first the strings nothing else
+reads on, then the :class:`Long` texts, which take what is left. A text
+that can be read on loses least by being cut, and before this order a
+title after a full window would have been the one cut.
+
+What it does not cover. A list of many short rows is as long as its rows,
+which is paging's business: a plain string no longer than a title
+(``_SHORT_BYTES``) is charged and never cut, and a cut never makes an answer
+longer, since a text no longer than what would be left of it with its
+markers goes whole. Keys are not charged, being names the code chose. A
+:class:`Composed` part is bounded by the budget it was composed in, not by
+this one. An element of a list has nowhere beside it to say it was cut:
+the object holding the list says it under the list's key, with no cursor.
+The cut is presentation, not data: the operations return whole texts, and
+the web, which renders them, reads them whole.
 """
 
 from __future__ import annotations
@@ -50,6 +65,7 @@ import enum
 import functools
 import inspect
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -78,6 +94,17 @@ class TextKind(enum.StrEnum):
     task_revision = "trev"
     comment_revision = "crev"
     note_revision = "nrev"
+    # A field of a text with several, addressed by the row and the field's
+    # path in the answer that showed it (``Mark.anchor``): a handoff's
+    # sections by its task and its part, an escalation's question by the
+    # escalation, a person's decision's reason by the decision.
+    handoff = "hoff"
+    escalation = "esc"
+    decision = "pdec"
+    # The quoted, original and proposed texts of a comment, by the comment
+    # and the field; an item of a task's checklist.
+    comment_field = "cfld"
+    checklist = "chk"
 
 
 class Long(str):
@@ -162,75 +189,215 @@ def in_snapshot(value: Any, path: Sequence[str]) -> str | None:
 
 class Composed(dict[str, Any]):
     """A part of an answer composed within a budget of its own, which says
-    itself what it left out (the start context of a task): never cut here, and
-    charged first, so the answer's one budget covers it. Beside a brief that
-    spent the whole budget again, taking a task answered 45 kB."""
+    itself what it left out (the start context of a task, a problem report, a
+    recalled memory, a garden reading): never cut here, and charged first, so
+    the answer's one budget covers it. Beside a brief that spent the whole
+    budget again, taking a task answered 45 kB."""
 
 
 #: What the texts of an answer keep however much a composed part took: enough
 #: to say what each is, with its cursor for the rest.
 _FLOOR_BYTES = 1_200
 
+#: A plain string no longer than this on the wire is a name or a line, not a
+#: text: charged like every other, never cut. The widest column the hub calls
+#: a name (a task's or a note's title, ``String(300)``) is 1,200 bytes in
+#: four-byte characters, so a page of many titled rows over the budget comes
+#: back with its titles, which is paging's business; anything longer that a
+#: serializer left plain is a text, and is cut when it does not fit.
+_SHORT_BYTES = 1_200
+
+_log = logging.getLogger("mycelium.mcp.read_budget")
+
+
+def _wire(value: Any) -> int:
+    """Bytes of ``value`` as the gateway writes it: compact JSON, raw UTF-8."""
+    return len(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode(
+            "utf-8", "surrogatepass"
+        )
+    )
+
+
+def _members(members: dict[str, Any]) -> int:
+    """What the members of an object cost on the wire, without its braces."""
+    return _wire(members) - 2
+
 
 def _composed_bytes(node: Any) -> int:
     if isinstance(node, Composed):
-        return len(json.dumps(node, ensure_ascii=False).encode())
+        return _wire(node)
     if isinstance(node, dict):
         return sum(_composed_bytes(v) for v in node.values())
+    if isinstance(node, list | tuple):
+        return sum(_composed_bytes(v) for v in node)
     return 0
 
 
+@dataclass
+class _Slot:
+    """A string of the answer, where it stands and what was decided for it.
+    ``key`` is None for an element of a list, whose cut is declared on the
+    object holding the list, under the list's own key."""
+
+    text: str
+    key: str | None
+    path: str
+    members: dict[str, Any] | None = None
+    cut: bool = False
+
+
 class _Budget:
-    """What is left of one answer's budget, spent text by text."""
+    """What is left of one answer's budget, spent string by string, in bytes
+    on the wire. ``uncursored`` is where each text cut with no cursor stood."""
 
     def __init__(self, total: int = READ_BUDGET_BYTES) -> None:
         self.left = total
+        self.uncursored: list[str] = []
 
-    def walk(self, node: Any) -> Any:
-        if isinstance(node, dict):
-            out: dict[Any, Any] = {}
-            for key, value in node.items():
-                if isinstance(value, Long):
-                    out.update(self.cut(str(key), value))
-                else:
-                    out[key] = self.walk(value)
-            return out
-        if isinstance(node, list | tuple):
-            return [self.walk(v) for v in node]
-        if isinstance(node, Long):
-            # Not under a key, so there is nowhere to say it was cut: it
-            # goes whole. No serializer puts one there; the registry walk
-            # in the tests would show the text as unbudgeted if one did.
-            return str(node)
-        return node
+    # -- one string ---------------------------------------------------------
 
-    def cut(self, key: str, text: Long) -> dict[str, Any]:
-        budget = self.left if text.cap is None else min(self.left, text.cap)
-        w = text_window.window(text, start=text.start, budget=budget)
+    def cut(self, key: str, text: str) -> dict[str, Any]:
+        """``text`` under ``key``, whole or cut to what is left and declared.
+        A :class:`Long` is held to its ``cap`` and continued from its
+        ``start``, and carries a cursor when it is addressed."""
+        is_long = isinstance(text, Long)
+        start = text.start if isinstance(text, Long) else 0
+        cap = text.cap if isinstance(text, Long) else None
+        whole = {key: str(text)}
+        if not is_long and _wire(str(text)) - 2 <= _SHORT_BYTES:
+            self.left -= _members(whole)
+            return whole
+        budget = self.left if cap is None else min(self.left, cap)
+        w = text_window.window(text, start=start, budget=budget)
         out: dict[str, Any] = {key: w.text}
         if not w.truncated:
-            self.left -= w.bytes
+            self.left -= _members(out)
             return out
         out[f"{key}_truncated"] = True
         out[f"{key}_bytes"] = w.total_bytes
-        if text.kind is not None and text.ref is not None and w.next_start is not None:
-            out[text.cursor_key or f"{key}_cursor"] = text_window.cursor(
+        cursor = None
+        if isinstance(text, Long) and text.kind is not None and text.ref is not None:
+            cursor = text_window.cursor(
                 w, text.digest or body_sha256(text), (text.kind.value, text.ref)
             )
-        # What the reader pays is the markers too: 500 descriptions of 200
-        # bytes, cut to nothing, answered more than the same rows whole.
-        spent = len(json.dumps(out, ensure_ascii=False).encode())
-        if text.start == 0 and w.total_bytes <= spent:
-            self.left -= w.total_bytes
-            return {key: str(text)}
+            if cursor is not None:
+                out[text.cursor_key or f"{key}_cursor"] = cursor
+        # What the reader pays is the markers too, so a cut is compared with
+        # the whole in the same unit: 500 descriptions of 200 bytes, cut to
+        # nothing, answered more than the same rows whole.
+        spent = _members(out)
+        if start == 0 and _members(whole) <= spent:
+            self.left -= _members(whole)
+            return whole
         self.left -= spent
+        if not is_long and cursor is None:
+            self.uncursored.append(key)
         return out
+
+    def _cut_element(self, slot: _Slot) -> None:
+        """An element of a list: nowhere beside it to say it was cut, so the
+        object holding the list says it, and no cursor can be given."""
+        text = slot.text
+        start = text.start if isinstance(text, Long) else 0
+        cost = text_window.wire_bytes(text[start:]) + 2
+        if (not isinstance(text, Long) and cost - 2 <= _SHORT_BYTES) or cost <= self.left:
+            self.left -= cost
+            slot.members = {"": text[start:]}
+            return
+        w = text_window.window(text, start=start, budget=self.left)
+        self.left -= w.wire_bytes + 2
+        slot.members, slot.cut = {"": w.text}, True
+        self.uncursored.append(slot.path)
 
     def text(self, row: dict[str, Any], key: str) -> dict[str, Any]:
         """``row[key]`` cut in place, for a tool that windows its own answer."""
         if row.get(key):
             row.update(self.cut(key, Long(row[key])))
         return row
+
+    # -- a whole answer -----------------------------------------------------
+
+    def spend(self, result: Any) -> Any:
+        """``result`` with every string in it charged, in two passes in the
+        order the answer lists them: first the strings no cursor continues,
+        then the :class:`Long` texts, which take what is left. A text that
+        cannot be read on elsewhere is the one that most needs the room; one
+        that can is cut with its cursor."""
+        slots: list[_Slot] = []
+        skeleton = self._collect(result, slots, "")
+        for wanted in (False, True):
+            for slot in slots:
+                if isinstance(slot.text, Long) is not wanted:
+                    continue
+                if slot.key is None:
+                    self._cut_element(slot)
+                else:
+                    before = len(self.uncursored)
+                    slot.members = self.cut(slot.key, slot.text)
+                    if len(self.uncursored) > before:
+                        self.uncursored[-1] = slot.path
+        return self._fill(skeleton)[0]
+
+    def _collect(self, node: Any, slots: list[_Slot], path: str) -> Any:
+        if isinstance(node, Composed):
+            # Composed within a budget of its own, and charged first.
+            return node
+        if isinstance(node, dict):
+            out: dict[Any, Any] = {}
+            for key, value in node.items():
+                at = f"{path}/{key}" if path else str(key)
+                if isinstance(value, str):
+                    slot = _Slot(value, str(key), at)
+                    slots.append(slot)
+                    out[key] = slot
+                else:
+                    out[key] = self._collect(value, slots, at)
+            return out
+        if isinstance(node, list | tuple):
+            items: list[Any] = []
+            for value in node:
+                at = f"{path}/*" if path else "*"
+                if isinstance(value, str):
+                    slot = _Slot(value, None, at)
+                    slots.append(slot)
+                    items.append(slot)
+                else:
+                    items.append(self._collect(value, slots, at))
+            return items
+        if isinstance(node, str):
+            slot = _Slot(node, None, "(answer)")
+            slots.append(slot)
+            return slot
+        return node
+
+    def _fill(self, node: Any) -> tuple[Any, bool]:
+        """The skeleton with each string as decided, and whether an element
+        of a list in it was cut, for the object above to declare."""
+        if isinstance(node, _Slot):
+            members = node.members or {}
+            return (members[""] if node.key is None else members), node.cut
+        if isinstance(node, Composed):
+            return node, False
+        if isinstance(node, dict):
+            out: dict[Any, Any] = {}
+            for key, value in node.items():
+                if isinstance(value, _Slot) and value.key is not None:
+                    out.update(value.members or {})
+                    continue
+                filled, cut = self._fill(value)
+                out[key] = filled
+                if cut:
+                    out[f"{key}_truncated"] = True
+            return out, False
+        if isinstance(node, list):
+            items, any_cut = [], False
+            for value in node:
+                filled, cut = self._fill(value)
+                items.append(filled)
+                any_cut = any_cut or cut
+            return items, any_cut
+        return node, False
 
 
 def memories(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -246,17 +413,29 @@ def memories(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
-def render(result: Any) -> Any:
-    """``result`` with every :class:`Long` in it cut to one shared budget,
-    in the order the answer lists them, and every cut declared."""
-    return _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result))).walk(result)
+def render(result: Any, *, tool: str | None = None) -> Any:
+    """``result`` with every string in it spent from one shared budget and
+    every cut declared (:meth:`_Budget.spend`). A text cut with no cursor to
+    read the rest is logged as a warning naming ``tool`` and where the text
+    stood: that text is lost for this read, which no real text should be."""
+    budget = _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result)))
+    out = budget.spend(result)
+    if budget.uncursored:
+        _log.warning(
+            "read budget: %s cut %s with no cursor",
+            tool,
+            ", ".join(budget.uncursored),
+            extra={"read_budget_tool": tool, "read_budget_uncursored": tuple(budget.uncursored)},
+        )
+    return out
 
 
 def report(data: dict[str, Any], *, offset: int = 0) -> dict[str, Any]:
     """A problem report from ``offset`` characters into its body and
     messages. A text already given whole is left out; when the budget ends
     first, ``next_offset`` is where to go on and ``messages_left`` how many
-    messages were not reached at all."""
+    messages were not reached at all. Composed within its own budget, so the
+    answer's renders it as it is."""
     budget = _Budget()
     messages = data.get("messages") or []
     at = max(offset, 0)
@@ -275,7 +454,7 @@ def report(data: dict[str, Any], *, offset: int = 0) -> dict[str, Any]:
             # The budget ended exactly at this message.
             data["next_offset"], data["messages_left"] = position, len(messages) - index + 1
             break
-        budget.left -= w.bytes
+        budget.left -= w.wire_bytes
         row["body"] = w.text
         if row is not data:
             kept.append(row)
@@ -286,7 +465,7 @@ def report(data: dict[str, Any], *, offset: int = 0) -> dict[str, Any]:
             break
         position = end
     data["messages"] = kept
-    return data
+    return Composed(data)
 
 
 def reports(data: dict[str, Any]) -> dict[str, Any]:
@@ -294,7 +473,7 @@ def reports(data: dict[str, Any]) -> dict[str, Any]:
     budget = _Budget()
     for row in data["reports"]:
         budget.text(row, "body")
-    return data
+    return Composed(data)
 
 
 def cap(requested: int | None, *, operation: str) -> int:
@@ -314,22 +493,24 @@ def cap(requested: int | None, *, operation: str) -> int:
     return min(requested, READ_BUDGET_BYTES)
 
 
-def budgeted(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """``fn`` with its answer rendered. Sync stays sync: FastMCP decided
-    how to call the tool when it was added, from the function it was
-    given."""
+def budgeted(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., Any]:
+    """``fn`` with its answer rendered, as the tool ``name`` (its function's
+    name by default) for the warning a text cut with no cursor logs. Sync
+    stays sync: FastMCP decided how to call the tool when it was added, from
+    the function it was given."""
     if getattr(fn, "__budgeted__", False):
         return fn
+    name = name or getattr(fn, "__name__", None)
     if inspect.iscoroutinefunction(fn):
 
         async def run_async(*args: Any, **kwargs: Any) -> Any:
-            return render(await fn(*args, **kwargs))
+            return render(await fn(*args, **kwargs), tool=name)
 
         wrapped: Callable[..., Any] = functools.wraps(fn)(run_async)
     else:
 
         def run_sync(*args: Any, **kwargs: Any) -> Any:
-            return render(fn(*args, **kwargs))
+            return render(fn(*args, **kwargs), tool=name)
 
         wrapped = functools.wraps(fn)(run_sync)
     wrapped.__budgeted__ = True  # type: ignore[attr-defined]
@@ -345,46 +526,79 @@ def budgeted(fn: Callable[..., Any]) -> Callable[..., Any]:
 class Mark:
     """A long text in an operation's dumped answer: ``path`` is the keys
     down to it, ``*`` for every element of a list. ``ref`` is the key, in
-    the same row, of the id that addresses it for ``kind``; a row where
-    that key is empty is not this kind of text and is left for another
-    mark. ``digest`` is the key of the row's SHA-256 of it, if any."""
+    the same row, of the id that addresses it for ``kind`` (several keys,
+    joined by ``/``, when one id does not name it alone); a row where that
+    key is empty is not this kind of text and is left for another mark; a
+    key with dots names one inside an object of the row.
+    ``digest`` is the key of the row's SHA-256 of it, if any.
+
+    ``anchor`` is for a text that is one field among several of a row the
+    id names (a handoff's sections, an escalation's question): the id is
+    read from the object ``anchor`` steps down the path, and the address
+    goes on with the rest of the path to the text, each list position by
+    its index, which is where ``read_text`` finds it again
+    (:func:`in_snapshot`). ``field`` replaces that rest of the path where
+    the answer nests the text under names of its own (a comment's quote in
+    the person's day)."""
 
     path: tuple[str, ...]
     kind: TextKind | None = None
-    ref: str | None = None
+    ref: str | tuple[str, ...] | None = None
     digest: str | None = None
     cursor_key: str | None = None
+    anchor: int | None = None
+    field: str | None = None
 
 
 def mark(data: Any, marks: Sequence[Mark]) -> Any:
     """Wrap the texts ``marks`` name in :class:`Long`, in place."""
     for m in marks:
-        _mark(data, m, m.path)
+        _mark(data, m, m.path, data, ())
     return data
 
 
-def _mark(node: Any, m: Mark, path: tuple[str, ...]) -> None:
+def _ref(row: Any, keys: str | tuple[str, ...]) -> str | None:
+    """The id at ``keys`` of ``row``, or None when any of it is empty. A key
+    with dots goes down the objects it names (``escalation.decision_id``)."""
+    values = []
+    for key in (keys,) if isinstance(keys, str) else keys:
+        value = row
+        for step in key.split("."):
+            value = value.get(step) if isinstance(value, dict) else None
+        values.append(value)
+    return "/".join(str(v) for v in values) if all(values) else None
+
+
+def _mark(node: Any, m: Mark, path: tuple[str, ...], anchor: Any, trail: tuple[str, ...]) -> None:
+    if m.anchor is not None and len(trail) == m.anchor:
+        anchor = node
     head, rest = path[0], path[1:]
     if head == "*":
         if isinstance(node, list):
-            for item in node:
-                _mark(item, m, rest)
+            for i, item in enumerate(node):
+                _mark(item, m, rest, anchor, (*trail, str(i)))
         return
     if not isinstance(node, dict):
         return
     if rest:
-        _mark(node.get(head), m, rest)
+        _mark(node.get(head), m, rest, anchor, (*trail, head))
         return
     text = node.get(head)
     if not isinstance(text, str) or isinstance(text, Long):
         return
-    ref = node.get(m.ref) if m.ref is not None else None
-    if m.ref is not None and not ref:
-        return
+    ref: str | None = None
+    if m.ref is not None:
+        ref = _ref(node if m.anchor is None else anchor, m.ref)
+        if ref is None:
+            return
+        if m.field is not None:
+            ref = f"{ref}/{m.field}"
+        elif m.anchor is not None:
+            ref = "/".join((ref, *trail[m.anchor :], head))
     node[head] = Long(
         text,
         kind=m.kind,
-        ref=None if ref is None else str(ref),
+        ref=ref,
         digest=node.get(m.digest) if m.digest is not None else None,
         cursor_key=m.cursor_key,
     )

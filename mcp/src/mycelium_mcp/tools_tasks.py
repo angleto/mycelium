@@ -31,6 +31,33 @@ from mycelium_mcp.op_tools import bind_tool
 from mycelium_mcp.read_budget import Mark, TextKind
 from mycelium_mcp.server import mcp
 
+
+def _handoff(at: tuple[str, ...]) -> tuple[Mark, ...]:
+    """The texts of a handoff that stands at ``at`` in the answer."""
+    fields: list[tuple[str, ...]] = [
+        (f,) for f in ("outside_text", "done", "remaining", "decided", "doubts")
+    ]
+    fields += [("outside", "*", f) for f in ("what", "state", "command")]
+    return tuple(
+        Mark((*at, *f), kind=TextKind.handoff, ref=("task_id", "part_id"), anchor=len(at))
+        for f in fields
+    )
+
+
+def _escalation(at: tuple[str, ...]) -> tuple[Mark, ...]:
+    """The texts of the question of an escalation that stands at ``at``,
+    addressed by the request that asks it."""
+    fields: list[tuple[str, ...]] = [
+        (f,) for f in ("context", "question", "recommendation", "answer")
+    ]
+    fields += [("options", "*", f) for f in ("label", "consequence")]
+    question = (*at, "question")
+    return tuple(
+        Mark((*question, *f), kind=TextKind.escalation, ref="decision_id", anchor=len(question))
+        for f in fields
+    )
+
+
 TOOLS: dict[str, Any] = {
     "pin_task": bind_tool(mcp, op_ctx, "tasks.pin", name="pin_task"),
     "unpin_task": bind_tool(mcp, op_ctx, "tasks.unpin", name="unpin_task"),
@@ -44,14 +71,37 @@ TOOLS: dict[str, Any] = {
     "task_contract_history": bind_tool(
         mcp, op_ctx, "tasks.contract_history", name="task_contract_history"
     ),
-    "task_handoff_get": bind_tool(mcp, op_ctx, "tasks.handoff_get", name="task_handoff_get"),
-    "task_handoff_write": bind_tool(mcp, op_ctx, "tasks.handoff_write", name="task_handoff_write"),
-    "task_escalations": bind_tool(mcp, op_ctx, "tasks.escalations", name="task_escalations"),
+    # A handoff's fields are capped one by one at write (20,000 characters,
+    # 200 done items of 4,000, 100 outside items), not together: three
+    # fields and ten items of four-byte characters answered 521,005 bytes
+    # (2026-12-22). Each is read on by the task, the part and its path.
+    "task_handoff_get": bind_tool(
+        mcp, op_ctx, "tasks.handoff_get", name="task_handoff_get", texts=_handoff(("handoff",))
+    ),
+    "task_handoff_write": bind_tool(
+        mcp, op_ctx, "tasks.handoff_write", name="task_handoff_write", texts=_handoff(())
+    ),
+    # One escalation of four-byte characters answered 129,514 bytes.
+    "task_escalations": bind_tool(
+        mcp,
+        op_ctx,
+        "tasks.escalations",
+        name="task_escalations",
+        texts=_escalation(("escalations", "*")),
+    ),
     "tasks_waiting_for_person": bind_tool(
         mcp, op_ctx, "tasks.waiting_for_person", name="tasks_waiting_for_person"
     ),
-    "task_decisions": bind_tool(mcp, op_ctx, "tasks.decisions", name="task_decisions"),
-    "escalate_task": bind_tool(mcp, op_ctx, "tasks.escalate", name="escalate_task"),
+    "task_decisions": bind_tool(
+        mcp,
+        op_ctx,
+        "tasks.decisions",
+        name="task_decisions",
+        texts=(Mark(("decisions", "*", "reason"), kind=TextKind.decision, ref="id", anchor=2),),
+    ),
+    "escalate_task": bind_tool(
+        mcp, op_ctx, "tasks.escalate", name="escalate_task", texts=_escalation(())
+    ),
     # Lean: an event carries a dozen optional fields and most are empty on
     # any one kind (a comment has no duration, a time entry no reply_to).
     #

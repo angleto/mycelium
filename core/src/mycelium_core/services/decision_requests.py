@@ -395,6 +395,20 @@ async def revise(
     return row
 
 
+def texts(row: DecisionRequest) -> dict[str, Any]:
+    """The texts of a request as whoever reads the task reads them, under
+    the names an escalation's question has: what ``tasks.escalations`` and
+    ``tasks.escalate`` answer, and what a cursor on one of them reads on
+    (``read_text``), so the two cannot name a field differently."""
+    return {
+        "context": row.context,
+        "question": row.question,
+        "options": [{"label": o["label"], "consequence": o["consequence"]} for o in row.options],
+        "recommendation": row.recommendation,
+        "answer": answer_label(row),
+    }
+
+
 def text_digest(row: DecisionRequest) -> str:
     """The digest of the text the row holds, computed from it. The stored
     ``digest`` is not trusted: a session that rewrote the options and kept
@@ -594,6 +608,20 @@ async def get(
     if row is None:
         raise NotFoundError(MessageCode.DECISION_NOT_FOUND)
     return row
+
+
+async def of_id(
+    session: AsyncSession, *, org_id: uuid.UUID, request_id: uuid.UUID
+) -> DecisionRequest | None:
+    """A request of the workspace by id, whoever it asks: for a reader that
+    checks on its own what the request is about (an escalation's task)."""
+    return (
+        await session.execute(
+            select(DecisionRequest).where(
+                DecisionRequest.id == request_id, DecisionRequest.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
 
 
 async def of_escalation(session: AsyncSession, escalation_id: uuid.UUID) -> DecisionRequest:
