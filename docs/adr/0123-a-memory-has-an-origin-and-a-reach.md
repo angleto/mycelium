@@ -4,7 +4,7 @@ Status: Accepted (2026-12-15, by Angelo; task 56077e57, project mycelium, branch
 memory-reach; analysis in the hub's note fb5c6199). Amends
 [ADR-0114](0114-a-project-filter-admits-the-projects-members.md): a project
 filter admits the project's members and, beyond them, every memory whose reach
-is the workspace. Relates to: [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
+is the workspace. Relates to: [ADR-0101](0101-a-workspace-can-be-marked-personal.md)
 (the workspace is the reading boundary), [ADR-0049](0049-working-memory-delegated-to-the-caller.md)
 (durable agent memory lives in the hub).
 

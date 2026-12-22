@@ -222,8 +222,8 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     accepted_kinds: Mapped[list[str]] = mapped_column(
         ARRAY(String(16)), nullable=False, server_default=text("'{note}'::varchar[]")
     )
-    #: Where a delivery that names no project lands. NULL: the acting person's
-    #: personal perimeter (docs/adr/0021) for a note, "General" for a task.
+    #: Where a delivery that names no project lands. NULL: no project, under
+    #: the default client (docs/adr/0021), for a note; "General" for a task.
     default_project_tag_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True
     )

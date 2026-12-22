@@ -425,6 +425,9 @@ _NOT_AN_ENTITY_ID = {
     "decision_id",
     "account_id",
     "annotation_id",
+    # A machine that starts agents and an order to start one (docs/adr/0121).
+    "machine_id",
+    "order_id",
     "assignee_id",
     "attachment_id",
     "blob_id",

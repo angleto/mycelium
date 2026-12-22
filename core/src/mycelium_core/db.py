@@ -1,9 +1,9 @@
 """Database access and tenant context for RLS.
 
-Multi-tenant isolation is a primary defense (docs/adr/0002, 0007):
+Multi-tenant isolation is a primary defense (docs/adr/0002, 0015):
 every application transaction sets session GUCs that the RLS policies
 read via ``current_setting(...)``. Queries cannot see another
-org/project's data even if they forget the predicate.
+workspace's data even if they forget the predicate.
 
 GUCs used:
 - ``app.current_org``     uuid of the current organization

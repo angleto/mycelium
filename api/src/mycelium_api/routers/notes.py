@@ -479,8 +479,8 @@ async def update_note(
     # the project the note still carries and 400.
     if "project_tag_id" in body.model_fields_set:
         if body.project_tag_id is None:
-            # The un-share path (docs/adr/0021): drop the project, keep
-            # the client, send the blobs back to the personal perimeter.
+            # File the note in no project (docs/adr/0021): drop the
+            # project, keep the client, re-file the blobs under no project.
             # Legal for a note, never for a task. The service needs the
             # tag id to dispatch on; no project attached = nothing to do.
             current = await svc.project_tag_for_note(ctx.session, note_id=note_id)

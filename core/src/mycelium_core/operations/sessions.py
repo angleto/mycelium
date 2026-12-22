@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, Field
 
@@ -20,13 +20,16 @@ from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.agent_session import (
+    MAX_SERVICE_NAME_CHARS,
+    SERVICE_KEY_PATTERN,
+    UNKNOWN_SERVICE,
     AgentSession,
     Attention,
     BlockedOn,
     HostCapability,
     ResetArm,
-    SessionAgent,
     SessionCloseReason,
+    SessionReporter,
     SessionStart,
 )
 from mycelium_core.models.agent_session_exchange import (
@@ -54,9 +57,36 @@ _HOST_ONLY = (
 )
 
 
+def _not_reserved(key: str) -> str:
+    if key == UNKNOWN_SERVICE:
+        raise ValueError(f"{UNKNOWN_SERVICE!r} names no service")
+    return key
+
+
+def _printable(name: str) -> str:
+    # The name reaches a page and a terminal as text. A control or direction
+    # character is no part of a name and could redraw what stands around it.
+    if not name.isprintable():
+        raise ValueError("a service's name has only printable characters")
+    return name
+
+
+ServiceKey = Annotated[
+    str,
+    Field(
+        pattern=SERVICE_KEY_PATTERN,
+        description="The key of the service that runs the session, as its adapter declares it "
+        "(claude_code, for one). Any service may name itself: the server keeps no list.",
+    ),
+    AfterValidator(_not_reserved),
+]
+
+
 class SessionOut(BaseModel):
     id: uuid.UUID
-    agent: SessionAgent
+    agent: str
+    agent_name: str | None
+    reported_by: SessionReporter
     project: str | None
     machine: str | None
     title: str | None
@@ -79,7 +109,9 @@ class SessionOut(BaseModel):
 def _out(s: AgentSession) -> SessionOut:
     return SessionOut(
         id=s.id,
-        agent=SessionAgent(s.agent),
+        agent=s.agent,
+        agent_name=s.agent_name,
+        reported_by=SessionReporter(s.reported_by),
         project=s.project,
         machine=s.machine,
         title=s.title,
@@ -96,7 +128,24 @@ def _out(s: AgentSession) -> SessionOut:
 
 
 class SessionOpenIn(BaseModel):
-    agent: SessionAgent = Field(description="Which host runs the session.")
+    agent: ServiceKey
+    agent_name: Annotated[str, AfterValidator(_printable)] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_SERVICE_NAME_CHARS,
+        description="The name a person reads for the service. Left out, the one an earlier "
+        "opening gave is kept; without any, its key is shown.",
+    )
+    capabilities: list[HostCapability] | None = Field(
+        default=None,
+        description="What the service can do in this session, complete: one not named is "
+        "shown as missing. Left out, not declared.",
+    )
+    reported_by: SessionReporter = Field(
+        default=SessionReporter.HOOKS,
+        description="Who reports the session from now on: the host's own hooks, or the "
+        "orchestrator that drives it. Said on every opening.",
+    )
     host_ref: str = Field(
         min_length=1,
         max_length=128,
@@ -199,6 +248,9 @@ async def open_(ctx: OpCtx, p: SessionOpenIn) -> SessionOpenedOut:
         org_id=ctx.org_id,
         actor_id=ctx.actor_id,
         agent=p.agent,
+        agent_name=p.agent_name,
+        capabilities=p.capabilities,
+        reported_by=p.reported_by,
         host_ref=p.host_ref,
         project=p.project,
         machine=p.machine,
@@ -377,8 +429,13 @@ async def report(ctx: OpCtx, p: SessionReportIn) -> SessionOut:
 
 
 class SessionReconcileIn(BaseModel):
-    agent: SessionAgent
+    agent: ServiceKey
     machine: str = Field(min_length=1, max_length=128)
+    reported_by: SessionReporter = Field(
+        default=SessionReporter.HOOKS,
+        description="Whose list this is. Only the sessions this one reports are confirmed or "
+        "closed.",
+    )
     alive: list[str] = Field(
         max_length=1000,
         description="The host ids of every session the host lists as alive on this machine.",
@@ -411,6 +468,7 @@ async def reconcile(ctx: OpCtx, p: SessionReconcileIn) -> SessionReconcileOut:
         agent=p.agent,
         machine=p.machine,
         alive=p.alive,
+        reported_by=p.reported_by,
     )
     return SessionReconcileOut(confirmed=r.confirmed, closed=r.closed)
 
@@ -484,7 +542,17 @@ class SessionRowOut(BaseModel):
         description="None for a worker that joined no session: a host that does not report."
     )
     worker_ids: list[uuid.UUID]
-    agent: SessionAgent | Literal["unknown"]
+    agent: str = Field(
+        description="The key of the service that runs the session; unknown for a worker that "
+        "joined none."
+    )
+    agent_name: str | None = Field(
+        default=None,
+        description="The name the service declared, as plain text. None: show the key.",
+    )
+    reported_by: SessionReporter | None = Field(
+        default=None, description="Who reports the session. None for a worker that joined none."
+    )
     project: str | None
     machine: str | None
     title: str | None
@@ -493,10 +561,11 @@ class SessionRowOut(BaseModel):
         default=None,
         description="The model the session or its joined worker runs on, when known.",
     )
-    missing_capabilities: list[HostCapability] = Field(
-        default_factory=list,
-        description="Host capabilities absent on this session (for example wake when no relay "
-        "delivers messages to it).",
+    missing_capabilities: list[HostCapability] | None = Field(
+        default=None,
+        description="Capabilities absent on this session (for example wake when no relay "
+        "delivers messages to it), of those that apply to who reports it. None: the service "
+        "declared none, so what it lacks is not known.",
     )
     attention: Attention | None
     blocked_on: BlockedOn | None
@@ -574,26 +643,21 @@ class SessionsListIn(BaseModel):
     limit: int = Field(default=200, ge=1, le=500)
 
 
-def _row_agent(raw: str) -> SessionAgent | Literal["unknown"]:
-    try:
-        return SessionAgent(raw)
-    except ValueError:
-        return "unknown"
-
-
 def session_row(v: svc.SessionView, *, is_person: bool) -> SessionRowOut:
     """One row of the sessions page, the shape every surface that shows a
     session reads (``sessions.list``, ``attention.today``)."""
     return SessionRowOut(
         session_id=v.session_id,
         worker_ids=v.worker_ids,
-        agent=_row_agent(v.agent),
+        agent=v.agent,
+        agent_name=v.agent_name,
+        reported_by=v.reported_by,
         project=v.project,
         machine=v.machine,
         title=v.title,
         label=v.label,
         model=v.model,
-        missing_capabilities=list(v.missing_capabilities),
+        missing_capabilities=v.missing_capabilities,
         attention=Attention(v.attention) if v.attention else None,
         blocked_on=BlockedOn(v.blocked_on) if v.blocked_on else None,
         attention_since=v.attention_since,
@@ -835,7 +899,10 @@ class SessionMessageOutcomeIn(BaseModel):
     message_id: uuid.UUID
     delivered: bool = Field(description="Written into the session without an error.")
     failure: str | None = Field(
-        default=None, max_length=300, description="Why it could not be written, when it was not."
+        default=None,
+        max_length=300,
+        description="Why it could not be written, when it was not. From an orchestrator: "
+        "service_failed, session_gone or still_running, and no words.",
     )
 
 

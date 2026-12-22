@@ -10,8 +10,8 @@ result, it does not decide). Three archetypes:
   selection (must-have first) within a budget envelope.
 
 Same input -> same output. This operates on the user's tasks within an
-org (possibly multi-project); that is NOT a memory-isolation breach
-(ADR-0007 governs RAG/email content, not the user's task list).
+org, across its projects: the workspace is the reading boundary
+(ADR-0101).
 """
 
 from __future__ import annotations

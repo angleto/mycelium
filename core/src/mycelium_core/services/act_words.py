@@ -73,6 +73,12 @@ ITEMS_SAID: frozenset[tuple[str, str]] = frozenset({("tasks.decide_and_close", "
 
 #: Arguments the row leaves to the request's page, each with why.
 PAGE_ONLY: dict[tuple[str, str], str] = {
+    ("agents.order_write", "instruction"): (
+        "the row is also what decision_status answers a model, and the instruction is read by "
+        "its author and the machine that takes the order (docs/adr/0121)"
+    ),
+}
+PAGE_ONLY |= {
     (op, field): why
     for op in ("workflows.create", "workflows.update")
     for field, why in (

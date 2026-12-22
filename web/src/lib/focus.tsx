@@ -9,6 +9,7 @@ import {
 
 import { lastWorkspaceId } from '../auth/session'
 import { useSession } from '../auth/useSession'
+import { carriesAny, type PinScope } from './focusScope'
 
 // Focus mode: narrow the project-scoped views (Notes, Tasks) to one
 // CLIENT (all its projects) and, optionally, to a single project
@@ -16,7 +17,8 @@ import { useSession } from '../auth/useSession'
 //
 // The sidebar owns the client→projects data, so it pushes the
 // selected client's project-tag ids via setClientProjectIds; consumers
-// only read `focusIds` (the effective project-tag-id allow-list) and
+// read `inFocus` (the membership rule of lib/focusScope.ts applied to
+// the focus), or `scopeTagIds` to hand the same scope to the server, and
 // `active`.
 //
 // TENANCY. A focus is a property of the ACTIVE WORKSPACE, not of the
@@ -104,6 +106,35 @@ function migrateLegacy(): void {
 
 migrateLegacy()
 
+const PIN_SCOPES: readonly PinScope[] = ['focus', 'client', 'all']
+const PIN_KEY = 'mycelium-pin-scope'
+
+function loadPinScope(wsId: string): PinScope {
+  if (!wsId) return 'focus'
+  try {
+    const raw = localStorage.getItem(`${PIN_KEY}:${wsId}`)
+    if (raw === null) return 'focus'
+    const v = PIN_SCOPES.find((s) => s === raw)
+    if (v) return v
+    // A value this build does not know is dropped rather than read as one
+    // of the three: it was written by no version of this code, so nothing
+    // the person chose is lost, and the absent default applies.
+    localStorage.removeItem(`${PIN_KEY}:${wsId}`)
+  } catch {
+    // A browser that refuses localStorage starts on the default.
+  }
+  return 'focus'
+}
+
+function savePinScope(wsId: string, s: PinScope): void {
+  if (!wsId) return
+  try {
+    localStorage.setItem(`${PIN_KEY}:${wsId}`, s)
+  } catch {
+    // Not persisted; the choice still holds for this page's life.
+  }
+}
+
 type FocusCtx = {
   clientId: string
   projectId: string
@@ -113,13 +144,26 @@ type FocusCtx = {
   // sidebar, which owns the project list.
   clientName: string
   projectName: string
-  focusIds: string[]
-  // Tag ids for a HARD scope query (advisory what-now): a project focus is
-  // just that project's tag; a client focus is the client tag PLUS its
-  // project tags, so it scopes even before the project list loads and also
-  // catches tasks tagged with the client but no project.
+  // The tags an item must carry one of to be in the focus (see carriesAny):
+  // a project focus is that project's tag; a client focus is the client tag
+  // PLUS its project tags, so it scopes even before the project list loads
+  // and also catches items tagged with the client but no project. Empty
+  // when no focus is active.
   scopeTagIds: string[]
+  // Whether an item with these tags is shown under the focus: always when
+  // no focus is active.
+  inFocus: (tags: readonly { id: string }[] | null | undefined) => boolean
   active: boolean
+  // The pinned lists' breadth. `pinScope` is the EFFECTIVE one, what the
+  // lists show; `pinScopes` the distinct ones the icon cycles through, in
+  // order. Without a focus every breadth is the same list, so there is only
+  // 'all'; under a client focus with no project, 'focus' and 'client' are
+  // the same list, so 'client' is left out. `pinScopeTagIds` is null when
+  // the lists are not narrowed.
+  pinScope: PinScope
+  pinScopes: readonly PinScope[]
+  pinScopeTagIds: string[] | null
+  setPinScope: (s: PinScope) => void
   setClient: (id: string, name: string) => void
   setProject: (id: string) => void
   // Client and project in ONE write, for "focus on this task/note": two
@@ -137,9 +181,13 @@ const Ctx = createContext<FocusCtx>({
   projectId: '',
   clientName: '',
   projectName: '',
-  focusIds: [],
   scopeTagIds: [],
+  inFocus: () => true,
   active: false,
+  pinScope: 'all',
+  pinScopes: ['all'],
+  pinScopeTagIds: null,
+  setPinScope: () => {},
   setClient: () => {},
   setProject: () => {},
   setFocus: () => {},
@@ -163,6 +211,7 @@ function FocusState({ wsId, children }: { wsId: string; children: ReactNode }) {
   const [rec, setRec] = useState<Rec>(() => load(wsId))
   const [clientProjectIds, setCPIds] = useState<string[]>([])
   const [projectName, setPName] = useState('')
+  const [storedPinScope, setStoredPinScope] = useState<PinScope>(() => loadPinScope(wsId))
 
   const { clientId, clientName, projectId } = rec
 
@@ -191,26 +240,48 @@ function FocusState({ wsId, children }: { wsId: string; children: ReactNode }) {
     [write],
   )
   const clear = useCallback(() => write(EMPTY), [write])
+  const setPinScope = useCallback(
+    (next: PinScope) => {
+      savePinScope(wsId, next)
+      setStoredPinScope(next)
+    },
+    [wsId],
+  )
 
   const value = useMemo<FocusCtx>(() => {
-    const focusIds = projectId
-      ? [projectId]
-      : clientId
-        ? clientProjectIds
-        : []
-    const scopeTagIds = projectId
-      ? [projectId]
-      : clientId
-        ? [clientId, ...clientProjectIds]
-        : []
+    const active = !!clientId || !!projectId
+    const clientScope = clientId ? [clientId, ...clientProjectIds] : []
+    const scopeTagIds = projectId ? [projectId] : clientScope
+    const inFocus = (tags: readonly { id: string }[] | null | undefined) =>
+      !active || carriesAny(tags, scopeTagIds)
+    // A breadth is offered only where it gives a list the others do not.
+    // 'client' differs from 'focus' only when a project narrows the focus
+    // inside a known client; without a focus all three are every pin.
+    const pinScopes: readonly PinScope[] = !active
+      ? ['all']
+      : projectId && clientId
+        ? ['focus', 'client', 'all']
+        : ['focus', 'all']
+    // The stored choice is kept as it is (changing the focus does not reset
+    // it) and read through what the focus allows: a stored 'client' under a
+    // client focus IS the focus list, so it shows as 'focus'.
+    const pinScope: PinScope = pinScopes.includes(storedPinScope)
+      ? storedPinScope
+      : pinScopes[0]
+    const pinScopeTagIds =
+      pinScope === 'all' ? null : pinScope === 'client' ? clientScope : scopeTagIds
     return {
       clientId,
       projectId,
       clientName,
       projectName,
-      focusIds,
       scopeTagIds,
-      active: !!clientId || !!projectId,
+      inFocus,
+      active,
+      pinScope,
+      pinScopes,
+      pinScopeTagIds,
+      setPinScope,
       setClient,
       setProject,
       setFocus,
@@ -224,6 +295,8 @@ function FocusState({ wsId, children }: { wsId: string; children: ReactNode }) {
     clientName,
     projectName,
     clientProjectIds,
+    storedPinScope,
+    setPinScope,
     setClient,
     setProject,
     setFocus,

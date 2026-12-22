@@ -55,7 +55,7 @@ export function GraphRoute() {
   const { t } = useTranslation()
   const session = useSession()
   const activeId = session?.workspaceId
-  const { focusIds, active: focusActive, clientId, projectId } = useFocus()
+  const { inFocus, clientId, projectId } = useFocus()
   // When a client/project focus is set, the tag catalog must be
   // scoped to it (the server filters by scope); otherwise tags from
   // other clients/projects leak into the filter list.
@@ -163,12 +163,7 @@ export function GraphRoute() {
       return false
     }
     // Project/client focus (sidebar).
-    if (
-      focusActive &&
-      !(tk?.tags ?? []).some((g) => focusIds.includes(g.id))
-    ) {
-      return false
-    }
+    if (!inFocus(tk?.tags)) return false
     return true
   }
 

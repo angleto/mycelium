@@ -5,7 +5,7 @@ Capture is unmetered and offline-friendly; STT/LLM/TTS processing is
 metered (ADR-0019) and idempotent by operation_id. The canonical
 command grammar is deterministic, offline and unmetered; project slots
 are resolved by name and ambiguity is surfaced, never mis-scoped
-(ADR-0021/0007). Transcripts feed hierarchical memory with note
+(ADR-0021). Transcripts feed hierarchical memory with note
 provenance; erasure cascades there.
 """
 
@@ -119,11 +119,11 @@ async def resolve_project(
     session: AsyncSession, *, org_id: uuid.UUID, name: str | None, fuzzy: bool = True
 ) -> uuid.UUID | None:
     """Exact, then unambiguous fuzzy; ambiguous/unknown -> clarify.
-    Never silently defaults to another project (ADR-0007/0021).
+    Never silently defaults to another project (ADR-0021).
     ``fuzzy`` off for a name no person gave, a repository's directory: part
     of it would match a project it is not."""
     if name is None:
-        return None  # explicit "no project" = personal inbox scope
+        return None  # explicit "no project" = the note is filed in no project
     exact = (
         (
             await session.execute(
@@ -468,7 +468,7 @@ async def get_note(
 
 async def project_tag_for_note(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
     """The note's project tag id, or ``None`` for a projectless
-    (personal) note. The project is just the project-kind tag in the
+    note. The project is just the project-kind tag in the
     junction; migration 0016 dropped the legacy ``notes.project_id``
     column.
 
@@ -549,7 +549,7 @@ async def attach_tag(
 
     Every client/project junction write goes through tag_assignment,
     which also re-scopes the note's indexed blobs on a project change
-    (the ADR-0007 retrieval perimeter, task 1d152747) and writes the
+    (the project search filter, task 1d152747) and writes the
     audit row -- hence none here."""
     await require_role(session, org_id, actor_id, Role.member)
     await get_note(session, org_id=org_id, note_id=note_id)
@@ -625,15 +625,15 @@ async def detach_tag(
     """Detach one tag. A note's CLIENT is structural: dropping it would
     leave the note with no perimeter at all, so it is refused
     (TAG_STRUCTURAL_REQUIRED); it is changed by attaching another client
-    instead. The PROJECT may go -- that is the un-share path, and it
-    sends the note's blobs back to the personal (NULL project)
-    perimeter at once rather than at the next content edit (task
+    instead. The PROJECT may go -- that files the note in no project,
+    and it re-files the note's blobs under no project (``project_id``
+    NULL) at once rather than at the next content edit (task
     1d152747, core/tests/test_f6b_notes.py).
 
     Requires an EFFECTIVE note, like its twin ``attach_tag`` already did
     (task a186c989). It is not symmetry for its own sake: dropping the
-    project of a note in the bin re-scopes its indexed blobs to the
-    personal perimeter, which is a retrieval-visible change made through a
+    project of a note in the bin re-files its indexed blobs under no
+    project, which changes what a project filter finds, made through a
     door that no read surface opens. The structural REPAIR paths
     (``taxonomy`` re-homing the survivors of a purged client) deliberately
     keep reaching trashed notes and do not come through here -- they must,
@@ -1726,13 +1726,13 @@ async def create_note(
     session.add(note)
     await session.flush()
     # Every note belongs to exactly one client and to AT MOST one
-    # project, both carried in ``note_tags`` (migration 0016, ADR-0007
-    # single-source-of-truth, mirrors task_tags). tag_assignment owns
+    # project, both carried in ``note_tags`` (migration 0016, the
+    # single source of truth, mirrors task_tags). tag_assignment owns
     # that pair: it checks ``project_id`` really is a project tag and
     # derives the client from it, so a client id passed here is now
     # refused instead of being inserted as the project and paired with
     # the "Personal" fallback -- which left the note with two clients.
-    # No project means the personal perimeter (docs/adr/0021), not a
+    # No project means a note filed in no project (docs/adr/0021), not a
     # defect: the project stays NULL and the default client applies.
     structural = await tag_assignment.resolve_structural(
         session,

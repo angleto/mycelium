@@ -41,6 +41,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
+from mycelium_core.services import agent_orders as orders_svc
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import session_messages as messages_svc
@@ -137,6 +138,9 @@ async def run_once(batch_size: int | None = None) -> int:
             # lose the reclaims and closes above, or the lines that say so.
             async with tenant_session(str(org_id), str(owner), actor_kind="system") as s:
                 purged = await messages_svc.purge_closed(s)
+                orders = await orders_svc.purge(s)
+            if orders:
+                _log.info("task-lease sweep org=%s purged_agent_orders=%d", org_id, orders)
             if purged:
                 _log.info("task-lease sweep org=%s purged_session_messages=%d", org_id, purged)
         except Exception:

@@ -17,7 +17,7 @@ type Hit = components['schemas']['MemoryHitOut']
 type Tag = components['schemas']['TagOut']
 type Channel = components['schemas']['MemoryChannelOut']
 
-// Memory is hard-isolated within (workspace, project) and metered.
+// Memory is isolated per workspace, filtered by project, and metered.
 // "Channels" are a controlled, seeded vocabulary (email, telegram,
 // manual, agent, ...) so integrations have a deterministic target;
 // they are configured (Settings, platform admin), not created here.

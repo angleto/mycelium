@@ -42,7 +42,7 @@ end-to-end per phase.
   metering hooks added with each metered subsystem.
 - **F6 Memory**: tiering by frequency/recency/importance (ADR-0016,
   invariant: cold stays always retrievable), summarization, pluggable
-  `Embedder` + pgvector, hybrid RRF retrieval within (org, project), a
+  `Embedder` + pgvector, hybrid RRF retrieval within the workspace, a
   **corrective grader** (no web branch), retrieval exposed as an
   agentic MCP tool, consolidation with provenance, a re-embedding job,
   GDPR erasure. Multimodal and textual GraphRAG explicitly out
@@ -99,8 +99,9 @@ end-to-end per phase.
 ## End-to-end verification criteria
 
 - **F0**: `docker compose up` (arm64) starts everything; signup/login;
-  Org A does not see Org B's data; project P1 does not see P2's memory
-  (RLS + partition + predicate); a concurrent stale write -> 409.
+  Org A does not see Org B's data (RLS); a memory search filtered on project
+  P1 does not return P2's project-reach memories, and one naming no project
+  returns both; a concurrent stale write -> 409.
 - **F1**: the same task created from GUI/REST/MCP -> identical state;
   a client+project tag on a task and consistent filtering.
 - **F2**: an edge that creates a cycle is rejected; a project workflow
@@ -127,7 +128,7 @@ end-to-end per phase.
   an i18n code; read/export/fiscal data stay accessible; idempotent
   debits (a retry does not double-charge); no overdraft under
   concurrency; an audited admin grant.
-- **F6**: hybrid search (RRF) within (org, project) retrieves an old
+- **F6**: hybrid search (RRF) within the workspace retrieves an old
   thread demoted to cold; a query with a rare token found by the
   lexical branch; an unfiltered search does not lose cross-project/org
   data; deleting a message propagates to embedding/summary/
@@ -135,7 +136,7 @@ end-to-end per phase.
   with no write downtime.
 - **F6b**: a voice note recorded offline and queued at zero credits
   (capture not blocked); on sync local STT produces the transcript
-  that enters memory within (org, project); a question asked offline
+  that enters memory in the note's project; a question asked offline
   -> a deferred LLM answer appended to the Note + notification; erasing
   a note cascades to S3 audio + transcript + memory blob + tasks;
   online the LLM reply is also spoken (TTS).
