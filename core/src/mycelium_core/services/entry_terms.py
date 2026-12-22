@@ -70,13 +70,17 @@ async def structural_keys(
 
 
 async def rate_of(
-    session: AsyncSession, task_id: uuid.UUID, *, agent: bool = False
+    session: AsyncSession, task_id: uuid.UUID, *, agent: bool = False, hold: bool = False
 ) -> tuple[Decimal | None, str, bool]:
     """Rate + currency (from the task's project) + the billable default
     (from that project's CLIENT — billing is a client relationship).
     Defaults (no project / no client): no rate, EUR, billable. An agent's
     entry takes the client's agent rate, or its hourly rate when there is
-    none (docs/adr/0083)."""
+    none (docs/adr/0083).
+
+    ``hold``: nobody changes the client's terms until this transaction ends,
+    so what a person confirmed is what the act then reads. It does not hold
+    which client the task's project has."""
     project = (await structural_keys(session, [task_id], TagKind.project)).get(task_id)
     if project is None:
         return (None, "EUR", True)
@@ -87,11 +91,10 @@ async def rate_of(
     if prof is None or prof.client_tag_id is None:
         return (None, "EUR", True)
     # Rate, currency AND billable default all live on the client.
-    cp = (
-        await session.execute(
-            select(ClientProfile).where(ClientProfile.tag_id == prof.client_tag_id)
-        )
-    ).scalar_one_or_none()
+    of_client = select(ClientProfile).where(ClientProfile.tag_id == prof.client_tag_id)
+    if hold:
+        of_client = of_client.with_for_update(read=True)
+    cp = (await session.execute(of_client)).scalar_one_or_none()
     if cp is None:
         return (None, "EUR", True)
     rate = cp.agent_hourly_rate if agent and cp.agent_hourly_rate is not None else cp.hourly_rate
@@ -133,12 +136,13 @@ def check_interval(started_at: dt.datetime, ended_at: dt.datetime | None) -> Non
 
 
 async def corrected(
-    session: AsyncSession, entry: TimeEntry, change: Mapping[str, Any]
+    session: AsyncSession, entry: TimeEntry, change: Mapping[str, Any], *, hold: bool = False
 ) -> dict[str, Any]:
     """The columns a correction writes besides the ones it names: the rate,
     the currency and whether it is billed, and the interval with the time it
     counts. ``change`` holds the arguments given, a null among them being a
-    value; an empty answer means that neither money nor time is touched."""
+    value; an empty answer means that neither money nor time is touched.
+    ``hold``: see :func:`rate_of`."""
     out: dict[str, Any] = {}
     if "started_at" in change or "ended_at" in change:
         started = change.get("started_at", entry.started_at)
@@ -172,7 +176,7 @@ async def corrected(
         if task is None:
             raise NotFoundError(MessageCode.TASK_NOT_FOUND)
         rate, currency, client_billable = await rate_of(
-            session, task.id, agent=entry.worker_id is not None
+            session, task.id, agent=entry.worker_id is not None, hold=hold
         )
         # When the user explicitly toggles billable in this change, that
         # value is the override; otherwise let effective_billable walk

@@ -130,10 +130,6 @@ export const it: Catalog = {
       heard: 'sentita {{d}} fa',
     },
     host: {
-      claude_code: 'Claude Code',
-      codex: 'Codex',
-      gemini_cli: 'Gemini CLI',
-      agy: 'Antigravity (agy)',
       unknown: 'Host sconosciuto',
     },
     missing: {
@@ -143,6 +139,10 @@ export const it: Catalog = {
       wake: 'sveglia non disponibile',
       usage_export: 'nessuna esportazione del consumo',
       hub_session_id: 'nessun id di sessione dall’hub',
+      resume: 'non si può riprendere',
+      permission_prompts: 'non può chiedere un permesso',
+      messages_in_turn: 'riceve messaggi solo fra un turno e l’altro',
+      undeclared: 'capacità non dichiarate',
     },
     dur: {
       s: '{{n}} s',
@@ -481,27 +481,43 @@ export const it: Catalog = {
       task: 'Questo task non è collegato a niente.',
     },
     kind: { note: 'Nota', task: 'Task' },
-    fixed: {
-      mentions: 'citata nel testo: cambia modificando il testo',
-      promoted: 'promozione: non si scollega',
+    promotionFixed: 'promozione: non si scollega',
+    alsoMentioned: {
+      out: 'è anche nel testo di questa pagina',
+      in: 'cita anche questa pagina nel suo testo',
+      both: 'si citano anche nel testo',
     },
+    mentionsTitle: 'Citazioni nel testo',
+    mentionsHint: 'Cambiano modificando il testo.',
     depType: {
       FS: 'finché non finisce',
       SS: 'finché non inizia',
       FF: 'solo per le date: non finisce prima che finisca',
       SF: 'solo per le date: non finisce prima che inizi',
     },
-    group: {
-      related: { none: 'Collegati' },
-      derives_from: { out: 'Nasce da', in: 'Da qui è nato' },
-      works_on: { out: 'Ci lavora su', in: 'Ci lavora' },
-      promoted_to: { out: 'È diventata il task', in: 'Nato dalla promozione di' },
-      result_of: { out: 'Prodotta da', in: 'Ha prodotto' },
-      supersedes: { out: 'Sostituisce', in: 'Sostituita da' },
-      contradicts: { out: 'Contraddice', in: 'Contraddetta da' },
-      subtask_of: { out: 'Fa parte di', in: 'Sottotask' },
-      depends_on: { out: 'Aspetta', in: 'Lo aspettano' },
-      mentions: { out: 'Cita nel testo', in: 'Citato nel testo di' },
+    // Seen from the item the page is on, which each side of the pair says
+    // its own way; "nota" is feminine and "task" masculine.
+    relation: {
+      note: {
+        related: { none: 'Collegata a' },
+        derives_from: { out: 'Nasce da', in: 'Ha dato origine a' },
+        works_on: { in: 'Ci lavora' },
+        promoted_to: { out: 'È diventata' },
+        result_of: { out: 'Prodotta da' },
+        supersedes: { out: 'Sostituisce', in: 'Sostituita da' },
+        contradicts: { out: 'Contraddice', in: 'Contraddetta da' },
+        mentions: { out: 'Cita', in: 'Citata da', both: 'Si citano' },
+      },
+      task: {
+        related: { none: 'Collegato a' },
+        derives_from: { out: 'Nasce da' },
+        works_on: { out: 'Lavora su' },
+        promoted_to: { in: 'Promosso da' },
+        result_of: { in: 'Ha prodotto' },
+        subtask_of: { out: 'Sottotask di', in: 'Ha come sottotask' },
+        depends_on: { out: 'Aspetta', in: 'Aspettato da' },
+        mentions: { out: 'Cita', in: 'Citato da', both: 'Si citano' },
+      },
     },
     choice: {
       note: {
@@ -676,6 +692,7 @@ export const it: Catalog = {
       closed: 'Questa richiesta è stata ritirata: non accetta risposte.',
       argumentsChanged: "L'atto non è più quello proposto. Rileggilo.",
       targetChanged: "Qualcosa che questo atto tocca è cambiato dopo la proposta, quindi non è l'atto che ti è stato mostrato. Chiedi una nuova richiesta.",
+      termsChanged: "Non è stato fatto nulla: questo atto non fa più quello che hai letto. {{changes}}. Ecco che cosa fa ora: leggilo e rispondi di nuovo.",
       personOnly: 'Risponde solo una persona, dalla propria sessione.',
       otherNotAdmitted: 'Questa richiesta accetta solo una delle sue opzioni, non una risposta con parole tue.',
       otherInvalid: 'Una risposta con parole tue è un testo, fino a {{limit}} caratteri.',
@@ -3906,6 +3923,16 @@ export const it: Catalog = {
     outcome: 'Esito',
     httpStatus: 'HTTP',
     receivedAt: 'Ricevuta',
+  },
+  pins: {
+    scopeFocus: 'Pinned: solo il focus',
+    scopeClient: 'Pinned: tutto il cliente',
+    scopeAll: 'Pinned: tutti i clienti',
+    scopeNext: 'Clic per: {{next}}',
+    scopeInert: 'Si vedono tutti i pinned: non c\'è un focus a cui restringere',
+    hidden_one: '1 pinned fuori da questa vista',
+    hidden_other: '{{count}} pinned fuori da questa vista',
+    hiddenHint: 'Mostra tutti i pinned, di tutti i clienti',
   },
   error: {
     generic: 'Si e verificato un errore.',

@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mycelium_core.models.agent_run import AgentRunStatus
-from mycelium_core.models.agent_session import HostCapability, SessionAgent
+from mycelium_core.models.agent_session import UNKNOWN_SERVICE, HostCapability
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.ai_assistant import AssistantRuntime
 from mycelium_core.models.billing import CostBasis, RateUnit, StorageKind
@@ -1647,10 +1647,11 @@ class WorkerOut(BaseModel):
     last_seen_at: datetime.datetime | None
     closed_at: datetime.datetime | None
     session_id: uuid.UUID | None = None
-    host: SessionAgent | Literal["unknown"] = "unknown"
+    host: str = UNKNOWN_SERVICE
+    host_name: str | None = None
     model: str | None = None
     provider: str | None = None
-    missing_capabilities: list[HostCapability] = Field(default_factory=list)
+    missing_capabilities: list[HostCapability] | None = None
 
 
 class WorkerClosedOut(BaseModel):

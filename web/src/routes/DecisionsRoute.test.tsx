@@ -46,6 +46,8 @@ type Server = {
   wait: Record<string, unknown> | null
   // A refusal the next answer meets, as the server would send it.
   refuse: { code: string; params: Record<string, unknown> } | null
+  // What the act settles from a client's profile, by name.
+  terms: Record<string, string>
 }
 let server: Server
 const writes: Record<string, unknown>[] = []
@@ -109,6 +111,7 @@ function decision() {
               editable: true,
             },
           ],
+          terms: server.terms,
         },
       },
       {
@@ -158,6 +161,11 @@ function serve(): void {
       }
       if (body.digest !== server.digest) {
         return json({ code: 'decision.digest_mismatch', detail: 'Revised.', params: {} }, 409)
+      }
+      const read = (body.terms ?? {}) as Record<string, string>
+      if (body.key === 'k-raise' && read.hourly_rate !== server.terms.hourly_rate) {
+        const changes = `Hourly rate: ${server.terms.hourly_rate} (it was ${read.hourly_rate})`
+        return json({ code: 'decision.terms_changed', detail: 'Changed.', params: { changes } }, 409)
       }
       const picked = decision().options.find((o) => o.key === body.key)
       server.status = 'answered'
@@ -247,6 +255,7 @@ beforeEach(async () => {
     subject: 'act',
     wait: null,
     refuse: null,
+    terms: {},
   }
   writes.length = 0
   reads.length = 0
@@ -301,7 +310,7 @@ describe('DecisionRoute', () => {
     type(input('Model tokens; null: no limit.'), '5000')
     await click(button('Raise the budget'))
     expect(writes).toEqual([
-      { decision_id: DID, digest: server.digest, key: 'k-raise', params: { tokens: '5000' } },
+      { decision_id: DID, digest: server.digest, key: 'k-raise', params: { tokens: '5000' }, terms: {} },
     ])
   })
 
@@ -316,6 +325,27 @@ describe('DecisionRoute', () => {
     expect(host.textContent).toContain('now at 1500 tokens?')
     await click(button('Leave it stopped'))
     expect(writes.map((w) => w.digest)).toEqual(['a'.repeat(64), 'b'.repeat(64)])
+    expect(host.textContent).toContain(i18n.t('decisionRequest.status.answered'))
+  })
+
+  // Observed failing on 51a3b41b, 2026-12-22: the terms were not sent and the
+  // refusal was not one the page knew, so it was not read again.
+  it('says which terms changed, and confirms the current ones', async () => {
+    server.terms = { hourly_rate: '40.00 EUR' }
+    await mount()
+    server.terms = { hourly_rate: '60.00 EUR' }
+    await click(button('Raise the budget'))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      i18n.t('decisionRequest.error.termsChanged', {
+        changes: 'Hourly rate: 60.00 EUR (it was 40.00 EUR)',
+      }),
+    )
+    expect(reads).toHaveLength(2)
+    await click(button('Raise the budget'))
+    expect(writes.map((w) => w.terms)).toEqual([
+      { hourly_rate: '40.00 EUR' },
+      { hourly_rate: '60.00 EUR' },
+    ])
     expect(host.textContent).toContain(i18n.t('decisionRequest.status.answered'))
   })
 

@@ -13,6 +13,9 @@ person's act, after checking that it is still the act they were shown:
 - arguments other than the ones written down (their digest) are refused;
 - an object the act touches that changed since it was written down is
   refused;
+- what the act settles from things it does not touch, a client's rate and
+  whether it is billed (:class:`Term`), is sent back as the person read it,
+  and refused if it is no longer so (task 7b159e99);
 - the person may change only the arguments the option declares editable,
   never one that names an object the act touches, so the objects checked
   are the objects acted on.
@@ -22,8 +25,9 @@ confirmation proposed over MCP and an act offered by an escalation's
 question both reach it (``decision_requests.answer``).
 
 What it does not cover: the state compared is the objects' version, or a
-hash of the row where a table keeps none; a change the act's operation does
-not declare as a target is not seen.
+hash of the row where a table keeps none; a change to anything else is seen
+only where a :class:`Term` states it. The terms are those of the arguments as
+proposed: a person who edits one that prices the act chose it themselves.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -142,7 +146,9 @@ _NAMES: dict[str, _Name] = {
             "FROM body_reference_source s WHERE s.id = t.source_id)",
         )
     ),
-    "agent_sessions": _Name((_cut("t.title"), "t.agent", "t.project", "t.machine")),
+    "agent_sessions": _Name(
+        (_cut("t.title"), "coalesce(t.agent_name, t.agent)", "t.project", "t.machine")
+    ),
 }
 
 #: Tables whose objects a person cites by the first eight hex digits of the
@@ -233,6 +239,8 @@ def _target_fields(op: ops.Operation) -> set[str]:
 async def write_down(
     session: AsyncSession,
     *,
+    org_id: uuid.UUID,
+    person_id: uuid.UUID,
     operation: str,
     params: BaseModel | dict[str, Any],
     editable: Sequence[str] = (),
@@ -241,7 +249,11 @@ async def write_down(
     """The act as an option carries it: the operation, which must be one
     reserved to a person; its arguments validated and dumped by the
     operation; their digest; the fields the person may change; and the state
-    of every object it touches now."""
+    of every object it touches now. An act that would be refused to
+    ``person_id`` as things are now is refused here (``Operation.admit``):
+    asked only where a tool proposes an act, one offered by an escalation's
+    option was written down whatever it was (task 7b159e99). ``check_state``
+    False, the server's own question, compares and asks neither."""
     try:
         op = ops.get(operation)
     except KeyError:
@@ -255,6 +267,8 @@ async def write_down(
         raise _invalid_act("editable_unknown")
     if set(fields) & _target_fields(op):
         raise _invalid_act("editable_names_a_target")
+    if check_state and op.admit is not None:
+        await op.admit(ops.OpCtx(session=session, org_id=org_id, actor_id=person_id), parsed)
     return {
         "operation": op.id,
         "params": raw,
@@ -272,10 +286,12 @@ async def run(
     actor_id: uuid.UUID,
     act: dict[str, Any],
     edited: dict[str, Any] | None = None,
+    read: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, Any], Any]:
     """Run the act written down in ``act`` as ``actor_id``'s, if it is still
     the act they were shown: the same arguments on objects in the same
-    state, with only its editable fields changed. Returns the arguments it
+    state and on the same terms (``read``, by name, as :func:`terms` gave
+    them), with only its editable fields changed. Returns the arguments it
     ran with and what the operation answered, dumped."""
     if digest(act["params"]) != act["params_digest"]:
         raise ConflictError(MessageCode.DECISION_ARGUMENTS_CHANGED)
@@ -293,6 +309,7 @@ async def run(
         raise ConflictError(
             MessageCode.DECISION_TARGET_CHANGED, table=changed["table"], id=changed["id"]
         )
+    await _refuse_other_terms(session, op, act["params"], actor_id, read or {})
     args = op.parse(params)
     result = await op(ops.OpCtx(session=session, org_id=org_id, actor_id=actor_id), args)
     return args.model_dump(mode="json"), op.dump(result)
@@ -434,10 +451,32 @@ class _Terms:
     billable: list[Said] | None
     #: name, label, sentence of each change no argument names.
     changes: list[tuple[str, str, list[Said]]]
+    settled: list[Term]
+
+
+@dataclass(frozen=True, slots=True)
+class Term:
+    """Something the act settles from what it does not touch, so that it may
+    change between the reading and the answer. ``value`` reads the same in
+    every language: it is what the person's client sends back."""
+
+    name: str
+    value: str
+    label: str
+
+
+#: What a term says when there is no rate.
+_NO_RATE = ""
 
 
 async def _terms(
-    session: AsyncSession, op: ops.Operation, params: dict[str, Any], who: Reader, *, figures: bool
+    session: AsyncSession,
+    op: ops.Operation,
+    params: dict[str, Any],
+    who: Reader,
+    *,
+    figures: bool,
+    hold: bool = False,
 ) -> _Terms:
     """From the columns the correction would write (``entry_terms``). An
     interval corrected counts the pauses it had, a move prices the entry
@@ -445,8 +484,9 @@ async def _terms(
 
     ``figures``: with the rates, for the person reading it now. They are the
     owner's to read (docs/adr/0100), so nobody else gets them, and the
-    question, which is stored and sent, never has them."""
-    nothing = _Terms(None, [])
+    question, which is stored and sent, never has them. ``hold``: see
+    ``entry_terms.rate_of``."""
+    nothing = _Terms(None, [], [])
     if op.id != "time.entry.update":
         return nothing
     entry = await session.get(TimeEntry, uuid.UUID(str(params["entry_id"])))
@@ -459,11 +499,12 @@ async def _terms(
     names = ("task_id", "billable", "started_at", "ended_at")
     change = {n: getattr(given, n) for n in names if getattr(given, n) is not None}
     try:
-        after = await corrected(session, entry, change)
+        after = await corrected(session, entry, change, hold=hold)
     except DomainError:
         return nothing  # the act would be refused, and says so when it runs
     lang, billable = who.lang, None
     changes: list[tuple[str, str, list[Said]]] = []
+    settled: list[Term] = []
 
     def changed(
         name: str,
@@ -484,6 +525,8 @@ async def _terms(
                 else MessageCode.ACT_VALUE_BILLABLE_FOLLOWS_FALSE
             )
             billable = [Said(render(code, lang))]
+            label = act_words.argument(op.id, "billable", lang)
+            settled.append(Term("billable", act_words.key(after["billable"]), label))
         elif after["billable"] and "task_id" not in change:
             billable = [Said(render(MessageCode.ACT_VALUE_BILLABLE_PRICED_ANEW, lang))]
         if figures and grant is not None and after["billable"]:
@@ -494,16 +537,13 @@ async def _terms(
                 stored = (await rate_of(session, entry.task_id, agent=agent))[:2]
 
             def money(rate: Decimal | None, currency: str) -> str:
-                if not rate:
-                    return render(MessageCode.ACT_EFFECT_NO_RATE, lang)
-                return f"{economics.reveal_str(grant, rate)} {currency}"
+                return f"{economics.reveal_str(grant, rate)} {currency}" if rate else _NO_RATE
 
-            changed(
-                "hourly_rate",
-                MessageCode.ACT_EFFECT_RATE,
-                money(*stored),
-                money(after["rate_snapshot"], after["currency"]),
-            )
+            now = money(after["rate_snapshot"], after["currency"])
+            rate_label = render(MessageCode.ACT_EFFECT_RATE, lang)
+            settled.append(Term("hourly_rate", now, rate_label))
+            none = render(MessageCode.ACT_EFFECT_NO_RATE, lang)
+            changed("hourly_rate", MessageCode.ACT_EFFECT_RATE, money(*stored) or none, now or none)
     if "accumulated_seconds" in after:
         # Against what the entry counts now, an open timer's banked and
         # running segments included: compared with its duration alone, a
@@ -534,7 +574,51 @@ async def _terms(
                 else MessageCode.ACT_EFFECT_WAS_RUNNING
             ),
         )
-    return _Terms(billable, changes)
+    return _Terms(billable, changes, settled)
+
+
+async def terms(
+    session: AsyncSession, operation: str, params: dict[str, Any], who: Reader
+) -> list[Term]:
+    """What the person must send back with their answer. A reader without the
+    economic grant is told no rate, here as in the row."""
+    return (await _terms(session, ops.get(operation), params, who, figures=True)).settled
+
+
+def _term_words(name: str, value: str, lang: str) -> str:
+    if name == "hourly_rate":
+        return value or render(MessageCode.ACT_EFFECT_NO_RATE, lang)
+    billed = value == act_words.key(True)
+    return render(
+        MessageCode.ACT_VALUE_BILLABLE_TRUE if billed else MessageCode.ACT_VALUE_BILLABLE_FALSE,
+        lang,
+    )
+
+
+async def _refuse_other_terms(
+    session: AsyncSession,
+    op: ops.Operation,
+    params: dict[str, Any],
+    actor_id: uuid.UUID,
+    read: Mapping[str, str],
+) -> None:
+    """Refuse the act on terms other than the ones ``read``, saying each that
+    changed. One not sent back counts as changed: a client that does not
+    show the terms cannot confirm them."""
+    who = await act_words.reader(session, actor_id)
+    now = (await _terms(session, op, params, who, figures=True, hold=True)).settled
+    said: list[str] = []
+    for term in now:
+        was = read.get(term.name)
+        if was == term.value:
+            continue
+        words = _term_words(term.name, term.value, who.lang)
+        if was is not None:
+            before = clean(_term_words(term.name, was, who.lang))
+            words = render(MessageCode.ACT_EFFECT_WAS, who.lang, after=words, before=before)
+        said.append(f"{term.label}: {words}")
+    if said:
+        raise ConflictError(MessageCode.DECISION_TERMS_CHANGED, changes="; ".join(said))
 
 
 async def _owner(

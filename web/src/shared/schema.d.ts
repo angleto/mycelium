@@ -8371,7 +8371,8 @@ export interface paths {
          *     your own words where admitted. An option that runs an act runs it now,
          *     as yours. Refused if the text you read was revised (the current one
          *     comes back), if it was answered already (the answer that won comes
-         *     back), or if it expired.
+         *     back), if it expired, or if the act's terms are no longer the ones you
+         *     read (what changed comes back).
          */
         post: operations["answer_decision_decisions_answer_post"];
         delete?: never;
@@ -11136,6 +11137,13 @@ export interface components {
              * @description Its arguments, in the person's words.
              */
             fields: components["schemas"]["FieldOut"][];
+            /**
+             * Terms
+             * @description What it settles from things that may change meanwhile, a client's rate for one, by name. Send it back with the answer: it names the terms you read.
+             */
+            terms: {
+                [key: string]: string;
+            };
         };
         /**
          * ActorOut
@@ -15900,11 +15908,12 @@ export interface components {
         };
         /**
          * HostCapability
-         * @description Declared host capabilities surfaced on the sessions page and ``workers_list``
-         *     (docs/adr/0078, amendment of 2026-12-17).
+         * @description What a session's service can do, as whoever opens the session declares
+         *     it (docs/adr/0078, amendment of 2026-12-17). Closed, unlike the services:
+         *     the page has words for each and the server acts on some.
          * @enum {string}
          */
-        HostCapability: "live_registry" | "lifecycle_events" | "context_injection" | "wake" | "usage_export" | "hub_session_id";
+        HostCapability: "live_registry" | "lifecycle_events" | "context_injection" | "wake" | "usage_export" | "hub_session_id" | "resume" | "permission_prompts" | "messages_in_turn";
         /**
          * IdentityKind
          * @enum {string}
@@ -21535,13 +21544,6 @@ export interface components {
             sent_id: string;
         };
         /**
-         * SessionAgent
-         * @description Which host runs the session. ``unknown`` is never stored: it is how a
-         *     worker opened outside any session is shown, so the page stays complete.
-         * @enum {string}
-         */
-        SessionAgent: "claude_code" | "codex" | "gemini_cli" | "agy";
-        /**
          * SessionAlertLevel
          * @description Which waiting sessions are told to their person: every one, only
          *     those that cannot go on without them, or none.
@@ -21709,8 +21711,26 @@ export interface components {
         };
         /** SessionOpenIn */
         SessionOpenIn: {
-            /** @description Which host runs the session. */
-            agent: components["schemas"]["SessionAgent"];
+            /**
+             * Agent
+             * @description The key of the service that runs the session, as its adapter declares it (claude_code, for one). Any service may name itself: the server keeps no list.
+             */
+            agent: string;
+            /**
+             * Agent Name
+             * @description The name a person reads for the service. Left out, the one an earlier opening gave is kept; without any, its key is shown.
+             */
+            agent_name?: string | null;
+            /**
+             * Capabilities
+             * @description What the service can do in this session, complete: one not named is shown as missing. Left out, not declared.
+             */
+            capabilities?: components["schemas"]["HostCapability"][] | null;
+            /**
+             * @description Who reports the session from now on: the host's own hooks, or the orchestrator that drives it. Said on every opening.
+             * @default hooks
+             */
+            reported_by?: components["schemas"]["SessionReporter"];
             /**
              * Host Ref
              * @description The host's own id for the session (Claude Code's session_id). Opening again with the same one, from the same credential, returns the same session.
@@ -21784,7 +21804,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            agent: components["schemas"]["SessionAgent"];
+            /** Agent */
+            agent: string;
+            /** Agent Name */
+            agent_name: string | null;
+            reported_by: components["schemas"]["SessionReporter"];
             /** Project */
             project: string | null;
             /** Machine */
@@ -21818,9 +21842,18 @@ export interface components {
         };
         /** SessionReconcileIn */
         SessionReconcileIn: {
-            agent: components["schemas"]["SessionAgent"];
+            /**
+             * Agent
+             * @description The key of the service that runs the session, as its adapter declares it (claude_code, for one). Any service may name itself: the server keeps no list.
+             */
+            agent: string;
             /** Machine */
             machine: string;
+            /**
+             * @description Whose list this is. Only the sessions this one reports are confirmed or closed.
+             * @default hooks
+             */
+            reported_by?: components["schemas"]["SessionReporter"];
             /**
              * Alive
              * @description The host ids of every session the host lists as alive on this machine.
@@ -21879,6 +21912,14 @@ export interface components {
              */
             person_prompt_at?: string | null;
         };
+        /**
+         * SessionReporter
+         * @description Who tells the server about the session. One at a time: what the last
+         *     opening said. A person who takes a session from the orchestrator to a
+         *     terminal opens it again there, and its hooks report it from then on.
+         * @enum {string}
+         */
+        SessionReporter: "hooks" | "orchestrator";
         /** SessionRequestCloseIn */
         SessionRequestCloseIn: {
             /**
@@ -22027,8 +22068,18 @@ export interface components {
             session_id: string | null;
             /** Worker Ids */
             worker_ids: string[];
-            /** Agent */
-            agent: components["schemas"]["SessionAgent"] | "unknown";
+            /**
+             * Agent
+             * @description The key of the service that runs the session; unknown for a worker that joined none.
+             */
+            agent: string;
+            /**
+             * Agent Name
+             * @description The name the service declared, as plain text. None: show the key.
+             */
+            agent_name?: string | null;
+            /** @description Who reports the session. None for a worker that joined none. */
+            reported_by?: components["schemas"]["SessionReporter"] | null;
             /** Project */
             project: string | null;
             /** Machine */
@@ -22047,9 +22098,9 @@ export interface components {
             model?: string | null;
             /**
              * Missing Capabilities
-             * @description Host capabilities absent on this session (for example wake when no relay delivers messages to it).
+             * @description Capabilities absent on this session (for example wake when no relay delivers messages to it), of those that apply to who reports it. None: the service declared none, so what it lacks is not known.
              */
-            missing_capabilities?: components["schemas"]["HostCapability"][];
+            missing_capabilities?: components["schemas"]["HostCapability"][] | null;
             attention: components["schemas"]["Attention"] | null;
             blocked_on: components["schemas"]["BlockedOn"] | null;
             /** Attention Since */
@@ -24457,13 +24508,15 @@ export interface components {
              * Host
              * @default unknown
              */
-            host?: components["schemas"]["SessionAgent"] | "unknown";
+            host?: string;
+            /** Host Name */
+            host_name?: string | null;
             /** Model */
             model?: string | null;
             /** Provider */
             provider?: string | null;
             /** Missing Capabilities */
-            missing_capabilities?: components["schemas"]["HostCapability"][];
+            missing_capabilities?: components["schemas"]["HostCapability"][] | null;
         };
         /** WorkerRefOut */
         WorkerRefOut: {
@@ -24869,6 +24922,13 @@ export interface components {
              */
             params?: {
                 [key: string]: unknown;
+            } | null;
+            /**
+             * Terms
+             * @description The terms of the act you pick, as you read them.
+             */
+            terms?: {
+                [key: string]: string;
             } | null;
         };
         /** DecisionOut */

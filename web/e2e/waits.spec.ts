@@ -339,7 +339,7 @@ test('on a phone each act of the panel stays with its own item', async ({ page }
       const at = (el: Element) => el.getBoundingClientRect()
       const act = at(li.querySelector('button')!)
       const title = at(li.querySelector('a')!)
-      const text = at(li.querySelector('a')!.parentElement!)
+      const text = at(li.querySelector('.connections__body')!)
       return {
         wait: !/Disconnect|Scollega/.test(li.textContent!),
         list: lists.indexOf(li.parentElement),

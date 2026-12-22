@@ -43,16 +43,16 @@ test('two notes are connected from one page, read from both, and disconnected', 
   await panel.locator('.taskpicklist__search').fill(`conn B ${stamp}`)
   await panel.locator('.taskpicklist__item', { hasText: `conn B ${stamp}` }).click()
 
-  const groupOnA = panel.locator('.connections__group', { hasText: `conn B ${stamp}` })
-  await expect(groupOnA.locator('.connections__grouphead')).toHaveText(/^(Comes from|Nasce da)$/)
+  const rowOnA = panel.getByRole('listitem').filter({ hasText: `conn B ${stamp}` })
+  await expect(rowOnA.locator('.connections__relation')).toHaveText(/^(Comes from|Nasce da)$/)
 
   await page.goto(`/notes/${b}`)
-  const groupOnB = page.locator('.connections__group', { hasText: `conn A ${stamp}` })
-  await expect(groupOnB.locator('.connections__grouphead')).toHaveText(/^(Gave rise to|Da qui è nato)$/)
+  const rowOnB = page.locator('.connections').getByRole('listitem').filter({ hasText: `conn A ${stamp}` })
+  await expect(rowOnB.locator('.connections__relation')).toHaveText(/^(Gave rise to|Ha dato origine a)$/)
 
-  await groupOnB.getByRole('button', { name: /^(Disconnect|Scollega)$/ }).click()
-  await expect(page.locator('.connections__group', { hasText: `conn A ${stamp}` })).toHaveCount(0)
+  await rowOnB.getByRole('button', { name: /^(Disconnect|Scollega)$/ }).click()
+  await expect(rowOnB).toHaveCount(0)
   await page.goto(`/notes/${a}`)
   await expect(page.locator('.connections')).toBeVisible()
-  await expect(page.locator('.connections__group', { hasText: `conn B ${stamp}` })).toHaveCount(0)
+  await expect(rowOnA).toHaveCount(0)
 })

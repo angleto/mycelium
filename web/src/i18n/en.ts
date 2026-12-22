@@ -131,10 +131,6 @@ export const en = {
       heard: 'heard {{d}} ago',
     },
     host: {
-      claude_code: 'Claude Code',
-      codex: 'Codex',
-      gemini_cli: 'Gemini CLI',
-      agy: 'Antigravity (agy)',
       unknown: 'Unknown host',
     },
     missing: {
@@ -144,6 +140,10 @@ export const en = {
       wake: 'wake unavailable',
       usage_export: 'no usage export',
       hub_session_id: 'no hub session id',
+      resume: 'cannot be resumed',
+      permission_prompts: 'cannot ask for a permission',
+      messages_in_turn: 'takes messages only between turns',
+      undeclared: 'capabilities not declared',
     },
     dur: {
       s: '{{n}} s',
@@ -482,27 +482,43 @@ export const en = {
       task: 'This task is not connected to anything.',
     },
     kind: { note: 'Note', task: 'Task' },
-    fixed: {
-      mentions: 'mentioned in the text: changes when the text changes',
-      promoted: 'promotion: cannot be disconnected',
+    promotionFixed: 'promotion: cannot be disconnected',
+    alsoMentioned: {
+      out: 'also mentioned in this text',
+      in: 'also mentions this in its text',
+      both: 'they also mention each other in the text',
     },
+    mentionsTitle: 'Mentions in the text',
+    mentionsHint: 'They change when the text changes.',
     depType: {
       FS: 'until it finishes',
       SS: 'until it starts',
       FF: 'planned dates only: finishes no earlier than it finishes',
       SF: 'planned dates only: finishes no earlier than it starts',
     },
-    group: {
-      related: { none: 'Connected' },
-      derives_from: { out: 'Comes from', in: 'Gave rise to' },
-      works_on: { out: 'Works on', in: 'Worked on by' },
-      promoted_to: { out: 'Became the task', in: 'Promoted from' },
-      result_of: { out: 'Produced by', in: 'Produced' },
-      supersedes: { out: 'Supersedes', in: 'Superseded by' },
-      contradicts: { out: 'Contradicts', in: 'Contradicted by' },
-      subtask_of: { out: 'Part of', in: 'Subtasks' },
-      depends_on: { out: 'Waits for', in: 'Waited for by' },
-      mentions: { out: 'Mentions in the text', in: 'Mentioned in the text of' },
+    // Seen from the item the page is on, which each side of the pair says
+    // its own way.
+    relation: {
+      note: {
+        related: { none: 'Connected to' },
+        derives_from: { out: 'Comes from', in: 'Gave rise to' },
+        works_on: { in: 'Worked on by' },
+        promoted_to: { out: 'Became' },
+        result_of: { out: 'Produced by' },
+        supersedes: { out: 'Supersedes', in: 'Superseded by' },
+        contradicts: { out: 'Contradicts', in: 'Contradicted by' },
+        mentions: { out: 'Mentions', in: 'Mentioned by', both: 'Mention each other' },
+      },
+      task: {
+        related: { none: 'Connected to' },
+        derives_from: { out: 'Comes from' },
+        works_on: { out: 'Works on' },
+        promoted_to: { in: 'Promoted from' },
+        result_of: { in: 'Produced' },
+        subtask_of: { out: 'Subtask of', in: 'Has subtask' },
+        depends_on: { out: 'Waits for', in: 'Waited for by' },
+        mentions: { out: 'Mentions', in: 'Mentioned by', both: 'Mention each other' },
+      },
     },
     choice: {
       note: {
@@ -677,6 +693,7 @@ export const en = {
       closed: 'This request was withdrawn: it takes no answer.',
       argumentsChanged: 'The act is not the one that was proposed any more. Read it again.',
       targetChanged: 'Something this act touches changed after it was proposed, so it is not the act you were shown. Ask for a new request.',
+      termsChanged: 'Nothing was done: this act no longer does what you read. {{changes}}. Here is what it does now: read it and answer again.',
       personOnly: 'Only a person answers this, from their own session.',
       otherNotAdmitted: 'This request takes only one of its options, not an answer in your own words.',
       otherInvalid: 'An answer in your own words is text, up to {{limit}} characters.',
@@ -3918,6 +3935,16 @@ export const en = {
     outcome: 'Outcome',
     httpStatus: 'HTTP',
     receivedAt: 'Received',
+  },
+  pins: {
+    scopeFocus: 'Pinned: only the focus',
+    scopeClient: 'Pinned: the whole client',
+    scopeAll: 'Pinned: every client',
+    scopeNext: 'Click for: {{next}}',
+    scopeInert: 'Every pin is shown: there is no focus to narrow to',
+    hidden_one: '1 pinned outside this view',
+    hidden_other: '{{count}} pinned outside this view',
+    hiddenHint: 'Show every pin, of every client',
   },
   error: {
     generic: 'Something went wrong.',
