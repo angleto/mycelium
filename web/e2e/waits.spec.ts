@@ -245,3 +245,121 @@ for (const viewport of [
   })
 }
 
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`a connection reads as title, then reason, then act at ${viewport.width}px`, async ({ page }) => {
+    // On 2026-12-21 the title was a column a few characters wide, drawn over
+    // what stood beside it. How narrow depended on the reason: one that fits
+    // the line stayed next to the title and took its width, a longer one
+    // wrapped by itself and hid the defect on a wide window. Hence two.
+    const { ctx, headers } = await authedApi()
+    const stamp = Date.now()
+    const task = async (title: string) =>
+      ((await (await ctx.post('/tasks', { headers, data: { title: `${title} ${stamp}` } })).json()) as { id: string }).id
+    const long = 'whose title is as long as the titles people really write for their tasks'
+    const first = await task(`The first task ${long}`)
+    const waits = [
+      { reason: 'it reads the table that the first one writes', id: await task(`The second task ${long}`) },
+      {
+        reason: 'it reads the table that the first one writes, and until then there is nothing to read, so starting earlier would measure an empty table',
+        id: await task(`The third task ${long}`),
+      },
+    ]
+    for (const w of waits) {
+      const made = await ctx.post('/dependencies', {
+        headers,
+        data: { predecessor_id: first, successor_id: w.id, type: 'FS', reason: w.reason },
+      })
+      expect(made.ok()).toBe(true)
+    }
+    await page.setViewportSize(viewport)
+    await login(page)
+    const reads = async (other: string, reason: string) => {
+      const row = page
+        .getByRole('region', { name: /^(Connections|Connessioni)$/ })
+        .getByRole('listitem')
+        .filter({ has: page.locator(`a[href="/tasks/${other}"]`) })
+      await expect(row).toHaveCount(1)
+      const box = async (l: ReturnType<typeof row.locator>) => (await l.boundingBox())!
+      const title = await box(row.getByRole('link'))
+      const why = await box(row.getByText(reason))
+      const act = await box(row.getByRole('button'))
+      // Under the title, never beside it, and the title is lines, not a column.
+      expect(why.y).toBeGreaterThanOrEqual(title.y + title.height - 1)
+      expect(title.width).toBeGreaterThan(title.height)
+      for (const text of [title, why])
+        expect(act.x >= text.x + text.width - 1 || act.y >= text.y + text.height - 1).toBe(true)
+      expect(await row.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+    }
+    await page.goto(`/tasks/${first}`)
+    for (const w of waits) await reads(w.id, w.reason)
+    await page.goto(`/tasks/${waits[0].id}`)
+    await reads(first, waits[0].reason)
+    await ctx.dispose()
+  })
+}
+
+test('on a phone each act of the panel stays with its own item', async ({ page }) => {
+  // The first version of the row above (3fc272bb) let every act wrap, and
+  // "Disconnect", which asks nothing before acting, sat nearer to the next
+  // item than to its own.
+  const { ctx, headers } = await authedApi()
+  const stamp = Date.now()
+  const task = async (title: string) =>
+    ((await (await ctx.post('/tasks', { headers, data: { title: `${title} ${stamp}` } })).json()) as { id: string }).id
+  const centre = await task('The centre task')
+  const long = 'whose title is as long as the titles people really write for their tasks'
+  const related = [await task('Short'), await task(`A related task ${long}`), await task('Also short')]
+  for (const other of related) {
+    const r = await ctx.post('/connections/connect', {
+      headers,
+      data: { this_kind: 'task', this_id: centre, that_kind: 'task', that_id: other, relation: 'related', direction: 'none' },
+    })
+    expect(r.ok(), await r.text()).toBe(true)
+  }
+  for (const n of [1, 2]) {
+    const r = await ctx.post('/dependencies', {
+      headers,
+      data: { predecessor_id: centre, successor_id: await task(`Reader ${n} ${long}`), type: 'FS', reason: 'it reads what that writes' },
+    })
+    expect(r.ok(), await r.text()).toBe(true)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page)
+  await page.goto(`/tasks/${centre}`)
+  const rows = page
+    .getByRole('region', { name: /^(Connections|Connessioni)$/ })
+    .getByRole('listitem')
+  await expect(rows).toHaveCount(5)
+  const boxes = await rows.evaluateAll((items) => {
+    const lists = [...new Set(items.map((li) => li.parentElement))]
+    return items.map((li) => {
+      const at = (el: Element) => el.getBoundingClientRect()
+      const act = at(li.querySelector('button')!)
+      const title = at(li.querySelector('a')!)
+      const text = at(li.querySelector('a')!.parentElement!)
+      return {
+        wait: !/Disconnect|Scollega/.test(li.textContent!),
+        list: lists.indexOf(li.parentElement),
+        top: at(li).top,
+        act: { top: act.top, bottom: act.bottom, left: act.left },
+        title: { top: title.top, bottom: title.bottom, right: title.right },
+        text: { bottom: text.bottom },
+      }
+    })
+  })
+  expect(boxes.filter((b) => b.wait)).toHaveLength(2)
+  for (const [i, b] of boxes.entries()) {
+    if (!b.wait) {
+      // Beside its title.
+      expect(b.act.left).toBeGreaterThanOrEqual(b.title.right - 1)
+      expect(b.act.top).toBeLessThan(b.title.bottom)
+    }
+    const next = boxes[i + 1]
+    if (next && next.list === b.list)
+      expect(next.top - b.act.bottom).toBeGreaterThan(Math.max(0, b.act.top - b.text.bottom))
+  }
+  await ctx.dispose()
+})

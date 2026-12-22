@@ -782,6 +782,7 @@ async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
         NotificationChannelKind,
         NotificationPref,
     )
+    from mycelium_core.models.telegram import TelegramLink
 
     async with _client() as c:
         p = await _signup(c)
@@ -792,9 +793,9 @@ async def test_the_person_is_told_with_the_link_and_not_flooded() -> None:
                     user_id=p.user_id,
                     channel=NotificationChannelKind.telegram,
                     enabled=True,
-                    target="123456",
                 )
             )
+            s.add(TelegramLink(user_id=p.user_id, chat_id=uuid.uuid4().int & 0xFFFFFFFF))
         task = await _task(p)
         props = [
             await _propose_budget(p, task["id"]) for _ in range(person_notify.NOTIFY_PER_HOUR + 2)

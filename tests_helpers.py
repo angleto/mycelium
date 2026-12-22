@@ -12,6 +12,7 @@ packages would otherwise duplicate.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import json as _json
 import secrets
@@ -23,6 +24,8 @@ from typing import Any
 
 import httpx
 import uvicorn
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -148,6 +151,26 @@ def random_ula48() -> str:
     without one run spending the next one's."""
     a, b, c = secrets.randbelow(0xFF), secrets.randbelow(0xFFFF), secrets.randbelow(0xFFFF)
     return f"fd{a:02x}:{b:x}:{c:x}"
+
+
+def web_push_keys() -> tuple[str, str]:
+    """The ``p256dh`` and ``auth`` of a browser push subscription (RFC 8291),
+    made now: a fresh P-256 public point, uncompressed, and 16 random bytes,
+    both base64url without padding as a browser hands them out.
+
+    Generated rather than written down so that no test carries a key-shaped
+    literal: the secret scan reads every committed value, and a fixed one
+    would have to be allowed by value, file after file."""
+    point = (
+        ec.generate_private_key(ec.SECP256R1())
+        .public_key()
+        .public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    )
+    return _b64url(point), _b64url(secrets.token_bytes(16))
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
 #: The worker ``stdio_agent`` opened for each agent token it minted, by token.
@@ -461,6 +484,7 @@ async def leave_handoff(
     in a test about something else. The session is the model's own, so the
     handoff is attributed to it and to ``worker_id`` as any write of its is."""
     from mycelium_core.services import agent_workers as workers_svc
+    from mycelium_core.services import handoff_form
     from mycelium_core.services import work_handoff as handoff_svc
 
     await workers_svc.call_worker(session, org_id=org_id, actor_id=actor_id, worker_id=worker_id)
@@ -469,7 +493,7 @@ async def leave_handoff(
         org_id=org_id,
         actor_id=actor_id,
         task_id=task_id,
-        handoff=handoff_svc.HandoffIn.model_validate(handoff_body(what)),
+        handoff=handoff_form.HandoffIn.model_validate(handoff_body(what)),
     )
 
 

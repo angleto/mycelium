@@ -32,6 +32,7 @@ import { TagPickerGrid } from '../components/TagPickerGrid'
 import { leadByCode } from '../lib/codeFirst'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
+import { useSearchBoxText } from '../lib/useSearchBoxText'
 import { useLinkedClientProject } from '../lib/linkedClientProject'
 import {
   getFreeTextTokens,
@@ -218,7 +219,7 @@ export function TasksRoute() {
   // (a deleted tag, a link from another workspace): the filter still applies,
   // and showing nothing is better than inventing a name for it.
   const activeTag = filter ? tags.find((g) => g.id === filter) : undefined
-  const q = searchParams.get('q') ?? ''
+  const [q, setQ] = useSearchBoxText('q')
   const setFilter = useCallback(
     (next: string | ((cur: string) => string)) => {
       setSearchParams(
@@ -228,20 +229,6 @@ export function TasksRoute() {
           const out = new URLSearchParams(prev)
           if (val) out.set('filter', val)
           else out.delete('filter')
-          return out
-        },
-        { replace: true },
-      )
-    },
-    [setSearchParams],
-  )
-  const setQ = useCallback(
-    (next: string) => {
-      setSearchParams(
-        (prev) => {
-          const out = new URLSearchParams(prev)
-          if (next) out.set('q', next)
-          else out.delete('q')
           return out
         },
         { replace: true },

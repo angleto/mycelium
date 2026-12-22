@@ -32,11 +32,12 @@ import binascii
 import datetime as dt
 import enum
 import hashlib
+import re
 import secrets
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 import jwt
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -90,6 +91,16 @@ ACCEPTS: tuple[str, ...] = tuple(e.value for e in Endpoint if e is not Endpoint.
 class WireError(Exception):
     """A token or a key the contract refuses. Says nothing of why to the
     caller: the receiver answers every such refusal alike."""
+
+
+#: What reading a token or a body somebody else wrote can raise besides the
+#: library's own refusal: a time that is infinite or a list, text nested past
+#: the parser's depth, an integer longer than Python converts, a character no
+#: encoding holds. Each is the caller's mistake and never a fault here.
+UNREADABLE = (ValueError, TypeError, OverflowError, RecursionError)
+
+_JTI = re.compile(r"[A-Za-z0-9_-]{8,64}")
+_DIGEST = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 # ---------------------------------------------------------------------------
@@ -188,7 +199,7 @@ def claimed_issuer(token: str) -> uuid.UUID:
             raise WireError
         iss = jwt.decode(token, options={"verify_signature": False}).get("iss")
         return uuid.UUID(str(iss))
-    except (jwt.PyJWTError, ValueError) as exc:
+    except (jwt.PyJWTError, *UNREADABLE) as exc:
         raise WireError from exc
 
 
@@ -217,7 +228,7 @@ def verify(
             leeway=CLOCK_SKEW,
             options={"require": ["iss", "aud", "iat", "exp", "jti", "htm", "htu", "bsh"]},
         )
-    except jwt.PyJWTError as exc:
+    except (jwt.PyJWTError, *UNREADABLE) as exc:
         raise WireError from exc
     iat, exp = claims["iat"], claims["exp"]
     if not isinstance(iat, int | float) or not isinstance(exp, int | float):
@@ -227,7 +238,9 @@ def verify(
     if claims["htm"] != endpoint.method or claims["htu"] != endpoint.path:
         raise WireError
     jti, bsh = claims["jti"], claims["bsh"]
-    if not isinstance(jti, str) or not 8 <= len(jti) <= 64 or not isinstance(bsh, str):
+    if not isinstance(jti, str) or not _JTI.fullmatch(jti):
+        raise WireError
+    if not isinstance(bsh, str) or not _DIGEST.fullmatch(bsh):
         raise WireError
     return Claims(
         source_id=uuid.UUID(str(claims["iss"])),
@@ -279,8 +292,14 @@ class WireContext(_Closed):
     build: str | None = Field(default=None, max_length=100)
 
 
+#: Names one attempt, so a retry is told from a second thing to say. Printable
+#: ASCII: it is compared, never read, and a character the store refuses would
+#: fail at every retry.
+IdempotencyKey = Annotated[str, Field(pattern=r"^[!-~]{1,200}$")]
+
+
 class ReportIn(_Closed):
-    idempotency_key: str = Field(min_length=1, max_length=200)
+    idempotency_key: IdempotencyKey
     body: str = Field(min_length=1, max_length=10_000)
     reporter: DeclaredReporter
     interface: ReportInterface
@@ -288,6 +307,7 @@ class ReportIn(_Closed):
 
 
 class MessageIn(_Closed):
+    idempotency_key: IdempotencyKey
     report_id: uuid.UUID
     body: str = Field(default="", max_length=5_000)
     action: ReporterAction | None = None
@@ -301,7 +321,7 @@ class SeenIn(_Closed):
 
 
 class ChangesIn(_Closed):
-    after: int = Field(default=0, ge=0)
+    after: int = Field(default=0, ge=0, lt=2**63)
     limit: int = Field(default=50, ge=1, le=100)
 
 

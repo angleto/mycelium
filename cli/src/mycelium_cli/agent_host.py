@@ -65,6 +65,18 @@ class HookEventKind(enum.StrEnum):
     NOOP = "noop"
 
 
+class StartSource(enum.StrEnum):
+    """Why a host started a session now, as the server's ``SessionStart``
+    names it. A host's own value outside this set is not sent: the server
+    refuses an opening that names one it does not know, and an opening that
+    names none begins as any new conversation does."""
+
+    STARTUP = "startup"
+    RESUME = "resume"
+    CLEAR = "clear"
+    COMPACT = "compact"
+
+
 LiveStatus = Literal["busy", "waiting", "idle"]
 LIVE_STATUSES: frozenset[str] = frozenset({"busy", "waiting", "idle"})
 
@@ -163,6 +175,13 @@ class HookEvent:
     transcript_path: str | None = None
     is_turn_end: bool = False
     source: str | None = None
+    #: With a wait: when the person last prompted in the session, ISO 8601,
+    #: as the host's own record shows it. None: the host does not say, or
+    #: its record shows no prompt of the person.
+    person_prompt_at: str | None = None
+    #: With a start: this adapter sends ``person_prompt_at`` with its waits,
+    #: so the server takes a prompt as the person's only through it.
+    reports_person_prompts: bool = False
     raw_event: str = ""
 
 
@@ -610,6 +629,9 @@ class HookState:
     profile: str | None = None
     join_key: str | None = None
     accepts_messages: bool = False
+    #: Whether the session was opened saying its waits carry when the person
+    #: last prompted, so that a reopening from a later hook says the same.
+    reports_person_prompts: bool = False
     #: The session's directory, as its hooks last opened it: where the
     #: boundary hook reads ``HEAD``'s reflog when a ``Stop`` names none
     #: (docs/adr/0119). A local fact; it never reaches the server.
@@ -634,6 +656,7 @@ class HookState:
             "profile": self.profile,
             "join_key": self.join_key,
             "accepts_messages": self.accepts_messages,
+            "reports_person_prompts": self.reports_person_prompts,
             "cwd": self.cwd,
             "arm": self.arm,
             "agent": self.agent,
@@ -666,6 +689,7 @@ def load_state(host_ref: str) -> HookState | None:
             profile=data.get("profile"),
             join_key=data.get("join_key"),
             accepts_messages=bool(data.get("accepts_messages")),
+            reports_person_prompts=bool(data.get("reports_person_prompts")),
             cwd=data.get("cwd"),
             arm=data.get("arm") if data.get("arm") in ("A", "B") else None,
             agent=str(data.get("agent") or HostId.CLAUDE_CODE.value),

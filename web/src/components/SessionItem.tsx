@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import {
@@ -19,11 +19,32 @@ import { SessionActions, SessionTasks, SessionTurn } from './SessionTurn'
 // "close". The sessions page lists every session with it; Oggi lists the
 // ones that wait for the person, and a row resolves where it is shown.
 
-export function SessionList({ rows, now, inbox }: { rows: SessionRow[]; now: number; inbox: Inbox }) {
+export function SessionList({
+  rows,
+  now,
+  inbox,
+  focusId,
+  onLinked,
+}: {
+  rows: SessionRow[]
+  now: number
+  inbox: Inbox
+  /** The session a link opened the page on: its row is brought into view. */
+  focusId?: string | null
+  /** Called with that row whenever it is mounted: see ``SessionItem``. */
+  onLinked?: (row: HTMLElement) => void
+}) {
   return (
     <ul className="sessionlist">
       {rows.map((r) => (
-        <SessionItem key={r.session_id ?? r.worker_ids.join(',')} row={r} now={now} inbox={inbox} />
+        <SessionItem
+          key={r.session_id ?? r.worker_ids.join(',')}
+          row={r}
+          now={now}
+          inbox={inbox}
+          focused={!!focusId && r.session_id === focusId}
+          onLinked={onLinked}
+        />
       ))}
     </ul>
   )
@@ -34,6 +55,8 @@ export function SessionItem({
   now,
   inbox,
   onChanged,
+  focused = false,
+  onLinked,
 }: {
   row: SessionRow
   now: number
@@ -41,12 +64,30 @@ export function SessionItem({
   /** Called after an act on the session (seen, closed, written to), so a
    * page reading something besides the sessions store reads again. */
   onChanged?: () => void
+  /** The page was opened from a link to this session: the row is marked as
+   * the current one for assistive technology. */
+  focused?: boolean
+  /** Called with the linked row when it is mounted, which happens again each
+   * time its session changes group, and when the callback changes. Whether to
+   * bring it into view is the page's to decide: it alone knows whether the
+   * link was already followed. */
+  onLinked?: (row: HTMLElement) => void
 }) {
   const { t } = useTranslation()
   const tone = sessionTone(row)
   const name = sessionName(row, t)
+  const ref = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (focused && ref.current) onLinked?.(ref.current)
+  }, [focused, onLinked])
   return (
-    <li className={`sessionrow sessionrow--${tone}`}>
+    <li
+      ref={ref}
+      className={`sessionrow sessionrow--${tone}${focused ? ' sessionrow--focused' : ''}`}
+      aria-current={focused ? 'true' : undefined}
+      aria-label={name}
+      tabIndex={focused ? -1 : undefined}
+    >
       <span className="sessionrow__mark" aria-hidden="true" />
       <div className="sessionrow__body">
         <div className="sessionrow__line">

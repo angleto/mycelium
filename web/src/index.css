@@ -4025,23 +4025,49 @@ button.btn--danger:hover {
   color: var(--muted);
   margin: 0 0 var(--sp-4);
 }
+/* The rows measure the list and not the window: the panel is as narrow in a
+   side column as on a phone. */
 .connections__list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  gap: var(--sp-4);
-}
-.connections__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   gap: var(--sp-8);
+  container-type: inline-size;
+}
+/* The kind, a body, the act. The body has whatever the other two leave, and
+   everything said of the item is in it, one line under the other: beside the
+   title, the reason of a wait took its width and left it a column of a few
+   characters (task 87e0f3b2). */
+.connections__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: var(--sp-4) var(--sp-8);
   font-size: 0.9rem;
 }
-.connections__name {
-  flex: 1;
-  min-width: 0;
+.connections__row--ended {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.connections__body {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-2);
+  overflow-wrap: anywhere;
+}
+/* A wait has sentences to read and an act with a long name, so on a narrow
+   list the act goes under them, in the body's column and nearer to its own
+   text than to the next row. Every other act stays beside its title: under
+   it, "Disconnect" read as belonging to the item below. */
+@container (max-width: 32rem) {
+  .connections__row--wait > button {
+    grid-column: 2;
+    justify-self: start;
+  }
+  .connections__row--ended > button {
+    grid-column: 1;
+    justify-self: start;
+  }
 }
 .connections__add {
   margin-top: var(--sp-16);
@@ -8826,6 +8852,10 @@ button.btn--danger:hover {
 }
 .sessionrow--working {
   --session-tone: var(--ok);
+}
+/* The session a message's link opened the page on. */
+.sessionrow--focused {
+  box-shadow: 0 0 0 var(--sp-2) var(--accent);
 }
 .sessionrow__mark {
   flex: none;

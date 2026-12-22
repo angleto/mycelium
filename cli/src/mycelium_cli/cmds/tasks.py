@@ -33,6 +33,7 @@ from mycelium_cli.ui import (
     json_mode,
     out,
     success,
+    warn,
 )
 
 app = typer.Typer(no_args_is_help=True, help="Tasks: list, show, create, edit, transition.")
@@ -932,7 +933,11 @@ def handoff(task_id: str = typer.Argument(..., autocompletion=complete_task_id))
     what remains, what was decided and the doubts."""
     with client() as c:
         full = _resolve_task(c, task_id)
-        got = get_json(c.get("/tasks/handoff", params={"task_id": full}))["handoff"]
+        read = get_json(c.get("/tasks/handoff", params={"task_id": full}))
+    got = read["handoff"]
+    stray = read.get("of_no_task")
+    if stray is not None:
+        warn(stray["message"])
     if json_mode():
         emit_json(got)
         return

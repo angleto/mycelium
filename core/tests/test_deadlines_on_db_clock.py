@@ -164,7 +164,7 @@ async def test_a_telegram_link_code_expires_on_the_clock_that_consumes_it(
 ) -> None:
     _clock_ahead(monkeypatch, telegram_link)
     org, user = await _signup()
-    async with tenant_session(str(org), str(user)) as s:
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
         issued = await telegram_link.create_link_code(
             s, org_id=org, user_id=user, bot_username="mycelium_test_bot"
         )
