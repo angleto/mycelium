@@ -53,12 +53,14 @@ def _email() -> str:
 
 
 async def _flags(org: str, task_id: str) -> dict[str, bool]:
-    rows: list[dict[str, Any]] = await list_comments(token="", org_id=org, task_id=task_id)
+    rows: list[dict[str, Any]] = (await list_comments(token="", org_id=org, task_id=task_id))[
+        "items"
+    ]
     return {r["id"]: r["can_change"] for r in rows}
 
 
 async def _version(org: str, task_id: str, comment_id: str) -> int:
-    rows = await list_comments(token="", org_id=org, task_id=task_id)
+    rows = (await list_comments(token="", org_id=org, task_id=task_id))["items"]
     return int(next(r["version"] for r in rows if r["id"] == comment_id))
 
 

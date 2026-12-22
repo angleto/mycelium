@@ -357,18 +357,27 @@ least; added to a brief with the whole budget, it answered 45 kB), a problem
 report read by position, a page of recalled memories, and `garden_review_read`,
 which shares its window among the proposal, the original and the sources.
 
-A list in a task's texts is paged by what its rows cost, not by how many
-there are: `work_digest` and `list_turns` end a page before the first row
-that would take it past the budget, each row measured as the answer writes
-it, and say `next_cursor` (a keyset on the list's order, so every row is on
-exactly one page and none is cut mid-list) and `truncated`. A row larger than
-the budget is a page of its own, and the render windows its texts as it
-windows any answer's. The rule is one function, `text_window.page`, which
-every list read calls with how it writes a row; no tool weighs rows of its
-own. The digest's unit is the event, not the task: a task with 250 comments
-in the window answered 79,972 bytes as one row, of ids and times no text cut
-shortens, so a task whose events do not fit goes on over the next page,
-which says `events_from` and leaves out the description already given, and
+A list of a task's texts is paged over MCP by what its rows cost, not by
+how many there are: `work_digest`, `list_turns`, `list_comments` and
+`list_annotations` end a page before the first row that would take it past
+the budget, each row measured as the answer writes it, and say
+`next_cursor` (a keyset on the list's order, so every row is on exactly one
+page and none is cut mid-list) and `truncated`. A row larger than the budget
+is a page of its own, and the render windows its texts as it windows any
+answer's. `list_comments` answered a bare list before and answers that
+envelope now, as `list_annotations` already did; 250 comments as long as a
+title made it 169,501 bytes. The rule is one function, `text_window.page`,
+which every list read calls with how it writes a row and the reader's
+budget; no tool weighs rows of its own. The budget is the reader's, not the
+list's: an operation bound to both transports receives it in its context
+(`OpCtx.page_bytes`), set by MCP and left empty by REST, so the web, which
+renders a digest whole and copies it as markdown, keeps getting all of it in
+one answer. With the page in the shared operation for every transport, the
+web Diary received the first page only, 12 tasks of 250. The digest's unit
+is the event, not the task: a task with 250 comments in the window answered
+79,972 bytes as one row, of ids and times no text cut shortens, so a task
+whose events do not fit goes on over the next page, which says
+`events_from` and leaves out the description already given, and
 `events_total` says how many there are. Its hours stay the whole window's,
 on every page.
 
@@ -403,8 +412,8 @@ notes and 250 comments on one task still makes answer past the budget and
 its envelope, measured on 2026-12-22 and declared in the test that measures
 them (`core/tests/test_read_budget_every_string.py`, which fails when one is
 added or removed): `graph` 312,912 bytes (the dependency graph, unpaged),
-`list_comments` 169,501 (a task's comments, unpaged), `list_tasks` 84,630
-and `list_notes` 75,778 (50 rows at their default limit). They are the
+`list_tasks` 84,630 and `list_notes` 75,778 (50 rows at their default
+limit). They are the
 follow-up's, with the lists that workspace does not fill (time entries,
 memories, projects and the rest), which the gate catches only where a test
 fills them. A start context is bounded by its own budget in estimated

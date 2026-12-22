@@ -721,3 +721,43 @@ async def test_time_an_agent_logged_says_so() -> None:
             if e["kind"] == "time_entry"
         }
         assert got == {"human": False, "agent": True}
+
+
+async def test_rest_answers_every_task_whole_however_long_the_list() -> None:
+    """250 tasks titled in four-byte characters, about 1,165 bytes each on
+    the wire, and one of them with 250 comments: over REST, which the web
+    Diary reads whole, every task comes in the one answer with every event,
+    and there is no next page. The MCP tool pages the same operation by the
+    reader's budget (``OpCtx.page_bytes``); the web has none.
+
+    On 08cddf4f the page budget sat in the operation for every transport,
+    and the REST answer was the first page only: 12 tasks of 250, with
+    ``next_cursor`` set and nothing in the web that follows it."""
+    from mycelium_core.db import tenant_session
+    from mycelium_core.services import tasks as tasks_svc
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _owner(c)
+        me = (await c.get("/auth/me", headers=h)).json()
+        start = await _now()
+        titles: dict[str, str] = {}
+        async with tenant_session(h["X-Workspace-Id"], str(me["user_id"])) as s:
+            org, user = uuid.UUID(h["X-Workspace-Id"]), uuid.UUID(str(me["user_id"]))
+            for i in range(250):
+                title = f"{i} " + "\U0001f344" * 290
+                t = await tasks_svc.create_task(s, org_id=org, actor_id=user, title=title)
+                titles[str(t.id)] = title
+            busy = next(iter(titles))
+            for i in range(250):
+                await tasks_svc.add_comment(
+                    s, org_id=org, actor_id=user, task_id=uuid.UUID(busy), body=f"nota {i}"
+                )
+        d = await _digest(c, h, **_window(start, await _now() + dt.timedelta(seconds=1)))
+
+    assert {x["task_id"]: x["title"] for x in d["tasks"]} == titles
+    assert d.get("next_cursor") is None and not d.get("truncated")
+    (row,) = [x for x in d["tasks"] if x["task_id"] == busy]
+    comments = [e["text"] for e in row["events"] if e["kind"] == "comment"]
+    assert sorted(comments) == sorted(f"nota {i}" for i in range(250))
+    assert row["events_total"] == len(row["events"]) == 251
+    assert len(json.dumps(d, ensure_ascii=False).encode()) > 300_000, "the list is whole"

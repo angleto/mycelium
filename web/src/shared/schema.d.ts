@@ -1434,10 +1434,17 @@ export interface paths {
          *     credential may not read (tasks, comments, time) are named in
          *     ``withheld``. To write the report, compose from this and cite each task.
          *
-         *     Over MCP the descriptions and the event texts share one budget of
-         *     24,000 bytes, in the order listed: a text cut to fit says
-         *     ``<field>_truncated`` and its whole ``<field>_bytes``, and read_text
-         *     with its ``<field>_cursor`` reads on.
+         *     Over MCP the answer comes in pages of at most 24,000 bytes, as many
+         *     tasks as fit: pass ``next_cursor`` back as ``cursor`` for the next,
+         *     until it is null. Over REST, which the web reads whole, it is one page,
+         *     every task with all its events. The hours are the whole window's on
+         *     every page. A task whose events do not fit one page goes on over the
+         *     next: ``events_total`` says how many it has, and the page that
+         *     continues it says ``events_from`` and leaves out the description it
+         *     already gave. Every event is on exactly one page. One event larger than
+         *     a page is a page of its own, and over MCP the texts are cut to fit: a
+         *     text cut says ``<field>_truncated`` and its whole ``<field>_bytes``,
+         *     and read_text with its ``<field>_cursor`` reads on.
          */
         get: operations["work_digest_tasks_digest_get"];
         put?: never;
@@ -22718,6 +22725,18 @@ export interface components {
             billable_seconds: number;
             /** Events */
             events: components["schemas"]["DigestEventOut"][];
+            /**
+             * Events From
+             * @description Where in the task's events this page begins: past 0 the page continues the task the previous page began, and leaves its description out.
+             * @default 0
+             */
+            events_from?: number;
+            /**
+             * Events Total
+             * @description The task's events in the window, over every page.
+             * @default 0
+             */
+            events_total?: number;
         };
         /** TaskIdOut */
         TaskIdOut: {
@@ -24079,12 +24098,28 @@ export interface components {
             project_tag_id?: string | null;
             /** Withheld */
             withheld: string[];
-            /** Seconds */
+            /**
+             * Seconds
+             * @description The whole window's, over every page.
+             */
             seconds: number;
-            /** Billable Seconds */
+            /**
+             * Billable Seconds
+             * @description The whole window's, over every page.
+             */
             billable_seconds: number;
             /** Tasks */
             tasks: components["schemas"]["TaskDigestOut"][];
+            /**
+             * Next Cursor
+             * @description Pass back as cursor for the next tasks; null on the last page.
+             */
+            next_cursor?: string | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
         };
         /** WorkHandoffOut */
         WorkHandoffOut: {
@@ -27503,6 +27538,8 @@ export interface operations {
                 client_tag_id?: string | null;
                 /** @description Only the tasks of this project (its project tag). */
                 project_tag_id?: string | null;
+                /** @description The next_cursor of the previous page, with the same window and scope. */
+                cursor?: string | null;
             };
             header: {
                 "x-workspace-id": string;

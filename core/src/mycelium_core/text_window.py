@@ -35,7 +35,8 @@ The same budget bounds a list: :func:`page` ends a page of rows before the
 first that would take it past the budget, each row weighed as the answer
 writes it (:func:`wire_size`), so a list read pages by what its rows cost
 rather than by how many there are, and every list read that does so calls
-it rather than weighing rows itself.
+it rather than weighing rows itself. The budget is the reader's: MCP has
+one, REST, which the web reads whole, has none (``OpCtx.page_bytes``).
 
 What it does not do. It cuts on characters, not on grapheme clusters, so a
 combining sequence that straddles the budget lands on two windows; joining
@@ -127,23 +128,28 @@ _PAGE_ENVELOPE_BYTES = 256
 def page[Row](
     rows: Sequence[Row],
     *,
+    budget: int | None,
     as_written: Callable[[Row], Any],
     key: Callable[[Row], list[Any]],
     limit: int = 0,
     beside: int = 0,
 ) -> tuple[list[Row], str | None, bool]:
     """A page of ``rows`` (already in keyset order, fetched as ``limit``+1
-    when a limit is given) that fits the read budget, as ``(items,
+    when a limit is given) that fits ``budget`` bytes, as ``(items,
     next_cursor, truncated)`` with the cursor of ``paging.page``.
 
     Rows cost what they cost: each is charged :func:`wire_size` of
     ``as_written(row)``, the row as the answer writes it, and the page ends
-    before the first row that would take the page past
-    ``READ_BUDGET_BYTES`` less ``beside`` (what the answer carries besides
-    its rows) and the page's own envelope. ``limit`` still bounds the count
-    when the caller asks for fewer. A page holds one row at least: a row
-    larger than the budget is a page of its own, and the read budget windows
-    its texts as it windows any answer's.
+    before the first row that would take the page past ``budget`` less
+    ``beside`` (what the answer carries besides its rows) and the page's
+    own envelope. ``limit`` still bounds the count when the caller asks for
+    fewer. A page holds one row at least: a row larger than the budget is a
+    page of its own, and the read budget windows its texts as it windows any
+    answer's.
+
+    ``budget`` is the reader's, not the list's: an MCP answer has
+    ``READ_BUDGET_BYTES`` (``OpCtx.page_bytes``), a REST answer, which the
+    web reads whole, has None, and then only ``limit`` bounds the page.
 
     Counting rows was the rule before, and rows of one list were measured
     from 400 bytes to 1,600: 250 tasks titled in four-byte characters made
@@ -154,14 +160,15 @@ def page[Row](
     activity in the window) can be read twice or not at all, as with any
     keyset."""
     items, _, _ = paging.page(list(rows), limit, key)
-    room = READ_BUDGET_BYTES - beside - _PAGE_ENVELOPE_BYTES
-    spent = 0
-    for n, row in enumerate(items):
-        # the comma between two rows
-        spent += wire_size(as_written(row)) + 1
-        if spent > room and n > 0:
-            items = items[:n]
-            break
+    if budget is not None:
+        room = budget - beside - _PAGE_ENVELOPE_BYTES
+        spent = 0
+        for n, row in enumerate(items):
+            # the comma between two rows
+            spent += wire_size(as_written(row)) + 1
+            if spent > room and n > 0:
+                items = items[:n]
+                break
     truncated = len(items) < len(rows)
     next_cursor = encode_cursor(key(items[-1])) if (truncated and items) else None
     return items, next_cursor, truncated

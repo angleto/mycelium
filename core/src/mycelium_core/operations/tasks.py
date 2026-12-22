@@ -221,7 +221,7 @@ class TaskDigestOut(BaseModel):
     events: list[DigestEventOut]
     events_from: int = Field(
         default=0,
-        description="Where in the task's events this page's begin: past 0 the page "
+        description="Where in the task's events this page begins: past 0 the page "
         "continues the task the previous page began, and leaves its description out.",
     )
     events_total: int = Field(
@@ -270,16 +270,17 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     credential may not read (tasks, comments, time) are named in
     ``withheld``. To write the report, compose from this and cite each task.
 
-    The answer comes in pages of at most 24,000 bytes, as many tasks as
-    fit: pass ``next_cursor`` back as ``cursor`` for the next, until it is
-    null. The hours are the whole window's on every page. A task whose
-    events do not fit one page goes on over the next: ``events_total`` says
-    how many it has, and the page that continues it says ``events_from``
-    and leaves out the description it already gave. Every event is on
-    exactly one page. One event larger than a page is a page of its own, and
-    over MCP the texts are cut to fit: a text cut says ``<field>_truncated``
-    and its whole ``<field>_bytes``, and read_text with its
-    ``<field>_cursor`` reads on."""
+    Over MCP the answer comes in pages of at most 24,000 bytes, as many
+    tasks as fit: pass ``next_cursor`` back as ``cursor`` for the next,
+    until it is null. Over REST, which the web reads whole, it is one page,
+    every task with all its events. The hours are the whole window's on
+    every page. A task whose events do not fit one page goes on over the
+    next: ``events_total`` says how many it has, and the page that
+    continues it says ``events_from`` and leaves out the description it
+    already gave. Every event is on exactly one page. One event larger than
+    a page is a page of its own, and over MCP the texts are cut to fit: a
+    text cut says ``<field>_truncated`` and its whole ``<field>_bytes``,
+    and read_text with its ``<field>_cursor`` reads on."""
     readable = frozenset(s for s in digest_svc.Section if ctx.may(s.value))
     d = await digest_svc.digest(
         ctx.session,
@@ -300,6 +301,7 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         beside += text_window.wire_size(_digest_head(units[0][0], resumed=True))
     items, out.next_cursor, out.truncated = text_window.page(
         units,
+        budget=ctx.page_bytes,
         as_written=lambda u: _digest_unit(*u),
         key=lambda u: [u[0].last_event_at, u[0].task_id, u[1]],
         beside=beside,

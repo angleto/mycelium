@@ -127,7 +127,8 @@ async def test_a_hostile_description_rebuilds_exactly_from_every_task_tool() -> 
         await _call("add_comment", task_id=task["id"], body=body)
         comments = await _call("list_comments", task_id=task["id"])
         sizes["list_comments"] = _size(comments)
-        assert await _read_on(comments[0]["body"], comments[0].get("body_cursor")) == body
+        first = comments["items"][0]
+        assert await _read_on(first["body"], first.get("body_cursor")) == body
 
     for name, size in sizes.items():
         assert size <= BUDGET + _ENVELOPE, (name, size, sizes)
@@ -374,7 +375,7 @@ async def test_an_edit_between_two_windows_is_stale_not_mixed() -> None:
         # The same for a comment edited between two windows.
         comment = await _call("add_comment", task_id=task["id"], body=body)
         listed = await _call("list_comments", task_id=task["id"])
-        cursor = listed[0]["body_cursor"]
+        cursor = listed["items"][0]["body_cursor"]
         await _call(
             "update_comment",
             comment_id=comment["id"],

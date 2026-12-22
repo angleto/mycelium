@@ -454,8 +454,17 @@ async def test_list_comments_shares_the_budget_and_each_comment_reads_on() -> No
         comments = [_lines(20_000, f"diario {i}") for i in range(3)]
         for c in comments:
             await _call("add_comment", task_id=task["id"], body=c)
-        rows = await _call("list_comments", task_id=task["id"])
-        assert _size(rows) <= BUDGET + _ENVELOPE, _size(rows)
+        rows: list[dict[str, Any]] = []
+        cursor = None
+        while True:
+            got = await _call(
+                "list_comments", task_id=task["id"], **({"cursor": cursor} if cursor else {})
+            )
+            assert _size(got) <= BUDGET + _ENVELOPE, _size(got)
+            rows += got["items"]
+            cursor = got.get("next_cursor")
+            if cursor is None:
+                break
         assert [await _read_on(r["body"], r.get("body_cursor")) for r in rows] == comments
 
 

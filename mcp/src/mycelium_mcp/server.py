@@ -2887,16 +2887,58 @@ async def unassign_task(token: str, org_id: str, task_id: str, user_id: str) -> 
 
 
 @mcp.tool()
-async def list_comments(token: str, org_id: str, task_id: str) -> list[dict[str, Any]]:
+async def list_comments(
+    token: str, org_id: str, task_id: str, limit: int | None = None, cursor: str | None = None
+) -> dict[str, Any]:
     """List a task's work-diary comments (doc_kind='task_description'), oldest
     first. Returns resolved comments too (unlike the SPA, which hides them);
     for open-only use
     list_annotations(doc_kind='task_description', doc_id=task_id, include_resolved=False).
     Each carries ``can_change``: whether you may edit or delete it; where it
-    is false, propose a suggestion instead."""
+    is false, propose a suggestion instead. Returns ``{items, next_cursor,
+    truncated}``: a page holds the comments that fit 24,000 bytes, and
+    ``limit`` fewer if you ask; pass ``next_cursor`` back as ``cursor``
+    until it is null. A comment larger than a page is a page of its own,
+    its body cut with a ``body_cursor`` for read_text."""
+    after = _annotation_after(cursor)
     async with _tenant(token, org_id) as (s, org, user):
-        rows = await tasks.list_comments(s, org_id=org, task_id=uuid.UUID(task_id))
-        return await _annotation_dicts(s, org, user, rows)
+        rows = await tasks.list_comments(
+            s,
+            org_id=org,
+            task_id=uuid.UUID(task_id),
+            limit=(limit + 1) if limit else None,
+            after=after,
+        )
+        return await _annotation_page(s, org, user, rows, limit)
+
+
+def _annotation_after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
+    """Where a page of annotations resumes, from the ``next_cursor`` of the
+    page before (created_at and id, the order they are listed in)."""
+    if not cursor:
+        return None
+    ca, ci = _decode_cursor(cursor)
+    return dt.datetime.fromisoformat(ca), uuid.UUID(ci)
+
+
+async def _annotation_page(
+    session: AsyncSession,
+    org: uuid.UUID,
+    user: uuid.UUID,
+    rows: Sequence[Any],
+    limit: int | None,
+) -> dict[str, Any]:
+    """A page of annotation rows within the read budget, each as
+    :func:`_annotation_dicts` writes it, keyed by created_at and id."""
+    written = list(zip(rows, await _annotation_dicts(session, org, user, rows), strict=True))
+    items, next_cursor, truncated = text_window.page(
+        written,
+        budget=text_window.READ_BUDGET_BYTES,
+        as_written=lambda r: r[1],
+        key=lambda r: [r[0].created_at, r[0].id],
+        limit=limit or 0,
+    )
+    return {"items": [d for _, d in items], "next_cursor": next_cursor, "truncated": truncated}
 
 
 async def _annotation_dicts(
@@ -3073,12 +3115,11 @@ async def list_annotations(
     ``kind`` optionally narrows to 'comment' or 'suggestion'. A
     task's work-diary comments are also reachable via list_comments. For just
     the open/total counts use ``count_annotations``. Returns the paginated
-    envelope ``{items, next_cursor, truncated}``: pass ``limit`` to page, then
-    ``next_cursor`` back as ``cursor`` (keyset, no dupes/gaps)."""
-    after: tuple[dt.datetime, uuid.UUID] | None = None
-    if cursor:
-        cc, ci = _decode_cursor(cursor)
-        after = (dt.datetime.fromisoformat(cc), uuid.UUID(ci))
+    envelope ``{items, next_cursor, truncated}``: a page holds the
+    annotations that fit 24,000 bytes, and ``limit`` fewer if you ask; pass
+    ``next_cursor`` back as ``cursor`` (keyset, no dupes/gaps) until it is
+    null."""
+    after = _annotation_after(cursor)
     async with _tenant(token, org_id) as (s, org, user):
         rows = await annotations_svc.list_for_doc(
             s,
@@ -3091,14 +3132,7 @@ async def list_annotations(
             limit=(limit + 1) if limit else None,
             after=after,
         )
-        items, next_cursor, truncated = _page_envelope(
-            rows, limit or 0, key=lambda a: [a.created_at, a.id]
-        )
-        return {
-            "items": await _annotation_dicts(s, org, user, items),
-            "next_cursor": next_cursor,
-            "truncated": truncated,
-        }
+        return await _annotation_page(s, org, user, rows, limit)
 
 
 @mcp.tool()
@@ -7880,7 +7914,11 @@ async def list_turns(
             after=after,
         )
         items, next_cursor, truncated = text_window.page(
-            rows, as_written=_turn, key=lambda t: [t.ord, t.id], limit=limit or 0
+            rows,
+            budget=text_window.READ_BUDGET_BYTES,
+            as_written=_turn,
+            key=lambda t: [t.ord, t.id],
+            limit=limit or 0,
         )
         return {
             "items": [_turn(t) for t in items],

@@ -20,10 +20,11 @@ the module was run with ``core/src`` and ``mcp/src`` as they are there and
 the tests and conftest of this revision, and every test of it failed.
 
 Its review found the lists: a budget on strings leaves a list of many
-title-sized rows as long as its rows. So the digest and a transcript page by
-the bytes of their rows, every row read exactly once, and a walk over a
-workspace of many rows lists the read tools still past the budget. Those
-tests say what they observed on d7a7bb0a, run the same way.
+title-sized rows as long as its rows. So the digest, a transcript and a
+task's comments page by the bytes of their rows over MCP, every row read
+exactly once, and a walk over a workspace of many rows lists the read tools
+still past the budget. Those tests say what they observed on the revision
+before them (d7a7bb0a, or 08cddf4f for the comments), run the same way.
 """
 
 from __future__ import annotations
@@ -721,14 +722,53 @@ async def test_list_turns_pages_a_transcript_by_the_bytes_of_its_turns() -> None
         assert pages > 1
 
 
+async def test_list_comments_pages_a_long_diary_by_the_bytes_of_its_comments() -> None:
+    """A task with 250 comments as long as a title, listed with no limit:
+    every page within the budget, every comment read exactly once.
+    ``list_annotations`` on the same task pages the same way.
+
+    On 08cddf4f (its ``core/src`` and ``mcp/src``, these tests)
+    ``list_comments`` answered all 250 as one bare list, with no cursor to
+    follow and the later bodies cut empty to share one budget; the walk
+    below measured that list at 169,501 bytes."""
+    from mycelium_core.services import tasks as tasks_svc
+    from mycelium_mcp.server import _PRINCIPAL
+
+    async with _agent():
+        user, org, _token = _PRINCIPAL.get()
+        (task_id,) = await _many_tasks(1)
+        async with tenant_session(str(org), str(user)) as s:
+            for i in range(250):
+                await tasks_svc.add_comment(
+                    s, org_id=org, actor_id=user, task_id=uuid.UUID(task_id), body=_long_title(i)
+                )
+        for tool, args in (
+            ("list_comments", {"task_id": task_id}),
+            ("list_annotations", {"doc_kind": "task_description", "doc_id": task_id}),
+        ):
+            read: list[str] = []
+            cursor = None
+            pages = 0
+            while True:
+                got = await _call(tool, **args, **({"cursor": cursor} if cursor else {}))
+                pages += 1
+                assert isinstance(got, dict), (tool, type(got))
+                assert _wire_size(got) <= BUDGET + _ENVELOPE, (tool, _wire_size(got))
+                read += [r["body"] for r in got["items"]]
+                cursor = got.get("next_cursor")
+                if cursor is None:
+                    break
+            assert sorted(read) == sorted(_long_title(i) for i in range(250)), tool
+            assert len(read) == 250 and pages > 1, (tool, len(read), pages)
+
+
 #: The read tools that a workspace of many rows makes answer past the read
 #: budget and its envelope, because they page their rows by a count (or not
-#: at all): outside the scope of the task that pages ``work_digest`` and
-#: ``list_turns`` by bytes, listed in ADR-0064's limits, each with the size
-#: the walk below measured.
+#: at all): outside the scope of the task that pages ``work_digest``,
+#: ``list_turns``, ``list_comments`` and ``list_annotations`` by bytes, listed
+#: in ADR-0064's limits, each with the size the walk below measured.
 _UNBOUNDED_YET = {
     "graph",  # 312,912 bytes: the dependency graph of 250 tasks, no paging
-    "list_comments",  # 169,501: 250 comments of one task, no paging
     "list_tasks",  # 84,630: 50 rows at its default limit
     "list_notes",  # 75,778: 50 rows at its default limit
 }
