@@ -38,7 +38,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
-from sqlalchemy import and_, delete, func, literal, select, true, union_all, update
+from sqlalchemy import and_, delete, func, literal, or_, select, true, union_all, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,7 +69,11 @@ from mycelium_core.models.agent_session_exchange import (
     SessionAlertLevel,
     SessionAlertPref,
 )
-from mycelium_core.models.agent_session_message import AgentSessionMessage, MessageState
+from mycelium_core.models.agent_session_message import (
+    AgentSessionMessage,
+    MessageKind,
+    MessageState,
+)
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.models.membership import Role
@@ -290,6 +294,11 @@ async def open_session(
     if capabilities is not None:
         said = set(capabilities)
         row.capabilities = [c.value for c in HostCapability if c in said]
+    if row.reported_by != reported_by.value and row.id is not None:
+        # Taken from the orchestrator to a terminal, or back: what was asked
+        # of the other is not for this one. A stop left from before would end
+        # the terminal the person has just opened.
+        await _abandon_queued(session, [row.id], at)
     row.reported_by = reported_by.value
     row.accepts_messages = accepts_messages
     row.person_prompts_reported = person_prompts_reported
@@ -455,7 +464,11 @@ async def note_person_act(
 
 
 async def _abandon_queued(
-    session: AsyncSession, session_ids: Sequence[uuid.UUID], at: dt.datetime
+    session: AsyncSession,
+    session_ids: Sequence[uuid.UUID],
+    at: dt.datetime,
+    *,
+    keep_stops_of_driven: bool = False,
 ) -> None:
     """Every message still queued for these sessions will never be sent.
 
@@ -464,15 +477,32 @@ async def _abandon_queued(
     a closed row can be reopened by a resume, and its new relay must not
     claim what the page already showed as not delivered (docs/adr/0079 §3).
     A ``claimed`` message is left alone: its relay may have written it
-    already, and its outcome, or its silence, says what happened."""
+    already, and its outcome, or its silence, says what happened.
+
+    ``keep_stops_of_driven`` is the idle sweep's: silence is all it knows, and
+    the agent of a session an orchestrator drives outlives its orchestrator
+    (docs/adr/0121, amendment of 2026-12-22, decision 8). A stop waiting for
+    it is handed out when the machine is back."""
     if not session_ids:
         return
+    abandoned = [
+        AgentSessionMessage.session_id.in_(session_ids),
+        AgentSessionMessage.state == MessageState.QUEUED.value,
+    ]
+    if keep_stops_of_driven:
+        driven = select(AgentSession.id).where(
+            AgentSession.id.in_(session_ids),
+            AgentSession.reported_by == SessionReporter.ORCHESTRATOR.value,
+        )
+        abandoned.append(
+            or_(
+                AgentSessionMessage.kind != MessageKind.CLOSE.value,
+                AgentSessionMessage.session_id.not_in(driven),
+            )
+        )
     await session.execute(
         update(AgentSessionMessage)
-        .where(
-            AgentSessionMessage.session_id.in_(session_ids),
-            AgentSessionMessage.state == MessageState.QUEUED.value,
-        )
+        .where(*abandoned)
         .values(state=MessageState.NOT_DELIVERED.value, state_since=at)
         .execution_options(synchronize_session=False)
     )
@@ -685,7 +715,7 @@ async def close_idle(
             .execution_options(synchronize_session=False)
         )
     ).all()
-    await _abandon_queued(session, [row.id for row in closed], at)
+    await _abandon_queued(session, [row.id for row in closed], at, keep_stops_of_driven=True)
     await _forget_turns(session, [row.id for row in closed])
     for row in closed:
         await audit.log(

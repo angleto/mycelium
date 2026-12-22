@@ -75,6 +75,7 @@ Surface = Literal["rest", "mcp"]
 #: registry; ``search_tools`` reads a bound tool's domain from here.
 DOMAINS: frozenset[str] = frozenset(
     {
+        "agents",
         "annotations",
         "attention",
         "billing",
@@ -97,6 +98,7 @@ DOMAINS: frozenset[str] = frozenset(
 #: operations; :func:`load_all` imports every one, which is what a parity
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
+    "mycelium_core.operations.agents",
     "mycelium_core.operations.billing",
     "mycelium_core.operations.connections",
     "mycelium_core.operations.decisions",

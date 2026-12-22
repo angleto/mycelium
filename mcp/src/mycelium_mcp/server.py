@@ -10689,6 +10689,7 @@ async def restore_note_revision(
 # The garden tools are generated from the operation registry (ADR-0068).
 # Imported last: the bindings need this module's registry and tenant opener.
 from mycelium_mcp import (  # noqa: E402,F401
+    tools_agents,
     tools_billing,
     tools_garden,
     tools_kg,

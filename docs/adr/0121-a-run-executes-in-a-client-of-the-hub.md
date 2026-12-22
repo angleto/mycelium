@@ -660,3 +660,38 @@ start agents, need P4 (task 8ef65960) and delegation (task 8a35f199).
 - **Not measured:** a turn of agy that does work, macOS, and many sessions
   against a subscription's limits. The endings and the message during a
   turn were measured once each, on one version.
+
+**What the hub does now** (2026-12-22, task 9310046b): the records of
+decisions 3, 8 and 9, and the hub's half of decision 4. The orchestrator that
+calls them, the pages and the CLI commands are tasks of their own.
+
+- **A machine** is registered whole, at each start, by a credential and a
+  name: projects by name, seats, and per service its models, permission modes
+  and capabilities. The same name under another credential is another
+  machine, so no other token of the person is handed its orders. A path is
+  refused where a name is asked, and so is a field nobody declared.
+- **Why an order did not start** is a value of a closed list. A program's own
+  words name folders.
+- **Expired and uncertain are read off the clock**, not stored: no sweep has
+  to run for an order to stop being startable. A machine is heard for 60 s,
+  an order waits 5 minutes, and one taken is uncertain after 2; the measures
+  are beside the constants (`services/agent_orders.py`).
+- **An order is handed out once, a stop until its outcome is reported.** An
+  order lost on the way costs a retry by the person; a stop lost leaves an
+  agent running, and one carried out twice does nothing more.
+- **Withdrawing an order its machine has already taken** cannot recall it:
+  the session it becomes is asked to end as soon as it is reported.
+- **Stopping one machine and stopping everything are two operations.** With
+  one and an optional machine, a machine left out would stop everything.
+- **A stop is a `close` of ADR-0079.** For a session the orchestrator drives
+  it outlives the idle sweep and the deletion of messages, and is dropped
+  when the person takes the session to a terminal: it would end the terminal.
+  A session with neither relay nor orchestrator is listed as one nothing can
+  end.
+- **An instruction is deleted** with its order, 30 days after its session
+  closed, or after the order's last change if it had none. **Not covered:** an
+  order a model proposed also stays in the request its person confirmed,
+  which ADR-0122 neither rewrites nor deletes and only that person reads. The
+  proposal's row, which a model can read back, leaves the instruction out.
+- **Not covered:** a machine that signs in again is a new one, and a stop
+  waiting for the old one is never handed out.

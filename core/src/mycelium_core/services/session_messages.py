@@ -26,12 +26,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, not_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession
+from mycelium_core.models.agent_session import AgentSession, SessionReporter
 from mycelium_core.models.agent_session_message import (
     MAX_BODY_CHARS,
     AgentSessionMessage,
@@ -94,7 +94,7 @@ def status_of(m: AgentSessionMessage, at: dt.datetime) -> Status:
     return cast(Status, m.state)
 
 
-def _view(m: AgentSessionMessage, at: dt.datetime) -> MessageView:
+def view(m: AgentSessionMessage, at: dt.datetime) -> MessageView:
     return MessageView(
         id=m.id,
         session_id=m.session_id,
@@ -107,14 +107,26 @@ def _view(m: AgentSessionMessage, at: dt.datetime) -> MessageView:
     )
 
 
-async def _require_person(session: AsyncSession, org_id: uuid.UUID, actor_id: uuid.UUID) -> None:
+async def require_person(session: AsyncSession, org_id: uuid.UUID, actor_id: uuid.UUID) -> None:
     if not (await caller_svc.current(session)).is_person:
         raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
     await require_role(session, org_id, actor_id, Role.member)
 
 
+def can_be_closed(s: AgentSession) -> bool:
+    """Whether something on the session's machine carries out a request to
+    end it: its relay, or the orchestrator that drives it, which ends every
+    session it started whether or not its service takes messages."""
+    return s.accepts_messages or s.reported_by == SessionReporter.ORCHESTRATOR.value
+
+
 async def _own_target(
-    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, session_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    session_id: uuid.UUID,
+    to_close: bool = False,
 ) -> AgentSession:
     """An open session the caller opened, whose machine delivers messages.
 
@@ -143,7 +155,7 @@ async def _own_target(
     ).scalar_one_or_none()
     if target is None:
         raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
-    if not target.accepts_messages:
+    if not (can_be_closed(target) if to_close else target.accepts_messages):
         raise UnprocessableError(MessageCode.SESSION_MESSAGES_NOT_ACCEPTED)
     return target
 
@@ -157,7 +169,7 @@ async def send(
     body: str,
 ) -> MessageView:
     """Queue a message for an open session the caller opened."""
-    await _require_person(session, org_id, actor_id)
+    await require_person(session, org_id, actor_id)
     text = body.strip()
     if not text or len(text) > MAX_BODY_CHARS:
         raise UnprocessableError(MessageCode.SESSION_MESSAGE_BODY, max=MAX_BODY_CHARS)
@@ -185,7 +197,7 @@ async def send(
         action="send",
         diff={"session_id": str(session_id)},
     )
-    return _view(msg, at)
+    return view(msg, at)
 
 
 async def request_close(
@@ -204,8 +216,18 @@ async def request_close(
     and frees what its agents held (:func:`record_outcome`). A request
     already waiting is answered again rather than doubled: closing twice
     asks nothing more."""
-    await _require_person(session, org_id, actor_id)
-    await _own_target(session, org_id=org_id, actor_id=actor_id, session_id=session_id)
+    await require_person(session, org_id, actor_id)
+    await _own_target(
+        session, org_id=org_id, actor_id=actor_id, session_id=session_id, to_close=True
+    )
+    return await queue_close(session, org_id=org_id, session_id=session_id, author_id=actor_id)
+
+
+async def queue_close(
+    session: AsyncSession, *, org_id: uuid.UUID, session_id: uuid.UUID, author_id: uuid.UUID
+) -> MessageView:
+    """Write the request to end a session, once. The caller has checked that
+    ``author_id`` may ask it and holds the session's row."""
     at = _now()
     pending = (
         await session.execute(
@@ -219,11 +241,11 @@ async def request_close(
         )
     ).scalar_one_or_none()
     if pending is not None:
-        return _view(pending, at)
+        return view(pending, at)
     msg = AgentSessionMessage(
         org_id=org_id,
         session_id=session_id,
-        author_user_id=actor_id,
+        author_user_id=author_id,
         kind=MessageKind.CLOSE.value,
         body="",
         state=MessageState.QUEUED.value,
@@ -234,13 +256,13 @@ async def request_close(
     await audit.log(
         session,
         org_id=org_id,
-        actor_id=actor_id,
+        actor_id=author_id,
         entity="agent_session_message",
         entity_id=msg.id,
         action="request_close",
         diff={"session_id": str(session_id)},
     )
-    return _view(msg, at)
+    return view(msg, at)
 
 
 async def mine(
@@ -252,7 +274,7 @@ async def mine(
 ) -> list[MessageView]:
     """The caller's latest messages to each open session they opened,
     newest first, :data:`PER_SESSION` per session."""
-    await _require_person(session, org_id, actor_id)
+    await require_person(session, org_id, actor_id)
     at = now or _now()
     rank = (
         func.row_number()
@@ -285,7 +307,7 @@ async def mine(
         .scalars()
         .all()
     )
-    return [_view(m, at) for m in rows]
+    return [view(m, at) for m in rows]
 
 
 def _compose(author: str, message_id: uuid.UUID, body: str) -> str:
@@ -406,7 +428,7 @@ async def record_outcome(
                 unless_begun_after=claimed_at,
                 delivered_message_id=msg.id,
             )
-    return _view(msg, at)
+    return view(msg, at)
 
 
 async def _is_open(session: AsyncSession, session_id: uuid.UUID) -> bool:
@@ -426,7 +448,17 @@ async def purge_closed(session: AsyncSession, *, now: dt.datetime | None = None)
     old_sessions = select(AgentSession.id).where(AgentSession.closed_at < cutoff)
     deleted = await session.execute(
         delete(AgentSessionMessage)
-        .where(AgentSessionMessage.session_id.in_(old_sessions))
+        .where(
+            AgentSessionMessage.session_id.in_(old_sessions),
+            # A stop still waiting for a machine that was off for a month. It
+            # carries no words, and dropping it would leave its agent running.
+            not_(
+                and_(
+                    AgentSessionMessage.kind == MessageKind.CLOSE.value,
+                    AgentSessionMessage.state == MessageState.QUEUED.value,
+                )
+            ),
+        )
         .returning(AgentSessionMessage.id)
         .execution_options(synchronize_session=False)
     )

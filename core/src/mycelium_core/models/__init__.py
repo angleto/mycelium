@@ -9,6 +9,7 @@ from mycelium_core.models.adjudication import (
     AdjudicationStep,
     AdjudicationStepKind,
 )
+from mycelium_core.models.agent_order import AgentMachine, AgentOrder
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 from mycelium_core.models.agent_session import AgentSession
 from mycelium_core.models.agent_session_exchange import (
@@ -251,6 +252,8 @@ __all__ = [
     "AdjudicationStatus",
     "AdjudicationStep",
     "AdjudicationStepKind",
+    "AgentMachine",
+    "AgentOrder",
     "AgentRun",
     "AgentRunStatus",
     "AgentSession",
