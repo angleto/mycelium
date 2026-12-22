@@ -136,9 +136,20 @@ def test_the_orientation_is_read_from_its_entry(
 
 
 @pytest.mark.parametrize("length", range(0, 24))
-def test_a_cut_exif_block_is_read_as_no_orientation(length: int) -> None:
+def test_a_cut_exif_block_is_read_as_far_as_it_goes(length: int) -> None:
+    """A block cut in its header is one Pillow 12.2 fails on (``exif_transpose``
+    raises on 1 to 7 bytes, the browsers draw the file upright), so the file
+    is refused: stored without it, Pillow would draw what it could not. Cut
+    in its directory, no reader finds the entry; whole, every reader turns it.
+    Until the eighth round the walk stored the first case upright, measured
+    on d88f350b with Pillow on the upload."""
     whole = _exif([(0x0112, 3, 1, struct.pack("<Hxx", 6))])
-    with Image.open(io.BytesIO(_store(png(chunk(b"eXIf", whole[:length]), STILL)))) as im:
+    source = png(chunk(b"eXIf", whole[:length]), STILL)
+    if 1 <= length < 8:
+        with pytest.raises(ImageRefused):
+            _store(source)
+        return
+    with Image.open(io.BytesIO(_store(source))) as im:
         assert im.size == ((6, 8) if length >= 22 else (8, 6))
 
 
@@ -211,3 +222,29 @@ def test_a_jpeg_scan_the_picture_has_no_room_for_is_refused(progressive: bool) -
     for scan in scans:
         with pytest.raises(ImageRefused):
             _store(clean[:-2] + scan + clean[-2:])
+
+
+def test_the_walk_fails_under_a_pillow_configured_otherwise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk asks Pillow what it draws, and the answer stands for a Pillow
+    with its defaults; under another configuration it would decide otherwise,
+    so it does not decide. Under ``LOAD_TRUNCATED_IMAGES`` Pillow reads a
+    zTXt past its limit as empty: the walk stored such a PNG, which it
+    refuses under the defaults (``png-text-ztxt-over-1-mb``).
+
+    Seen failing on d88f350b, 2026-12-23: no ``RuntimeError``, the walk
+    ran."""
+    from PIL import ImageFile, PngImagePlugin
+
+    buffer = io.BytesIO()
+    Image.new("L", (1, 1)).save(buffer, "PNG")
+    for module, name, value in (
+        (ImageFile, "LOAD_TRUNCATED_IMAGES", True),
+        (PngImagePlugin, "MAX_TEXT_CHUNK", 1 << 30),
+        (PngImagePlugin, "MAX_TEXT_MEMORY", 1 << 30),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, name, value)
+            with pytest.raises(RuntimeError, match="otherwise than its defaults"):
+                make_storable(buffer.getvalue(), max_pixels=1_000)

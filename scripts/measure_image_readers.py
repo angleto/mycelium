@@ -1,6 +1,6 @@
 """Draw every cell of the image inventory with Chrome, Firefox and Pillow, as
 uploaded and as stored, and write ADR-0111's inventory table from what they
-show (task 18ed24d1).
+show, with the sentence that counts its decisions (task 18ed24d1).
 
     uv run python scripts/measure_image_readers.py [--write] [--json PATH]
 
@@ -34,6 +34,7 @@ import socketserver
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 from pathlib import Path
 from typing import Any
@@ -339,7 +340,12 @@ def main() -> int:
     )
     start = text.index("<!-- inventory:begin -->") + len("<!-- inventory:begin -->\n")
     end = text.index("<!-- inventory:end -->")
-    adr.write_text(text[:start] + head + table + "\n" + text[end:], encoding="utf-8")
+    text = text[:start] + head + table + "\n" + text[end:]
+    counted = cells.counts_sentence([row.rsplit("|", 2)[1].strip() for row in rows])
+    start = text.index("<!-- inventory-counts:begin -->") + len("<!-- inventory-counts:begin -->\n")
+    end = text.index("<!-- inventory-counts:end -->")
+    text = text[:start] + textwrap.fill(counted, 75) + "\n" + text[end:]
+    adr.write_text(text, encoding="utf-8")
     return 0
 
 

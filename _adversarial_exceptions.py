@@ -5,11 +5,17 @@ An adversarial assertion is never changed to pass. These cases were written
 when the walk stored their input, and they assert what the stored file
 holds; since the seventh round the input is refused, which stores nothing
 and so leaks nothing, but the assertion as written cannot run. Each stays in
-its suite, unchanged, and is expected to fail with the exception named here:
-``conftest.py`` marks it ``xfail(strict=True)``, so it fails the run as soon
-as the input is stored again, and fails it too if it fails any other way.
-The measurements are the cells of ADR-0111's inventory named beside each,
-drawn by Chrome 159, Firefox 153 and Pillow 12.2.
+its suite, unchanged, and is expected to fail by refusal: ``conftest.py``
+marks it ``xfail(strict=True, raises=ExpectedRefusal)``, and raises
+``ExpectedRefusal`` only when the case failed with the exception its entry
+names *and* the walk refused an image while it ran. So the run fails when
+the input is stored again, cleaned or not: stored with its metadata, the
+case fails on a leak assertion with no refusal behind it, which is not the
+expected failure (until the eighth round an ``AssertionError`` entry
+matched that failure too, and a leak would have stayed an expected one).
+It fails too if the case fails any other way. The measurements are the
+cells of ADR-0111's inventory named beside each, drawn by Chrome 159,
+Firefox 153 and Pillow 12.2.
 
 The upload paths ``api/tests/test_image_metadata_adversarial.py`` covers are
 covered again, with the same assertions, by
@@ -20,6 +26,12 @@ walk stores.
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+
+class ExpectedRefusal(Exception):
+    """An excepted case failed as its entry says, while its input was
+    refused. Raised only by ``conftest.py``, around the exception the case
+    raised."""
 
 
 @dataclass(frozen=True)

@@ -88,35 +88,69 @@ logos, by reportlab's decode check.
    colour management. Refusing every disagreement instead is not something
    a walk can do: whether a PNG pixel names an entry past the palette, which
    readers draw differently, is known only by decoding every pixel.
-3. The orientation is applied only where every reader applies it. A still
-   JPEG whose first APP1 segment is an `Exif\0\0` block, or a still PNG with
-   one `eXIf` before its picture, whose first directory holds orientation
-   entries that are each one SHORT value and agree, is decoded, the
-   orientation applied to the pixels, and encoded again (JPEG with its own
-   quantisation tables, PNG with its colour chunks and profile in their
-   places), and the result must pass the same container walk with nothing to
-   drop, or the request fails as an internal error. Where every reader draws
-   the picture upright (an entry of another type that no reader reads, a
-   value outside 1 to 8, an orientation only in the second directory), the
-   tag goes with the EXIF and nothing turns. Everything else with an
-   orientation other than 1 is refused, because the readers apply it
-   differently: a LONG or SSHORT entry or one of two values (Pillow alone
-   applies it), two entries that differ (Chrome the first, Firefox and
-   Pillow the last), an Exif block behind an APP1 that is not one (Firefox
-   reads only the first APP1), a label `Exif\0\xff` (Chrome alone), an `eXIf` after the
-   picture, labelled or repeated (Pillow alone), an animated PNG (Firefox
-   draws it upright, Chrome and Pillow turn it), and any WebP (Chrome and
-   Firefox never turn one, Pillow turns one whose header flags its EXIF).
+3. The orientation is applied only where every reader applies it. The
+   browsers read it from an EXIF block alone: a still JPEG whose first APP1
+   segment is an `Exif\0\0` block, or a still PNG with one `eXIf` before its
+   picture, whose first directory holds orientation entries that are each
+   one SHORT value and agree; never from a WebP, never from XMP. Pillow reads
+   it from more places than a rule written here would list: the JPEG Exif
+   block with the rest of every later one appended, a PNG `eXIf` or a text
+   chunk keyed `exif` or `Raw profile type exif`, a WebP `EXIF` chunk, and,
+   where that block holds no orientation entry it can load,
+   `tiff:Orientation` anywhere in an XMP packet (a JPEG APP1, a PNG text
+   chunk, a WebP `XMP` chunk). It applies an entry of any type whose value
+   equals 2 to 8, and it fails on blocks it cannot read. So the walk does
+   not model Pillow: it asks Pillow, on a file made of only the pieces of
+   the upload Pillow reads an orientation from
+   (`storable._pillow_orientation`). The answer stands for a Pillow with
+   its defaults, which is what opens a stored file elsewhere; so the walk
+   fails, as an internal error, in a process where Pillow is configured
+   otherwise. WeasyPrint, which the PDF export imports, sets
+   `LOAD_TRUNCATED_IMAGES` for the whole process, under which Pillow reads
+   a zTXt past its limit as empty and draws a cut picture; the export sets
+   it back, and leaves out of a PDF an image it cannot read whole.
+
+   Where the browsers and Pillow apply the same orientation, other than 1,
+   the picture is decoded, the orientation applied to the pixels, and
+   encoded again (JPEG with its own quantisation tables, PNG with its colour
+   chunks and profile in their places), and the result must pass the same
+   container walk with nothing to drop, or the request fails as an internal
+   error. Where every reader draws the picture upright (an entry of a type
+   no reader applies, a value outside 1 to 8, an orientation only in the
+   second directory), its carriers go with the rest of the metadata and
+   nothing turns. Everything else is refused, because the readers would draw
+   the stored file apart: a LONG, SSHORT, SBYTE, RATIONAL, FLOAT or DOUBLE
+   entry, or one of two values (Pillow alone applies it); two entries that
+   differ (Chrome the first, Firefox and Pillow the last); an Exif block
+   behind an APP1 that is not one (Firefox reads only the first APP1), a
+   label `Exif\0\xff` (Chrome alone), a directory that runs on into the next
+   Exif APP1 or a label written twice (Pillow alone); an `eXIf` after the
+   picture, labelled or repeated with another value (Pillow alone); an
+   animated PNG (Firefox draws it upright, Chrome and Pillow turn it); any
+   WebP Pillow turns (Chrome and Firefox never turn one); an orientation in
+   XMP or in a PNG text chunk only (Pillow alone); and a carrier Pillow fails
+   on, since stored without it Pillow would draw a file it could not open:
+   an EXIF block that is not a TIFF structure in a PNG or a WebP, or in a
+   JPEG whose JFIF gives a density, hexadecimal it cannot read, a `zTXt`
+   keyed `exif`. The same holds for anything else the walk drops and Pillow
+   fails on: a JFIF or an Adobe segment too short for its fields, a `zTXt`
+   of another method or one inflating past 1 MB.
 
    Until the seventh round the walk turned every orientation it could read:
    a LONG entry, an animated PNG, a WebP. Each of those files looked turned
    in the reader that applied the orientation and upright in the others, and
    the stored file looked turned in all of them, so it changed what the
    others showed; an Exif block after an XMP APP1 was turned for Firefox,
-   which had shown it upright. The task's own words, "so the image does not
+   which had shown it upright. Until the eighth, it read Pillow's
+   orientation by a rule of its own that knew the EXIF block and three
+   entry types: an orientation in XMP, in a PNG text chunk, in a directory
+   running into the next segment, or in a RATIONAL or FLOAT entry was
+   dropped while Pillow turned the upload, and a block Pillow fails on was
+   dropped while Pillow could not open the upload, so Pillow drew those
+   files otherwise once stored. The task's own words, "so the image does not
    rotate", are kept by refusing what the readers rotate apart. The
-   measurements are the `*-exif-*`, `png-eXIf-*` and `png-acTL-turned*`
-   cells of the inventory.
+   measurements are the `*-exif-*`, `*-xmp-*`, `png-eXIf-*`, `png-text-*`
+   and `png-acTL-turned*` cells of the inventory.
 4. The ICC profile is kept: it is colour data, and dropping it shifts the
    colours of a wide-gamut photo.
 5. HEIC/HEIF, AVIF, TIFF, JPEG XL, JPEG XR, JPEG 2000, camera raw files (those
@@ -181,14 +215,44 @@ What this does not protect against, and where it stops holding:
   279 still palette GIFs and 286 of its 4,924 palette PNGs, and would not be
   what Pillow draws: it paints the background entry, which no pixel need
   name, where a frame is disposed to background.
-- Bytes in a field that is kept whatever its value, because a reader may
-  read it and no rule says which values are honest: a PNG `pHYs` (9 bytes)
-  and the density of a JFIF (5 bytes).
+- Bytes in a field that is kept whatever its value. A reader may read it to
+  draw the picture (its colours, its size on paper, its timing) and no rule
+  says which values are honest, so rewriting it would change how some
+  reader draws and it is kept byte for byte (point 2). Found by flipping,
+  one at a time, each byte of each piece the walk keeps byte for byte, in
+  the first cell of the inventory that keeps it
+  (`test_storable_inventory.py` holds this list to that measurement), the
+  room they leave is, in each file:
+  - PNG: `cHRM` 32 bytes, `mDCV` 24, `pHYs` 9, `cLLI` 8, `bKGD` up to 6,
+    `gAMA` 4, `cICP` 4, `sBIT` up to 4, `sRGB` 1, the name of an `iCCP`
+    profile up to 79; in an animation the play count of `acTL` (4 bytes),
+    and in each frame the sequence number of its `fcTL` and of each of its
+    `fdAT` (4 bytes each) and its delay (4).
+  - JPEG: a JFIF's version, unit and density (7 bytes), and an Adobe
+    segment's version and flags (6 bytes) and its transform (1).
+  - GIF: the screen's background index and pixel aspect ratio (2 bytes), a
+    loop count (2), and in each frame's control its delay (2) and the flags
+    no reader reads.
+  - WebP: the three reserved bytes of `VP8X`, the background colour and the
+    loop count of `ANIM` (6 bytes), and in each frame its duration (3 bytes)
+    and the flags no reader reads.
 - A picture whose readers draw differently a structure the walk would
   have to change is refused rather than changed (point 2), and so is an
-  orientation they apply differently (point 3): those files are not
-  stored, though a browser shows them. On this machine's 102,208 distinct
-  pictures the seventh round refuses 5 more than the sixth (below).
+  orientation they apply differently, or a carrier Pillow fails on
+  (point 3): those files are not stored, though a browser shows them. On
+  this machine's pictures the eighth round refuses none that the seventh
+  stored (below).
+- What the walk spends to ask Pillow (point 3). Pillow is handed the
+  upload's text chunks and inflates each up to 1 MB, 64 MB in all, before
+  it fails on them; and it copies, for each entry of an EXIF block's first
+  directory, what the entry points at, so an EXIF block whose entries point
+  at more bytes in all than the block holds (or than 64 KiB, if more) is
+  refused before Pillow reads it. In a block a camera or an editor writes
+  the values do not overlap, and none of this machine's pictures is
+  refused by it (below).
+- Readers other than the three measured. Safari and the viewers of the
+  operating systems were not drawn; one that reads an orientation where
+  none of the three does would draw a stored file otherwise.
 - The ICC profile's description, which can name a device model.
 - Rows and objects stored before this record, except those the maintenance
   commands move. Cleaning them in place, and deciding what to do with a
@@ -261,6 +325,13 @@ and 3 PNGs with a broken checksum, test files of two PNG decoders' suites
 of corrupt images. It stores none that the sixth refused, and of the files
 both store none comes back the same in one and changed in the other.
 
+On the same machine on 2026-12-23, 102,183 distinct files (every JPEG, PNG,
+GIF and WebP readable outside `/proc`, `/sys`, `/dev`, `/run`, `/tmp` and
+Docker's layers, told by their first bytes), the eighth round's walk and the
+seventh's (d88f350b) refuse the same 61 and store the other 102,122 with
+the same bytes and the same orientation. Asking Pillow refuses no picture
+of this machine: the cells that it refuses are built.
+
 Cost of files built to be slow, before and after the limits of point 7, on
 the same machine under load, `make_storable` alone:
 
@@ -298,14 +369,22 @@ the file. `test_the_walk_decides_as_the_inventory_records` holds the walk to
 the decision of every row, and `test_the_inventory_lists_every_cell_once`
 holds the table to the cells.
 
-Of the 380 cells, 68 are kept as they came, 125 lose a piece, 52 are
-rewritten, moved or rotated, and 135 are refused. Seen on ca90e9ec, the
-sixth round: in 78 of them a reader drew the stored file otherwise.
+<!-- inventory-counts:begin -->
+Of the 441 cells, 68 are kept as they came, 140 lose a piece, 57 are
+rewritten, moved or rotated, and 176 are refused.
+<!-- inventory-counts:end -->
+Seen on ca90e9ec, the sixth round: in 78 of the cells then built a reader
+drew the stored file otherwise. Seen on d88f350b, the seventh round, 2026-12-23
+(`measure_image_readers.py --storable` with that revision's walk): in 44
+of the 441 Pillow drew the stored file otherwise and no browser did, an
+orientation only Pillow reads (in XMP, in a PNG text chunk, in an SBYTE,
+FLOAT, RATIONAL or DOUBLE entry, in a directory running on, under a label
+written twice) or a carrier Pillow fails on; and it refused 3 files every
+reader draws upright once stored, an orientation of two LONG values
+(`*-long-count-2`).
 
 Cells that cannot be built, and why:
 
-- An orientation in a GIF: GIF89a has no EXIF block, and an XMP one is an
-  application extension, dropped as all of them are (`gif-xmp`).
 - An EXIF or ICC chunk inside a WebP frame: a frame holds only its picture,
   and anything else in it is an unknown chunk (`webp-anim-frame-unknown-inside`).
 - A PNG palette pixel past the palette made equal for every reader: it is
@@ -504,7 +583,7 @@ Cells that cannot be built, and why:
 | `png-eXIf-short-II` | PNG eXIf orientation | short II | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `png-eXIf-short-MM` | PNG eXIf orientation | short MM | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `png-eXIf-long` | PNG eXIf orientation | long | none | none | applies 6 | refuse |
-| `png-eXIf-long-count-2` | PNG eXIf orientation | long count 2 | none | none | none | refuse |
+| `png-eXIf-long-count-2` | PNG eXIf orientation | long count 2 | none | none | none | drop eXIf |
 | `png-eXIf-sshort` | PNG eXIf orientation | sshort | none | none | applies 6 | refuse |
 | `png-eXIf-byte` | PNG eXIf orientation | byte | none | none | none | drop eXIf |
 | `png-eXIf-ascii` | PNG eXIf orientation | ascii | none | none | none | drop eXIf |
@@ -516,6 +595,10 @@ Cells that cannot be built, and why:
 | `png-eXIf-second-directory-only` | PNG eXIf orientation | second directory only | none | none | none | drop eXIf |
 | `png-eXIf-directory-at-16` | PNG eXIf orientation | directory at 16 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `png-eXIf-orientation-1` | PNG eXIf orientation | orientation 1 | none | none | none | drop eXIf |
+| `png-eXIf-sbyte` | PNG eXIf orientation | sbyte | none | none | applies 6 | refuse |
+| `png-eXIf-float` | PNG eXIf orientation | float | none | none | applies 6 | refuse |
+| `png-eXIf-rational` | PNG eXIf orientation | rational | none | none | applies 6 | refuse |
+| `png-eXIf-double` | PNG eXIf orientation | double | none | none | applies 6 | refuse |
 | `png-eXIf-after-idat` | PNG eXIf orientation | after IDAT | none | none | applies 6 | refuse |
 | `png-eXIf-labelled` | PNG eXIf orientation | with an Exif\0\0 label | none | none | applies 6 | refuse |
 | `png-eXIf-twice-6-3` | PNG eXIf orientation | twice, 6 then 3 | applies 6 | applies 6 | applies 3 | refuse |
@@ -523,6 +606,27 @@ Cells that cannot be built, and why:
 | `png-eXIf-bad-crc` | PNG eXIf orientation | wrong CRC | none | none | fails | refuse |
 | `png-eXIf-palette` | PNG eXIf orientation | palette, after PLTE | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `png-eXIf-palette-before-plte` | PNG eXIf orientation | palette, before PLTE | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-eXIf-not-tiff` | PNG eXIf orientation | not a TIFF structure | none | none | fails | refuse |
+| `png-text-xmp-itxt` | PNG text orientation | XMP in an iTXt | none | none | applies 6 | refuse |
+| `png-text-xmp-itxt-element` | PNG text orientation | XMP element in an iTXt | none | none | applies 6 | refuse |
+| `png-text-xmp-itxt-compressed` | PNG text orientation | XMP in a compressed iTXt | none | none | applies 6 | refuse |
+| `png-text-xmp-text` | PNG text orientation | XMP in a tEXt | none | none | applies 6 | refuse |
+| `png-text-xmp-ztxt` | PNG text orientation | XMP in a zTXt | none | none | applies 6 | refuse |
+| `png-text-xmp-after-idat` | PNG text orientation | XMP in an iTXt after IDAT | none | none | applies 6 | refuse |
+| `png-text-xmp-beside-exif-6` | PNG text orientation | XMP with 1 beside an eXIf with 6 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `png-text-xmp-beside-exif-without` | PNG text orientation | XMP with 6 beside an eXIf without orientation | none | none | applies 6 | refuse |
+| `png-text-xmp-value-1` | PNG text orientation | XMP with 1 | none | none | none | drop iTXt |
+| `png-text-raw-profile-text` | PNG text orientation | Raw profile in a tEXt | none | none | applies 6 | refuse |
+| `png-text-raw-profile-ztxt` | PNG text orientation | Raw profile in a zTXt | none | none | applies 6 | refuse |
+| `png-text-raw-profile-itxt` | PNG text orientation | Raw profile in an iTXt | none | none | applies 6 | refuse |
+| `png-text-raw-profile-after-idat` | PNG text orientation | Raw profile in a tEXt after IDAT | none | none | applies 6 | refuse |
+| `png-text-raw-profile-beside-exif` | PNG text orientation | Raw profile with 6 beside an eXIf without orientation | none | none | none | drop eXIf; drop zTXt |
+| `png-text-raw-profile-value-1` | PNG text orientation | Raw profile with 1 | none | none | none | drop zTXt |
+| `png-text-raw-profile-not-hex` | PNG text orientation | Raw profile that is not hexadecimal | none | none | fails | refuse |
+| `png-text-exif-key-text` | PNG text orientation | a tEXt keyed exif | none | none | applies 6 | refuse |
+| `png-text-exif-key-ztxt` | PNG text orientation | a zTXt keyed exif | none | none | fails | refuse |
+| `png-text-ztxt-method-1` | PNG text orientation | a zTXt of method 1 | none | none | fails | refuse |
+| `png-text-ztxt-over-1-mb` | PNG text orientation | a zTXt inflating past 1 MB | none | none | fails | refuse |
 | `png-acTL-control` | PNG acTL | 3 plays (control) | rep 2 | rep 2 | loop 3 | keep |
 | `png-acTL-twice` | PNG acTL | twice, 3 then 5 plays | rep 2 | rep 2 | loop 3, 1 frames | refuse |
 | `png-acTL-after-idat` | PNG acTL | after IDAT | rep 0, 1 frames | rep 0, 1 frames | loop 0, 1 frames | drop acTL |
@@ -532,6 +636,7 @@ Cells that cannot be built, and why:
 | `png-acTL-length-9` | PNG acTL | length 9 | rep 0, 1 frames | rep 0, 1 frames | loop 0 | refuse |
 | `png-acTL-turned` | PNG acTL | orientation 6, after acTL | applies 6 | none | applies 6 | refuse |
 | `png-acTL-turned-exif-first` | PNG acTL | orientation 6, before acTL | applies 6 | none | applies 6 | refuse |
+| `png-text-raw-profile-after-second-frame` | PNG text orientation | Raw profile after the second frame of an animation | draws | draws | draws | drop tEXt |
 | `gif-loop-control` | GIF loop block | 03 01, count 3 (control) | rep 3 | rep 3 | loop 3 | keep |
 | `gif-loop-absent` | GIF loop block | none | rep 0 | rep 0 | loop None | keep |
 | `gif-loop-two-sub-blocks` | GIF loop block | two loop sub-blocks, 0 then 3 | rep Infinity | rep 3 | loop 0 | refuse |
@@ -571,6 +676,7 @@ Cells that cannot be built, and why:
 | `gif-plain-text` | GIF other blocks | plain text | ignores | ignores | ignores | drop plain text |
 | `gif-extension-02` | GIF other blocks | extension label 02 | ignores | ignores | ignores | drop extension 02 |
 | `gif-xmp` | GIF other blocks | XMP block | ignores | ignores | ignores | drop application XMP DataXMP |
+| `gif-xmp-orientation` | GIF other blocks | XMP block naming orientation 6 | ignores | ignores | ignores | drop application XMP DataXMP |
 | `gif-trailer-bytes` | GIF other blocks | bytes after the trailer | ignores | ignores | ignores | drop bytes after the trailer |
 | `gif-no-trailer` | GIF other blocks | no trailer | ignores | ignores | ignores | refuse |
 | `gif-frame-partly-outside` | GIF other blocks | first frame partly outside the canvas | applies | applies | applies | keep |
@@ -578,7 +684,7 @@ Cells that cannot be built, and why:
 | `jpeg-exif-short-II` | JPEG Exif orientation | short II | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `jpeg-exif-short-MM` | JPEG Exif orientation | short MM | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `jpeg-exif-long` | JPEG Exif orientation | long | none | none | applies 6 | refuse |
-| `jpeg-exif-long-count-2` | JPEG Exif orientation | long count 2 | none | none | none | refuse |
+| `jpeg-exif-long-count-2` | JPEG Exif orientation | long count 2 | none | none | none | drop APP1 Exif |
 | `jpeg-exif-sshort` | JPEG Exif orientation | sshort | none | none | applies 6 | refuse |
 | `jpeg-exif-byte` | JPEG Exif orientation | byte | none | none | none | drop APP1 Exif |
 | `jpeg-exif-ascii` | JPEG Exif orientation | ascii | none | none | none | drop APP1 Exif |
@@ -590,6 +696,10 @@ Cells that cannot be built, and why:
 | `jpeg-exif-second-directory-only` | JPEG Exif orientation | second directory only | none | none | none | drop APP1 Exif |
 | `jpeg-exif-directory-at-16` | JPEG Exif orientation | directory at 16 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `jpeg-exif-orientation-1` | JPEG Exif orientation | orientation 1 | none | none | none | drop APP1 Exif |
+| `jpeg-exif-sbyte` | JPEG Exif orientation | sbyte | none | none | applies 6 | refuse |
+| `jpeg-exif-float` | JPEG Exif orientation | float | none | none | applies 6 | refuse |
+| `jpeg-exif-rational` | JPEG Exif orientation | rational | none | none | applies 6 | refuse |
+| `jpeg-exif-double` | JPEG Exif orientation | double | none | none | applies 6 | refuse |
 | `jpeg-exif-label-00ff` | JPEG Exif orientation | label Exif\0\xff | applies 6 | none | none | refuse |
 | `jpeg-exif-label-0058` | JPEG Exif orientation | label Exif\0X | applies 6 | none | none | refuse |
 | `jpeg-exif-label-lower-case` | JPEG Exif orientation | label exif\0\0 | none | none | none | drop APP1 |
@@ -603,6 +713,23 @@ Cells that cannot be built, and why:
 | `jpeg-exif-after-sof` | JPEG Exif orientation | after SOF | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `jpeg-exif-after-jfif` | JPEG Exif orientation | after JFIF | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
 | `jpeg-exif-between-scans` | JPEG Exif orientation | between the scans of a progressive picture | none | none | none | drop APP1 Exif |
+| `jpeg-exif-continued` | JPEG Exif orientation | a directory running on into the next Exif APP1 | none | none | applies 6 | refuse |
+| `jpeg-exif-label-twice` | JPEG Exif orientation | label Exif\0\0 twice | none | none | applies 6 | refuse |
+| `jpeg-exif-not-tiff` | JPEG Exif orientation | not a TIFF structure | none | none | none | drop APP1 Exif |
+| `jpeg-exif-not-tiff-with-density` | JPEG Exif orientation | not a TIFF structure, beside a JFIF with a density | none | none | fails | refuse |
+| `jpeg-xmp-attribute` | JPEG XMP orientation | an attribute | none | none | applies 6 | refuse |
+| `jpeg-xmp-element` | JPEG XMP orientation | an element | none | none | applies 6 | refuse |
+| `jpeg-xmp-after-exif-without` | JPEG XMP orientation | after an Exif APP1 without orientation | none | none | applies 6 | refuse |
+| `jpeg-xmp-beside-exif-unknown-type` | JPEG XMP orientation | beside an Exif orientation entry of type 0 | none | none | applies 6 | refuse |
+| `jpeg-xmp-beside-exif-1` | JPEG XMP orientation | with 6 beside an Exif APP1 with 1 | none | none | none | drop APP1 Exif; drop APP1 XMP |
+| `jpeg-xmp-beside-exif-6` | JPEG XMP orientation | with 3 beside an Exif APP1 with 6 | applies 6 | applies 6 | applies 6 | rotate to 8x16 |
+| `jpeg-xmp-beside-exif-not-tiff` | JPEG XMP orientation | beside an Exif APP1 that is not a TIFF structure | none | none | none | drop APP1 Exif; drop APP1 XMP |
+| `jpeg-xmp-twice-1-6` | JPEG XMP orientation | twice, 1 then 6 | none | none | applies 6 | refuse |
+| `jpeg-xmp-twice-6-1` | JPEG XMP orientation | twice, 6 then 1 | none | none | none | drop APP1 XMP |
+| `jpeg-xmp-value-9` | JPEG XMP orientation | value 9 | none | none | none | drop APP1 XMP |
+| `jpeg-xmp-in-a-comment` | JPEG XMP orientation | named in an XML comment | none | none | applies 6 | refuse |
+| `jpeg-xmp-extended` | JPEG XMP orientation | in an extended XMP APP1 | none | none | none | drop APP1 XMP |
+| `jpeg-xmp-between-scans` | JPEG XMP orientation | between the scans of a progressive picture | none | none | none | drop APP1 XMP |
 | `jpeg-jfif-rgb-named` | JPEG JFIF | components named R, G, B, a JFIF (control) | applies | applies | applies | keep |
 | `jpeg-jfif-rgb-named-none` | JPEG JFIF | components named R, G, B, no JFIF | ignores | ignores | ignores | keep |
 | `jpeg-jfif-rgb-named-thumbnail` | JPEG JFIF | components named R, G, B, a JFIF with a thumbnail | applies | applies | applies | rewrite APP0 JFIF |
@@ -612,9 +739,11 @@ Cells that cannot be built, and why:
 | `jpeg-jfif-rgb-named-after-sof` | JPEG JFIF | components named R, G, B, a JFIF after SOF | applies | applies | applies | keep |
 | `jpeg-jfif-twice` | JPEG JFIF | twice | ignores | ignores | ignores | drop APP0 JFIF |
 | `jpeg-jfif-longer` | JPEG JFIF | bytes after its fourteen | ignores | ignores | ignores | rewrite APP0 JFIF |
+| `jpeg-jfif-6` | JPEG JFIF | a JFIF of 6 bytes | draws | draws | fails | refuse |
 | `jpeg-adobe-0` | JPEG Adobe | transform 0 on YCbCr data | applies | applies | applies | keep |
 | `jpeg-adobe-1` | JPEG Adobe | transform 1 (control) | ignores | ignores | ignores | keep |
 | `jpeg-adobe-11` | JPEG Adobe | transform 0, 11 bytes | ignores | ignores | ignores | drop APP14 Adobe |
+| `jpeg-adobe-6` | JPEG Adobe | 6 bytes | draws | draws | fails | refuse |
 | `jpeg-adobe-14` | JPEG Adobe | transform 0, 14 bytes | applies | applies | applies | rewrite APP14 Adobe |
 | `jpeg-adobe-twice-1-0` | JPEG Adobe | twice, 1 then 0 | applies | applies | applies | drop APP14 Adobe |
 | `jpeg-adobe-twice-0-1` | JPEG Adobe | twice, 0 then 1 | ignores | ignores | ignores | drop APP14 Adobe |
@@ -646,7 +775,7 @@ Cells that cannot be built, and why:
 | `webp-exif-short-II` | WebP EXIF orientation | short II | none | none | applies 6 | refuse |
 | `webp-exif-short-MM` | WebP EXIF orientation | short MM | none | none | applies 6 | refuse |
 | `webp-exif-long` | WebP EXIF orientation | long | none | none | applies 6 | refuse |
-| `webp-exif-long-count-2` | WebP EXIF orientation | long count 2 | none | none | none | refuse |
+| `webp-exif-long-count-2` | WebP EXIF orientation | long count 2 | none | none | none | rewrite VP8X; drop EXIF |
 | `webp-exif-sshort` | WebP EXIF orientation | sshort | none | none | applies 6 | refuse |
 | `webp-exif-byte` | WebP EXIF orientation | byte | none | none | none | rewrite VP8X; drop EXIF |
 | `webp-exif-ascii` | WebP EXIF orientation | ascii | none | none | none | rewrite VP8X; drop EXIF |
@@ -658,11 +787,22 @@ Cells that cannot be built, and why:
 | `webp-exif-second-directory-only` | WebP EXIF orientation | second directory only | none | none | none | rewrite VP8X; drop EXIF |
 | `webp-exif-directory-at-16` | WebP EXIF orientation | directory at 16 | none | none | applies 6 | refuse |
 | `webp-exif-orientation-1` | WebP EXIF orientation | orientation 1 | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-sbyte` | WebP EXIF orientation | sbyte | none | none | applies 6 | refuse |
+| `webp-exif-float` | WebP EXIF orientation | float | none | none | applies 6 | refuse |
+| `webp-exif-rational` | WebP EXIF orientation | rational | none | none | applies 6 | refuse |
+| `webp-exif-double` | WebP EXIF orientation | double | none | none | applies 6 | refuse |
 | `webp-exif-labelled` | WebP EXIF orientation | with an Exif\0\0 label | none | none | applies 6 | refuse |
 | `webp-exif-flag-off` | WebP EXIF orientation | EXIF flag off | none | none | none | drop EXIF |
 | `webp-exif-before-bitstream` | WebP EXIF orientation | before the bitstream | none | none | applies 6 | refuse |
 | `webp-exif-lossy` | WebP EXIF orientation | lossy, as cwebp -metadata exif writes it | none | none | applies 6 | refuse |
 | `webp-exif-twice-1-6` | WebP EXIF orientation | twice, 1 then 6 | none | none | none | rewrite VP8X; drop EXIF |
+| `webp-exif-not-tiff` | WebP EXIF orientation | not a TIFF structure | none | none | fails | refuse |
+| `webp-xmp-flagged` | WebP XMP orientation | XMP flag on | none | none | applies 6 | refuse |
+| `webp-xmp-flag-off` | WebP XMP orientation | XMP flag off | none | none | none | drop XMP |
+| `webp-xmp-before-bitstream` | WebP XMP orientation | before the bitstream | none | none | applies 6 | refuse |
+| `webp-xmp-twice-1-6` | WebP XMP orientation | twice, 1 then 6 | none | none | none | rewrite VP8X; drop XMP |
+| `webp-xmp-beside-exif-1` | WebP XMP orientation | with 6 beside an EXIF with 1 | none | none | none | rewrite VP8X; drop EXIF; drop XMP |
+| `webp-xmp-beside-exif-flag-off` | WebP XMP orientation | with 6 beside an EXIF without orientation whose flag is off | none | none | applies 6 | refuse |
 | `webp-iccp-control` | WebP ICCP | before the bitstream (control) | applies | applies | ignores | keep |
 | `webp-iccp-flag-off` | WebP ICCP | ICC flag off | ignores | ignores | ignores | keep |
 | `webp-iccp-flag-without-chunk` | WebP ICCP | ICC flag on, no ICCP | ignores | ignores | ignores | rewrite VP8X |

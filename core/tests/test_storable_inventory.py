@@ -16,6 +16,14 @@ Seen failing on ca90e9ec, the sixth round, on 2026-12-22: the walk decided
 114 of the 380 cells otherwise, and in 78 of them a reader drew the stored
 file otherwise than the upload (``measure_image_readers.py --storable``),
 among them every case of the sixth check.
+
+The eighth round added the cells of what Pillow reads an orientation from
+beyond the EXIF block, or fails on (``*-xmp-*``, ``png-text-*``, the
+``sbyte``, ``float``, ``rational``, ``double``, ``continued``,
+``label-twice`` and ``not-tiff`` encodings, ``jpeg-jfif-6``,
+``jpeg-adobe-6``). Seen failing on d88f350b, 2026-12-23: 47 cells decided
+otherwise, the 44 in which Pillow drew the stored file otherwise and the 3
+``*-long-count-2`` it refused though every reader draws them upright.
 """
 
 from __future__ import annotations
@@ -24,6 +32,7 @@ import io
 import re
 import struct
 import zlib
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,7 +40,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from mycelium_core.storable import ImageRefused, make_storable
+from mycelium_core.storable import ImageRefused, detect, make_storable
 
 MAX_PIXELS = 50_000_000
 ADR = (
@@ -85,8 +94,10 @@ def tiff(
     def entry(tag: int, k: int, c: int, value: int) -> bytes:
         if k in (3, 8):
             field = struct.pack(order + ("H" if k == 3 else "h"), value) + b"\0\0"
-        elif k == 1:
+        elif k in (1, 6):
             field = bytes([value, 0, 0, 0])
+        elif k == 11:
+            field = struct.pack(order + "f", value)
         else:
             field = struct.pack(order + "I", value)
         return struct.pack(order + "HHI", tag, k, c) + field
@@ -101,6 +112,13 @@ def tiff(
         tail = struct.pack(order + "H", 1) + entry(0x0112, 3, 1, ifd1) + bytes(4)
     head = (b"II*\x00" if order == "<" else b"MM\x00*") + struct.pack(order + "I", ifd_offset)
     return head + bytes(ifd_offset - 8) + body + following + tail
+
+
+def pointed(kind: int, value: bytes) -> bytes:
+    """A TIFF structure with one orientation entry whose value, too long to
+    stand in the entry, follows the directory."""
+    entry = struct.pack("<HHII", 0x0112, kind, 1, 8 + 2 + 12 + 4)
+    return b"II*\x00" + struct.pack("<IH", 8, 1) + entry + bytes(4) + value
 
 
 ENCODINGS: list[tuple[str, bytes]] = [
@@ -119,7 +137,41 @@ ENCODINGS: list[tuple[str, bytes]] = [
     ("second-directory-only", tiff(entries=[(0x0131, 3, 1, 1)], ifd1=6)),
     ("directory-at-16", tiff(6, ifd_offset=16)),
     ("orientation-1", tiff(1)),
+    # Types only Pillow reads, which it applies when the value equals 6.
+    ("sbyte", tiff(6, kind=6)),
+    ("float", tiff(6, kind=11)),
+    ("rational", pointed(5, struct.pack("<II", 6, 1))),
+    ("double", pointed(12, struct.pack("<d", 6.0))),
 ]
+
+# An XMP packet naming an orientation, as an editor writes it (an attribute)
+# or as another does (an element). Pillow reads the first of either form
+# anywhere in the packet, the browsers neither.
+XMP_NAMESPACE = b"http://ns.adobe.com/xap/1.0/\0"
+
+
+def xmp_packet(value: bytes = b"6", element: bool = False) -> bytes:
+    rdf = b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    tiff_ns = b'xmlns:tiff="http://ns.adobe.com/tiff/1.0/"'
+    if element:
+        described = (
+            b"<rdf:Description " + tiff_ns + b"><tiff:Orientation>" + value
+            + b"</tiff:Orientation></rdf:Description>"
+        )  # fmt: skip
+    else:
+        described = b"<rdf:Description " + tiff_ns + b' tiff:Orientation="' + value + b'"/>'
+    return b'<x:xmpmeta xmlns:x="adobe:ns:meta/">' + rdf + described + b"</rdf:RDF></x:xmpmeta>"
+
+
+def raw_profile(block: bytes) -> bytes:
+    """An EXIF block as ImageMagick 6 and ExifTool write it in a PNG text
+    chunk keyed ``Raw profile type exif``: a name, a length, then hexadecimal."""
+    hexed = block.hex()
+    lines = "\n".join(hexed[i : i + 72] for i in range(0, len(hexed), 72))
+    return f"\nexif\n{len(block):8d}\n{lines}\n".encode()
+
+
+NO_ORIENTATION = tiff(entries=[(0x0131, 3, 1, 1)])
 
 
 # --- colour profiles ---------------------------------------------------------
@@ -667,6 +719,85 @@ cell(
     halves_palette(before=EXIF_6),
     "orientation",
 )
+cell(
+    "png-eXIf-not-tiff",
+    S,
+    "not a TIFF structure",
+    halves_png(ch(b"eXIf", b"GPS 45.1")),
+    "orientation",
+)
+
+
+def itxt(key: bytes, text: bytes, compressed: bool = False) -> bytes:
+    body = zlib.compress(text) if compressed else text
+    return ch(b"iTXt", key + b"\0" + bytes([compressed, 0]) + b"\0\0" + body)
+
+
+def ztxt(key: bytes, text: bytes, method: int = 0) -> bytes:
+    return ch(b"zTXt", key + b"\0" + bytes([method]) + zlib.compress(text))
+
+
+XMP_KEY = b"XML:com.adobe.xmp"
+RAW_KEY = b"Raw profile type exif"
+S = "PNG text orientation"
+for cid, variation, before, after in (
+    ("xmp-itxt", "XMP in an iTXt", itxt(XMP_KEY, xmp_packet()), b""),
+    ("xmp-itxt-element", "XMP element in an iTXt", itxt(XMP_KEY, xmp_packet(element=True)), b""),
+    (
+        "xmp-itxt-compressed",
+        "XMP in a compressed iTXt",
+        itxt(XMP_KEY, xmp_packet(), compressed=True),
+        b"",
+    ),
+    ("xmp-text", "XMP in a tEXt", ch(b"tEXt", XMP_KEY + b"\0" + xmp_packet()), b""),
+    ("xmp-ztxt", "XMP in a zTXt", ztxt(XMP_KEY, xmp_packet()), b""),
+    ("xmp-after-idat", "XMP in an iTXt after IDAT", b"", itxt(XMP_KEY, xmp_packet())),
+    (
+        "xmp-beside-exif-6",
+        "XMP with 1 beside an eXIf with 6",
+        EXIF_6 + itxt(XMP_KEY, xmp_packet(b"1")),
+        b"",
+    ),
+    (
+        "xmp-beside-exif-without",
+        "XMP with 6 beside an eXIf without orientation",
+        ch(b"eXIf", NO_ORIENTATION) + itxt(XMP_KEY, xmp_packet()),
+        b"",
+    ),
+    ("xmp-value-1", "XMP with 1", itxt(XMP_KEY, xmp_packet(b"1")), b""),
+    (
+        "raw-profile-text",
+        "Raw profile in a tEXt",
+        ch(b"tEXt", RAW_KEY + b"\0" + raw_profile(tiff(6))),
+        b"",
+    ),
+    ("raw-profile-ztxt", "Raw profile in a zTXt", ztxt(RAW_KEY, raw_profile(tiff(6))), b""),
+    ("raw-profile-itxt", "Raw profile in an iTXt", itxt(RAW_KEY, raw_profile(tiff(6))), b""),
+    (
+        "raw-profile-after-idat",
+        "Raw profile in a tEXt after IDAT",
+        b"",
+        ch(b"tEXt", RAW_KEY + b"\0" + raw_profile(tiff(6))),
+    ),
+    (
+        "raw-profile-beside-exif",
+        "Raw profile with 6 beside an eXIf without orientation",
+        ch(b"eXIf", NO_ORIENTATION) + ztxt(RAW_KEY, raw_profile(tiff(6))),
+        b"",
+    ),
+    ("raw-profile-value-1", "Raw profile with 1", ztxt(RAW_KEY, raw_profile(tiff(1))), b""),
+    (
+        "raw-profile-not-hex",
+        "Raw profile that is not hexadecimal",
+        ch(b"tEXt", RAW_KEY + b"\0\nexif\n       4\nGPS!\n"),
+        b"",
+    ),
+    ("exif-key-text", "a tEXt keyed exif", ch(b"tEXt", b"exif\0" + tiff(6)), b""),
+    ("exif-key-ztxt", "a zTXt keyed exif", ztxt(b"exif", tiff(6)), b""),
+    ("ztxt-method-1", "a zTXt of method 1", ztxt(b"Comment", b"GPS 45.1", method=1), b""),
+    ("ztxt-over-1-mb", "a zTXt inflating past 1 MB", ztxt(b"Comment", bytes(1 << 20 | 1)), b""),
+):
+    cell(f"png-text-{cid}", S, variation, halves_png(before, after), "orientation")
 
 
 def apng(actl: bytes | None = None, plays: int = 3, extra: bytes = b"") -> bytes:
@@ -748,6 +879,13 @@ cell(
     "orientation 6, before acTL",
     SIG + ihdr() + EXIF_6 + apng()[33:],
     "orientation",
+    animated=True,
+)
+cell(
+    "png-text-raw-profile-after-second-frame",
+    "PNG text orientation",
+    "Raw profile after the second frame of an animation",
+    apng()[:-12] + ch(b"tEXt", RAW_KEY + b"\0" + raw_profile(tiff(6))) + IEND,
     animated=True,
 )
 
@@ -887,6 +1025,17 @@ cell(
     True,
 )
 cell("gif-xmp", S, "XMP block", gif(before_first=XMP_APP), "effect", PLAIN_GIF, True)
+cell(
+    "gif-xmp-orientation",
+    S,
+    "XMP block naming orientation 6",
+    gif(
+        before_first=b"\x21\xff\x0bXMP DataXMP" + bytes([len(xmp_packet())]) + xmp_packet() + b"\0"
+    ),
+    "effect",
+    PLAIN_GIF,
+    True,
+)
 cell(
     "gif-trailer-bytes",
     S,
@@ -1046,6 +1195,91 @@ cell(
     "orientation",
 )
 
+
+def with_density() -> bytes:
+    """The halves, encoded with a JFIF that gives a density of 72 dpi."""
+    buffer = io.BytesIO()
+    halves().save(buffer, "JPEG", quality=95, dpi=(72, 72))
+    return buffer.getvalue()
+
+
+# A first directory counting two entries, one of them in the next segment.
+_CONTINUED = app1(
+    b"Exif\0\0II*\x00\x08\0\0\0\x02\x00" + struct.pack("<HHI", 0x0131, 3, 1) + b"\1\0\0\0"
+) + app1(b"Exif\0\0" + struct.pack("<HHI", 0x0112, 3, 1) + b"\6\0\0\0" + bytes(4))
+for cid, variation, segments, base in (
+    ("continued", "a directory running on into the next Exif APP1", _CONTINUED, None),
+    ("label-twice", "label Exif\\0\\0 twice", app1(b"Exif\0\0Exif\0\0" + tiff(6)), None),
+    ("not-tiff", "not a TIFF structure", app1(b"Exif\0\0GPS 45.1"), None),
+    (
+        "not-tiff-with-density",
+        "not a TIFF structure, beside a JFIF with a density",
+        app1(b"Exif\0\0GPS 45.1"),
+        with_density(),
+    ),
+):
+    cell(f"jpeg-exif-{cid}", S, variation, jpeg(segments, base), "orientation")
+
+S = "JPEG XMP orientation"
+for cid, variation, segments in (
+    ("attribute", "an attribute", app1(XMP_NAMESPACE + xmp_packet())),
+    ("element", "an element", app1(XMP_NAMESPACE + xmp_packet(element=True))),
+    (
+        "after-exif-without",
+        "after an Exif APP1 without orientation",
+        app1(b"Exif\0\0" + NO_ORIENTATION) + app1(XMP_NAMESPACE + xmp_packet()),
+    ),
+    (
+        "beside-exif-unknown-type",
+        "beside an Exif orientation entry of type 0",
+        app1(b"Exif\0\0" + tiff(6, kind=0)) + app1(XMP_NAMESPACE + xmp_packet()),
+    ),
+    (
+        "beside-exif-1",
+        "with 6 beside an Exif APP1 with 1",
+        app1(b"Exif\0\0" + tiff(1)) + app1(XMP_NAMESPACE + xmp_packet()),
+    ),
+    (
+        "beside-exif-6",
+        "with 3 beside an Exif APP1 with 6",
+        app1(b"Exif\0\0" + tiff(6)) + app1(XMP_NAMESPACE + xmp_packet(b"3")),
+    ),
+    (
+        "beside-exif-not-tiff",
+        "beside an Exif APP1 that is not a TIFF structure",
+        app1(b"Exif\0\0GPS 45.1") + app1(XMP_NAMESPACE + xmp_packet()),
+    ),
+    (
+        "twice-1-6",
+        "twice, 1 then 6",
+        app1(XMP_NAMESPACE + xmp_packet(b"1")) + app1(XMP_NAMESPACE + xmp_packet()),
+    ),
+    (
+        "twice-6-1",
+        "twice, 6 then 1",
+        app1(XMP_NAMESPACE + xmp_packet()) + app1(XMP_NAMESPACE + xmp_packet(b"1")),
+    ),
+    ("value-9", "value 9", app1(XMP_NAMESPACE + xmp_packet(b"9"))),
+    (
+        "in-a-comment",
+        "named in an XML comment",
+        app1(XMP_NAMESPACE + b"<!-- tiff:Orientation>6 -->"),
+    ),
+    (
+        "extended",
+        "in an extended XMP APP1",
+        app1(b"http://ns.adobe.com/xmp/extension/\0" + xmp_packet()),
+    ),
+):
+    cell(f"jpeg-xmp-{cid}", S, variation, jpeg(segments), "orientation")
+cell(
+    "jpeg-xmp-between-scans",
+    S,
+    "between the scans of a progressive picture",
+    before_second_scan(encoded(progressive=True), app1(XMP_NAMESPACE + xmp_packet())),
+    "orientation",
+)
+
 S = "JPEG JFIF"
 REDDISH = encoded(Image.new("RGB", (16, 8), COLOUR))
 JFIF = b"JFIF\0\1\1\0\0\1\0\1\0\0"
@@ -1124,6 +1358,7 @@ cell(
     "effect",
     PLAIN_JPEG,
 )
+cell("jpeg-jfif-6", S, "a JFIF of 6 bytes", jpeg(seg(0xE0, JFIF[:6]), REDDISH, jfif=False))
 
 
 def adobe(transform: int, length: int = 12, extra: bytes = b"") -> bytes:
@@ -1135,6 +1370,7 @@ NO_JFIF = without_jfif(REDDISH)
 cell("jpeg-adobe-0", S, "transform 0 on YCbCr data", jpeg(adobe(0), NO_JFIF), "effect", PLAIN_JPEG)
 cell("jpeg-adobe-1", S, "transform 1 (control)", jpeg(adobe(1), NO_JFIF), "effect", PLAIN_JPEG)
 cell("jpeg-adobe-11", S, "transform 0, 11 bytes", jpeg(adobe(0, 11), NO_JFIF), "effect", PLAIN_JPEG)
+cell("jpeg-adobe-6", S, "6 bytes", jpeg(adobe(0, 6), NO_JFIF))
 cell(
     "jpeg-adobe-14",
     S,
@@ -1349,8 +1585,32 @@ for cid, variation, chunks in (
         [vp8x(0x08), HALVES_LOSSY, (b"EXIF", tiff(6))],
     ),
     ("twice-1-6", "twice, 1 then 6", [vp8x(0x08), HALVES, (b"EXIF", tiff(1)), (b"EXIF", tiff(6))]),
+    ("not-tiff", "not a TIFF structure", [vp8x(0x08), HALVES, (b"EXIF", b"GPS 45.1")]),
 ):
     cell(f"webp-exif-{cid}", S, variation, riff(chunks), "orientation")
+
+S = "WebP XMP orientation"
+for cid, variation, chunks in (
+    ("flagged", "XMP flag on", [vp8x(0x04), HALVES, (b"XMP ", xmp_packet())]),
+    ("flag-off", "XMP flag off", [vp8x(0x00), HALVES, (b"XMP ", xmp_packet())]),
+    ("before-bitstream", "before the bitstream", [vp8x(0x04), (b"XMP ", xmp_packet()), HALVES]),
+    (
+        "twice-1-6",
+        "twice, 1 then 6",
+        [vp8x(0x04), HALVES, (b"XMP ", xmp_packet(b"1")), (b"XMP ", xmp_packet())],
+    ),
+    (
+        "beside-exif-1",
+        "with 6 beside an EXIF with 1",
+        [vp8x(0x0C), HALVES, (b"EXIF", tiff(1)), (b"XMP ", xmp_packet())],
+    ),
+    (
+        "beside-exif-flag-off",
+        "with 6 beside an EXIF without orientation whose flag is off",
+        [vp8x(0x04), HALVES, (b"EXIF", NO_ORIENTATION), (b"XMP ", xmp_packet())],
+    ),
+):
+    cell(f"webp-xmp-{cid}", S, variation, riff(chunks), "orientation")
 
 S = "WebP ICCP"
 PLAIN_WEBP = riff([GREY_WEBP])
@@ -1651,6 +1911,23 @@ def inventory_rows() -> list[list[str]]:
     return rows
 
 
+def counts_sentence(decisions: list[str]) -> str:
+    """The sentence of ADR-0111 that counts the decisions of the table,
+    written by ``measure_image_readers.py --write`` beside it."""
+    kept = sum(d == "keep" for d in decisions)
+    refused = sum(d == "refuse" for d in decisions)
+    changed = sum(
+        d.startswith(("rotate", "move")) or "rewrite" in d or "add " in d
+        for d in decisions
+        if d not in ("keep", "refuse")
+    )
+    dropped = len(decisions) - kept - refused - changed
+    return (
+        f"Of the {len(decisions)} cells, {kept} are kept as they came, {dropped} lose a "
+        f"piece, {changed} are rewritten, moved or rotated, and {refused} are refused."
+    )
+
+
 def _recorded() -> dict[str, str]:
     return {row[0].strip("`"): row[-1] for row in inventory_rows()}
 
@@ -1668,3 +1945,182 @@ def test_the_walk_decides_as_the_inventory_records(item: Cell) -> None:
     """The decision ADR-0111 records for the cell, which the readers'
     measurement beside it justifies, is what the walk does."""
     assert decision(item.source, store(item.source)) == _recorded()[item.id]
+
+
+def test_the_counts_are_the_tables() -> None:
+    text = ADR.read_text(encoding="utf-8")
+    start = text.index("<!-- inventory-counts:begin -->") + len("<!-- inventory-counts:begin -->\n")
+    written = " ".join(text[start : text.index("<!-- inventory-counts:end -->")].split())
+    assert written == counts_sentence([row[-1] for row in inventory_rows()]), (
+        "run scripts/measure_image_readers.py --write"
+    )
+
+
+# --- fields kept whatever their value -------------------------------------------
+
+# Every byte the walk keeps whatever its value lies in a field ADR-0111's
+# limits name, or in the picture's own data (task 18ed24d1, eighth round).
+#
+# The limits listed the kept fields by hand, and the seventh check found eight
+# the list left out (``cHRM``, ``mDCV``, ``cLLI``, ``bKGD``, ``gAMA``, ``cICP``,
+# ``sBIT``, the Adobe segment's version and flags). Here the list is measured
+# instead: for each piece the walk keeps byte for byte, in the first cell of the
+# inventory that keeps it, each byte is flipped and the file stored again; a
+# byte stored flipped is one the walk keeps whatever its value. Each such byte
+# must fall in a field ``FIELDS`` declares, under words the limits carry, or in
+# a piece that is the picture itself (``PICTURE``), which the limits name as
+# picture data, tables, palettes and profiles. A declared field no byte falls in
+# is stale, and fails too.
+#
+# Seen failing on d88f350b with its ADR, 2026-12-23: the limits then named a
+# ``pHYs`` and a JFIF's density only, so
+# ``test_every_named_field_is_in_the_limits_and_kept`` failed on the first
+# field it read, ``cHRM``; the flipped bytes of the others (the eight above,
+# ``sRGB``, the ``iCCP`` name, the animation counts, delays, durations and
+# sequence numbers, the GIF screen's two bytes, the WebP reserved bytes and
+# ``ANIM``) were stored as they were on that walk too.
+
+# (format, piece as the inventory names it) -> the fields of free value in
+# it, as (first byte, last byte, words the limits use for it), offsets from
+# the start of the piece, its header included.
+FIELDS: dict[tuple[str, str], list[tuple[int, int, str]]] = {
+    ("PNG", "cHRM"): [(8, 39, "`cHRM` 32 bytes")],
+    ("PNG", "mDCV"): [(8, 31, "`mDCV` 24")],
+    ("PNG", "pHYs"): [(8, 16, "`pHYs` 9")],
+    ("PNG", "cLLI"): [(8, 15, "`cLLI` 8")],
+    ("PNG", "bKGD"): [(8, 13, "`bKGD` up to 6")],
+    ("PNG", "gAMA"): [(8, 11, "`gAMA` 4")],
+    ("PNG", "cICP"): [(8, 11, "`cICP` 4")],
+    ("PNG", "sBIT"): [(8, 11, "`sBIT` up to 4")],
+    ("PNG", "sRGB"): [(8, 8, "`sRGB` 1")],
+    ("PNG", "iCCP"): [(8, 86, "the name of an `iCCP`")],
+    ("PNG", "acTL"): [(12, 15, "the play count of `acTL`")],
+    ("PNG", "fcTL"): [(8, 11, "sequence number of its `fcTL`"), (28, 31, "its delay")],
+    ("PNG", "fdAT"): [(8, 11, "of each of its `fdAT`")],
+    ("JPEG", "APP0 JFIF"): [(9, 15, "a JFIF's version, unit and density")],
+    ("JPEG", "APP14 Adobe"): [(9, 15, "Adobe segment's version and flags")],
+    ("GIF", "screen"): [(11, 12, "background index and pixel aspect ratio")],
+    ("GIF", "control"): [(3, 6, "in each frame's control its delay")],
+    ("GIF", "application NETSCAPE2.0"): [(16, 17, "a loop count")],
+    ("GIF", "application ANIMEXTS1.0"): [(16, 17, "a loop count")],
+    ("WebP", "VP8X"): [(9, 11, "reserved bytes of `VP8X`")],
+    ("WebP", "ANIM"): [(8, 13, "loop count of `ANIM`")],
+    ("WebP", "ANMF"): [(20, 23, "in each frame its duration")],
+}
+
+# Pieces that are the picture, or the part of one a range below names: its
+# geometry, its coded data, its tables, palette, transparency and profile.
+PICTURE: dict[tuple[str, str], list[tuple[int, int]] | None] = {
+    ("PNG", "IHDR"): None,
+    ("PNG", "PLTE"): None,
+    ("PNG", "tRNS"): None,
+    ("PNG", "IDAT"): None,
+    ("PNG", "fdAT"): [(12, 1 << 30)],
+    ("PNG", "iCCP"): [(87, 1 << 30)],
+    ("JPEG", "APP2 ICC"): None,
+    ("JPEG", "DQT"): None,
+    ("JPEG", "DHT"): None,
+    ("JPEG", "SOF"): None,
+    ("JPEG", "SOS"): None,
+    ("JPEG", "DRI"): None,
+    ("GIF", "screen"): [(6, 9)],  # its size
+    ("GIF", "frame"): None,
+    ("WebP", "ALPH"): None,
+    ("WebP", "VP8 "): None,
+    ("WebP", "VP8L"): None,
+    ("WebP", "ICCP"): None,
+    ("WebP", "ANMF"): [(8, 19), (24, 1 << 30)],  # its place and size, its picture
+}
+
+_FORMATS = {b"\x89P": "PNG", b"\xff\xd8": "JPEG", b"GI": "GIF", b"RI": "WebP"}
+
+
+def _pieces(source: bytes) -> list[tuple[str, int, bytes]]:
+    """(name, offset, bytes) of each piece of ``source``, chunk headers
+    included."""
+    if source[:2] == b"RI":
+        out, at = [], 12
+        while at + 8 <= len(source):
+            n = int.from_bytes(source[at + 4 : at + 8], "little")
+            out.append((source[at : at + 4].decode("latin-1"), at, source[at : at + 8 + n]))
+            at += 8 + n + (n & 1)
+        return out
+    out, cursor = [], 0
+    items = _items(source)[0]
+    if source[:2] == b"GI":
+        items = [("screen", source[:13]), *items]
+    for name, raw in items:
+        at = source.find(raw, cursor)
+        if at >= 0:
+            out.append((name, at, raw))
+            cursor = at + len(raw)
+    return out
+
+
+def _flipped(source: bytes, fmt: str, at: int, raw: bytes, k: int) -> bytes | None:
+    mutated = bytearray(source)
+    mutated[at + k] ^= 0x5A
+    if fmt == "PNG":
+        if not 8 <= k < len(raw) - 4:
+            return None  # its length, type or checksum: no field
+        body = bytes(mutated[at + 4 : at + len(raw) - 4])
+        mutated[at + len(raw) - 4 : at + len(raw)] = zlib.crc32(body).to_bytes(4, "big")
+    return bytes(mutated)
+
+
+def _free_bytes() -> dict[tuple[str, str], set[int]]:
+    found: dict[tuple[str, str], set[int]] = defaultdict(set)
+    measured: set[tuple[str, str]] = set()
+    for item in CELLS:
+        stored = store(item.source)
+        if stored is None or _items(stored)[1] != _items(item.source)[1]:
+            continue  # refused, or turned: the encoder wrote what stays
+        fmt = _FORMATS[item.source[:2]]
+        for name, at, raw in _pieces(item.source):
+            key = (fmt, name)
+            if key in measured or raw not in stored:
+                continue
+            measured.add(key)
+            for k in range(len(raw)):
+                mutated = _flipped(item.source, fmt, at, raw, k)
+                if mutated is None or detect(mutated[:64]) != detect(item.source[:64]):
+                    continue  # no field, or no longer an image (a limit of its own)
+                again = store(mutated)
+                if again is not None and mutated[at : at + len(raw)] in again:
+                    found[key].add(k)
+    return found
+
+
+def _free_limits() -> str:
+    text = ADR.read_text(encoding="utf-8")
+    start = text.index("What this does not protect against")
+    return text[start : text.index("## Alternatives rejected")]
+
+
+@pytest.fixture(scope="module")
+def free() -> dict[tuple[str, str], set[int]]:
+    return _free_bytes()
+
+
+def test_every_byte_kept_whatever_its_value_is_in_a_named_field(
+    free: dict[tuple[str, str], set[int]],
+) -> None:
+    unnamed = {}
+    for key, offsets in free.items():
+        if key in PICTURE and PICTURE[key] is None:
+            continue
+        ranges = [(a, b) for a, b, _ in FIELDS.get(key, [])] + (PICTURE.get(key) or [])
+        left = sorted(k for k in offsets if not any(a <= k <= b for a, b in ranges))
+        if left:
+            unnamed[key] = left
+    assert not unnamed, f"bytes kept whatever their value, in no named field: {unnamed}"
+
+
+def test_every_named_field_is_in_the_limits_and_kept(
+    free: dict[tuple[str, str], set[int]],
+) -> None:
+    limits = " ".join(_free_limits().split())
+    for key, fields in FIELDS.items():
+        for first, last, words in fields:
+            assert " ".join(words.split()) in limits, f"{key} {words!r} is not in the limits"
+            assert any(first <= k <= last for k in free.get(key, ())), f"{key} {words!r} is stale"

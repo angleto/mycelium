@@ -28,14 +28,17 @@ cleaned like any other JPEG:
   after the end-of-image marker. Nothing is decoded, so the pixels are
   untouched and a file that is already clean comes back byte for byte: the
   operation is idempotent, which keeps a re-upload's bytes and size stable.
-- When EXIF says the picture is rotated (orientation 2 to 8), dropping EXIF
+- When the picture is rotated (orientation 2 to 8), dropping its metadata
   alone would turn it on its side. A still JPEG or PNG whose orientation every
   reader applies is decoded, transposed and re-encoded with Pillow (JPEG with
   the original quantisation tables), and the result goes through the same
-  container walk, which must find nothing to drop. One whose orientation the
-  readers apply differently is refused: any WebP or animated PNG with one, an
-  entry that is not one SHORT value, two that differ, a JPEG Exif block that
-  is not the first APP1 (ADR-0111, point 3).
+  container walk, which must find nothing to drop. The browsers' orientation
+  is read here by the rules measured for them; Pillow's is asked of Pillow,
+  which also reads one from XMP and from PNG text chunks. One the readers
+  apply differently is refused: any WebP or animated PNG with one, an entry
+  that is not one SHORT value, two that differ, a JPEG Exif block that is
+  not the first APP1, an orientation only Pillow finds, a carrier Pillow
+  fails on (ADR-0111, point 3).
 - The ICC colour profile is kept (JPEG ``APP2 ICC_PROFILE``, PNG ``iCCP``,
   WebP ``ICCP``): it is colour data, and dropping it shifts the colours of a
   wide-gamut photo. Its description can name a device model; that is the one
@@ -63,11 +66,16 @@ What this does not protect against:
 - Bytes in a table or a field that is kept and that the picture does not use:
   palette entries no pixel names (up to 765 bytes in each GIF colour table and
   in a PNG ``PLTE``, and up to 255 alphas in a PNG ``tRNS``), a JPEG table no
-  scan reads, the transparent index of a GIF control whose flag is off, and
-  fields kept whatever their value: a PNG ``pHYs`` (9 bytes) and a JFIF's
-  density (5 bytes). Clearing the entries needs every pixel
-  decoded, and Pillow paints one no pixel names when a GIF frame is disposed
-  to its background.
+  scan reads, the transparent index of a GIF control whose flag is off.
+  Clearing the entries needs every pixel decoded, and Pillow paints one no
+  pixel names when a GIF frame is disposed to its background.
+- Fields kept whatever their value, because a reader may read them to draw
+  and no rule says which values are honest: the PNG colour, density and
+  light chunks, an ``iCCP`` name, a JFIF's version, unit and density, an
+  Adobe segment's version, flags and transform, animation counts, delays,
+  durations and sequence numbers, a GIF screen's background index and
+  aspect ratio, a WebP's reserved bytes. ADR-0111's limits give each and
+  its size; ``test_storable_inventory`` finds them by measurement.
 - A picture the walk cannot keep as each of its readers draws it is refused
   rather than changed, so some files a browser shows are not stored.
 - Rows and objects stored before this module existed. They are cleaned when a
@@ -82,6 +90,10 @@ Limits, which protect the memory and the time of the process that decodes:
   bytes, twice while it is being transposed.
 - ``_MAX_DECODE_PASSES`` and ``_MAX_PIECES`` bound the time, which the canvas
   does not: a small file can draw the same picture thousands of times.
+- Asking Pillow an orientation costs what Pillow spends reading the carriers:
+  it inflates each PNG text chunk up to 1 MB, 64 MB in all, and an EXIF
+  block whose first directory points at more than the block's length (or
+  ``_PILLOW_EXIF_COPY_FLOOR``) in all is refused before Pillow copies it.
 - A streamed image is held in memory to be cleaned, so it is bounded by the
   same ceiling as a buffered upload (``attachment_max_bytes_ceiling``).
 """
@@ -90,6 +102,7 @@ from __future__ import annotations
 
 import asyncio
 import enum
+import functools
 import io
 import re
 import struct
@@ -503,6 +516,9 @@ def _walk_jpeg(data: bytes) -> _Walked:
     # for an orientation in (measured: an Exif segment between the scans of a
     # progressive picture is applied by none of them).
     app1: list[bytes] = []
+    # The application segments before the first scan, all Pillow reads a
+    # file's metadata from (``APP2`` aside: see ``_jpeg_pillow_view``).
+    application: list[bytes] = []
     scanned = False
     icc: list[bytes] = []
     # Component id to the share of the picture's samples it holds.
@@ -531,6 +547,8 @@ def _walk_jpeg(data: bytes) -> _Walked:
         if length < 2 or end > n:
             raise _Malformed
         payload = data[pos + 4 : end]
+        if 0xE0 <= marker <= 0xEF and marker != 0xE2 and not scanned:
+            application.append(data[pos:end])
         if marker == 0xDA:  # start of scan: header, then entropy-coded data up to the next marker
             count = payload[0] if payload else 0
             if count == 0 or len(payload) != 4 + 2 * count:
@@ -597,9 +615,19 @@ def _walk_jpeg(data: bytes) -> _Walked:
         out[index] = b""
     if icc and not _jpeg_icc_is_one_profile(icc):
         raise _Malformed
-    return _Walked(
-        b"".join(out), width, height, _jpeg_orientation(app1), decode_samples=int(samples)
+    # The block Pillow reads while it opens the file: the first Exif APP1 and
+    # the rest of every later one.
+    exif: bytes | None = None
+    for segment in application:
+        if segment[1] == 0xE1 and segment[4:10] == b"Exif\x00\x00":
+            exif = segment[4:] if exif is None else exif + segment[10:]
+    pillow = (
+        _pillow_orientation(_jpeg_pillow_view(application), ImageFormat.JPEG, exif)
+        if application
+        else 1
     )
+    orientation = _agreed(_jpeg_orientation(app1), pillow)
+    return _Walked(b"".join(out), width, height, orientation, decode_samples=int(samples))
 
 
 # The channels of a picture, by its colour type: grey, colour, palette, grey
@@ -626,6 +654,9 @@ _PNG_FIXED = {
 _PNG_COLOUR = frozenset({b"cHRM", b"gAMA", b"sRGB", b"cICP", b"mDCV", b"cLLI"})
 # The ancillary chunks that are kept, before the picture and once each.
 _PNG_KNOWN = frozenset(_PNG_FIXED) | {b"iCCP", b"bKGD", b"sBIT", b"tRNS"}
+# The chunks Pillow reads an orientation from, or fails on (see
+# ``_pillow_orientation``). Each is dropped.
+_PNG_PILLOW_CARRIERS = frozenset({b"tEXt", b"zTXt", b"iTXt", b"eXIf"})
 # Those Pillow parses wherever they stand: one of another length makes it
 # fail (a cHRM of 33 bytes) or read what the browsers ignore, so the file is
 # refused. Of another length, the others are ignored by every reader and go.
@@ -739,6 +770,11 @@ def _walk_png(data: bytes) -> _Walked:
     out = [_PNG_SIGNATURE, whole]
     # Each eXIf, and whether it stands before the picture.
     exif: list[tuple[bytes, bool]] = []
+    # The chunks Pillow reads an orientation from, on each side of the
+    # picture; in an animation it stops at the first frame after it.
+    before: list[bytes] = []
+    after: list[bytes] = []
+    pillow_stopped = False
     seen: set[bytes] = set()
     palette = declared = 0
     transparent = suggested = animation = False
@@ -752,6 +788,9 @@ def _walk_png(data: bytes) -> _Walked:
     for ctype, payload, whole in chunks:
         if ctype != b"IDAT" and pictured:
             closed = True
+            pillow_stopped = pillow_stopped or (ctype == b"fcTL" and declared > 1)
+        if ctype in _PNG_PILLOW_CARRIERS and not pillow_stopped:
+            (after if pictured else before).append(whole)
         if ctype == b"IDAT":
             if closed or (header.colour == 3 and not palette):
                 raise _Malformed
@@ -844,7 +883,12 @@ def _walk_png(data: bytes) -> _Walked:
                 seen.add(ctype)
     if not pictured or not filled or frames != declared:
         raise _Malformed
-    orientation = _png_orientation(exif, animated=declared > 0)
+    pillow = (
+        _pillow_orientation(_png_pillow_view(before, after), ImageFormat.PNG)
+        if before or after
+        else 1
+    )
+    orientation = _agreed(_png_orientation(exif, animated=declared > 0), pillow)
     return _Walked(b"".join(out), header.width, header.height, orientation)
 
 
@@ -1106,7 +1150,8 @@ def _walk_webp(data: bytes) -> _Walked:
         raise _Malformed
     out: list[bytes] = []
     width = height = 0
-    exif: bytes | None = None
+    # The EXIF and XMP chunks, which only Pillow reads an orientation from.
+    metadata: list[tuple[bytes, bytes]] = []
     header: bytes | None = None
     has_profile = has_animation = False
     frames = 0
@@ -1153,8 +1198,8 @@ def _walk_webp(data: bytes) -> _Walked:
                 raise _Malformed
             out.append(_riff_chunk(fourcc, payload))
             has_profile = True
-        elif fourcc == b"EXIF" and exif is None:
-            exif = payload
+        elif fourcc in (b"EXIF", b"XMP "):
+            metadata.append((fourcc, payload))
     if animated:
         if not frames:
             raise _Malformed
@@ -1166,10 +1211,12 @@ def _walk_webp(data: bytes) -> _Walked:
         out.append(picture)
     if width == 0 or height == 0:
         raise _Malformed
-    # Neither browser applies a WebP's orientation and Pillow applies the one
-    # the header flags: one other than 1 is seen two ways, so it is refused.
-    if exif is not None and flags & _VP8X_EXIF and _orientation(_unlabelled(exif)) != 1:
-        raise _Malformed
+    # Neither browser applies a WebP's orientation, so one Pillow applies is
+    # seen two ways and the file is refused.
+    pillow = (
+        _pillow_orientation(_webp_pillow_view(flags, metadata), ImageFormat.WEBP) if metadata else 1
+    )
+    _agreed(1, pillow)
     if header is not None:
         dropped = _VP8X_EXIF | _VP8X_XMP | (0 if has_profile else _VP8X_ICC)
         out.insert(0, _riff_chunk(b"VP8X", bytes([header[0] & ~dropped]) + header[1:]))
@@ -1191,37 +1238,36 @@ _WALKERS: dict[ImageFormat, Callable[[bytes], _Walked]] = {
 # --------------------------------------------------------------------------
 
 
-# What three readers apply, measured on Chrome 159, Firefox 153 and Pillow 12.2
+# What the readers apply, measured on Chrome 159, Firefox 153 and Pillow 12.2
 # (``ImageOps.exif_transpose``, what a Python program calls to apply it) on
-# 2026-12-22, one file for each case:
+# 2026-12-22 and 2026-12-23, one file for each case (the ``*-exif-*``,
+# ``*-xmp-*``, ``png-eXIf-*``, ``png-raw-profile-*`` and ``png-text-*`` cells
+# of ADR-0111's inventory):
 #
-# - Inside the block: Chrome and Firefox apply one orientation entry of type
-#   SHORT and count 1, Chrome the first such entry and Firefox the last. Pillow
-#   applies the last entry, also when it is a LONG, an SSHORT or a SHORT of
-#   count 2. None applies an entry of the second directory, of another type,
-#   or a value outside 1 to 8.
-# - In a JPEG: Firefox reads the first APP1 only, and only when it is labelled
-#   ``Exif\0\0``; Chrome the first APP1 labelled ``Exif\0`` and any sixth byte;
-#   Pillow the first labelled ``Exif\0\0``. None reads one after the first scan.
-# - In a PNG: the browsers read the first ``eXIf`` before the picture and as
-#   the specification writes it; Pillow the last ``eXIf`` anywhere, also one
-#   that opens with ``Exif\0\0``. Firefox applies none to an animated PNG,
-#   Chrome does.
-# - In a WebP: neither browser applies one, still or animated; Pillow applies
-#   the first ``EXIF`` chunk when the header flags it.
+# - The browsers read an orientation from an EXIF block only, and only one
+#   entry of type SHORT and count 1, Chrome the first such entry and Firefox
+#   the last; none of the second directory, of another type, or a value
+#   outside 1 to 8. In a JPEG, Firefox reads the first APP1 only, and only
+#   when it is labelled ``Exif\0\0``; Chrome the first APP1 labelled
+#   ``Exif\0`` and any sixth byte; neither one after the first scan. In a PNG
+#   both read the first ``eXIf`` before the picture as the specification
+#   writes it, and Firefox none in an animated PNG. In a WebP neither reads
+#   one. Neither reads XMP.
+# - Pillow reads more places than any rule written here would list, so it is
+#   not modelled: :func:`_pillow_orientation` asks Pillow itself, on a file
+#   that holds only what it reads an orientation from.
 #
 # So a picture is turned only when every reader would turn it the same way,
 # kept as it is when none would, and refused otherwise.
 
 
 def _orientation(tiff: bytes) -> int | None:
-    """The orientation every reader takes from this EXIF block (a TIFF
-    structure), 1 when none takes one, None when they may take different ones.
+    """The orientation the browsers take from this EXIF block (a TIFF
+    structure), 1 when they take none, None when Chrome and Firefox may take
+    different ones.
 
     Only the twelve-byte entries of the first directory are read, and the
-    value stands in its entry. Pillow's reader copies what every entry points
-    at, and entries may all point at the same bytes: 1 MB of EXIF with 2,000
-    of them took 1.9 GB (measured on 2026-12-21)."""
+    value stands in its entry."""
     order = {b"II*\x00": "<", b"MM\x00*": ">"}.get(tiff[:4])
     if order is None or len(tiff) < 8:
         return 1
@@ -1232,16 +1278,9 @@ def _orientation(tiff: bytes) -> int | None:
     found: set[int] = set()
     for at in range(start + 2, min(start + 2 + 12 * count, len(tiff) - 11), 12):
         tag, kind, values = struct.unpack_from(order + "HHI", tiff, at)
-        if tag != 0x0112:
-            continue
-        short = int(struct.unpack_from(order + "H", tiff, at + 8)[0])
-        if kind == 3 and values == 1:  # SHORT, as the specification writes it
+        if tag == 0x0112 and kind == 3 and values == 1:  # SHORT, as the specification writes it
+            short = int(struct.unpack_from(order + "H", tiff, at + 8)[0])
             found.add(short if 1 <= short <= 8 else 1)
-        elif kind in (3, 4, 8, 9):  # what Pillow reads as a number and the browsers do not
-            wide = int(struct.unpack_from(order + "I", tiff, at + 8)[0])
-            value = short if kind in (3, 8) else wide
-            if values != 1 or 2 <= value <= 8:
-                return None
     if len(found) > 1:
         return None
     return found.pop() if found else 1
@@ -1251,35 +1290,208 @@ def _unlabelled(block: bytes) -> bytes:
     return block[6:] if block[:6] == b"Exif\x00\x00" else block
 
 
-def _jpeg_orientation(app1: list[bytes]) -> int:
-    """The orientation of a JPEG, from its APP1 segments before the first scan."""
+def _jpeg_orientation(app1: list[bytes]) -> int | None:
+    """What the browsers apply to a JPEG, from its APP1 segments before the
+    first scan."""
     if app1 and app1[0][:6] == b"Exif\x00\x00":
-        found = _orientation(app1[0][6:])  # the one segment all three read
-    elif any(_orientation(block[6:]) != 1 for block in app1 if block[:4] == b"Exif"):
-        found = None  # Firefox finds none, the others may
-    else:
-        found = 1
-    if found is None:
-        raise _Malformed
-    return found
+        return _orientation(app1[0][6:])  # the one segment both read
+    if any(_orientation(block[6:]) != 1 for block in app1 if block[:4] == b"Exif"):
+        return None  # Firefox finds none, Chrome may find one
+    return 1
 
 
-def _png_orientation(blocks: list[tuple[bytes, bool]], animated: bool) -> int:
-    """The orientation of a PNG, from its ``eXIf`` chunks, each with whether
-    it stands before the picture. Where the readers would read different
-    chunks, an orientation in any of them is refused."""
+def _png_orientation(blocks: list[tuple[bytes, bool]], animated: bool) -> int | None:
+    """What the browsers apply to a PNG, from its ``eXIf`` chunks, each with
+    whether it stands before the picture. Where they may read different
+    chunks, or Firefox none in an animation, an orientation is None."""
     if len(blocks) == 1 and blocks[0][1] and blocks[0][0][:6] != b"Exif\x00\x00":
         found = _orientation(blocks[0][0])
     else:
         found = 1 if all(_orientation(_unlabelled(b)) == 1 for b, _ in blocks) else None
-    if found is None or (animated and found != 1):
-        raise _Malformed
+    if animated and found != 1:
+        return None
     return found
+
+
+def _agreed(browsers: int | None, pillow: int | None) -> int:
+    """The orientation every reader applies; the file is refused when they
+    differ, or when one of them cannot read it."""
+    if browsers is None or browsers != pillow:
+        raise _Malformed
+    return browsers
+
+
+# What Pillow reads an orientation from (Pillow 12.2, ``Image.getexif`` and
+# the plugins that fill ``info``), so what each file handed to
+# :func:`_pillow_orientation` must hold for it to answer as on the upload:
+#
+# - ``info["exif"]``: a JPEG's first APP1 labelled ``Exif\0\0`` with the
+#   rest of every later one appended (a directory may run on into the next
+#   segment); a PNG's last ``eXIf``, or a ``tEXt`` keyed ``exif`` after it,
+#   whose raw bytes are taken as the block (a ``zTXt`` or ``iTXt`` keyed so
+#   makes Pillow fail); a WebP's first ``EXIF`` chunk when the header flags
+#   it. Any number of ``Exif\0\0`` labels is skipped.
+# - ``info["Raw profile type exif"]``, when there is no ``exif``: a PNG text
+#   chunk (``tEXt``, ``zTXt`` or ``iTXt``) keyed so, hexadecimal after three
+#   lines.
+# - When the block holds no orientation entry Pillow can load (an entry of an
+#   unknown type does not count), the first ``tiff:Orientation="N`` or
+#   ``tiff:Orientation>N`` anywhere in ``info["XML:com.adobe.xmp"]`` (a PNG
+#   text chunk keyed so) or else ``info["xmp"]`` (a JPEG's last APP1 labelled
+#   with the XMP namespace, a PNG ``iTXt`` keyed as above, a WebP's first
+#   ``XMP`` chunk when the header flags it).
+# - A PNG's text chunks are read up to ``IEND``, in an animation only up to
+#   the first frame after the picture; a JPEG's segments up to the first
+#   scan. A GIF fills none of these.
+# - It applies an entry of any type whose value equals 2 to 8 (a RATIONAL
+#   6/1, a FLOAT 6.0), and fails, so draws nothing, on an EXIF block that is
+#   not a TIFF structure in a PNG or a WebP, or in a JPEG whose JFIF gives a
+#   density; on hexadecimal it cannot read; on a ``zTXt`` of another method
+#   or one that inflates past 1 MB; on a JFIF, Adobe or Photoshop segment too
+#   short for its fields.
+
+
+@functools.cache
+def _tiny(fmt: ImageFormat) -> bytes:
+    """A 1x1 picture of ``fmt`` with no metadata, encoded by Pillow: the body
+    the carriers are set around. For a JPEG, everything after its JFIF; for a
+    WebP, its bitstream chunk."""
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    if fmt is ImageFormat.WEBP:
+        Image.new("L", (1, 1)).save(buffer, "WEBP", lossless=True)
+        return buffer.getvalue()[12:]
+    Image.new("L", (1, 1)).save(buffer, _PIL_FORMAT[fmt])
+    data = buffer.getvalue()
+    if fmt is ImageFormat.JPEG:
+        return data[4 + _u16be(data, 4) :]
+    return data[8:]  # IHDR, IDAT, IEND
+
+
+def _jpeg_pillow_view(segments: list[bytes]) -> bytes:
+    """A JPEG with the application segments a JPEG had before its first scan,
+    in their order, around a picture of its own. ``APP2`` is left out: an
+    ``ICC_PROFILE`` is decided by the walk, and an ``MPF`` would make the file
+    a set of pictures it does not hold."""
+    return b"\xff\xd8" + b"".join(segments) + _tiny(ImageFormat.JPEG)
+
+
+def _png_pillow_view(before: list[bytes], after: list[bytes]) -> bytes:
+    """A PNG with the text and ``eXIf`` chunks a PNG had, each on its side of
+    the picture, around a picture of its own."""
+    tiny = _tiny(ImageFormat.PNG)
+    picture = tiny.index(b"IDAT") - 4
+    end = tiny.index(b"IEND") - 4
+    return (
+        _PNG_SIGNATURE
+        + tiny[:picture]
+        + b"".join(before)
+        + tiny[picture:end]
+        + b"".join(after)
+        + tiny[end:]
+    )
+
+
+def _webp_pillow_view(flags: int, metadata: list[tuple[bytes, bytes]]) -> bytes:
+    """A WebP whose header flags what a WebP's header flagged of EXIF and XMP,
+    with its ``EXIF`` and ``XMP`` chunks in their order, around a picture of
+    its own."""
+    header = bytes([flags & (_VP8X_EXIF | _VP8X_XMP)]) + bytes(9)  # a 1x1 canvas
+    body = (
+        _riff_chunk(b"VP8X", header)
+        + _tiny(ImageFormat.WEBP)
+        + b"".join(_riff_chunk(fourcc, payload) for fourcc, payload in metadata)
+    )
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WEBP" + body
+
+
+# Pillow copies, for each entry of an EXIF block's first directory, the bytes
+# the entry points at, and the entries may all point at the same bytes: 1 MB
+# of EXIF with 2,000 of them took 1.9 GB (measured on 2026-12-21). In a block
+# a camera or an editor writes, no two values overlap, so the copies add up
+# to less than the block. Past the larger of the block and this, the file is
+# refused before Pillow reads it.
+_PILLOW_EXIF_COPY_FLOOR = 64 * 1024
+
+
+def _pillow_copies(block: bytes) -> int:
+    """How many bytes Pillow copies to read the first directory of ``block``,
+    counted the way it reads it: entries of a type it does not know are
+    skipped, and the first value past the end of the block ends the read."""
+    from PIL import TiffImagePlugin
+
+    while block[:6] == b"Exif\x00\x00":
+        block = block[6:]
+    order = {b"II": "<", b"MM": ">"}.get(block[:2])
+    if (
+        order is None
+        or len(block) < 8
+        or not block.startswith(tuple(TiffImagePlugin.PREFIXES))
+        or 43 in block[2:4]
+    ):
+        return 0  # not read, or not read past its header
+    units = TiffImagePlugin.ImageFileDirectory_v2._load_dispatch
+    at = struct.unpack_from(order + "I", block, 4)[0]
+    if at + 2 > len(block):
+        return 0
+    total = 0
+    entries = struct.unpack_from(order + "H", block, at)[0]
+    for entry in range(at + 2, at + 2 + 12 * entries, 12):
+        if entry + 12 > len(block):
+            break
+        kind, count, offset = struct.unpack_from(order + "HII", block, entry + 2)
+        size = count * units[kind][0] if kind in units else 0
+        if size > 4:
+            if offset + size > len(block):
+                break
+            total += size
+    return total
+
+
+def _pillow_reads_cheaply(block: object) -> bool:
+    if not isinstance(block, bytes):
+        return True  # Pillow fails on it before copying anything
+    return _pillow_copies(block) <= max(len(block), _PILLOW_EXIF_COPY_FLOOR)
+
+
+# ``ImageOps.exif_transpose`` turns the picture for these values, looked up
+# in a dict as it looks them up, so a 6.0 or a 6/1 turns it too.
+_PILLOW_TURNS = {value: value for value in range(2, 9)}
+
+
+def _pillow_orientation(view: bytes, fmt: ImageFormat, exif: bytes | None = None) -> int | None:
+    """The orientation Pillow applies to ``view``, a file holding the
+    carriers of an upload (``_*_pillow_view``), as ``ImageOps.exif_transpose``
+    reads it: 1 for none, None when it fails. ``exif`` is the block a JPEG's
+    segments join, which Pillow reads while it opens the file.
+
+    Pillow's warnings (an EXIF block cut short) are not failures: it reads
+    what it can and goes on, and so does this."""
+    from PIL import ExifTags, Image
+
+    if exif is not None and not _pillow_reads_cheaply(exif):
+        return None
+    try:
+        with Image.open(io.BytesIO(view), formats=[_PIL_FORMAT[fmt]]) as im:
+            im.load()
+            info = im.info
+            block = info.get("exif")
+            if block is None and "Raw profile type exif" in info:
+                text = info["Raw profile type exif"]
+                block = bytes.fromhex("".join(text.split("\n")[3:]))
+            if not _pillow_reads_cheaply(block):
+                return None
+            value = im.getexif().get(ExifTags.Base.Orientation, 1)
+            return _PILLOW_TURNS.get(value, 1)
+    except Exception:  # a reader that cannot read a file is what is measured
+        return None
 
 
 _PIL_FORMAT = {
     ImageFormat.JPEG: "JPEG",
     ImageFormat.PNG: "PNG",
+    ImageFormat.WEBP: "WEBP",
 }
 
 
@@ -1347,6 +1559,25 @@ def _rotate(fmt: ImageFormat, walked: _Walked) -> bytes:
 _MAX_DECODE_PASSES = 24
 
 
+def _require_default_pillow() -> None:
+    """Fail when this process reads images with a Pillow configured otherwise
+    than the one ADR-0111 measured. The walk asks Pillow what it draws, and
+    the answer stands for every Pillow that opens the stored file, which runs
+    with the defaults: a module of this process that changes them changes the
+    walk's decisions, silently. WeasyPrint sets ``LOAD_TRUNCATED_IMAGES`` at
+    import (measured with 68.1), under which Pillow reads a zTXt past its
+    limit as empty instead of failing, and draws a cut picture; the export
+    router sets it back. This is no refusal of the upload: the fault is the
+    process's, and it must be seen."""
+    from PIL import ImageFile, PngImagePlugin
+
+    if ImageFile.LOAD_TRUNCATED_IMAGES or (
+        PngImagePlugin.MAX_TEXT_CHUNK,
+        PngImagePlugin.MAX_TEXT_MEMORY,
+    ) != (ImageFile.SAFEBLOCK, 64 * ImageFile.SAFEBLOCK):
+        raise RuntimeError("Pillow is configured otherwise than its defaults in this process")
+
+
 def make_storable(data: bytes, *, max_pixels: int) -> StorableBytes:
     """The bytes to store for ``data``. Synchronous and CPU-bound on images:
     callers in the event loop use :func:`scrub`."""
@@ -1355,6 +1586,7 @@ def make_storable(data: bytes, *, max_pixels: int) -> StorableBytes:
         return StorableBytes(data, None, _MINT)
     if isinstance(kind, RefusedFormat):
         raise ImageRefused(RefusalReason.UNSUPPORTED_FORMAT, format_name=kind.value)
+    _require_default_pillow()
     walk = _WALKERS[kind]
     try:
         walked = walk(data)
