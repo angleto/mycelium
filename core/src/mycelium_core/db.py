@@ -299,7 +299,7 @@ _ROUND_NEEDS_PERSON = "round_needs_person"
 # 0063): a reopen committed in between.
 _DECISION_ROUND_SQLSTATE = "MW002"
 # What the trigger on ``capability_tokens`` raises when the authority minting
-# a capability is not live at the mint (migration 0112,
+# a capability is not live at the mint (migration 0117,
 # ``capability_tokens_born_usable``): the minting credential is refused as
 # it would be at its next authentication.
 _MINT_WITHOUT_AUTHORITY_SQLSTATE = "MW003"

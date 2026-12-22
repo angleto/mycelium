@@ -92,7 +92,7 @@ async def test_a_grant_whose_minter_was_deleted_before_the_migration_is_dead_aft
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0111")
+        await asyncio.to_thread(_alembic, "downgrade", "0116")
         with engine.begin() as conn:
             # Deleted the way it was before the migration: the assistant goes, its
             # tokens cascade, the grant's reference is emptied.

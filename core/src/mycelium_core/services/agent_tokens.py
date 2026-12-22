@@ -280,7 +280,7 @@ async def _call_authenticate_fn(
     if row is None or row[0] is None:
         return None
     # The SECURITY DEFINER function refuses a token whose authority is not
-    # live (``agent_token_authority_since``, migration 0112), so by the time
+    # live (``agent_token_authority_since``, migration 0117), so by the time
     # we get here either the assistant is active or there is no assistant
     # binding (legacy bare token).
     assistant_scope = assistant_scope_from_column(row[5])

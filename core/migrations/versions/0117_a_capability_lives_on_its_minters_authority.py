@@ -113,8 +113,8 @@ mint of every grant made before the deactivation. A grant lives at most an
 hour; the person reactivating an assistant has no way to know which of its
 grants leaked while it was off, and minting a new one costs a tool call.
 
-Revision ID: 0112
-Revises: 0111
+Revision ID: 0117
+Revises: 0116
 Create Date: 2026-12-08
 """
 
@@ -125,8 +125,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0112"
-down_revision: str | None = "0111"
+revision: str = "0117"
+down_revision: str | None = "0116"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

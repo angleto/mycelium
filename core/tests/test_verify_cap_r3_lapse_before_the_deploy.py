@@ -1,9 +1,9 @@
 """Non-author check r3 of task 70138d5e: a lapse of the minter's authority
-that happened before migration 0112 is invisible to its backfill.
+that happened before migration 0117 is invisible to its backfill.
 
-0112 backfills ``authority_since`` with ``created_at`` for every source live
+0117 backfills ``authority_since`` with ``created_at`` for every source live
 at the upgrade. A source that lapsed and came back while no trigger recorded
-it (before the first deploy, or between a downgrade to 0111 and the upgrade
+it (before the first deploy, or between a downgrade to 0116 and the upgrade
 again) is read as live without a break since its creation, so a grant minted
 before the lapse is accepted after the upgrade: ADR-0108 decision 4
 ("reactivation does not bring old grants back") does not hold for it, and the
@@ -47,7 +47,7 @@ def _h(raw: str) -> bytes:
     return hashlib.sha256(raw.encode()).digest()
 
 
-# The lapse and the return, written at 0111 where no trigger sees them.
+# The lapse and the return, written at 0116 where no trigger sees them.
 _LAPSES = {
     "assistant": (
         "UPDATE ai_assistants SET is_active = false WHERE id = :a",
@@ -107,7 +107,7 @@ async def test_a_lapse_before_the_migration_does_not_revive_older_grants(source:
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0111")
+        await asyncio.to_thread(_alembic, "downgrade", "0116")
         params = {"a": assistant, "t": token, "u": user, "o": org}
         lapse, back = _LAPSES[source]
         with engine.begin() as conn:

@@ -214,7 +214,7 @@ async def test_revoking_the_minter_revokes_what_it_delegated() -> None:
         )
         # Refused as a capability that no longer authenticates, the answer
         # the revoked bearer itself gets: whether the minter is live is
-        # decided where the grant is authenticated (migration 0112), not by
+        # decided where the grant is authenticated (migration 0117), not by
         # the route gate, which answered 403 here before.
         assert r.status_code == 401, r.text
         assert r.json()["code"] == "capability_token.invalid", r.text

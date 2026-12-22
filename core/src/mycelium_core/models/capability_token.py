@@ -80,13 +80,13 @@ class CapabilityToken(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     # bearer did -- or when the agent token that did has since been deleted
     # (SET NULL keeps the grant on record). Which of the two is told by
     # ``minted_by_agent``, the fact this reference cannot keep. Neither is
-    # written by the application: the insert trigger of migration 0112
+    # written by the application: the insert trigger of migration 0117
     # derives both (and ``created_at``) from the session's actor, and the
     # update trigger keeps them, so whatever a statement puts here is
     # ignored.
     #
     # With them the capability is a DELEGATION of a live authority:
-    # ``capability_usable`` (migration 0112) honours it only while its
+    # ``capability_usable`` (migration 0117) honours it only while its
     # person and its minter have been live without a break since the mint,
     # and the app-level gate applies the minter's scope to the route. So
     # revoking the agent token, deactivating or deleting its assistant,

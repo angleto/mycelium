@@ -1,6 +1,6 @@
 """Adversarial verification of the capability migration (task 70138d5e), on rows.
 
-Down to 0111 and back up with grants, assistants and memberships in every
+Down to 0116 and back up with grants, assistants and memberships in every
 state the migration has to backfill: what the deploy does to grants that
 already exist, and whether the downgrade keeps them.
 """
@@ -93,7 +93,7 @@ async def test_down_and_up_with_rows() -> None:
 
     engine = sa.create_engine(sync_url, future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0111")
+        await asyncio.to_thread(_alembic, "downgrade", "0116")
         with engine.connect() as conn:
             old = {
                 name: conn.execute(

@@ -106,7 +106,7 @@ async def enforce_route_scope(
         # A capability carries its own ACTION and RESOURCE, checked where it
         # is redeemed, and is usable only while the authority that minted it
         # has been live since the mint (``capability_usable``, migration
-        # 0112). What only this gate can add is the ROUTE: a grant an agent
+        # 0117). What only this gate can add is the ROUTE: a grant an agent
         # credential minted is confined to that credential's current scope,
         # and never reaches a route reserved to a person.
         await _gate_minted_capability(request, token)

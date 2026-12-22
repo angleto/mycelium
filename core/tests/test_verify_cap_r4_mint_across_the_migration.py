@@ -1,9 +1,9 @@
-"""Non-author check r4 of task 70138d5e: a mint that straddles migration 0112.
+"""Non-author check r4 of task 70138d5e: a mint that straddles migration 0117.
 
-0112 now starts every live source's authority at the migration's instant
+0117 now starts every live source's authority at the migration's instant
 (b3245ad9). Two interleavings the down-and-up tests do not reach:
 
-- a grant inserted at 0111 by a transaction still open when the upgrade
+- a grant inserted at 0116 by a transaction still open when the upgrade
   starts: the upgrade waits for it (its foreign keys hold the tables the
   upgrade alters) and the grant, committed before the backfill, must be
   refused after it;
@@ -62,7 +62,7 @@ async def test_a_grant_committed_while_the_upgrade_waits_is_refused_after_it() -
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
     h = hashlib.sha256(uuid.uuid4().bytes).digest()
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0111")
+        await asyncio.to_thread(_alembic, "downgrade", "0116")
         conn = engine.connect()
         tx = conn.begin()
         conn.execute(text(_INSERT), {"o": org, "u": user, "h": h, "r": uuid.uuid4()})
@@ -86,7 +86,7 @@ async def test_a_mint_begun_before_the_upgrade_and_written_after_it_is_refused()
     org, user = await _person()
     engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
     try:
-        await asyncio.to_thread(_alembic, "downgrade", "0111")
+        await asyncio.to_thread(_alembic, "downgrade", "0116")
         conn = engine.connect()
         tx = conn.begin()
         conn.execute(text("SELECT now()"))  # the transaction's instant is fixed here

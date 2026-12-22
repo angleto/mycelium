@@ -180,7 +180,7 @@ class AuthenticatedCapability:
     resource_id: uuid.UUID
     # Whether an agent credential minted the grant. Its LIVENESS is already
     # decided by the time this object exists (``capability_usable``, migration
-    # 0112); what is left for the caller is the route, which only the
+    # 0117); what is left for the caller is the route, which only the
     # app-level gate knows, so the minter's scope rides along.
     minted_by_agent: bool = False
     # The minter's assistant scope, or None when no assistant stands behind
@@ -227,7 +227,7 @@ async def mint(
     # On the database's clock, because the database is what compares it.
     expires_at = await deadline(session, datetime.timedelta(seconds=ttl_seconds))
     # Which CREDENTIAL is minting, and when, are not set here: the database
-    # writes both (``capability_tokens_born_usable``, migration 0112) from
+    # writes both (``capability_tokens_born_usable``, migration 0117) from
     # the actor the session published, because they are the terms the
     # liveness rule compares and the statement that inserts must not choose
     # them. A lookup here, under the session's row-level security, could not
@@ -267,7 +267,7 @@ async def authenticate(
     revoked, or the authority that minted it has not been live without a
     break since the mint (the person active and a member above guest, the
     minting agent credential unrevoked, unexpired and its assistant active;
-    ``capability_usable``, migration 0112).
+    ``capability_usable``, migration 0117).
 
     Does NOT spend: a single-use redemption spends with :func:`spend`, in
     the transaction of the work it guards. The SECURITY DEFINER
@@ -364,7 +364,7 @@ async def spend(session: AsyncSession, *, token_id: uuid.UUID) -> None:
     (task e80237da).
 
     The database decides it, in one statement: an UPDATE conditioned on the
-    row being usable (``capability_usable``, migration 0112: unconsumed,
+    row being usable (``capability_usable``, migration 0117: unconsumed,
     unrevoked, unexpired, its authority live since the mint) and RETURNING
     the row it spent. Revocation, expiry and authority are read again here,
     not only at authentication, because each can change between the two;

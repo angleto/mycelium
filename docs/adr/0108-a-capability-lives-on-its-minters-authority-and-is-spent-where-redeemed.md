@@ -50,7 +50,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
    unexpired, and both the person it is attributed to and, when an agent
    credential minted it, that credential have been live without a break
    since an instant at or before the mint. `capability_usable` (migration
-   0112) states it; `authenticate_capability_token`, through which every
+   0117) states it; `authenticate_capability_token`, through which every
    redemption authenticates, calls it. There is no second copy: the Python
    `minter_authority` is gone, and the route gate takes the minter's scope
    from what authentication returns.
@@ -216,7 +216,7 @@ streaming route (ADR-0087) and the text downloads checked the answer.
   no route would have minted, or publish another actor in its session
   before minting, so this holds against every path of the server and not
   against such a caller.
-- Every grant minted before migration 0112 is refused after it, whoever
+- Every grant minted before migration 0117 is refused after it, whoever
   minted it: a grant in flight at the deploy (at most an hour old) has to be
   minted again.
 - A second use refused while the first is in flight is not retried by the

@@ -1,5 +1,5 @@
 """A capability is honoured only while the authority that minted it has
-been live without a break since the mint (task 70138d5e, migration 0112).
+been live without a break since the mint (task 70138d5e, migration 0117).
 
 Found by the independent verification of 2026-12-06 against 2.6.3: an
 assistant deactivated, its own bearer refused with 401, and the
