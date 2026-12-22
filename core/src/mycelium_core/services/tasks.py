@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Select, and_, case, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -510,7 +511,9 @@ async def create_task(
             tag_id=tag_id,
             on_create=True,
         )
-    for user_id in assignee_ids:
+    assignees = dict.fromkeys(assignee_ids)
+    await identities_svc.require_assignees(session, org_id=org_id, user_ids=assignees)
+    for user_id in assignees:
         session.add(TaskCollaborator(org_id=org_id, task_id=task.id, user_id=user_id))
     await session.flush()
     await audit.log(
@@ -2344,13 +2347,21 @@ async def assign(
     task_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> None:
+    """Add a member to the task's assignees; one already there changes
+    nothing. Only that is answered as done: every integrity error used to be
+    read as "already assigned", so an unknown user was dropped in silence."""
     await require_role(session, org_id, actor_id, Role.member)
     await get_task(session, org_id=org_id, task_id=task_id)
-    try:
-        async with session.begin_nested():
-            session.add(TaskCollaborator(org_id=org_id, task_id=task_id, user_id=user_id))
-            await session.flush()
-    except IntegrityError:
+    await identities_svc.require_assignees(session, org_id=org_id, user_ids=[user_id])
+    added = (
+        await session.execute(
+            pg_insert(TaskCollaborator)
+            .values(org_id=org_id, task_id=task_id, user_id=user_id)
+            .on_conflict_do_nothing(index_elements=["task_id", "user_id"])
+            .returning(TaskCollaborator.user_id)
+        )
+    ).scalar_one_or_none()
+    if added is None:
         return
     await audit.log(
         session,

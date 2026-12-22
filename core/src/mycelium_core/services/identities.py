@@ -16,7 +16,7 @@ identifier returns the existing row instead of conflicting.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -511,6 +511,28 @@ async def require_owner_user(
     if active is not True:
         raise DomainError(MessageCode.IDENTITY_INACTIVE, handle=str(user_id), kind="user")
     return user_id
+
+
+async def require_assignees(
+    session: AsyncSession, *, org_id: uuid.UUID, user_ids: Collection[uuid.UUID]
+) -> None:
+    """Refuse to give a task to somebody who is not a member of its
+    workspace, by name. The foreign key alone accepts any user of the
+    installation, and answers an unknown one with an error nobody reads."""
+    if not user_ids:
+        return
+    members = set(
+        (
+            await session.execute(
+                select(Membership.user_id).where(
+                    Membership.org_id == org_id, Membership.user_id.in_(user_ids)
+                )
+            )
+        ).scalars()
+    )
+    for user_id in user_ids:
+        if user_id not in members:
+            raise DomainError(MessageCode.TASK_ASSIGNEE_NOT_MEMBER, user_id=str(user_id))
 
 
 async def list_handles(session: AsyncSession, *, org_id: uuid.UUID, limit: int = 50) -> list[str]:

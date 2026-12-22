@@ -156,6 +156,10 @@ class MessageCode(enum.StrEnum):
     EMAIL_SYNC_FAILED = "email.sync_failed"
     EMAIL_DRAFT_NOT_FOUND = "email.draft_not_found"
     EMAIL_DRAFT_NOT_READY = "email.draft_not_ready"
+    EMAIL_NOTE_IN_TRASH = "email.note_in_trash"
+    EMAIL_TASK_IN_TRASH = "email.task_in_trash"
+    EMAIL_NOTE_EXISTS = "email.note_exists"
+    EMAIL_TASK_EXISTS = "email.task_exists"
     INSUFFICIENT_CREDITS = "billing.insufficient_credits"
     RATE_CARD_NOT_FOUND = "billing.rate_card_not_found"
     MEMORY_NOT_FOUND = "memory.not_found"
@@ -315,6 +319,7 @@ class MessageCode(enum.StrEnum):
     TASK_ALREADY_CLAIMED = "task.already_claimed"
     TASK_OFFER_NO_RECIPIENTS = "task.offer_no_recipients"
     TASK_OWNER_NOT_MEMBER = "task.owner_not_member"
+    TASK_ASSIGNEE_NOT_MEMBER = "task.assignee_not_member"
     # Possession (migration 0017). Four codes, and they are four because
     # they imply four different next actions for an agent that reads
     # them: take it, wait, re-read, or pick a different task.
@@ -975,6 +980,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.EMAIL_SYNC_FAILED: "Email sync failed: {detail}",
         MessageCode.EMAIL_DRAFT_NOT_FOUND: "Email draft not found",
         MessageCode.EMAIL_DRAFT_NOT_READY: "Email draft is not ready to send",
+        MessageCode.EMAIL_NOTE_IN_TRASH: (
+            "This email already became note {note_id}, which is in the trash: "
+            "restore it rather than make a second one"
+        ),
+        MessageCode.EMAIL_TASK_IN_TRASH: (
+            "This email already became task {task_id}, which is in the trash: "
+            "restore it rather than make a second one"
+        ),
+        MessageCode.EMAIL_NOTE_EXISTS: (
+            "This email already became note {note_id}, which does not carry {tag_ids}: "
+            "moving that note to another client or project is the note's own operation"
+        ),
+        MessageCode.EMAIL_TASK_EXISTS: (
+            "This email already became task {task_id}, which does not carry {tag_ids}: "
+            "moving that task to another client or project is the task's own operation"
+        ),
         MessageCode.INSUFFICIENT_CREDITS: (
             "Not enough credits for this operation; the workspace owner sees the balance"
         ),
@@ -1359,6 +1380,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_OWNER_NOT_MEMBER: (
             "The owner of a task must be an active member of this workspace."
+        ),
+        MessageCode.TASK_ASSIGNEE_NOT_MEMBER: (
+            "{user_id} is not a member of this workspace and cannot be assigned a task."
         ),
         MessageCode.TASK_ALREADY_CLAIMED: ("Task has already been claimed by a member"),
         # Each of these names what the caller should do next, because an
