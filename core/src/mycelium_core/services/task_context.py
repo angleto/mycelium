@@ -1378,44 +1378,43 @@ class _Assembly:
 
     def _for_all(self, raw: list[_Entry]) -> list[_Entry]:
         """The shortest list there is: one line, the call of the first
-        section the order serves, counting every line it stands for. Its
-        length does not follow the rows: a section's name, a reason, a count
-        and a call of fixed form (:func:`_section_calls`)."""
+        section the order serves, or the cursor of the one text it left out,
+        counting every line it stands for. Its length does not follow the
+        rows: a section's name, a reason, a count and a call of fixed form
+        (:func:`_section_calls`) or a cursor."""
         if not raw:
             return []
         present = {e.omission.section for e in raw}
         first = next(x for x in _SERVED if x in present)
         call = self._draft.calls[first]
+        # When all that section left out is the end of one text, its cursor is
+        # the call that has it, and reads it on from where the text stops. A
+        # checker's context of 500 tokens lost the cursor of the handoff it is
+        # there to read as soon as the task had an item or a step: the list was
+        # 294 tokens against its half of 250 and came here (task 0fa73a5c).
+        # Rejected: that cursor and a second line for the rest, which names
+        # neither every section nor, in its one line, everything.
+        mine = [e.omission for e in raw if e.omission.section is first]
+        cursor = mine[0].cursor if len(mine) == 1 else None
         return [
             _Entry(
-                ContextOmission(section=first, reason=LeftOut.listed_all, ask=call, count=len(raw)),
+                ContextOmission(
+                    section=first,
+                    reason=LeftOut.listed_all,
+                    ask=None if cursor is not None else call,
+                    cursor=cursor,
+                    count=len(raw),
+                ),
                 "all",
                 call,
             )
         ]
 
-    def _for_all_but_a_cut(self, raw: list[_Entry]) -> list[_Entry] | None:
-        """The cursor of the cut text the order serves first, and one line for
-        all the rest; None with no cut text, or with nothing else.
-
-        Without this step a checker's context of 500 tokens kept the cursor of
-        the handoff it is there to read only on a task with no item and no
-        step: their line is some twenty tokens longer than the one of a task
-        with neither, and the list then went from 294 tokens, against a share
-        of 250, to its one line for all (task 0fa73a5c)."""
-        cuts = [e for e in raw if e.omission.cursor is not None]
-        first = min(cuts, key=lambda e: _SERVED.index(e.omission.section), default=None)
-        rest = [e for e in raw if e is not first]
-        if first is None or not rest:
-            return None
-        return sorted([first, *self._for_all(rest)], key=lambda e: _ORDER[e.omission.section])
-
     def _fit(self, raw: list[_Entry], room: int) -> list[_Entry]:
         """The longest list that fits ``room`` tokens, shortened a step at a
         time: whole; the section with most lines keeps its first ones and one
         line per kind stands for the rest, then the next section; one line a
-        section, from the section with most lines; one cursor and one line for
-        the rest (:meth:`_for_all_but_a_cut`); one line for all
+        section, from the section with most lines; one line for all
         (:meth:`_for_all`). The last is returned whether or not it fits:
         what the list can cost at most, whatever the rows, is its cost, and
         :meth:`_room` keeps that much of the budget for it."""
@@ -1468,8 +1467,7 @@ class _Assembly:
             index = self._for_section(index, section, counts[section])
             if self._cost(index) <= room:
                 return index
-        beside = self._for_all_but_a_cut(raw)
-        return beside if beside and self._cost(beside) <= room else self._for_all(raw)
+        return self._for_all(raw)
 
     def _body(self) -> str:
         return "\n\n".join([self._intro, *(self._given[i] for i in self._in_order())])

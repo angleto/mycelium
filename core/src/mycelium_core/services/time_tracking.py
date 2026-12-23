@@ -203,7 +203,7 @@ async def running_entries(
                     TimeEntry.worker_id.is_(None),
                     TimeEntry.ended_at.is_(None),
                 )
-                .order_by(TimeEntry.started_at)
+                .order_by(TimeEntry.started_at, TimeEntry.id)
             )
         )
         .scalars()

@@ -115,6 +115,7 @@ READS: dict[str, tuple[dict[str, Any], dict[str, int]]] = {
     "task_leases_list": ({"include_released": True}, {"items": ROWS}),
     "task_moves": ({}, {"items": ROWS}),
     "task_steps": ({"task_id": "{task}"}, {"items": ROWS}),
+    "task_holds": ({"task_id": "{held}"}, {"items": ROWS}),
     "tasks_waiting_for_person": ({}, {"tasks": ROWS - 1}),
     "today": ({}, {}),
     "errands": ({"location": "ufficio"}, {"items": ROWS}),
@@ -165,7 +166,7 @@ READS: dict[str, tuple[dict[str, Any], dict[str, int]]] = {
     # Its time.
     "list_time_entries": ({"task_id": "{task}"}, {"items": ROWS}),
     "get_time_entry": ({"entry_id": "{entry}"}, {}),
-    "list_running_timers": ({}, {}),
+    "list_running_timers": ({}, {"items": ROWS}),
     "time_report": ({}, {}),
     "time_report_by_task": ({}, {}),
     # The conversation, its turns, and the notes a task's work is written in.
@@ -755,6 +756,19 @@ async def _seeded() -> _Seed:
         lambda i: {"predecessor_id": others[i + 1], "reason": _text(i, 490)},
         ROWS - 1,
     )
+    # The task above has started, and nothing holds it any more: one that has not.
+    held_back = await _call("create_task", title="trattenuto")
+    (waiting,) = await seed.rows("tasks", id=held_back["id"])
+    ids["held"] = str(waiting["id"])
+    await seed.copy(
+        "task_dependencies",
+        wait,
+        lambda i: {
+            "successor_id": waiting["id"],
+            "predecessor_id": others[i],
+            "reason": _text(i, 490),
+        },
+    )
     await _call("add_task_relation", task_id=str(tid), other_id=first)
     pair = (await seed.rows("task_relations"))[0]
     pairs = [sorted((tid, o)) for o in others[1:]]
@@ -895,7 +909,14 @@ async def _seeded() -> _Seed:
             "memo": _text(i),
         },
     )
-    await _call("start_timer", task_id=str(tid))
+    # An agent's timer is its worker's; the ones a person reads are theirs.
+    timer = await _call("start_timer", task_id=str(tid))
+    (running,) = await seed.rows("time_entries", id=timer["id"])
+    await seed.copy(
+        "time_entries",
+        running,
+        lambda i: {"task_id": others[i], "worker_id": None, "parallel": True},
+    )
     await _people(seed, tid)
     await seed.add(
         "attachments",
