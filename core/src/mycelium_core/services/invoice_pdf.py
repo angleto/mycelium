@@ -60,6 +60,7 @@ from mycelium_core.services.invoice_format import (
 )
 from mycelium_core.services.payment_methods import (
     MODALITA_PAGAMENTO,
+    due_date,
     resolve_payment,
 )
 
@@ -857,9 +858,10 @@ def build_pdf(
 
     # --- payment block ---
     resolved = resolve_payment(invoice, client, issuer)
+    due = due_date(invoice, client, issuer, document_date)
     if (
         invoice.payment_iban
-        or invoice.payment_due_date
+        or due
         or invoice.payment_terms_days is not None
         or invoice.payment_conditions_code
         or invoice.payment_method_code
@@ -886,11 +888,11 @@ def build_pdf(
                     Paragraph(str(resolved.terms_days), small),
                 ]
             )
-        if invoice.payment_due_date is not None:
+        if due is not None:
             pay_rows.append(
                 [
                     Paragraph(_L(loc, "due_date"), small),
-                    Paragraph(format_date(invoice.payment_due_date, date_fmt), small),
+                    Paragraph(format_date(due, date_fmt), small),
                 ]
             )
         pay = Table(pay_rows, colWidths=[30 * mm, 90 * mm], hAlign="LEFT")

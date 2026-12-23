@@ -16945,6 +16945,8 @@ export interface components {
             payment_iban: string | null;
             /** Payment Due Date */
             payment_due_date: string | null;
+            /** Payment Due Date From Terms */
+            payment_due_date_from_terms: boolean;
             /** Payment Conditions Code */
             payment_conditions_code: string | null;
             /** Payment Method Code */
@@ -17045,6 +17047,10 @@ export interface components {
             date: string;
             /** Payment Due Date */
             payment_due_date: string | null;
+            /** Payment Due Date From Terms */
+            payment_due_date_from_terms: boolean;
+            /** Computed Payment Due Date */
+            computed_payment_due_date: string | null;
             issuer: components["schemas"]["InvoicePreviewParty"] | null;
             client: components["schemas"]["InvoicePreviewParty"] | null;
             /** Lines */

@@ -3344,6 +3344,18 @@ export const en = {
     causale: 'Causale',
     iban: 'Payment IBAN',
     dueDate: 'Payment due date',
+    due: {
+      computed:
+        'Computed from the payment terms: {{date}} if issued today. It counts from the day of issue; enter a date to replace it.',
+      kept: 'Computed from the payment terms: {{date}}, counted from the date this document already has.',
+      fixed: 'Computed from the payment terms on the day of issue.',
+      chosen: 'Set on the invoice: it does not change with the day of issue.',
+      otherwise: 'From the payment terms it would be {{date}}.',
+      useTerms: 'Use the computed date',
+      noTerms: 'No due date: enter one, or the net days.',
+      none: 'This document states no due date.',
+      afterSave: 'Computed from the payment terms: shown once you save.',
+    },
     termsDays: 'Net days',
     condizioni: 'Payment condition',
     modalita: 'Payment method',

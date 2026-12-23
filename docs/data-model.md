@@ -214,6 +214,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
     (`issuer_profiles.timezone`, an IANA name), written with it and never
     recomputed; `year` is the year of that date, and on a draft not issued yet
     only the year it was written in. ADR-0132, migration 0130.
+  - `payment_due_date_from_terms` says whether the payment terms give
+    `payment_due_date`; while they do, a draft not issued yet stores none and
+    the date is counted from `document_date` at the issue. ADR-0132, migration
+    0131.
 - `invoice_lines(invoice_id, ..., natura?, esigibilita_iva?, ritenuta?,
   cassa?, bollo?)`
   - `quantity` / `unit_price` are `Numeric(_,4)` and the XML emits them

@@ -164,9 +164,9 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
         assert "<GiorniTerminiPagamento>30</GiorniTerminiPagamento>" in xml2
 
 
-async def test_terms_days_auto_fills_payment_due_date() -> None:
-    """When terms-days is set and no explicit due-date, the draft service
-    materializes payment_due_date = today + days (so the preview shows it)."""
+async def test_a_due_date_is_computed_until_the_person_sets_one() -> None:
+    """Over REST: the terms give a date the preview shows and the invoice does
+    not store; a date set is kept; null gives the computed one back."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
@@ -179,24 +179,44 @@ async def test_terms_days_auto_fills_payment_due_date() -> None:
                 json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
+        url = f"/invoices/{inv['id']}"
+
+        async def patch(**body: object) -> tuple[object, object]:
+            nonlocal inv
+            r = await c.patch(url, headers=h, json={"expected_version": inv["version"], **body})
+            assert r.status_code == 200, r.text
+            inv = r.json()
+            return inv["payment_due_date"], inv["payment_due_date_from_terms"]
+
+        async def previewed() -> tuple[object, object, object]:
+            p = (await c.get(f"{url}/preview", headers=h)).json()
+            return (
+                p["payment_due_date"],
+                p["payment_due_date_from_terms"],
+                p["computed_payment_due_date"],
+            )
+
         rome = ZoneInfo("Europe/Rome")
         before = dt.datetime.now(rome).date()
-        patched = (
-            await c.patch(
-                f"/invoices/{inv['id']}",
-                headers=h,
-                json={"expected_version": inv["version"], "payment_terms_days": 7},
-            )
-        ).json()
+        assert await patch(payment_terms_days=7) == (None, True)
+        due, from_terms, computed = await previewed()
         after = dt.datetime.now(rome).date()
-        assert patched["payment_terms_days"] == 7
         # The due date counts from today where the ISSUER is (docs/adr/0132),
         # which is neither the UTC date nor this machine's. Read on both sides
         # of the call, so that a midnight falling between them is not a
         # failure; the hours that tell the zones apart are held still in
         # core/tests/test_invoice_issuer_dates.py.
         allowed = {(d + dt.timedelta(days=7)).isoformat() for d in (before, after)}
-        assert patched["payment_due_date"] in allowed
+        assert due in allowed
+        assert (from_terms, computed) == (True, due)
+
+        assert await patch(payment_due_date="2099-12-31") == ("2099-12-31", False)
+        assert await patch(notes="saved again", payment_terms_days=10) == ("2099-12-31", False)
+        assert (await previewed())[:2] == ("2099-12-31", False)
+        assert await patch(payment_due_date=None) == (None, True)
+        due, from_terms, _ = await previewed()
+        assert from_terms is True
+        assert due not in (None, "2099-12-31")
 
 
 async def test_counter_override_rejects_value_below_max_emitted() -> None:

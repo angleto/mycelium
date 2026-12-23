@@ -269,16 +269,16 @@ async def test_the_due_date_counts_from_the_date_in_rome() -> None:
     draft = await desk.draft(NEW_YEAR_IN_ROME)
     async with tenant_session(str(desk.org), str(desk.user)) as s:
         row = await inv.get_invoice(s, org_id=desk.org, actor_id=desk.user, invoice_id=draft)
-        changed = await inv.update_draft(
+        await inv.update_draft(
             s,
             org_id=desk.org,
             actor_id=desk.user,
             invoice_id=draft,
             expected_version=row.version,
             values={"payment_terms_days": 30},
-            clock=at(NEW_YEAR_IN_ROME),
         )
-        assert changed.payment_due_date == dt.date(2027, 1, 31)
+    p = await desk.preview(draft, NEW_YEAR_IN_ROME)
+    assert p.payment_due_date == dt.date(2027, 1, 31)
 
 
 # --- the year is that of the date it is issued on ---------------------------

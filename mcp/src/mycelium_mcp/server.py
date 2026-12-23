@@ -9219,6 +9219,21 @@ def _invoice(i: Invoice) -> dict[str, Any]:
     }
 
 
+async def _invoice_with_due_date(
+    s: AsyncSession, *, org: uuid.UUID, user: uuid.UUID, invoice_id: uuid.UUID
+) -> dict[str, Any]:
+    """The invoice with its due date as REST and the web preview give it: the
+    one it carries, or would carry if it were issued today."""
+    i, p = await invoice_svc.get_preview(s, org_id=org, actor_id=user, invoice_id=invoice_id)
+    computed = p.computed_payment_due_date
+    return {
+        **_invoice(i),
+        "payment_due_date": p.payment_due_date.isoformat() if p.payment_due_date else None,
+        "payment_due_date_from_terms": i.payment_due_date_from_terms,
+        "computed_payment_due_date": computed.isoformat() if computed else None,
+    }
+
+
 # --- AltriDatiGestionali (FatturaPA 2.2.1.16, migration 0088) ---
 
 # The block's four sub-elements. Held as a set so an unrecognised key is
@@ -9622,15 +9637,18 @@ async def update_invoice(
     ``currency``, ``purpose``, ``notes``, ``payment_iban``,
     ``payment_due_date`` ("YYYY-MM-DD"), ``payment_conditions_code``
     (TPxx), ``payment_method_code`` (MPxx) and ``payment_terms_days``
-    (0-365). Any other key is refused. The client and the issuer cannot be
+    (0-365). Any other key is refused. A ``payment_due_date`` you set is a
+    choice and is never moved, whatever the terms: set it only when the
+    person wants that date. null hands it back to the payment terms, counted
+    from the day of issue. The client and the issuer cannot be
     changed on a draft: delete it (``delete_invoice_draft``) and create a
     new one.
 
     ``expected_version`` is the invoice's ``version`` as you last read it.
     A stale one is refused with ``concurrency.stale_version`` and the
     current version: re-read the invoice before retrying, somebody else
-    changed it. The result is the invoice after the edit, with its new
-    ``version``.
+    changed it. The result is the invoice after the edit, as ``get_invoice``
+    gives it, with its new ``version``.
 
     Draft-only (scope ``invoices:write``): once transmitted the invoice is
     immutable, and the correction is a credit note
@@ -9653,7 +9671,7 @@ async def update_invoice(
             expected_version=expected_version,
             values=values,
         )
-        return _invoice(inv)
+        return await _invoice_with_due_date(s, org=org, user=user, invoice_id=inv.id)
 
 
 @mcp.tool()
@@ -9873,13 +9891,16 @@ async def list_invoices(
 @mcp.tool()
 async def get_invoice(token: str, org_id: str, invoice_id: str) -> dict[str, Any]:
     """Read one invoice's status + data (state, SdI status, number, total,
-    conservation). Read-only (scope ``invoices:read``)."""
+    conservation, due date). Read-only (scope ``invoices:read``).
+
+    ``payment_due_date`` is the due date the document carries. While
+    ``payment_due_date_from_terms`` is true on a draft it is not fixed: it is
+    the payment terms counted as if the invoice were issued today, and it is
+    fixed on the day of issue. ``computed_payment_due_date`` is what the terms
+    give, also when a person chose another date."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
-        inv = await invoice_svc.get_invoice(
-            s, org_id=org, actor_id=user, invoice_id=uuid.UUID(invoice_id)
-        )
-        return _invoice(inv)
+        return await _invoice_with_due_date(s, org=org, user=user, invoice_id=uuid.UUID(invoice_id))
 
 
 @mcp.tool()

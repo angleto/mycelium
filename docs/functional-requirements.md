@@ -225,10 +225,15 @@ single GUI/REST/MCP choke point).
   into the counters; a retry re-sends the same file under the same name
   (SdI dedupes by file name) and the inbound reconcile correlates by
   `NomeFile`.
-- Dates: `Data`, the numbering year, the filled due date and the PDF are the
+- Dates: `Data`, the numbering year, the computed due date and the PDF are the
   calendar date in the issuer's time zone on the day of issue, stored then and
   not recomputed (ADR-0132). A December draft issued in January is numbered in
   the new year.
+- Due date: unless a person writes one, it is the payment terms counted from
+  the day of issue, and a draft shows what it would be today, said to be
+  computed. A person can write any date while the invoice is a draft (web,
+  REST, MCP); it is never moved, and clearing it gives the computed one back
+  (ADR-0132).
 - History search; mark paid (manual reconciliation in v1); TD04 credit
   note.
 - Implemented (F7b, config-gated on `MYCELIUM_SDI_CHANNEL=sdicoop`): official

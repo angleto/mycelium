@@ -32,6 +32,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -265,6 +266,12 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         CheckConstraint(
             "(issued_at IS NULL) = (document_date IS NULL)", name="document_date_when_issued"
         ),
+        # A computed due date is stored only once the document is issued.
+        CheckConstraint(
+            "NOT payment_due_date_from_terms OR payment_due_date IS NULL"
+            " OR document_date IS NOT NULL",
+            name="due_date_from_terms_at_issue",
+        ),
     )
 
     #: The emitted ``<Numero>`` verbatim, when the document's identity comes
@@ -314,7 +321,16 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     purpose: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     payment_iban: Mapped[str | None] = mapped_column(String(34), nullable=True)
+    #: The due date the person (or a connector) set, or the one the payment
+    #: terms gave when the document was issued. Read it through
+    #: ``payment_methods.due_date``: on a draft whose date comes from the
+    #: terms it is empty, because that date is not known until the issue.
     payment_due_date: Mapped[datetime.date | None] = mapped_column(Date, nullable=True)
+    #: Whether the terms give the due date. False with no date is a document
+    #: that states none, which is what a payment connector may write.
+    payment_due_date_from_terms: Mapped[bool] = mapped_column(
+        nullable=False, default=True, server_default=text("true")
+    )
     # Per-document override of CondizioniPagamento / ModalitaPagamento /
     # GiorniTerminiPagamento. NULL = inherit from the client (then issuer,
     # then system default). Whitelisted to the SdI enums at the service

@@ -1,9 +1,11 @@
 # ADR-0132: An invoice is dated where its issuer is, on the day it is issued
 
 Status: Proposed (2026-12-23; task b710ca8b, project mycelium, branch
-invoice-dates-b710ca8b; migration 0130). That the dates of an invoice are
-calendar dates in the issuer's zone was decided by a person on 2026-12-21;
-how is what is proposed here. Amends
+invoice-dates-b710ca8b; migration 0130; point 7: task 2a31548a, migration
+0131). That the dates of an invoice are calendar dates in the issuer's zone was
+decided by a person on 2026-12-21, and that a computed due date counts from the
+day of issue and can be replaced by the person while the invoice is a draft on
+2026-12-23; how is what is proposed here. Amends
 [ADR-0009](0009-invoice-immutability.md) (which year a number belongs to).
 Relates to [ADR-0046](0046-two-phase-durable-transmit.md) (a resend reuses the
 identity of the first attempt) and
@@ -68,6 +70,24 @@ identity.
 6. **What a client needs to show a counter comes from the server.**
    `numbering_year` on the issuer profile is the year a document issued now
    would be numbered in; the web no longer asks the browser.
+7. **A due date the payment terms give counts from the document's date, and
+   one a person chose is never moved.** Saving a draft used to write today
+   plus the terms into the empty field: thirty days on a draft of 10 December
+   issued on 5 January were due on 9 January, not 4 February, and the date
+   could not be told from a chosen one.
+   `invoices.payment_due_date_from_terms` now tells them apart.
+   - While it is true, a draft not issued yet stores no due date. The preview,
+     its XML and its PDF count it as if the invoice were issued today, and
+     `computed_payment_due_date` gives it also beside a chosen one.
+   - Issuing stores the date, and with it the terms it was counted from. A
+     document sent again keeps both, whatever became of the client's terms;
+     terms the person gives it while it is back in draft count from the date
+     it already has.
+   - Any date written on a draft, by REST, MCP or the web, is a choice. Null
+     hands the due date back to the terms. The web sends the field only when
+     the person changed it, and shows the computed date beside it in words.
+   - A payment connector states its own due date or none, and none stays none.
+   - A credit note follows the same rule, from its own date.
 
 ## Consequences
 
@@ -77,12 +97,31 @@ identity.
 - A caller that sent `year` when creating a draft is ignored, as any unknown
   field is. The only callers in this repository were tests.
 - A draft of an issuer outside Italy is dated in UTC until its zone is set.
-- **Not decided here:** a due date filled from the payment terms counts from
-  the day the draft was written and stays when the draft is issued later. It
-  was so before; it now counts from the right day.
+- **Drafts that had a due date before migration 0131 keep it, as a chosen
+  one.** Whether the service filled it or a person typed it is not recorded:
+  the activity row of an invoice edit names no field, invoices keep no
+  revisions, and the web sent the filled date back as its own at the next
+  save, so even a log of the requests would show it as typed. That it equals
+  the day of some edit plus the terms is a hint and not a proof. Moving it
+  could move a date a person agreed with a client, so the draft shows it as
+  set, with the computed one beside it and a button to go back to it.
+- A draft issued without ever being edited carries the due date its client's
+  or issuer's terms give. Before, it carried the days, or no payment block at
+  all.
+- As for the document's date, a pod of the version before that fills a due
+  date after migration 0131 is refused by a check, and so is a payment
+  connector of that version that writes one.
+- **Not decided here:** a chosen date does not change the days of the terms,
+  so a document can state thirty days and a due date sixty days away. It was
+  so before for a date typed by hand.
 
 ## Alternatives rejected
 
+- **Clearing the due date at issue when it equals the draft's day plus the
+  terms.** It guesses, and guesses wrong for a person who typed that same
+  date.
+- **Keeping the computed date in a second column beside the chosen one.**
+  Every reader of the due date would have to know which of the two holds.
 - **Computing the date of an issued document from `issued_at` in the new
   zone.** It would change `Data` on every document issued between midnight and
   02:00 in Rome, and again at any change of zone.

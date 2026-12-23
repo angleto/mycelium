@@ -3319,6 +3319,8 @@ class InvoicePatchIn(BaseModel):
     purpose: str | None = Field(default=None, max_length=200)
     notes: str | None = None
     payment_iban: str | None = Field(default=None, max_length=34)
+    # A date is the person's choice and is never moved; null hands the due date
+    # back to the payment terms, counted from the day of issue.
     payment_due_date: datetime.date | None = None
     # Per-document overrides of the client/issuer payment defaults
     # (FatturaPA TPxx / MPxx + net days). NULL = inherit (and the XML
@@ -3416,7 +3418,10 @@ class InvoiceOut(BaseModel):
     purpose: str | None
     notes: str | None
     payment_iban: str | None
+    # Null on a draft whose due date comes from the payment terms: it is
+    # counted from the day of issue, and the preview shows what it would be.
     payment_due_date: datetime.date | None
+    payment_due_date_from_terms: bool
     payment_conditions_code: str | None
     payment_method_code: str | None
     payment_terms_days: int | None
@@ -3575,7 +3580,11 @@ class InvoicePreviewOut(BaseModel):
     year: int
     document_type: DocumentType
     date: datetime.date
+    # The due date the document carries, or would carry if issued today.
     payment_due_date: datetime.date | None
+    payment_due_date_from_terms: bool
+    # What the payment terms alone give, also when a date was chosen.
+    computed_payment_due_date: datetime.date | None
     issuer: InvoicePreviewParty | None
     client: InvoicePreviewParty | None
     lines: list[InvoicePreviewLine]

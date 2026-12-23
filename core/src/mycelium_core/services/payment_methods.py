@@ -16,6 +16,7 @@ TP02 (pagamento completo) + MP05 (bonifico), historically hardcoded in
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 from mycelium_core.errors import DomainError
@@ -141,8 +142,7 @@ class ResolvedPayment:
     """The values that will actually land in the XML.
 
     ``terms_days`` is None when no level set it; ``DataScadenzaPagamento``
-    is still computed elsewhere (it may come from an explicit
-    ``payment_due_date`` even when ``terms_days`` is unset)."""
+    is ``due_date``'s (a chosen date needs no terms)."""
 
     condizioni: str
     modalita: str
@@ -186,6 +186,35 @@ def resolve_payment(
         )
     )
     return ResolvedPayment(condizioni=condizioni, modalita=modalita, terms_days=terms_days)
+
+
+def due_date_from_terms(
+    inv: Invoice,
+    client: ClientProfile | None,
+    issuer: IssuerProfile | None,
+    document_date: dt.date,
+) -> dt.date | None:
+    """The payment terms counted from the date of the document; None when
+    nobody set any."""
+    days = resolve_payment(inv, client, issuer).terms_days
+    return None if days is None else document_date + dt.timedelta(days=days)
+
+
+def due_date(
+    inv: Invoice,
+    client: ClientProfile | None,
+    issuer: IssuerProfile | None,
+    document_date: dt.date,
+) -> dt.date | None:
+    """The due date the document carries (docs/adr/0132), for the XML, the PDF
+    and the preview alike. ``document_date`` is the date it carries or, on a
+    draft, would carry if it were issued now.
+
+    An issued document answers what is stored, whatever happened since to the
+    terms of its client or its issuer."""
+    if inv.payment_due_date_from_terms and inv.document_date is None:
+        return due_date_from_terms(inv, client, issuer, document_date)
+    return inv.payment_due_date
 
 
 __all__ = [
