@@ -219,8 +219,7 @@ async def ensure_credits(session: AsyncSession, *, org_id: uuid.UUID, needed: De
 async def _active_rate_card(session: AsyncSession, model_id: str | None) -> RateLike | None:
     """Resolve the rate for ``model_id``: the org's active override wins,
     else the fleet-wide default (task 62676443, mechanism B). Returns
-    None when neither exists -> ``meter_if_billable`` treats that as free
-    (e.g. the bundled local embedder), ``meter`` raises."""
+    None when neither exists; :func:`_is_billable` says what that means."""
     if model_id is None:
         return None
     override = (
@@ -304,6 +303,18 @@ def _is_hosted_call(basis: CostBasis, call: LLMResult | None) -> bool:
     return call is not None and basis is not CostBasis.local
 
 
+async def has_price(session: AsyncSession, *, provider: str, model_id: str) -> bool:
+    """Whether a call to ``model_id`` on the platform's key can be charged:
+    the provider's price is known, or a card states a price of our own, or
+    states that it is free (a markup of zero)."""
+    if provider_prices.is_priced(provider, model_id):
+        return True
+    rate = await _active_rate_card(session, model_id)
+    return rate is not None and bool(
+        rate.credits_per_input or rate.credits_per_output or not rate.markup
+    )
+
+
 async def ensure_affordable(
     session: AsyncSession,
     *,
@@ -352,8 +363,9 @@ async def meter_if_billable(
     basis: CostBasis = CostBasis.local,
     call: LLMResult | None = None,
 ) -> UsageRecord | None:
-    """Like ``meter`` but a missing rate card means the operation is
-    FREE (no charge, no ledger row) instead of an error. Used for
+    """Like ``meter``, but an operation with no rate card that is not a model
+    call on a hosted key (:func:`_is_billable`) is FREE (no charge, no row)
+    instead of an error. Used for
     embeddings produced by the bundled self-hosted model: memory works
     out of the box, yet is still metered if an org configures an
     embedding rate card. Paid LLM generation must keep using
@@ -452,13 +464,13 @@ async def meter(
                 model_id=model_id,
                 op=op,
                 basis=basis,
-                units_in=units_in if call is None else Decimal(call.tokens_in),
+                units_in=units_in,
                 units_out=units_out,
                 cache_read_tokens=call.cache_read_tokens if call else None,
                 cache_write_tokens=call.cache_write_tokens if call else None,
                 cache_write_1h_tokens=call.cache_write_1h_tokens if call else None,
                 reasoning_tokens=call.reasoning_tokens if call else None,
-                provider=call.provider_id if call else None,
+                provider=call.provider_id if call else (rate.provider if rate and cost else None),
                 provider_cost=cost.amount if cost else None,
                 provider_cost_currency=cost.currency if cost else None,
                 provider_price_source=cost.source if cost else None,

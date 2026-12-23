@@ -155,27 +155,62 @@ def test_reference_data_seeds_survive_the_chain() -> None:
         engine.dispose()
 
 
-def test_0128_keeps_what_a_hand_written_provider_cost_charged(own_migrated_database: str) -> None:
-    """A card whose provider cost somebody wrote goes on charging cost times
-    markup, as a price of its own; a seeded card is left to the price list."""
+def test_0128_keeps_what_each_card_charged(own_migrated_database: str) -> None:
+    """What a card charged on the platform's key before 0128 it charges after:
+    a provider cost somebody wrote times the markup, exactly, as a price of its
+    own; nothing, as a markup of zero, where it charged nothing. A seeded card
+    is left to the price list, and one an operator switched off stays off."""
     cfg = _alembic_cfg()
     engine = sa.create_engine(own_migrated_database, future=True)
-    prices = sa.text(
-        "SELECT credits_per_input, credits_per_output FROM default_rate_card WHERE model_id = :m"
-    )
+    cards = {
+        # model: (cost in, cost out, markup) -> (price in, price out, markup)
+        "by-hand": (("0.000002", None, "3"), ("0.000006", "0", "3")),
+        "fraction": (("0.00000015", "0.0000006", "1.5"), ("0.000000225", "0.0000009", "1.5")),
+        "third": (("0.0000001", "0", "1.3333"), ("0.00000013333", "0", "1.3333")),
+        "free": (("0", "0", "2"), ("0", "0", "0")),
+        "no-cost": ((None, None, "2"), ("0", "0", "0")),
+        "gpt-oss-120b": (None, ("0", "0", None)),
+    }
     try:
         command.downgrade(cfg, "0119")
         with engine.begin() as conn:
+            for model, (before, _) in cards.items():
+                if before is None:
+                    continue
+                conn.execute(
+                    sa.text(
+                        "INSERT INTO default_rate_card (model_id, provider, "
+                        "provider_cost_per_input, provider_cost_per_output, markup) "
+                        "VALUES (:m, 'x', :cin, :cout, :k)"
+                    ),
+                    {"m": model, "cin": before[0], "cout": before[1], "k": before[2]},
+                )
+            seeded_markup = conn.execute(
+                sa.text("SELECT markup FROM default_rate_card WHERE model_id = 'gpt-oss-120b'")
+            ).scalar_one()
             conn.execute(
                 sa.text(
-                    "INSERT INTO default_rate_card (model_id, provider, "
-                    "provider_cost_per_input, provider_cost_per_output, markup) "
-                    "VALUES ('by-hand', 'x', 0.000002, NULL, 3)"
+                    "UPDATE default_rate_card SET is_active = false WHERE model_id = 'gpt-4o-mini'"
                 )
             )
         command.upgrade(cfg, "0128")
         with engine.connect() as conn:
-            assert tuple(conn.execute(prices, {"m": "by-hand"}).one()) == (Decimal("0.000006"), 0)
-            assert tuple(conn.execute(prices, {"m": "gpt-oss-120b"}).one()) == (0, 0)
+            for model, (_, after) in cards.items():
+                got = conn.execute(
+                    sa.text(
+                        "SELECT credits_per_input, credits_per_output, markup "
+                        "FROM default_rate_card WHERE model_id = :m"
+                    ),
+                    {"m": model},
+                ).one()
+                markup = seeded_markup if after[2] is None else Decimal(after[2])
+                assert tuple(got) == (Decimal(after[0]), Decimal(after[1]), markup), model
+        command.downgrade(cfg, "0119")
+        command.upgrade(cfg, "0128")
+        with engine.connect() as conn:
+            active = conn.execute(
+                sa.text("SELECT is_active FROM default_rate_card WHERE model_id = 'gpt-4o-mini'")
+            ).scalar_one()
+        assert active is False
     finally:
         engine.dispose()

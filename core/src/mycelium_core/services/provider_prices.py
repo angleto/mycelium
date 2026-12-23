@@ -107,16 +107,18 @@ def cost_of(call: LLMResult, *, at: datetime.datetime) -> ProviderCost | None:
     # cache, ``cache_write_tokens`` the one-hour writes, ``output_tokens`` the
     # reasoning. A long-prompt threshold is read on that same input total,
     # which is how the providers count it.
-    usage = genai_prices.Usage(
-        input_tokens=call.prompt_tokens,
-        cache_read_tokens=call.cache_read_tokens,
-        cache_write_tokens=call.cache_write_tokens + call.cache_write_1h_tokens,
-        cache_write_1h_tokens=call.cache_write_1h_tokens,
-        output_tokens=call.tokens_out,
-    )
     try:
+        usage = genai_prices.Usage(
+            input_tokens=call.prompt_tokens,
+            cache_read_tokens=call.cache_read_tokens,
+            cache_write_tokens=call.cache_write_tokens + call.cache_write_1h_tokens,
+            cache_write_1h_tokens=call.cache_write_1h_tokens,
+            output_tokens=call.tokens_out,
+        )
         price = _snapshot().calc(usage, call.model_id, call.provider_id, None, at)
-    except LookupError:
+    except (LookupError, ValueError):
+        # Not listed, or a count that cannot be (negative, from a server that
+        # is only compatible): the answer is already paid for and is kept.
         return None
     # A model listed without token prices (speech, moderation) would come out
     # as a cost of zero.

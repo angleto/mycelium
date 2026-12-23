@@ -10,14 +10,19 @@ filled in for the past.
 and ``provider_cost_per_output``: what a provider charges is data of
 ``services.provider_prices``, and a card keeps only what is ours, a price of
 our own or a markup. A card whose provider cost somebody had written by hand
-keeps charging the same: cost times markup becomes its own price. The seven
-fleet cards of revision 0003 still at their seeded cost are not that case,
-and go on with their markup over the price in force; two of them name models
-that are gone and are switched off.
+keeps charging the same on the platform's key: cost times markup becomes its
+own price, exactly, for which the two price columns get the twelve decimals
+that product can have. A card that charged nothing gets a markup of zero,
+because a zero price now means "the markup on the provider's list". A card
+that had both a price for local calls and a provider cost keeps the second:
+no model is served both ways. The seven fleet cards of revision 0003 still at
+their seeded cost are not these cases, and go on with their markup over the
+price in force; two of them name models that are gone and are switched off.
 
 Downgrade puts the columns back, with the seeded cost on the seeded cards. A
 price of our own that the upgrade wrote stays where it is and charges the
-same there, because those columns are then NULL.
+same there, to the eight decimals those columns had, because the provider cost
+is then NULL. The two cards switched off stay off: their models are gone.
 
 Revision ID: 0128
 Revises: 0119
@@ -37,6 +42,7 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _CARDS = ("rate_cards", "default_rate_card")
+_PRICES = ("credits_per_input", "credits_per_output")
 _KINDS = ("cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens", "reasoning_tokens")
 
 #: (model_id, input, output) as revision 0003 seeded them.
@@ -67,18 +73,23 @@ def upgrade() -> None:
         "num_nulls(provider_cost, provider_cost_currency, provider_price_source) IN (0, 3)",
     )
 
+    for table in _CARDS:
+        for column in _PRICES:
+            op.alter_column(table, column, type_=sa.Numeric(24, 12))
     own_price = (
         "SET credits_per_input = c.provider_cost_per_input * c.markup, "
         "credits_per_output = coalesce(c.provider_cost_per_output, 0) * c.markup "
         "WHERE c.provider_cost_per_input IS NOT NULL"
     )
-    op.execute(f"UPDATE rate_cards c {own_price}")
-    op.execute(
-        f"UPDATE default_rate_card c {own_price} AND NOT EXISTS ("
-        f"SELECT 1 FROM (VALUES {_SEEDED_VALUES}) AS v(model_id, cin, cout) "
+    free = "SET markup = 0 WHERE c.credits_per_input = 0 AND c.credits_per_output = 0"
+    not_seeded = (
+        f"AND NOT EXISTS (SELECT 1 FROM (VALUES {_SEEDED_VALUES}) AS v(model_id, cin, cout) "
         "WHERE v.model_id = c.model_id AND v.cin = c.provider_cost_per_input "
         "AND v.cout = c.provider_cost_per_output)"
     )
+    for change in (own_price, free):
+        op.execute(f"UPDATE rate_cards c {change}")
+        op.execute(f"UPDATE default_rate_card c {change} {not_seeded}")
     op.execute(
         "UPDATE default_rate_card SET is_active = false "
         f"WHERE model_id IN ({', '.join(repr(m) for m in _GONE)})"
@@ -91,11 +102,13 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     for table in _CARDS:
+        for column in _PRICES:
+            op.alter_column(table, column, type_=sa.Numeric(18, 8))
         op.add_column(table, sa.Column("provider_cost_per_input", sa.Numeric(18, 8)))
         op.add_column(table, sa.Column("provider_cost_per_output", sa.Numeric(18, 8)))
     op.execute(
         "UPDATE default_rate_card c SET provider_cost_per_input = v.cin, "
-        "provider_cost_per_output = v.cout, is_active = true "
+        "provider_cost_per_output = v.cout "
         f"FROM (VALUES {_SEEDED_VALUES}) AS v(model_id, cin, cout) "
         "WHERE v.model_id = c.model_id "
         "AND c.credits_per_input = 0 AND c.credits_per_output = 0"

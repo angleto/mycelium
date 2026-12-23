@@ -38,8 +38,9 @@ class LLMResult:
     cache_write_tokens: int = 0
     #: Written to the cache for one hour (Anthropic only).
     cache_write_1h_tokens: int = 0
-    #: The part of ``tokens_out`` spent reasoning.
-    reasoning_tokens: int = 0
+    #: The part of ``tokens_out`` spent reasoning; ``None`` when the provider
+    #: does not say.
+    reasoning_tokens: int | None = None
     #: Whose price list the call is charged on. ``None`` when the endpoint is
     #: not one of the provider's own, so no list says what it cost.
     provider_id: str | None = None

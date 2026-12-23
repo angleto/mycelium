@@ -12,5 +12,6 @@ SELECT date_trunc('week', created_at)::date AS week,
        round(count(provider_cost)::numeric / count(*), 4) AS share
 FROM usage_record
 WHERE cache_read_tokens IS NOT NULL
+  AND basis <> 'local'  -- no provider, so no cost to know
 GROUP BY 1
 ORDER BY 1 DESC

@@ -33,15 +33,26 @@ Measured at 2.6 062028bc:
   provider's list, dated. Updating a price is a commit that moves the pin or
   the list, not a migration. Nothing is fetched at run time.
 - **A cost is right or unknown, never zero.** An unlisted model, an endpoint
-  that is not the provider's own, a residency region with no known multiplier:
+  of the workspace's own, a residency region with no known multiplier:
   the row has a NULL cost. `usage_record` keeps the cost, its currency and the
   prices it came from.
-- **A model call on a hosted key always leaves a row.** With no known cost on
-  the platform's key it is charged nothing and says so;
+- **The platform's key is not given to a model nobody priced.** Choosing one is
+  refused unless a card states our own price or that it is free. A workspace
+  may use any model with its own key.
+- **An LLM call on a hosted key always leaves a row.** When the cost of a call
+  on the platform's key still turns out unknown (a model stored before this
+  rule, a region with no known multiplier) it is charged nothing and says so;
   `scripts/perf/priced_calls.sql` reads the weekly share of calls with a cost.
 - **A rate card holds only what is ours**: a price of our own per unit, or the
-  markup on the provider's cost when that price is zero.
-- **The picker offers only priced models**, held by a test.
+  markup on the provider's cost when that price is zero. A markup of zero is a
+  free model.
+- **The row counts what we charge on**: `units_in` is the whole prompt, and the
+  cache columns say which part of it was cached.
+- **The Scaleway picker offers only priced models**, held by a test.
+- **Key and address are chosen together** (`services/provider_endpoint`): the
+  platform's key goes only to the address the operator configured, and is
+  charged on its provider's list whatever gateway that address is. A
+  workspace's own address comes with its own key.
 - **A failed key probe says what failed**: the key, the model, or neither.
 
 ## Consequences
@@ -54,7 +65,9 @@ Measured at 2.6 062028bc:
 - Models that were free on the platform's key because nobody had priced them
   are now charged.
 - Not covered: a processing tier chosen in the provider's console, a negotiated
-  discount, a price changed after the pinned snapshot.
+  discount, a price changed after the pinned snapshot, a gateway of the
+  operator's that charges something else, hosted embeddings, which are still
+  charged only where a rate card exists.
 
 ## Alternatives rejected
 

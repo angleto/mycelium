@@ -133,7 +133,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - `storage_rates(scope[db|s3] PK, credits_per_gb_month)`
 - `usage_records(id, org_id, op, model_id?, tokens_in?, tokens_out?,
   cache_read?, cache_write?, cache_write_1h?, reasoning?, provider?,
-  provider_cost?, currency?, price_source?, (cost NULL = unknown)
+  provider_cost?, currency?, price_source?, (cost NULL = unknown; units_in is the whole prompt)
   bytes?, period?, credits, created_at)`
 - `byok_accounts(id, org_id, user_id, provider, secret_ref,
   platform_fee_factor)` (encrypted key, ADR-0006)

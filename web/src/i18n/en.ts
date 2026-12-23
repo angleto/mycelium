@@ -2807,7 +2807,7 @@ export const en = {
     rateCards: 'Rate cards',
     rateAdd: 'Add / update rate card',
     rateHint:
-      'Price a model so its platform-key (our_key) usage is billed. Provider cost is per token; the charge is provider cost × markup. BYOK usage is billed by the BYOK fee factor instead and needs no rate card.',
+      'Usage on the platform key (our_key) is billed at the provider cost × markup. Set a price of our own per token to replace it, or a markup of 0 to make the model free. BYOK usage is billed by the BYOK fee factor instead and needs no rate card.',
     rateModel: 'Model id',
     rateProvider: 'Provider',
     ratePriceIn: 'Our price / input token (empty: provider cost × markup)',

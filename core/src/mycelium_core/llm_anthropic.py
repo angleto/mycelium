@@ -30,6 +30,7 @@ class AnthropicLLM:
         version: str = "2023-06-01",
         max_tokens: int = 1024,
         timeout: float = 60.0,
+        provider_id: str | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
@@ -37,6 +38,7 @@ class AnthropicLLM:
         self._version = version
         self._max_tokens = max_tokens
         self._timeout = timeout
+        self._provider_id = provider_id
 
     @property
     def model_id(self) -> str:
@@ -44,8 +46,11 @@ class AnthropicLLM:
 
     @property
     def provider_id(self) -> str | None:
-        """Whose price list a call is on: none behind a gateway of this API,
-        which charges what it likes."""
+        """Whose price list a call is on: the one stated by whoever built the
+        client, else none behind a gateway of this API, which charges what it
+        likes."""
+        if self._provider_id:
+            return self._provider_id
         official = urlsplit(self._base_url).hostname == "api.anthropic.com"
         return "anthropic" if official else None
 

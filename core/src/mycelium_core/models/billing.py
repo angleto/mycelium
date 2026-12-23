@@ -106,10 +106,10 @@ class RateCard(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         server_default="token",
     )
     credits_per_input: Mapped[Decimal] = mapped_column(
-        Numeric(18, 8), nullable=False, server_default="0"
+        Numeric(24, 12), nullable=False, server_default="0"
     )
     credits_per_output: Mapped[Decimal] = mapped_column(
-        Numeric(18, 8), nullable=False, server_default="0"
+        Numeric(24, 12), nullable=False, server_default="0"
     )
     markup: Mapped[Decimal] = mapped_column(Numeric(8, 4), nullable=False, server_default="1")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
@@ -126,7 +126,7 @@ class DefaultRateCard(UUIDPKMixin, TimestampMixin, VersionMixin, Base):
     fleet-wide without a per-tenant seed. It carries NO ``org_id`` and NO
     RLS (it is shared config, not tenant data); writes are migration- /
     platform-admin-only, reads are open to every tenant session. The
-    cost columns mirror :class:`RateCard` so the same ``_compute_credits``
+    price columns mirror :class:`RateCard` so the same ``_compute_credits``
     consumes either (see the ``RateLike`` alias in the service)."""
 
     __tablename__ = "default_rate_card"
@@ -140,10 +140,10 @@ class DefaultRateCard(UUIDPKMixin, TimestampMixin, VersionMixin, Base):
         server_default="token",
     )
     credits_per_input: Mapped[Decimal] = mapped_column(
-        Numeric(18, 8), nullable=False, server_default="0"
+        Numeric(24, 12), nullable=False, server_default="0"
     )
     credits_per_output: Mapped[Decimal] = mapped_column(
-        Numeric(18, 8), nullable=False, server_default="0"
+        Numeric(24, 12), nullable=False, server_default="0"
     )
     markup: Mapped[Decimal] = mapped_column(Numeric(8, 4), nullable=False, server_default="1")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
@@ -191,13 +191,13 @@ class UsageRecord(UUIDPKMixin, OrgScopedMixin, Base):
         SAEnum(CostBasis, name="cost_basis", native_enum=True, create_type=False),
         nullable=False,
     )
-    #: On a model call, the plain input and the output of ``LLMResult``. Rows
-    #: written before migration 0128 hold the whole prompt in ``units_in``;
-    #: their token kinds are NULL, which is how the two are told apart.
+    #: On a model call, the whole prompt and the whole output: what a price of
+    #: our own and the BYOK fee are charged on.
     units_in: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, server_default="0")
     units_out: Mapped[Decimal] = mapped_column(Numeric(18, 4), nullable=False, server_default="0")
-    #: The other kinds of token (``ai_providers.LLMResult``). NULL where the
-    #: operation is not a model call, or nobody counted them.
+    #: The parts of them the provider prices apart (``ai_providers.LLMResult``):
+    #: the first three of ``units_in``, the last of ``units_out``. NULL where
+    #: the operation is not a model call, or nobody counted them.
     cache_read_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     cache_write_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     cache_write_1h_tokens: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

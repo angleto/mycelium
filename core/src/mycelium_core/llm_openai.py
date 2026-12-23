@@ -35,6 +35,7 @@ class OpenAILLM:
         base_url: str = "https://api.openai.com/v1",
         max_tokens: int | None = None,
         timeout: float = 60.0,
+        provider_id: str | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
@@ -43,6 +44,7 @@ class OpenAILLM:
         # validation call minimal; ``None`` leaves it unset (provider default).
         self._max_tokens = max_tokens
         self._timeout = timeout
+        self._provider_id = provider_id
 
     @property
     def model_id(self) -> str:
@@ -50,8 +52,9 @@ class OpenAILLM:
 
     @property
     def provider_id(self) -> str | None:
-        """Whose price list a call is on (:data:`_PRICED_HOSTS`)."""
-        return _PRICED_HOSTS.get(urlsplit(self._base_url).hostname or "")
+        """Whose price list a call is on: the one stated by whoever built the
+        client, else the one of a known host (:data:`_PRICED_HOSTS`)."""
+        return self._provider_id or _PRICED_HOSTS.get(urlsplit(self._base_url).hostname or "")
 
     async def complete(
         self, *, system: str | None, messages: Sequence[tuple[str, str]]
@@ -94,6 +97,6 @@ class OpenAILLM:
             model_id=self._model,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
-            reasoning_tokens=int(completion.get("reasoning_tokens") or 0),
+            reasoning_tokens=completion.get("reasoning_tokens"),
             provider_id=self.provider_id,
         )

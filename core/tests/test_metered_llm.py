@@ -148,23 +148,21 @@ class _CallLLM:
         return self._call
 
 
-async def _record(
-    call: LLMResult, basis: CostBasis, *, markup: str | None = None
-) -> tuple[UsageRecord, Decimal]:
+async def _record(call: LLMResult, basis: CostBasis, **card: str) -> tuple[UsageRecord, Decimal]:
     """The row a call leaves, and what the wallet of 100 credits has left."""
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="MET")
     org, user = a.org_id, a.user_id
     op_id = f"t:{uuid.uuid4().hex}"
     async with tenant_session(str(org), str(user)) as s:
-        if markup is not None:
+        if card:
             await billing.upsert_rate_card(
                 s,
                 org_id=org,
                 actor_id=user,
                 model_id=call.model_id,
                 provider=call.provider_id or "x",
-                values={"markup": Decimal(markup)},
+                values={k: Decimal(v) for k, v in card.items()},
             )
         await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(100))
         llm = MeteredLLM(
@@ -195,7 +193,8 @@ _OPUS_COST = Decimal("8.00")
 
 async def test_a_call_on_our_key_records_every_kind_of_token_and_charges_the_cost() -> None:
     rec, left = await _record(_OPUS, CostBasis.our_key)
-    assert (rec.units_in, rec.units_out) == (Decimal(1_000_000), Decimal(100_000))
+    # The whole prompt, cache included: what a price of our own is charged on.
+    assert (rec.units_in, rec.units_out) == (Decimal(2_300_000), Decimal(100_000))
     assert (rec.cache_read_tokens, rec.cache_write_tokens) == (1_000_000, 200_000)
     assert (rec.cache_write_1h_tokens, rec.reasoning_tokens) == (100_000, 60_000)
     assert (rec.provider, rec.provider_cost_currency) == ("anthropic", "USD")
@@ -209,6 +208,52 @@ async def test_the_markup_of_the_card_multiplies_the_provider_cost() -> None:
     rec, _ = await _record(_OPUS, CostBasis.our_key, markup="2")
     assert rec.provider_cost == _OPUS_COST
     assert rec.credits == _OPUS_COST * 2
+
+
+async def test_a_price_of_our_own_is_charged_on_the_whole_prompt() -> None:
+    call = LLMResult(
+        text="",
+        tokens_in=500,
+        tokens_out=100,
+        cache_read_tokens=1_500,
+        model_id="gpt-6-luna",
+        provider_id="openai",
+    )
+    rec, _ = await _record(call, CostBasis.our_key, credits_per_input="0.001")
+    # What the row shows and what was charged are the same 2,000 tokens.
+    assert (rec.units_in, rec.credits) == (Decimal(2_000), Decimal("2.0000"))
+
+
+async def test_a_card_with_no_price_and_no_markup_is_free() -> None:
+    rec, left = await _record(_OPUS, CostBasis.our_key, markup="0")
+    assert rec.credits == 0 and left == Decimal(100)
+    assert rec.provider_cost == _OPUS_COST
+
+
+async def test_a_count_that_cannot_be_does_not_lose_the_answer() -> None:
+    call = LLMResult(
+        text="",
+        tokens_in=60,
+        tokens_out=5,
+        cache_read_tokens=-50,
+        model_id="gpt-6-luna",
+        provider_id="openai",
+    )
+    rec, _ = await _record(call, CostBasis.our_key)
+    assert rec.provider_cost is None
+
+
+async def test_a_local_call_is_not_in_the_weekly_share() -> None:
+    engine = create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"])
+    query = (Path(__file__).parents[2] / "scripts/perf/priced_calls.sql").read_text()
+    await _record(_OPUS, CostBasis.our_key)
+    counts = []
+    for _ in range(2):
+        with engine.connect() as conn:
+            counts.append(conn.execute(text(query)).mappings().all()[0]["calls"])
+        await _record(_OPUS, CostBasis.local, credits_per_input="0.000001")
+    engine.dispose()
+    assert counts[0] == counts[1]
 
 
 async def test_a_call_nobody_prices_is_recorded_with_an_unknown_cost() -> None:

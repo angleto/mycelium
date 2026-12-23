@@ -2802,7 +2802,7 @@ export const it: Catalog = {
     rateCards: 'Tariffari',
     rateAdd: 'Aggiungi / aggiorna tariffario',
     rateHint:
-      "Prezza un modello così l'uso con la chiave della piattaforma (our_key) viene addebitato. Il costo provider è per token; l'addebito è costo provider × markup. L'uso BYOK è addebitato dal fattore fee BYOK e non richiede tariffario.",
+      "L'uso con la chiave della piattaforma (our_key) si addebita al costo del fornitore × ricarico. Imposta un nostro prezzo per token per sostituirlo, o un ricarico 0 per rendere gratuito il modello. L'uso BYOK è addebitato dal fattore fee BYOK e non richiede tariffario.",
     rateModel: 'Id modello',
     rateProvider: 'Provider',
     ratePriceIn: 'Nostro prezzo / token input (vuoto: costo del fornitore × ricarico)',
