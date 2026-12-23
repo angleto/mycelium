@@ -24,7 +24,8 @@ os.environ.setdefault("MYCELIUM_OAUTH_UNATTRIBUTED_ORIGINS_OK", "true")
 
 import logging
 import pathlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
+from typing import Any
 
 import pytest
 
@@ -167,6 +168,76 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 # The database this process created, and the URL of the server to drop it on.
 _OWN_DB = pytest.StashKey[tuple[str, str]]()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Mark the adversarial cases whose input is now refused as expected to
+    fail, strictly, by refusal (``pytest_runtest_call`` below); the list and
+    the measurement behind each entry are in ``_adversarial_exceptions.py``.
+    An entry naming no test of a suite collected whole is stale, and fails
+    the collection. This runs before ``-k`` and ``-m`` deselect anything."""
+    from _adversarial_exceptions import EXCEPTIONS, ExpectedRefusal
+
+    collected = set()
+    for item in items:
+        collected.add(item.nodeid.split("::", 1)[0])
+        entry = EXCEPTIONS.get(item.nodeid)
+        if entry is not None:
+            item.stash[_EXCEPTED] = entry.raises
+            mark = pytest.mark.xfail(strict=True, raises=ExpectedRefusal, reason=entry.why)
+            item.add_marker(mark)
+    ids = {item.nodeid for item in items}
+    stale = [n for n in EXCEPTIONS if n.split("::", 1)[0] in collected and n not in ids]
+    if stale and not any("::" in arg for arg in config.args):
+        raise pytest.UsageError(f"adversarial exceptions naming no test: {stale}")
+
+
+# The exception an excepted adversarial case fails with once its input is
+# refused, by name (``Refused.raises``).
+_EXCEPTED = pytest.StashKey[str]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
+    """Run an excepted case recording every refusal of an image, and turn
+    the exception it fails with into ``ExpectedRefusal`` only when it is the
+    one its entry names and an image was refused meanwhile. The name alone
+    would not tell a refusal from a leak: an upload refused answers 400 and
+    fails ``assert resp.status_code == 200``, an upload stored with its
+    metadata fails a leak assertion, and both are an ``AssertionError``.
+
+    Every refusal is an ``ImageRefused`` built by ``storable``, in the test's
+    thread or in the walk's pool, so the record is its constructor, replaced
+    for the duration of the case and restored after it."""
+    expected = item.stash.get(_EXCEPTED, None)
+    if expected is None:
+        return (yield)
+    from _adversarial_exceptions import ExpectedRefusal
+
+    from mycelium_core.errors import DomainError
+    from mycelium_core.storable import ImageRefused
+
+    raised: dict[str, type[BaseException]] = {
+        "ImageRefused": ImageRefused,
+        "AssertionError": AssertionError,
+        "DomainError": DomainError,
+    }
+    refusals: list[ImageRefused] = []
+    build = ImageRefused.__init__
+
+    def recorded(self: ImageRefused, *args: Any, **kwargs: Any) -> None:
+        build(self, *args, **kwargs)
+        refusals.append(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ImageRefused, "__init__", recorded)
+        try:
+            return (yield)
+        except raised[expected] as exc:
+            if not refusals:
+                raise
+            reasons = sorted({r.reason.value for r in refusals})
+            raise ExpectedRefusal(f"refused ({', '.join(reasons)}): {exc!r}") from exc
 
 
 @pytest.fixture

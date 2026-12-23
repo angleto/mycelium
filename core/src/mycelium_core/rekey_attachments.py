@@ -25,8 +25,15 @@ SHOULD have and moves the object whenever the stored key differs. That
 subsumes the flat-legacy case, and it is idempotent by construction --
 a second run recomputes the same key and finds the row already on it.
 
+The copy is written through ``storable`` like an upload, so an image stored
+before its metadata were removed loses them on the way, and the row's size
+and type follow the bytes written. An image that would be refused today (a
+HEIC, an unreadable or oversized one) cannot be written to the store, so it
+stays on its old key and is counted apart: those rows need a person.
+
 Skips:
   - pg-backend rows (bytes are in-row; storage_key stays NULL);
+  - images that cannot be cleaned (kept on their old key, listed);
   - rows already on their expected key;
   - rows whose object is missing in the store (logged, never deleted).
 
@@ -72,6 +79,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.migrate_attachments import _all_org_ids, _owner_of
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.services.attachments import _build_storage_key, _resolve_client_tag_id
+from mycelium_core.storable import ImageRefused, StorableBytes, scrub
 
 
 @dataclass
@@ -83,6 +91,7 @@ class Stats:
     # so a run's summary still says which of the two happened.
     skipped_correct: int = 0
     skipped_missing_object: int = 0
+    skipped_unclean_image: int = 0
     rekeyed: int = 0
     errors: int = 0
 
@@ -118,7 +127,7 @@ async def _expected_key(session: AsyncSession, att: Attachment) -> str:
 
 async def _copy_object(
     store: AttachmentStore, *, old_key: str, new_key: str, content_type: str
-) -> None:
+) -> StorableBytes:
     """Copy the object to ``new_key``, leaving the old one in place (the
     caller deletes it only after the row points at the new key).
 
@@ -127,8 +136,10 @@ async def _copy_object(
     credentials and key prefix, and there is no second place to keep
     that wiring correct.
     """
-    blob = await store.get(old_key)
-    await store.put(new_key, blob, content_type)
+    max_pixels = get_settings().attachment_image_max_pixels
+    blob = await scrub(await store.get(old_key), max_pixels=max_pixels)
+    await store.put(new_key, blob, blob.image_mime or content_type)
+    return blob
 
 
 async def _rows_of_org(org_id: uuid.UUID, actor_id: uuid.UUID) -> list[Attachment]:
@@ -216,12 +227,16 @@ async def rekey_attachments(
             stats.rekeyed += 1
             continue
         try:
-            await _copy_object(
+            blob = await _copy_object(
                 store,
                 old_key=att.storage_key,
                 new_key=expected,
                 content_type=att.mime_type,
             )
+        except ImageRefused as e:
+            print(f"  IMAGE NOT CLEANABLE, left on its key: {att.id} ({e})")
+            stats.skipped_unclean_image += 1
+            continue
         except (FileNotFoundError, KeyError):
             # A missing object is a data-loss report, not a rekey: name
             # the row and delete nothing. The store Protocol does not
@@ -241,8 +256,16 @@ async def rekey_attachments(
         # the next run is a no-op), never a row pointing at nothing.
         async with tenant_session(str(org_id), str(owner)) as s:
             await s.execute(
-                text("UPDATE attachments SET storage_key = :k WHERE id = :i"),
-                {"k": expected, "i": str(att.id)},
+                text(
+                    "UPDATE attachments SET storage_key = :k, size_bytes = :n, mime_type = :m "
+                    "WHERE id = :i"
+                ),
+                {
+                    "k": expected,
+                    "n": len(blob),
+                    "m": blob.image_mime or att.mime_type,
+                    "i": str(att.id),
+                },
             )
         old = att.storage_key
         await store.delete(old)
@@ -278,6 +301,7 @@ async def main() -> None:
         f"already_correct={stats.skipped_correct} "
         f"pg_backed={stats.skipped_pg} "
         f"missing_in_store={stats.skipped_missing_object} "
+        f"unclean_image={stats.skipped_unclean_image} "
         f"errors={stats.errors}"
     )
 
