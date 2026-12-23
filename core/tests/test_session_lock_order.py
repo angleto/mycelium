@@ -32,6 +32,7 @@ from mycelium_core.services import agent_sessions as svc
 pytestmark = pytest.mark.asyncio
 
 _Row = tuple[str, uuid.UUID]
+_NEW_MUTE = "a mute not written yet"
 _LOCK = {
     "agent_sessions": "SELECT 1 FROM agent_sessions WHERE id = :i FOR NO KEY UPDATE",
     "agent_session_messages": (
@@ -44,6 +45,10 @@ _LOCK = {
         "SELECT 1 FROM agent_session_mutes WHERE session_id = :i FOR NO KEY UPDATE"
     ),
 }
+_LOCK[_NEW_MUTE] = (
+    "INSERT INTO agent_session_mutes (session_id, user_id, org_id, muted_at) "
+    "SELECT id, opened_by_user_id, org_id, now() FROM agent_sessions WHERE id = :i RETURNING 1"
+)
 _SEVERAL = 7
 
 
@@ -158,9 +163,10 @@ async def test_a_session_is_locked_before_its_mute() -> None:
 
 
 async def test_a_session_is_locked_before_it_is_muted() -> None:
-    """The first mute has no row to wait for, so the session is the only lock
-    to see. On f6707d65, and with the session locked only when the mute is
-    lifted, it was written without it and stayed on the closed session."""
+    """A mute written while the session closed stayed on the closed session,
+    6 times in 6 with the lock kept only where a mute is lifted, and the test
+    of lifting it passed. There is no row to hold yet, so the same mute is
+    held half written: the insert waits for it, and in its turn."""
     d = await _desk()
     sid = await d.session()
 
@@ -168,5 +174,5 @@ async def test_a_session_is_locked_before_it_is_muted() -> None:
         async with d.person() as s:
             await svc.set_muted(s, **d.who, session_id=sid, muted=True)
 
-    rows = [("agent_sessions", sid)]
+    rows = [("agent_sessions", sid), (_NEW_MUTE, sid)]
     assert await _taken(d, rows, mute()) == rows

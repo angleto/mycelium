@@ -969,8 +969,8 @@ async def _hold_open(session: AsyncSession, org_id: uuid.UUID, session_id: uuid.
     A close locks the session and then deletes those rows
     (:func:`_forget_turns`). Written before the session was locked, a seen
     mark and a close waited for each other: 100 calls cancelled in 60 rounds
-    of two marks and an idle sweep launched together. A mute did not wait,
-    and stayed on the session that had closed."""
+    of two marks and an idle sweep launched together. A mute written while
+    the session closed stayed on the closed session."""
     if not await _lock_in_order(
         session,
         AgentSession.id == session_id,
