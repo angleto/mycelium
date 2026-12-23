@@ -451,7 +451,7 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
 | a folder never trusted | `--bg` refused to start; `-p` started without asking |
 | `agy acp`, the `initialize` call | protocol version 1, with load, resume, fork, close and MCP over HTTP |
 | the starting process killed while a command ran | the agent did not end: 35 s later it was alive, and the command had completed |
-| the agent's process group sent SIGTERM while a command ran | the agent and the command ended, and the command's file was never written |
+| the agent alone sent SIGTERM while a command ran | the agent and the command ended, and the command's file was never written |
 | a message written while a turn ran | the agent took it up in that turn, between two steps, and skipped the step it was told to skip; one result for both |
 | `claude agents --json` while a `-p` session was open | the session was listed |
 | `agy acp`, one turn, on an account out of quota | the quota notice came as the answer's text, and the turn ended as `end_turn`, the same as a success |
@@ -478,9 +478,11 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    through its API fits it as a local program does. What only some services
    can do is a declared capability: resume a session, ask for a permission,
    take a message during a turn, say when it took one, interrupt a turn and
-   keep the session. A driver also declares how far its end of a turn can be
-   trusted, because a service may end a failed one as a success. These join
-   the closed capability type of ADR-0078, and one that is missing is shown as missing, never imitated.
+   keep the session. These join the closed capability type of ADR-0078, and
+   one that is missing is shown as missing, never imitated. Apart from them,
+   a driver declares whether its service may end a failed turn as a success.
+   That is a fact about the service, registered with it, and the page shows
+   it beside a turn that ended.
    There are three ways to add a service, and none is a release of the hub:
    - an agent that speaks the Agent Client Protocol: an entry in the local
      file with its name and command, served by one generic driver;
@@ -532,7 +534,8 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    project names. This list is the only gate on a folder, since `-p` asks
    no trust question. A driver registers "read only"
    only if it denies every write whatever the service's own settings say. A
-   planning mode is not that: measured, one write passed in it unasked.
+   planning mode is not that: measured, the agent wrote its plan's own file
+   in it unasked.
    "Ask before acting" does not undo what the person already allows there:
    such a call runs with no question, as in their terminal.
 5. **A permission prompt becomes a decision request** (ADR-0122) with the
@@ -556,7 +559,9 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    plan the agent offers is shown whole, and approving it lets the session
    leave its planning mode: it is a change of permission mode, checked
    against the ceiling of decision 4 like the mode of an order. A request
-   the agent takes back is withdrawn.
+   the agent takes back is withdrawn. One call can carry several questions,
+   some with more than one choice, while a record of ADR-0122 holds one
+   question and one answer: the task that builds this amends that record.
 6. **A message from the person is a turn of the person.** The record and
    states are ADR-0079's; the orchestrator writes the text on the agent's
    own input, not in the inbox where it reads as a peer's. During a turn it
@@ -566,7 +571,8 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    it is running ends. Where the service says when it took one, the page
    shows that too. **To correct an agent at once, the person interrupts**:
    the turn and its command end, the session stays, and the message opens
-   the next turn. It is one gesture, on every interface, offered where the
+   the next turn. (Elsewhere in this record an interrupt is a run that waits
+   for a person's answer; this is the person stopping a turn.) It is one gesture, on every interface, offered where the
    service declares it.
 7. **One deliverer and one reporter per session.** The orchestrator opens
    the session in the hub and reports it from the driver's events, for
@@ -618,8 +624,8 @@ Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
    comes before the service manager is asked to stop the service, which ends
    the bound scopes at once.
 
-   Every end is reported, killed agents included. To go on in a terminal the person
-   stops the session and resumes it there by the id its row shows.
+   Every end is reported, killed agents included. To go on in a terminal the
+   person stops the session and resumes it there by the id its row shows.
 9. **The credential is the CLI's until P4.** With it a process can claim an
    order or register a machine, not write an order or answer a permission.
    Each agent runs in a terminal session of its own with no controlling
@@ -651,10 +657,19 @@ start agents, need P4 (task 8ef65960) and delegation (task 8a35f199).
 - A restart of the orchestrator costs the turns still running at the limit
   of its wait. They are resumed by id and marked interrupted, never run
   again on their own.
-- The hub gains what the corrected decisions 2, 5, 6 and 7 need: the new
-  capabilities, a message taken, an order to interrupt, and requests that
-  are questions or plans. A capability nobody declared is refused today, so
-  they are added there before a driver declares them.
+- The hub gains what the corrected decisions need, because its inputs are
+  closed and refuse today what they do not name:
+  - the new capabilities, and an order to interrupt (2, 6);
+  - on a message, that the agent took it (6);
+  - on a session, open background work, the known error with the time it
+    lifts, and a plan among the things that hold it (2, 7);
+  - on a machine's registration, that a stop can leave a command alive (8),
+    and which services may end a failed turn as a success (2);
+  - requests that are questions or plans (5).
+
+  The task that builds the orchestrator adds each of these with the code
+  that reports it, except the last and the plan on a session, which belong
+  to the task that carries requests to the person.
 - `docs/executor-contract.md` gains the driver contract, with a suite every
   driver runs: a fake service that implements it, refusals and deaths
   included, then each real one behind a flag. The deaths include an end with
@@ -729,6 +744,7 @@ Claude Code 2.1.357, on Linux, started as decision 2 says:
 | what was tried | what happened | what was wrong here |
 |---|---|---|
 | SIGKILL to the agent's group, or to the agent alone, while a command ran | the command went on in a session of its own and wrote its file, under the person's usual settings too | the first table said both ended. The difference from the day before is not explained: the version, or how it was tried |
+| SIGTERM to the agent's group while a command ran | the agent and the command ended within 2 s, and the file was never written | nothing: decision 8 now rests on it |
 | the agent asked a question | it came as a `can_use_tool` request marked as needing the person, and the answer written in its input reached the agent | decision 5 had only allow and refuse |
 | a plan offered in planning mode | the same channel, with the whole plan; once allowed, the session had left the mode | the same, and a change of mode went unchecked |
 | a background command, and the turn ended | the command ended 14 s after the turn, and a second turn opened by itself | decision 7 called the session idle |
