@@ -5,7 +5,8 @@ The note-part analogue of ``services.task_search``. Decision 2026-06-09
 pipeline (``memory_blobs``: FTS generated + pgvector + RRF) without a
 parallel index, indexed PER PART so each part re-embeds independently.
 The binding is held by ``note_part_index_pointer``; the indexed text is
-the part's ``title || body``.
+the part's ``title || body``, and for the first part of a note the note's
+own title above them.
 
 Why per-part (not per-note): a long note is several parts; editing one
 part should not re-embed the whole note, and the chunked-append path
@@ -69,10 +70,20 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import Select, delete, event, func, select, union_all, update
+from sqlalchemy import (
+    ScalarSelect,
+    Select,
+    and_,
+    delete,
+    event,
+    func,
+    select,
+    union_all,
+    update,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import InstrumentedAttribute, Session, aliased, object_session
 
 from mycelium_core.embed_dims import EMBED_DIM
 from mycelium_core.embedder import Embedder, EmbedResult, EmbedSide, get_embedder
@@ -179,15 +190,40 @@ def _part_after_delete(  # pyright: ignore[reportUnusedFunction]
 # ---------------------------------------------------------------- rendering
 
 
-def render_part_for_search(part: NotePart) -> str:
+#: Room for a markdown heading mark (``###### ``) before a title that opens a
+#: text. ``run_title_backfill`` reads the same distance in SQL.
+_HEADING_MARK_CHARS = 7
+
+
+def render_part_for_search(part: NotePart, note_title: str | None = None) -> str:
     """Title (if any) then body. The title is the user-facing label;
     including it lets a search match a part by its heading even when the
-    body is terse."""
+    body is terse.
+
+    ``note_title`` is the title of the note, given for its FIRST part only
+    (``_load_part``). Nothing indexed it before 2026-12-23, so a note was found
+    by its title only when some part repeated it. Measured on 169 notes of one
+    workspace that day, on the exact-word ranking alone: asked for their whole
+    title, 160 notes were not matched at all and 1 is now; asked for its first
+    words (at most five), the note is in the first three for 120 where it was
+    for 35.
+
+    Two alternatives were rejected. The title on every part: it would match as
+    many blobs as the note has parts and fill a list that is not grouped by
+    note (``memory_search``). Ranking first the texts whose opening LINE holds
+    the query: 128 instead of 120, for a change to the order of every search,
+    tasks and comments included. So a note that quotes another's title word for
+    word still ties with it on words.
+
+    A text that already opens with the title is left as it is: its vector and
+    its word counts do not move."""
     title = (part.title or "").strip()
     body = part.body or ""
-    if title:
-        return f"{title}\n\n{body}".strip()
-    return body.strip()
+    text = f"{title}\n\n{body}".strip() if title else body.strip()
+    heading = (note_title or "").strip()
+    if not heading or heading in text[: len(heading) + _HEADING_MARK_CHARS]:
+        return text
+    return f"{heading}\n\n{text}".strip()
 
 
 def content_hash(text: str) -> str:
@@ -318,10 +354,24 @@ async def _drop_part_blobs(session: AsyncSession, part_id: uuid.UUID) -> None:
 # ---------------------------------------------------------------- resync
 
 
+def _first_part_id(note_id: InstrumentedAttribute[uuid.UUID]) -> ScalarSelect[uuid.UUID]:
+    """The id of a note's first part, in the order ``list_parts`` shows them."""
+    first = aliased(NotePart)
+    return (
+        select(first.id)
+        .where(first.note_id == note_id)
+        .order_by(first.ord, first.id)
+        .limit(1)
+        .correlate_except(first)
+        .scalar_subquery()
+    )
+
+
 async def _load_part(
     session: AsyncSession, part_id: uuid.UUID
-) -> tuple[NotePart, IndexScope] | None:
-    """The part, plus the index scope of the note that owns it.
+) -> tuple[NotePart, IndexScope, str | None] | None:
+    """The part, the index scope of the note that owns it, and the note's
+    title when this is the note's first part (None for every other).
 
     The scope lives on ``notes`` while the indexed unit is the part, so
     the resync has to read across the two. It rides along in the load
@@ -340,15 +390,24 @@ async def _load_part(
     """
     row = (
         await session.execute(
-            select(NotePart, Note.index_scope)
+            select(
+                NotePart,
+                Note.index_scope,
+                Note.title,
+                NotePart.id == _first_part_id(NotePart.note_id),
+            )
             .outerjoin(Note, Note.id == NotePart.note_id)
             .where(NotePart.id == part_id)
         )
     ).one_or_none()
     if row is None:
         return None
-    part, scope = row
-    return part, IndexScope(scope) if scope is not None else IndexScope.org
+    part, scope, title, is_first = row
+    return (
+        part,
+        IndexScope(scope) if scope is not None else IndexScope.org,
+        title if is_first else None,
+    )
 
 
 async def _load_pointers(session: AsyncSession, part_id: uuid.UUID) -> list[NotePartIndexPointer]:
@@ -441,7 +500,7 @@ async def _resync_part_blob(
         # e.g. a note-cascade DELETE). Clean the blobs/pointers too.
         await _drop_part_blobs(session, part_id)
         return
-    part, index_scope = loaded
+    part, index_scope, note_title = loaded
     if index_scope == IndexScope.none:
         # Before the content_hash short-circuit below, deliberately. A scope
         # flip leaves the rendered text identical, so the hash is unchanged
@@ -452,18 +511,18 @@ async def _resync_part_blob(
         # lose its head and keep chunks 1..N-1 indexed.
         await _drop_part_blobs(session, part_id)
         return
-    text_body = render_part_for_search(part)
+    text_body = render_part_for_search(part, note_title)
     new_hash = content_hash(text_body)
 
     pointers = await _load_pointers(session, part_id)
 
+    if pointers and pointers[0].note_id != part.note_id:
+        # ``merge_notes`` moved the part to another note. The set's ownership
+        # (note, project, tags) follows before its text is looked at: the text
+        # may be unchanged, or may have lost the title of the note it opened.
+        await _refresh_pointers_note(session=session, pointers=pointers, part=part)
+
     if pointers and pointers[0].content_hash == new_hash and not rechunk:
-        # Text unchanged. ``merge_notes`` reparents a part (new note_id)
-        # without touching its body; refresh the set's ownership so the
-        # hits still resolve to -- and are project-scoped to -- the new
-        # note, without a needless re-embed.
-        if pointers[0].note_id != part.note_id:
-            await _refresh_pointers_note(session=session, pointers=pointers, part=part)
         return
 
     chunks = pick_chunker(namespace="note", text=text_body).chunks(text_body)
@@ -772,6 +831,11 @@ async def _part_ids_of_note(session: AsyncSession, note_id: uuid.UUID) -> list[u
 
 async def mark_note_parts_dirty(session: AsyncSession, *, note_id: uuid.UUID) -> None:
     """Queue every part of a note for re-index at commit.
+
+    Called when something the parts' index text or scope depends on changes
+    on the NOTE: its scope, its title, or which part comes first (the title
+    goes with the first part). A part whose text did not change costs its
+    load and a hash, never an embed.
 
     The note-level half of the ``index_scope`` guard, for the flip
     itself. No mapper listener is registered on ``Note`` and the scope
@@ -1095,6 +1159,60 @@ async def rechunk_candidate_ids(
     return list((await session.execute(stmt)).scalars().all())
 
 
+class TitleSweep(NamedTuple):
+    """What one pass of the title sweep did; ``last_examined`` is passed back
+    as ``after_id``, for the reason given on :class:`RechunkSweep`."""
+
+    indexed: int
+    last_examined: uuid.UUID | None
+
+
+async def run_title_backfill(
+    session: AsyncSession, *, batch_size: int = 50, after_id: uuid.UUID | None = None
+) -> TitleSweep:
+    """Re-index first parts whose blob does not open with their note's title.
+
+    The back-catalogue of the indexer that left the title out: those parts
+    have a pointer and an unchanged body, so no other pass looks at them. The
+    predicate is ``render_part_for_search``'s own test for a title already
+    there, read on the first chunk, so a part this pass re-indexed stops
+    matching it. A title the chunker rewrote (inner line breaks) could go on
+    matching: the cursor steps over it, and the hash makes it a load."""
+    title = func.btrim(Note.title)
+    opening = func.left(MemoryBlob.text, func.length(title) + _HEADING_MARK_CHARS)
+    stmt = (
+        select(NotePart.id)
+        .join(Note, Note.id == NotePart.note_id)
+        .join(
+            NotePartIndexPointer,
+            and_(
+                NotePartIndexPointer.part_id == NotePart.id,
+                NotePartIndexPointer.chunk_index == 0,
+            ),
+        )
+        .join(MemoryBlob, MemoryBlob.id == NotePartIndexPointer.blob_id)
+        .where(
+            Note.index_scope != IndexScope.none,
+            title != "",
+            func.strpos(opening, title) == 0,
+            NotePart.id == _first_part_id(NotePart.note_id),
+        )
+        .order_by(NotePart.id)
+        .limit(batch_size)
+    )
+    if after_id is not None:
+        stmt = stmt.where(NotePart.id > after_id)
+    part_ids = list((await session.execute(stmt)).scalars())
+    indexed = 0
+    for part_id in part_ids:
+        try:
+            await _resync_part_blob(session, part_id)
+            indexed += 1
+        except Exception:
+            logger.exception("note-search title backfill failed for part_id=%s", part_id)
+    return TitleSweep(indexed, part_ids[-1] if part_ids else None)
+
+
 class RechunkSweep(NamedTuple):
     """What one pass of the rechunk sweep did, and where it got to.
 
@@ -1149,8 +1267,11 @@ async def run_rechunk_backfill(
             loaded = await _load_part(session, part_id)
             if loaded is None:
                 continue
-            part, _scope = loaded
-            if approx_tokens(render_part_for_search(part)) < get_chunk_threshold_tokens():
+            part, _scope, note_title = loaded
+            if (
+                approx_tokens(render_part_for_search(part, note_title))
+                < get_chunk_threshold_tokens()
+            ):
                 continue
             await _resync_part_blob(session, part_id, rechunk=True)
             rechunked += 1

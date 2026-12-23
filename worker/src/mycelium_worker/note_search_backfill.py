@@ -1,4 +1,4 @@
-"""Note-search backfill loop: three passes over the back-catalogue.
+"""Note-search backfill loop: four passes over the back-catalogue.
 
 Indexes note parts that pre-date the per-part index deploy (migration
 0040): the listener-driven resync catches every new mutation, but parts
@@ -12,9 +12,11 @@ part indexed before the indexer chunked anything holds ONE blob, and
 above the chunker threshold that blob is the head of the part presented
 as the whole of it. It re-indexes those through the same resync, which is
 the only path that keeps the pointer set and the blob set one thing.
-The third (migration 0090) indexes the comments and annotations written
+The third gives the note's title to first parts indexed before the title
+went with them, which no edit of the part would otherwise bring about.
+The fourth (migration 0090) indexes the comments and annotations written
 before comments were indexed (docs/adr/0120), through the resync the
-comment listener runs. All three passes are idempotent and none re-embeds
+comment listener runs. All four passes are idempotent and none re-embeds
 what it has already finished with.
 
 Unlike ``task_search_backfill`` there is no separate embedding-backfill
@@ -140,7 +142,17 @@ async def _drain(
         if sweep.rechunked:
             await tenant_checkpoint(session)
 
-    # Third pass: comments and annotations written before they were indexed
+    # Third pass: first parts indexed before the note's title went with them.
+    after = None
+    while indexed + rechunked < parts_per_tick:
+        titles = await note_search.run_title_backfill(session, batch_size=1, after_id=after)
+        if titles.last_examined is None:
+            break
+        after = titles.last_examined
+        indexed += titles.indexed
+        await tenant_checkpoint(session)
+
+    # Fourth pass: comments and annotations written before they were indexed
     # (migration 0090, docs/adr/0120). Same unit, one comment per
     # transaction, and the same budget per comment as per part, so the same
     # lock_timeout argument holds. It shares the tick's ceiling.

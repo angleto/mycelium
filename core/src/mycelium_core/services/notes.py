@@ -969,6 +969,13 @@ async def _note_set(
         edit_session_id=edit_session_id,
         restored_from=restored_from,
     )
+    if "title" in values:
+        # The title is indexed with the note's first part, and the UPDATE above
+        # is a Core one on ``Note``, which marks no part. Lazy import:
+        # ``note_search`` imports this module.
+        from mycelium_core.services import note_search
+
+        await note_search.mark_note_parts_dirty(session, note_id=note_id)
     return new_version
 
 
