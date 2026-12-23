@@ -8,7 +8,11 @@ isolates tenants), [ADR-0068](0068-one-operation-registry-for-rest-and-mcp.md)
 (one operation, every surface),
 [ADR-0082](0082-a-notification-reaches-only-a-destination-its-person-proved.md) (where a
 notification may go), [ADR-0086](0086-an-external-system-delivers-through-a-connector.md)
-(an inbound connector, which this is not) and
+(an inbound connector, which this is not),
+[ADR-0088](0088-the-server-alone-decides-what-an-attachment-may-render-as.md)
+(what an attachment may render as),
+[ADR-0111](0111-an-uploaded-file-is-stored-as-it-came.md) (an uploaded file is
+stored as it came) and
 [ADR-0129](0129-a-wait-says-why-and-ending-one-can-be-undone.md) (what holds a
 task back).
 
@@ -178,8 +182,9 @@ made on both sides.
     lists, says that its words are reported, and a name chosen outside the
     workspace (an agent's, a paired installation's, its reporter's) stands in
     the description as inline code on one line. Attachments pass the extension
-    allowlist and the content sniff of `attachments`; a screenshot is decoded
-    and re-encoded before it is stored.
+    allowlist and the content sniff of `attachments`, and are stored as they
+    came, a screenshot included (ADR-0111): what protects whoever opens one is
+    the type it may render as (ADR-0088), not a rewrite of its bytes.
 21. **Limits are stated in the resource they protect:** bytes per reporter
     and per source per day, counting everything the writer put in the row and
     the row itself, so that an action with no text is not free; the body size before it is read, and the signed
@@ -239,6 +244,10 @@ made on both sides.
 - **A signed channel on the same installation too.** It would make Mycelium
   authenticate itself to itself, and the declared reporter would replace a
   verified one.
+- **Decoding and re-encoding a screenshot before it is stored.** Decision 20
+  said so until 2026-12-23, before any of it was built. It changes a file that
+  is the reporter's, against ADR-0111, and between installations the stored
+  bytes would no longer match the hash the signed part declares (decision 16).
 - **Webhooks back to the reporting installation.** The receiver would have to
   know and reach every installation and keep its own retry queue; the
   reporting installation would need a public route.
@@ -258,6 +267,8 @@ made on both sides.
   destination workspace as the configured person.
 - A compromised paired installation can file falsehoods within its limits and
   declare any reporter. It cannot read anything but the reports it filed.
+- A file attached to a report keeps the metadata it had, a photo's position
+  included, and whoever reads the handling workspace can read them.
 - Files in the operator's public replies are not sent to the reporter in this
   record; the message says a file exists and where to ask.
 - The number of installations is unmeasured: the channel is built because the
