@@ -97,6 +97,7 @@ TOOLS: dict[str, Any] = {
     "task_moves": bind_tool(mcp, op_ctx, "tasks.moves", name="task_moves"),
     "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
     "task_steps": bind_tool(mcp, op_ctx, "tasks.steps", name="task_steps"),
+    "task_holds": bind_tool(mcp, op_ctx, "tasks.holds", name="task_holds"),
     "task_contract_get": bind_tool(
         mcp,
         op_ctx,

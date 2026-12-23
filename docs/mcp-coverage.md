@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**384 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**385 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -460,7 +460,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (77)
+### tasks (78)
 
 | Tool | Summary |
 |---|---|
@@ -522,6 +522,7 @@ over-fetch the org table and filter in its head.
 | `task_escalations` | Whether the task is waiting for a person's decision, and why: its |
 | `task_handoff_get` | The last handoff written on a task: read it when you take the task. |
 | `task_handoff_write` | Write your handoff on a task, as a part of its work note: what was |
+| `task_holds` | What keeps a task from starting now, newest wait first: each task it |
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |
 | `task_lease_release` | Hand a task back without moving it: you are stopping work on |

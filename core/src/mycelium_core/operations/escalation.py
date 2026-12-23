@@ -20,7 +20,7 @@ from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
 from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
-from mycelium_core.operations.paging import decode_cursor, invalid, page
+from mycelium_core.operations.paging import moment_and_id, page
 from mycelium_core.services import decision_requests as requests_svc
 from mycelium_core.services import economics
 from mycelium_core.services import escalations as svc
@@ -220,16 +220,6 @@ class WaitingOut(BaseModel):
     truncated: bool = Field(description="More tasks wait than this page lists.")
 
 
-def _after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
-    if cursor is None:
-        return None
-    try:
-        at, tid = decode_cursor(cursor)
-        return dt.datetime.fromisoformat(at), uuid.UUID(tid)
-    except (ValueError, TypeError) as exc:
-        raise invalid("tasks.waiting_for_person", "cursor") from exc
-
-
 @operation(
     "tasks.waiting_for_person",
     domain=TASKS,
@@ -251,7 +241,7 @@ async def waiting_for_person(ctx: OpCtx, p: WaitingIn) -> WaitingOut:
         org_id=ctx.org_id,
         actor_id=ctx.actor_id,
         limit=p.limit + 1,
-        after=_after(p.cursor),
+        after=moment_and_id("tasks.waiting_for_person", p.cursor),
     )
     items, next_cursor, truncated = page(rows, p.limit, lambda r: [r[0].created_at, r[0].id])
     total = await svc.count_waiting_for_a_person(

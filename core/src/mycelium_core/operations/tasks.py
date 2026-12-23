@@ -38,12 +38,14 @@ from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from mycelium_core import text_window
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.contract import AssertionKind, ContractSection
+from mycelium_core.models.dependency import TaskDependency
 from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import handoff_form
 from mycelium_core.services import idempotency as idempotency_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import work_digest as digest_svc
 from mycelium_core.services import work_handoff as handoff_svc
 
@@ -354,15 +356,10 @@ class _DigestAfter:
 def _digest_after(cursor: str | None) -> _DigestAfter | None:
     if not cursor:
         return None
-    try:
-        as_of, created, task_id, recorded, event_id = paging.decode_cursor(cursor)
-        return _DigestAfter(
-            dt.datetime.fromisoformat(as_of),
-            (dt.datetime.fromisoformat(created), str(uuid.UUID(task_id))),
-            (dt.datetime.fromisoformat(recorded), str(event_id)),
-        )
-    except (ValueError, TypeError) as exc:
-        raise paging.invalid("tasks.work_digest", "cursor: not one this read issued") from exc
+    as_of, created, task_id, recorded, event_id = paging.keyset(
+        "tasks.work_digest", cursor, dt.datetime, dt.datetime, uuid.UUID, dt.datetime, str
+    )
+    return _DigestAfter(as_of, (created, str(task_id)), (recorded, event_id))
 
 
 def _digest_units(
@@ -664,7 +661,7 @@ async def steps(ctx: OpCtx, p: TaskStepsIn) -> TaskStepsOut:
     claims = await idempotency_svc.round_claims(
         ctx.session, task_id=task.id, check_round=task.check_round
     )
-    after = _step_after(p.cursor)
+    after = paging.moment_and_id("tasks.steps", p.cursor)
     rows = [
         TaskStepOut(
             id=c.id,
@@ -695,15 +692,68 @@ async def steps(ctx: OpCtx, p: TaskStepsIn) -> TaskStepsOut:
     return out
 
 
-def _step_after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
-    """Where a page of steps resumes: after the claim the cursor names."""
-    if not cursor:
-        return None
-    try:
-        at, last = paging.decode_cursor(cursor)
-        return dt.datetime.fromisoformat(at), uuid.UUID(last)
-    except (ValueError, TypeError, AttributeError) as exc:
-        raise paging.invalid("tasks.steps", "cursor: not one this read issued") from exc
+class TaskHoldsIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose waits are read.")
+    cursor: str | None = Field(default=None, description="The next_cursor of the previous page.")
+
+
+class TaskHoldOut(waits_svc.Why):
+    """One wait that keeps the task from starting now."""
+
+    dependency_id: uuid.UUID = Field(description="What ending the wait takes.")
+    predecessor_id: uuid.UUID = Field(description="The task waited for.")
+    predecessor_title: str
+    predecessor_state: str
+
+
+class TaskHoldsOut(BaseModel):
+    task_id: uuid.UUID
+    items: list[TaskHoldOut]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as cursor for the next waits; null on the last page."
+    )
+    truncated: bool = False
+
+
+@operation(
+    "tasks.holds",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=TaskHoldsIn,
+    result=TaskHoldsOut,
+)
+async def holds(ctx: OpCtx, p: TaskHoldsIn) -> TaskHoldsOut:
+    """What keeps a task from starting now, newest wait first: each task it
+    waits for, why, who set the wait and the ``dependency_id`` that ends it.
+    The ``held_back_by`` of a task, read on where an answer names too many to
+    say each whole."""
+    # It has the fields ``held_back_by`` has and no more, so that the scope a
+    # task is read with is enough: ``list_dependencies``, which the cut named
+    # before, asks for ``dependencies:read``, and a caller with ``tasks:read``
+    # alone lost the reason and the id of 300 waits it was shown whole until
+    # then. Rejected: opening ``list_dependencies`` to ``tasks:read``, which
+    # gives such a caller the whole graph of the workspace.
+    task = await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    rows = await waits_svc.read(
+        ctx.session,
+        org_id=ctx.org_id,
+        where=TaskDependency.successor_id == task.id,
+        holding_only=True,
+        after=paging.moment_and_id("tasks.holds", p.cursor),
+    )
+    out = TaskHoldsOut(task_id=task.id, items=[])
+    out.items, out.next_cursor, out.truncated = text_window.page(
+        [TaskHoldOut(dependency_id=w.id, **w.model_dump(include=_HOLD_FIELDS)) for w in rows],
+        budget=ctx.page_bytes,
+        as_written=lambda r: r.model_dump(mode="json"),
+        key=lambda r: [r.set_at, r.dependency_id],
+        beside=text_window.wire_size(out.model_dump(mode="json")),
+    )
+    return out
+
+
+_HOLD_FIELDS = set(TaskHoldOut.model_fields) - {"dependency_id"}
 
 
 class WorkHandoffTaskIn(BaseModel):

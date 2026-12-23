@@ -85,7 +85,7 @@ from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode
 from mycelium_core.i18n import render as render_sentence
 from mycelium_core.services.text_patch import body_sha256
 from mycelium_core.text_window import TextKind
-from mycelium_mcp import row_pages
+from mycelium_mcp import row_pages, scope_gate
 from mycelium_mcp.row_pages import Rows
 
 #: The ceiling of one answer's texts, and of any budget a caller asks for.
@@ -302,6 +302,11 @@ class _Budget:
             )
             if cursor is not None:
                 out[text.cursor_key or f"{key}_cursor"] = cursor
+                need = scope_gate.lacking("read_text", {"cursor": cursor})
+                if need is not None:
+                    # The rest is another scope's to read: said, with the
+                    # cursor a caller who is given it can use.
+                    out[f"{key}_needs"] = [need]
         # What the reader pays is the markers too, so a cut is compared with
         # the whole in the same unit: 500 descriptions of 200 bytes, cut to
         # nothing, answered more than the same rows whole.
@@ -491,6 +496,8 @@ def _fit_rows(result: Any) -> Any:
     out = result
     for (path, rows), share in zip(found, shares, strict=True):
         kept, said = rows.fitted(share)
+        if said and (needs := scope_gate.needs([rows.ask])):
+            said["needs"] = list(needs)
         out = row_pages.put(out, path, _Fitted(kept), said)
     return out
 
@@ -562,6 +569,7 @@ def _declare(
     which a cursor addresses."""
     main = _main_list(shown, call)
     ask = call.ask(whole)
+    needs = list(scope_gate.needs([ask or ""])) or None
     for path, n in sorted(keep.items(), key=lambda k: -len(k[0])):
         total = len(_at(shown, path))
         cursor = None
@@ -573,8 +581,16 @@ def _declare(
             out = {"items": out, "next_cursor": cursor, "truncated": True, "total": total}
             if ask is not None:
                 out["ask"] = ask
+                if needs is not None:
+                    out["needs"] = needs
             continue
-        said: dict[str, Any] = {"truncated": True, "total": total, "cursor": cursor, "ask": ask}
+        said: dict[str, Any] = {
+            "truncated": True,
+            "total": total,
+            "cursor": cursor,
+            "ask": ask,
+            "needs": needs,
+        }
         if path == main and cursor is not None:
             _at(out, path[:-1]).update({"next_cursor": cursor, "truncated": True})
         elif isinstance(path[-1], str):

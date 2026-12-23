@@ -257,7 +257,10 @@ def bind_tool(
     tool.__annotations__ = {p.name: p.annotation for p in params} | {"return": Any}
     # What the answer can carry, which ``Any`` does not say (``row_pages``).
     # ``present`` may make a list of anything, so of its answer nothing is said.
-    tool.__answer__ = op.result if present is None else Any  # type: ignore[attr-defined]
+    # A proposal answers one row, its own, whatever the act would: the act's
+    # answer is in ``decision_status`` once the person has confirmed.
+    answer = dict[str, str | None] if proposes else op.result
+    tool.__answer__ = answer if present is None else Any  # type: ignore[attr-defined]
     if read_by is not None:
         row_pages.read_by(read_by)(tool)
 

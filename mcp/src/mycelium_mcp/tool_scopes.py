@@ -41,7 +41,7 @@ from typing import Any
 
 from mycelium_core import text_window
 from mycelium_core.errors import DomainError
-from mycelium_mcp.read_budget import TextKind
+from mycelium_core.text_window import TextKind
 
 # Sentinel distinct from ``None``: ``None`` = META (allowed), a missing key
 # = UNMAPPED (denied, fail-closed).

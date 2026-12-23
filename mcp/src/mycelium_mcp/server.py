@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
-import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
@@ -76,6 +75,7 @@ from mycelium_core.models.workflow import (
     WorkflowState,
     WorkflowTransition,
 )
+from mycelium_core.operations import paging
 from mycelium_core.operations.paging import invalid
 from mycelium_core.services import advisory as advisory_svc
 from mycelium_core.services import agent_runtime as agent_runtime_svc
@@ -126,13 +126,10 @@ from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.timewindow import resolve_tz, split_due
-from mycelium_mcp import read_budget, step_key_arg
+from mycelium_mcp import read_budget, scope_gate, step_key_arg
 from mycelium_mcp.row_pages import Page, read_by
 from mycelium_mcp.tool_scopes import (
-    DYNAMIC_TOOL_SCOPES,
-    TOOL_SCOPES,
     UNMAPPED,
-    required_keys,
     required_scope_for_call,
 )
 from mycelium_mcp.worker_arg import Registry, current_worker
@@ -355,13 +352,9 @@ _PRINCIPAL: ContextVar[tuple[uuid.UUID, uuid.UUID, uuid.UUID | None] | None] = C
     "_PRINCIPAL", default=None
 )
 
-# The bound assistant's granted scope list, published with ``_PRINCIPAL``
-# (task c19f2f63, enabler B). ``None`` for a bare token: every scope key (see
-# ``_scope_permits``). Kept as a separate ContextVar (not folded into
-# ``_PRINCIPAL``) so the many existing 3-tuple readers/setters -- tests,
-# eval_scenarios -- are untouched, and so the scope gate filters ~250 tools
-# from memory with no DB round-trip.
-_PRINCIPAL_SCOPE: ContextVar[list[str] | None] = ContextVar("_PRINCIPAL_SCOPE", default=None)
+# The scopes of the caller and the one decision on them, which the render of an
+# answer also asks (``scope_gate``).
+_PRINCIPAL_SCOPE = scope_gate.PRINCIPAL_SCOPE
 
 #: The arguments every registry tool declares and no caller supplies: the
 #: transport injects the caller (``_PRINCIPAL``), so they are stripped from
@@ -491,50 +484,7 @@ async def _require_scope(session: AsyncSession, scope_key: str) -> None:
         raise ForbiddenError(MessageCode.MCP_SCOPE_DENIED, scope=scope_key)
 
 
-def _scope_permits(tool_name: str, arguments: dict[str, Any] | None = None) -> bool:
-    """Whether the current principal may invoke ``tool_name`` (task c19f2f63,
-    enabler B). Pure/in-memory: reads the scope list published into
-    ``_PRINCIPAL_SCOPE`` by the HTTP bearer middleware.
-
-    - ``_PRINCIPAL_SCOPE`` is None -> every scope key: an agent token with
-      no assistant bound (what ``mycelium auth login`` stores), on either
-      transport. It does no act reserved to a person: its tool only proposes
-      it, for the person to confirm in the app (``tools_person_acts``,
-      ``person:propose``).
-    - the tool maps to ``None`` in ``TOOL_SCOPES`` -> META (whoami/help/ping):
-      always allowed so an agent can bootstrap and discover its own scope.
-    - the tool is absent from both maps -> FAIL-CLOSED, denied (a drift-guard
-      test keeps them jointly total so this never bites a real tool).
-    - otherwise the granted list must contain the tool's required key, or
-      ANY ONE of them where the entry is an any-of set.
-
-    ``arguments`` distinguishes two contexts for an argument-dependent tool
-    (``DYNAMIC_TOOL_SCOPES``):
-    - ``None`` = a LISTING check (search_tools / describe_tools): the tool is
-      permitted if the assistant holds ANY scope it could require, so a
-      kind-multiplexing tool stays discoverable for the kinds it may use.
-    - a dict (the concrete call, possibly empty) = ENFORCEMENT: the required
-      scope is resolved from those arguments; an indeterminate kind fails
-      closed. Static tools ignore ``arguments`` entirely."""
-    scope = _PRINCIPAL_SCOPE.get()
-    if scope is None:
-        return True
-    dyn = DYNAMIC_TOOL_SCOPES.get(tool_name)
-    if dyn is not None:
-        resolver, possible = dyn
-        if arguments is None:
-            return bool(possible & set(scope))
-        req_dyn = resolver(arguments)
-        return req_dyn is not None and req_dyn in scope
-    if tool_name not in TOOL_SCOPES:
-        return False  # UNMAPPED, and not dynamic either: fail closed
-    req = required_keys(tool_name)
-    if req is None:
-        return True  # META
-    # A set means ANY ONE of these keys is enough. A single-key entry
-    # normalises to a one-element set, so there is one comparison here
-    # rather than a branch per value shape.
-    return bool(req & set(scope))
+_scope_permits = scope_gate.permits
 
 
 def scope_refusal(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
@@ -980,6 +930,11 @@ async def whoami(
             del me["memory_lane"]["recall"], me["memory_lane"]["recall_scope"]
         if started is not None:
             me["start_context"] = started.model_dump(mode="json")
+            # The calls it names are in its text, a line each; ``list_tasks``
+            # lets the caller have it, and some ask for another scope.
+            lines = [x for x in started.text.splitlines() if x.startswith("- ")]
+            if needs := scope_gate.needs([*lines, *(o.ask for o in started.omitted)]):
+                me["start_context"]["needs"] = needs
         return me
 
 
@@ -1595,29 +1550,6 @@ def _to_date(raw: str) -> dt.date:
 # opaque, base64'd value-list of the last returned row's sort key.
 
 
-def _encode_cursor(values: list[Any]) -> str:
-    """Opaque keyset cursor: base64 of the last row's sort-key values
-    (datetime -> ISO, uuid -> str). Shared by every paginated list_* tool."""
-    enc = [
-        v.isoformat() if isinstance(v, dt.datetime) else str(v) if isinstance(v, uuid.UUID) else v
-        for v in values
-    ]
-    return base64.urlsafe_b64encode(json.dumps(enc, separators=(",", ":")).encode()).decode()
-
-
-def _decode_cursor(token: str) -> list[Any]:
-    """Decode an opaque cursor to its raw value list; the caller casts each
-    value to its column type. The cursor is round-tripped by the caller, so a
-    malformed one is a caller error -> ``ValueError`` (not a leaked traceback)."""
-    try:
-        out = json.loads(base64.urlsafe_b64decode(token.encode()))
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("invalid cursor") from exc
-    if not isinstance(out, list):
-        raise ValueError("invalid cursor")
-    return out
-
-
 def _page_envelope(
     rows: list[Any], limit: int, key: Callable[[Any], list[Any]]
 ) -> tuple[list[Any], str | None, bool]:
@@ -1627,7 +1559,7 @@ def _page_envelope(
     when there is another page, else None. limit<=0 means 'no pagination'."""
     truncated = limit > 0 and len(rows) > limit
     items = rows[:limit] if limit > 0 else rows
-    next_cursor = _encode_cursor(key(items[-1])) if (truncated and items) else None
+    next_cursor = paging.encode_cursor(key(items[-1])) if (truncated and items) else None
     return items, next_cursor, truncated
 
 
@@ -1716,8 +1648,7 @@ async def list_tasks(
     # any order_by so a paged walk can't silently re-order mid-stream.
     after: tuple[int, dt.datetime, uuid.UUID] | None = None
     if cursor:
-        cp, cc, ci = _decode_cursor(cursor)
-        after = (int(cp), dt.datetime.fromisoformat(cc), uuid.UUID(ci))
+        after = paging.keyset("list_tasks", cursor, int, dt.datetime, uuid.UUID)
         order_by, order_desc = None, False
     kind: IdentityKind | None = IdentityKind(assignee_kind) if assignee_kind else None
     async with _tenant(token, org_id) as (s, org, user):
@@ -2080,15 +2011,6 @@ async def restore_comment(
         return {"id": comment_id, "version": v, "deleted": False}
 
 
-def _after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
-    """The instant and the id of the last row of the page before, which the
-    opaque ``cursor`` of a list ordered by both carries."""
-    if not cursor:
-        return None
-    at, last = _decode_cursor(cursor)
-    return dt.datetime.fromisoformat(at), uuid.UUID(last)
-
-
 async def _revision_page(
     s: AsyncSession,
     *,
@@ -2107,7 +2029,7 @@ async def _revision_page(
         entity_id=entity_id,
         limit=limit + 1,
         before=before,
-        after=_after(cursor),
+        after=paging.moment_and_id("list_revisions", cursor),
     )
     rows, next_cursor, _ = _page_envelope(
         rows, limit, key=lambda r: list(revisions_svc.timeline_key(r))
@@ -2961,7 +2883,7 @@ async def list_comments(
     ``limit`` fewer if you ask; pass ``next_cursor`` back as ``cursor``
     until it is null. A comment larger than a page is a page of its own,
     its body cut with a ``body_cursor`` for read_text."""
-    after = _annotation_after(cursor)
+    after = paging.moment_and_id("list_comments", cursor)
     async with _tenant(token, org_id) as (s, org, user):
         rows = await tasks.list_comments(
             s,
@@ -2971,15 +2893,6 @@ async def list_comments(
             after=after,
         )
         return await _annotation_page(s, org, user, rows, limit)
-
-
-def _annotation_after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
-    """Where a page of annotations resumes, from the ``next_cursor`` of the
-    page before (created_at and id, the order they are listed in)."""
-    if not cursor:
-        return None
-    ca, ci = _decode_cursor(cursor)
-    return dt.datetime.fromisoformat(ca), uuid.UUID(ci)
 
 
 async def _annotation_page(
@@ -3180,7 +3093,7 @@ async def list_annotations(
     annotations that fit 24,000 bytes, and ``limit`` fewer if you ask; pass
     ``next_cursor`` back as ``cursor`` (keyset, no dupes/gaps) until it is
     null."""
-    after = _annotation_after(cursor)
+    after = paging.moment_and_id("list_annotations", cursor)
     async with _tenant(token, org_id) as (s, org, user):
         rows = await annotations_svc.list_for_doc(
             s,
@@ -3344,7 +3257,7 @@ async def list_assigned_annotations(
             assignee_identity_id=ident_id,
             include_resolved=include_resolved,
             limit=101,
-            after=_after(cursor),
+            after=paging.moment_and_id("list_assigned_annotations", cursor),
         )
         rows, next_cursor, _ = _page_envelope(rows, 100, key=lambda a: [a.created_at, a.id])
         return Page(await _annotation_dicts(s, org, user, rows), next_cursor)
@@ -3437,6 +3350,19 @@ async def accept_suggestion_on_decision(
 # --- task dependencies: remove + list (FR-3) ---
 
 
+def _start_context(context: task_context_svc.TaskContext) -> read_budget.Composed:
+    """The context of a take, and in ``needs`` the scopes its caller has not
+    for the calls and cursors of ``omitted``, each with the tools that ask for
+    it. The core composes the context for every surface, and what a tool asks
+    for is this one's to say. A line a scope at most, whatever was left out."""
+    needs = scope_gate.needs(o.how() for o in context.omitted)
+    beside = {"needs": needs} if needs else {}
+    return read_budget.Composed(
+        context.model_dump(mode="json", exclude_none=True) | beside,
+        declared_bytes=context.wire_bound() + text_window.wire_size(beside),
+    )
+
+
 def _hold(h: waits_svc.Hold) -> dict[str, Any]:
     """What keeps a task from starting, without the keys that say nothing."""
     return h.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
@@ -3445,12 +3371,13 @@ def _hold(h: waits_svc.Hold) -> dict[str, Any]:
 def _holds(holds: list[waits_svc.Hold] | None, task_id: uuid.UUID) -> read_budget.Rows | None:
     """What keeps ``task_id`` from starting, None when nothing does. Too many
     for the answer are named by task and title only, and past that the first
-    of them: ``list_dependencies`` has each whole."""
+    of them: ``task_holds`` has each whole, and asks for no scope the reads of
+    a task do not (``list_dependencies`` does, and refused its own reader)."""
     if not holds:
         return None
     return read_budget.Rows(
         [_hold(h) for h in holds],
-        ask=f"list_dependencies(task_id='{task_id}')",
+        ask=f"task_holds(task_id='{task_id}')",
         brief=lambda h: {"task_id": h["task_id"], "title": h["title"]},
     )
 
@@ -3472,10 +3399,7 @@ async def list_dependencies(
     ``{items, next_cursor, truncated}``: a page holds the ones that fit
     24,000 bytes, and ``limit`` fewer if you ask; pass ``next_cursor`` back as
     ``cursor`` (keyset, no dupes/gaps) until it is null."""
-    after: tuple[dt.datetime, uuid.UUID] | None = None
-    if cursor:
-        cc, ci = _decode_cursor(cursor)
-        after = (dt.datetime.fromisoformat(cc), uuid.UUID(ci))
+    after = paging.moment_and_id("list_dependencies", cursor)
     async with _tenant(token, org_id) as (s, org, _user):
         about = uuid.UUID(task_id) if task_id else None
         rows = await waits_svc.read(
@@ -4084,7 +4008,11 @@ async def task_handoffs_list(
     truncated}``: pass ``next_cursor`` back as ``cursor`` until it is null."""
     async with _tenant(token, org_id) as (s, org, _user):
         rows = await coordination_svc.list_handoffs(
-            s, org_id=org, task_id=uuid.UUID(task_id), limit=101, after=_after(cursor)
+            s,
+            org_id=org,
+            task_id=uuid.UUID(task_id),
+            limit=101,
+            after=paging.moment_and_id("task_handoffs_list", cursor),
         )
         rows, next_cursor, _ = text_window.page(
             rows,
@@ -4266,7 +4194,7 @@ async def workers_list(
             token_id=(principal[2] if (mine_only and principal is not None) else None),
             include_closed=include_closed,
             limit=limit + 1,
-            after=_after(cursor),
+            after=paging.moment_and_id("workers_list", cursor),
         )
         rows, next_cursor, _ = _page_envelope(list(rows), limit, key=lambda w: [w.opened_at, w.id])
         sessions = await workers_svc.sessions_for_workers(s, rows)
@@ -4299,19 +4227,6 @@ async def worker_close(token: str, org_id: str, worker_id: str) -> dict[str, Any
             **_worker(worker, sessions.get(worker.session_id) if worker.session_id else None),
             "released_tasks": [str(t) for t in freed],
         }
-
-
-def _lease_cursor(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
-    """Decode the opaque page cursor into the listing's sort key.
-
-    The key is ``(acquired_at, id)``, which is the order the service
-    already imposes: a cursor that is not the order's own key would page
-    a different sequence from the one the caller is reading.
-    """
-    if not cursor:
-        return None
-    at, last_id = _decode_cursor(cursor)
-    return dt.datetime.fromisoformat(at), uuid.UUID(last_id)
 
 
 def _aware_instant(raw: str, field: str) -> dt.datetime:
@@ -4458,10 +4373,7 @@ async def task_pull(
         out = {"task": full, "lease": _lease(lease, await task_leases_svc.held_by(s, lease))}
         context = await _context_of_take(s, org, user, lease, include_context)
         if context is not None:
-            out["context"] = read_budget.Composed(
-                context.model_dump(mode="json", exclude_none=True),
-                declared_bytes=context.wire_bound(),
-            )
+            out["context"] = _start_context(context)
             # A result is charged for the whole session (docs/adr/0064), so
             # the description is not sent twice; kept where the context cut it.
             section = task_context_svc.ContextSection.description
@@ -4522,10 +4434,7 @@ async def task_lease_acquire(
         )
         context = await _context_of_take(s, org, user, lease, include_context)
         if context is not None:
-            out["context"] = read_budget.Composed(
-                context.model_dump(mode="json", exclude_none=True),
-                declared_bytes=context.wire_bound(),
-            )
+            out["context"] = _start_context(context)
         return out
 
 
@@ -4633,7 +4542,7 @@ async def task_leases_list(
                 worker_id=(uuid.UUID(worker_id) if worker_id else None),
                 include_released=include_released,
                 since=(_aware_instant(since, "since") if since else None),
-                after=_lease_cursor(cursor),
+                after=paging.moment_and_id("task_leases_list", cursor),
                 limit=(limit + 1) if limit > 0 else limit,
             )
         )
@@ -4988,7 +4897,7 @@ async def list_time_entries(
             project_tag_id=uuid.UUID(project_tag_id) if project_tag_id else None,
             limit=limit + 1,
             offset=0 if cursor else offset,
-            after=_after(cursor),
+            after=paging.moment_and_id("list_time_entries", cursor),
         )
         rows, next_cursor, _ = _page_envelope(rows, limit, key=lambda e: [e.started_at, e.id])
         entries = await _time_entries_many(
@@ -8082,8 +7991,7 @@ async def list_turns(
     ``content_cursor`` for read_text."""
     after: tuple[int, uuid.UUID] | None = None
     if cursor:
-        co, ci = _decode_cursor(cursor)
-        after = (int(co), uuid.UUID(ci))
+        after = paging.keyset("list_turns", cursor, int, uuid.UUID)
     async with _tenant(token, org_id) as (s, org, _user):
         rows = await notes_svc.list_turns(
             s,
@@ -8237,7 +8145,6 @@ async def upload_attachment(
     ``[name](...)`` otherwise). The url is the bearer-auth
     /attachments/<id>/download route the app resolves through authFetch;
     it is never public. The binary is never echoed back."""
-    import base64
     import binascii
 
     if (note_id is None) == (task_id is None):
@@ -10629,10 +10536,7 @@ async def list_task_relations(
     fewer if you ask; pass ``next_cursor`` back as ``cursor`` (keyset, no
     dupes/gaps) until it is null. Each item is ``{relation_id,
     task_a_id, task_b_id}``; the edge is the same regardless of order."""
-    after: tuple[dt.datetime, uuid.UUID] | None = None
-    if cursor:
-        cc, ci = _decode_cursor(cursor)
-        after = (dt.datetime.fromisoformat(cc), uuid.UUID(ci))
+    after = paging.moment_and_id("list_task_relations", cursor)
     async with _tenant(token, org_id) as (s, org, _user):
         rels = await task_relations_svc.list_relations(
             s,

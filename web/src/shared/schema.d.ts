@@ -1202,6 +1202,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/holds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Holds
+         * @description What keeps a task from starting now, newest wait first: each task it
+         *     waits for, why, who set the wait and the ``dependency_id`` that ends it.
+         *     The ``held_back_by`` of a task, read on where an answer names too many to
+         *     say each whole.
+         */
+        get: operations["task_holds_tasks_holds_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/handoff": {
         parameters: {
             query?: never;
@@ -23687,6 +23710,72 @@ export interface components {
              */
             events_total?: number;
         };
+        /**
+         * TaskHoldOut
+         * @description One wait that keeps the task from starting now.
+         */
+        TaskHoldOut: {
+            /** @description FS: until the other finishes. SS: until it starts. FF and SF bind the planned dates and hold no start. */
+            type: components["schemas"]["DependencyType"];
+            /**
+             * Reason
+             * @description Why it waits, as whoever set it wrote; null: set before reasons were recorded.
+             */
+            reason: string | null;
+            /**
+             * Set By
+             * @description The handle of who set it; null when not known.
+             */
+            set_by: string | null;
+            /**
+             * Set By Agent
+             * @description Whether an agent set it, and not a person.
+             */
+            set_by_agent: boolean;
+            /**
+             * Set At
+             * Format: date-time
+             */
+            set_at: string;
+            /** @description Who put it back, when it was ended and put back; null: never ended. */
+            put_back?: components["schemas"]["PutBack"] | null;
+            /**
+             * Dependency Id
+             * Format: uuid
+             * @description What ending the wait takes.
+             */
+            dependency_id: string;
+            /**
+             * Predecessor Id
+             * Format: uuid
+             * @description The task waited for.
+             */
+            predecessor_id: string;
+            /** Predecessor Title */
+            predecessor_title: string;
+            /** Predecessor State */
+            predecessor_state: string;
+        };
+        /** TaskHoldsOut */
+        TaskHoldsOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Items */
+            items: components["schemas"]["TaskHoldOut"][];
+            /**
+             * Next Cursor
+             * @description Pass back as cursor for the next waits; null on the last page.
+             */
+            next_cursor?: string | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
+        };
         /** TaskIdOut */
         TaskIdOut: {
             /**
@@ -28198,6 +28287,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskStepsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_holds_tasks_holds_get: {
+        parameters: {
+            query: {
+                /** @description The task whose waits are read. */
+                task_id: string;
+                /** @description The next_cursor of the previous page. */
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskHoldsOut"];
                 };
             };
             /** @description Validation Error */

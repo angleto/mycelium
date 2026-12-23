@@ -17,7 +17,7 @@ from typing import Any
 from pydantic import AwareDatetime, BaseModel, Field
 
 from mycelium_core.operations import Kind, OpCtx, operation
-from mycelium_core.operations.paging import decode_cursor, invalid, page
+from mycelium_core.operations.paging import moment_and_id, page
 from mycelium_core.services import economics
 from mycelium_core.services import task_moves as moves_svc
 from mycelium_core.services import verifications as svc
@@ -131,16 +131,6 @@ def _check_out(r: Any, grant: economics.EconomicGrant | None) -> CheckOut:
     )
 
 
-def _keyset(operation_name: str, cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
-    if cursor is None:
-        return None
-    try:
-        at, last_id = decode_cursor(cursor)
-        return dt.datetime.fromisoformat(at), uuid.UUID(last_id)
-    except (ValueError, TypeError) as exc:
-        raise invalid(operation_name, "cursor") from exc
-
-
 _SINCE = Field(
     default=None, description="From this instant on, inclusive. ISO-8601 with a UTC offset."
 )
@@ -186,7 +176,7 @@ async def check_log(ctx: OpCtx, p: CheckLogIn) -> CheckLogOut:
         actor_id=ctx.actor_id,
         since=p.since,
         until=p.until,
-        after=_keyset("tasks.check_log", p.cursor),
+        after=moment_and_id("tasks.check_log", p.cursor),
         limit=p.limit + 1,
     )
     items, next_cursor, truncated = page(rows, p.limit, lambda r: [r.recorded_at, r.id])
@@ -264,7 +254,7 @@ async def moves(ctx: OpCtx, p: TaskMovesIn) -> TaskMovesOut:
         from_state_id=p.from_state_id,
         into_state_id=p.into_state_id,
         kind=p.kind,
-        after=_keyset("tasks.moves", p.cursor),
+        after=moment_and_id("tasks.moves", p.cursor),
         limit=p.limit + 1,
     )
     items, next_cursor, truncated = page(rows, p.limit, lambda r: [r.move.moved_at, r.move.id])

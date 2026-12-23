@@ -451,7 +451,13 @@ and declared. The rule of the amendment above, that a list read calls
 `text_window.page`, is right where it is called and says nothing of the list
 where nobody thought to call it. The person's decision for the task is that it
 closes with every read within the budget, whatever the number of rows, and no
-declared exception.
+declared exception. What that covers is the answers of the registered tools,
+the ones that carry the data of a workspace. It is not `search_tools` and
+`describe_tools`, which the gateway answers itself about the tools and not
+about any row: how long they are follows the catalogue and what was asked of
+it. Asked for everything they are past the budget, with no cursor:
+`describe_tools` on the whole catalogue answers 378,386 bytes and
+`search_tools` with a limit of 400 answers 62,268.
 
 **Decision.** The render that cuts the strings of every answer cuts its rows
 too (`mycelium_mcp/row_pages.py`, called from `read_budget.render`). An answer
@@ -479,8 +485,23 @@ way on:
   whole, and a list it cuts says that call as `K_ask`. The waits of a task
   (`held_back_by`) are named by task and title when they do not all fit in
   full, as many as the room beside the context holds (measured with 300:
-  `get_task` names them all, a take 85 and the total), with
-  `list_dependencies` for the rest.
+  `get_task` names them all, a take 85 and the total), with `task_holds` for
+  each of them whole.
+- A call named for the rest is one the reader may make. A read names only
+  calls that the scope of the read is enough for. A write cannot always: its
+  scope reads nothing, and a caller with `tasks:write` alone is given back the
+  task it wrote and is refused every read of it. Then the scope is said beside
+  the call or the cursor, as `K_needs`, and in `needs` for the calls a take's
+  context names. The waits named `list_dependencies` at first, which asks for
+  `dependencies:read`: at 300 waits a caller with `tasks:read` had lost the
+  reason, the author and the id of every wait it was shown whole before.
+  Rejected: opening `list_dependencies` to `tasks:read`, which gives that
+  caller the graph of the whole workspace; and a cursor on `held_back_by`
+  itself, which a take, being a write, cannot be run again to follow.
+- A cursor that a list did not give is refused with
+  `operation.invalid_argument` by every read, from the one place that turns a
+  cursor into the values of its columns (`operations/paging.py`). Hand-written
+  lists had raised the error of whichever cast failed.
 - A refusal is an answer too. `task.held_back` names every wait, in its
   sentence and in its parameters: 74,434 bytes for 1,000. On MCP one parameter
   of a refusal keeps its first 4,000 bytes, whole ids, and says how many there
@@ -508,7 +529,10 @@ remembered: a tool that only reads and is not in it fails, each read of a
 task or a conversation is walked to its end over hundreds of rows of every
 kind, every page measured, and what the pages carry is compared, list by list,
 with what the tool answers before any cut; and each write that answers a list
-names a read or says what bounds it.
+names a read or says what bounds it. A read that answers no row fails it, since
+a walk over nothing proves nothing: seven had, one of them asked with
+arguments to which it always answers none. Each read is also made with its own
+scope alone, and a call it names that this scope is refused fails.
 
 **Alternatives rejected.** A page in each tool, by `text_window.page`: it is
 what was done for four checks, and each left out the list nobody had thought
@@ -523,8 +547,9 @@ no text in them.
 
 **Limits.** The seam bounds what is on the wire, not what a read costs: a page
 runs the read whole, so a walk over n rows reads them once a page. An object
-used as a map, whose keys are data, is not a list and is not cut; the render
-logs an answer it leaves too long, which fails the test in which it happens. A
+used as a map, whose keys are data, is not a list and is not cut: ids and
+numbers as keys are refused by the inventory, words are declared there with
+what ends them, and the render logs an answer it leaves too long, which fails the test in which it happens. A
 row is told from another by its id, or by all it says when it has none, so a
 row given and then changed in a field that is not its id does not make the
 cursor stale. A list that is itself an element of a list is part of its row. A

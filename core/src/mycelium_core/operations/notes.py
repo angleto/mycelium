@@ -299,13 +299,7 @@ async def list_(ctx: OpCtx, p: NotesListIn) -> NotesPage:
     timezone; ``order_by`` other than the default returns one page.
     ``work_closed=true`` lists the notes whose linked tasks are all closed,
     the ones waiting for a person to decide what they become."""
-    after: tuple[dt.datetime, uuid.UUID] | None = None
-    if p.cursor:
-        try:
-            created, row_id = paging.decode_cursor(p.cursor)
-            after = (dt.datetime.fromisoformat(created), uuid.UUID(row_id))
-        except (ValueError, TypeError) as exc:
-            raise paging.invalid("notes.list", "cursor: not one this list issued") from exc
+    after = paging.moment_and_id("notes.list", p.cursor)
     order_by = None if after is not None else p.order_by
     note_ids: list[uuid.UUID] | None = list(p.ids) if p.ids is not None else None
     if p.task_id is not None:

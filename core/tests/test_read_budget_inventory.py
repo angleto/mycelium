@@ -18,6 +18,10 @@ what somebody remembered. The tools are the registered ones:
   the gateway sends it, and what the pages carry is compared with what the
   tool answers before any budget, list by list and row by row, whatever the
   lists are called: one nobody thought of is compared as the others are;
+- a walk that read no row fails, since it proves nothing;
+- a call an answer names for the rest is one the scope of the read is enough
+  for, or the answer says the scope that is missing beside it: read from the
+  scope map for each call the source names, and from the answers;
 - every tool that writes and whose answer holds a list names the read that
   has it whole, or is in :data:`WRITES_BOUNDED` with what bounds it;
 - every call that a task's context names for what it left out is made, and
@@ -27,6 +31,7 @@ what somebody remembered. The tools are the registered ones:
 from __future__ import annotations
 
 import ast
+import base64
 import contextlib
 import datetime as dt
 import inspect
@@ -43,8 +48,12 @@ from typing import Any
 import pytest
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
-from sqlalchemy import String, cast, insert, select, text
-from test_read_budget_every_string import _sent_back_with, _tool  # type: ignore[import-not-found]
+from sqlalchemy import String, cast, insert, select, text, update
+from test_read_budget_every_string import (  # type: ignore[import-not-found]
+    _sent_back_with,
+    _tool,
+)
+from test_task_close_check import as_owner  # type: ignore[import-not-found]
 from test_task_read_budget import (  # type: ignore[import-not-found]
     _agent,
     _call,
@@ -59,9 +68,15 @@ from mycelium_core.models.agent_run import AgentRunStatus
 from mycelium_core.models.dispatch_request import DispatchStatus
 from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
-from mycelium_mcp import read_budget, row_pages
+from mycelium_core.operations.paging import encode_cursor
+from mycelium_mcp import read_budget, row_pages, scope_gate
 from mycelium_mcp.gateway import _wire, execute_tool
-from mycelium_mcp.server import _PRINCIPAL, mcp
+from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE, mcp
+from mycelium_mcp.tool_scopes import (
+    DYNAMIC_TOOL_SCOPES,
+    required_keys,
+    required_scope_for_call,
+)
 from mycelium_mcp.worker_arg import writes
 
 LIMIT = read_budget.READ_BUDGET_BYTES + read_budget.ANSWER_ENVELOPE_BYTES
@@ -94,16 +109,19 @@ READS: dict[str, tuple[dict[str, Any], dict[str, int]]] = {
     "task_contract_get": ({"task_id": "{task}"}, {"assertions": 100}),
     "task_contract_history": ({"task_id": "{task}"}, {"revisions": ROWS, "commitments": ROWS}),
     "task_decisions": ({"task_id": "{task}"}, {"decisions": ROWS}),
-    "task_escalations": ({"task_id": "{task}"}, {}),
+    "task_escalations": ({"task_id": "{escalated}"}, {"escalations": ROWS}),
     "task_handoff_get": ({"task_id": "{task}"}, {"outside": 100}),
     "task_handoffs_list": ({"task_id": "{task}"}, {"items": ROWS}),
     "task_leases_list": ({"include_released": True}, {"items": ROWS}),
     "task_moves": ({}, {"items": ROWS}),
     "task_steps": ({"task_id": "{task}"}, {"items": ROWS}),
-    "tasks_waiting_for_person": ({}, {}),
+    "tasks_waiting_for_person": ({}, {"tasks": ROWS - 1}),
     "today": ({}, {}),
-    "errands": ({}, {}),
-    "what_can_i_do_now": ({"duration_minutes": 60}, {}),
+    "errands": ({"location": "ufficio"}, {"items": ROWS}),
+    "what_can_i_do_now": (
+        {"duration_minutes": 60},
+        {"ranked": ROWS // 3, "over_window": ROWS // 3},
+    ),
     "resolve_prefix": ({"prefix": "{prefix}"}, {}),
     "workers_list": ({"mine_only": False}, {"items": ROWS}),
     "sessions_list": ({}, {}),
@@ -114,7 +132,7 @@ READS: dict[str, tuple[dict[str, Any], dict[str, int]]] = {
     "list_ended_dependencies": ({"task_id": "{task}"}, {"items": ROWS}),
     "graph": ({}, {}),
     "get_schedule": ({"task_id": "{task}"}, {}),
-    "list_schedule": ({}, {}),
+    "list_schedule": ({}, {"items": ROWS}),
     "prioritize_within_budget": (
         {"budget_id": "{budget}"},
         {"selected": ROWS // 2, "excluded": ROWS // 2},
@@ -125,7 +143,10 @@ READS: dict[str, tuple[dict[str, Any], dict[str, int]]] = {
     "dispatch_requests_list": ({}, {"items": ROWS}),
     "list_attachments": ({"task_id": "{task}"}, {"items": ROWS}),
     "list_connections": ({"this_kind": "task", "this_id": "{task}"}, {}),
-    "list_written_backlinks": ({"target_kind": "task", "target_id": "{task}"}, {}),
+    "list_written_backlinks": (
+        {"target_kind": "task", "target_id": "{task}"},
+        {"backlinks": ROWS},
+    ),
     "list_note_task_links": ({"task_id": "{task}"}, {"items": ROWS}),
     # Its comments.
     "list_comments": ({"task_id": "{task}"}, {"items": ROWS}),
@@ -188,8 +209,8 @@ OF_NO_TASK: dict[str, tuple[str, ...]] = {
         "garden_link_proposer_precision",
         "garden_review_accept_ratio",
         "check_escape_rates",
-        "decision_status",
     ),
+    "a request to the person, and what its act answered": ("decision_status",),
     "the text a cursor names, one window of it": ("read_text",),
     "the documentation": ("help",),
     "a recipe to move bytes outside the answer": (
@@ -265,8 +286,6 @@ WRITES_BOUNDED: dict[str, tuple[str, ...]] = {
         "memory_consolidate",
         "memory_write",
         "worker_open",
-        "agent_machine_stop",
-        "agent_stop_all",
         "notify_self",
         "note_restore_source",
         "garden_review_check",
@@ -282,9 +301,6 @@ WRITES_BOUNDED: dict[str, tuple[str, ...]] = {
         "update_invoice",
         "update_invoice_line",
         "kg_extract",
-        "task_decide",
-        "task_decide_and_close",
-        "task_revoke_decision",
         "decision_revise",
     ),
     "a report about the product and its replies": (
@@ -301,6 +317,8 @@ WRITES_BOUNDED: dict[str, tuple[str, ...]] = {
         "upload_attachment_instructions",
         "email_to_note",
         "set_email_default_tags",
+        "executor_update",
+        "update_task",
     ),
 }
 
@@ -393,6 +411,40 @@ def test_no_read_answers_its_rows_as_the_keys_of_an_object() -> None:
     assert _maps(dict[uuid.UUID, int]), "the check sees one"
 
 
+#: The objects with words for keys in the answers of the operations, by what
+#: ends the keys. A hand-written tool declares no type for its answer: of
+#: those the walk below measures the widest object.
+NAMED_KEYS = {
+    "ActOut.terms": "the arguments of one act",
+    "ContractRevisionOut.sections": "the sections of a contract, a closed set",
+    "EscalationOut.detail": "what the server measured of one escalation",
+    "GardenHealthOut.metrics": "the metrics of the garden, a closed set",
+    "GardenHealthSnapshotOut.metrics": "the metrics of the garden, a closed set",
+    "GardenProposalItem.evidence": "why one link is proposed",
+    "NoteHistoryEventOut.changes": "the fields of a note one change touched",
+}
+
+
+def _worded(tp: Any, at: str = "", seen: frozenset[Any] = frozenset()) -> set[str]:
+    """Where an answer of type ``tp`` holds an object with words for keys."""
+    out = {at} if typing.get_origin(tp) is dict else set()
+    if isinstance(tp, type) and issubclass(tp, BaseModel) and tp not in seen:
+        for name, field in tp.model_fields.items():
+            out |= _worded(field.annotation, f"{tp.__name__}.{name}", seen | {tp})
+    for a in typing.get_args(tp):
+        out |= _worded(a, at, seen)
+    return out
+
+
+def test_an_object_with_words_for_keys_is_declared_with_what_ends_them() -> None:
+    found = set()
+    for writing in (False, True):
+        for tool in _tools(writing=writing).values():
+            found |= _worded(getattr(_bare(tool.fn), "__answer__", None))
+    # The answer of a proposal, which is one row.
+    assert found - {""} == set(NAMED_KEYS), found ^ set(NAMED_KEYS)
+
+
 #: The reads of the inventory that end their list at ``limit`` and take no
 #: cursor of their own, by what the count is: the best of a ranking, which
 #: has no next page but a wider question.
@@ -452,7 +504,11 @@ def _builds_a_list(fn: Any, seen: dict[Any, bool]) -> bool:
     todo = [n.value for n in ast.walk(tree) if isinstance(n, ast.Return) and n.value is not None]
     while todo:
         for node in ast.walk(todo.pop()):
-            if isinstance(node, ast.List | ast.ListComp):
+            if isinstance(node, ast.List | ast.ListComp) or (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"list", "sorted", "tuple"}
+            ):
                 seen[fn] = True
             elif isinstance(node, ast.Name):
                 todo += given.pop(node.id, [])
@@ -466,6 +522,21 @@ def _builds_a_list(fn: Any, seen: dict[Any, bool]) -> bool:
             elif isinstance(node, ast.Attribute) and node.attr == "model_dump":
                 seen[fn] = True
     return seen[fn]
+
+
+def _by_call() -> dict[str, Any]:
+    return {"rows": list(range(3))}
+
+
+def _by_name() -> dict[str, Any]:
+    rows = sorted({"b", "a"})
+    return {"rows": rows}
+
+
+def test_a_list_made_by_a_call_is_seen_in_the_source() -> None:
+    """On 98b81856 only a display and a comprehension were."""
+    assert _builds_a_list(_by_call, {}) and _builds_a_list(_by_name, {})
+    assert not _builds_a_list(_text, {})
 
 
 def test_a_write_that_answers_a_list_names_the_read_that_has_it() -> None:
@@ -630,7 +701,12 @@ async def _seeded() -> _Seed:
     others = await seed.copy(
         "tasks",
         task,
-        lambda i: {"title": _text(i, 290), **costs},
+        lambda i: {
+            "title": _text(i, 290),
+            "location": "ufficio",
+            "estimate_effort_h": Decimal(1 + 2 * (i % 2)) / 2,
+            **costs,
+        },
         tags=("task_tags", "task_id", tags),
     )
     tag = await _tool("create_tag", {"name": "etichetta", "kind": "generic"})
@@ -819,6 +895,7 @@ async def _seeded() -> _Seed:
             "memo": _text(i),
         },
     )
+    await _call("start_timer", task_id=str(tid))
     await _people(seed, tid)
     await seed.add(
         "attachments",
@@ -837,7 +914,99 @@ async def _seeded() -> _Seed:
         ],
     )
     await _notes(seed, tid, others)
+    await _around(seed, tid, others)
     return seed
+
+
+async def _around(seed: _Seed, tid: uuid.UUID, others: list[Any]) -> None:
+    """What the reads beside the task's own answer of it: its escalations and
+    the tasks that wait for a person, the schedule, the audit log, and who
+    wrote its name. Until the independent check of 98b81856 none was written,
+    and seven of the reads were walked over no row."""
+    now = dt.datetime.now(dt.UTC)
+    returned = others[1]
+    seed.ids["escalated"] = str(returned)
+    # Short: a long question is ``test_read_budget_every_string``'s, and 300
+    # of its 100 kB measure the machine.
+    request = {
+        "context": _text(1),
+        "question": "quale",
+        "options": [{"label": w, "consequence": _text(1, 200)} for w in ("una", "due")],
+        "recommended": "una",
+        "recommendation": "breve",
+    }
+    await _call("escalate_task", task_id=str(returned), reason="spec", request=request)
+    (open_,) = await seed.rows("task_escalations", task_id=returned)
+    (asked,) = await seed.rows("decision_requests", escalation_id=open_["id"])
+    # The application's role resolves one and never writes one resolved, and
+    # raises one with its request in one go: written here as the owner.
+    many = [{**open_, "id": uuid.uuid4(), "resolved_at": now} for _ in range(ROWS)] + [
+        {**open_, "id": uuid.uuid4(), "task_id": t} for t in others[2:]
+    ]
+    as_owner(insert(seed.tables["task_escalations"]).values(many))
+    as_owner(
+        insert(seed.tables["decision_requests"]).values(
+            [{**asked, "id": uuid.uuid4(), "escalation_id": e["id"]} for e in many]
+        )
+    )
+    day = dt.timedelta(days=1)
+    await seed.add(
+        "schedule",
+        [
+            {
+                "org_id": seed.org,
+                "task_id": t,
+                "es": now + i * day,
+                "ef": now + (i + 1) * day,
+                "scheduled_start": now + i * day,
+                "scheduled_end": now + (i + 1) * day,
+            }
+            for i, t in enumerate([tid, *others])
+        ],
+    )
+    await seed.add(
+        "event_outbox",
+        [
+            {
+                "id": uuid.uuid4(),
+                "org_id": seed.org,
+                "actor_id": seed.user,
+                "actor_kind": "agent",
+                "kind": "read",
+                "node_kind": "task",
+                "node_id": tid,
+                "payload": {"what": _text(i)},
+                "ts": now + dt.timedelta(seconds=i),
+            }
+            for i in range(ROWS)
+        ],
+    )
+    sources = await seed.add(
+        "body_reference_source",
+        [
+            {"id": uuid.uuid4(), "org_id": seed.org, "task_id": t, "body_sha256": "0" * 64}
+            for t in others
+        ],
+    )
+    await seed.add(
+        "body_reference",
+        [
+            {
+                "id": uuid.uuid4(),
+                "org_id": seed.org,
+                "source_id": source,
+                "syntax": "at",
+                "token": str(tid)[:8],
+                "ordinal": 0,
+                "target_kind": "task",
+                "target_id": tid,
+                "status": "resolved",
+                "quote_exact": f"@{str(tid)[:8]}",
+                "quote_prefix": _text(i, 200),
+            }
+            for i, source in enumerate(sources)
+        ],
+    )
 
 
 def _dates() -> dict[str, str]:
@@ -1162,9 +1331,83 @@ def _counted(node: Any, key: str = "items") -> dict[str, int]:
     return out
 
 
+def _proves_nothing(got: Any) -> list[str]:
+    """Why the walk of ``got`` says nothing of its read: it had no row, or an
+    object of it has a key a row, which no page cuts."""
+    out = []
+    rows = _counted(got)
+    if not (any(rows.values()) if rows else got):
+        out.append("no row was read")
+    widest = _widest(got)
+    if widest > MOST_KEYS:
+        out.append(f"an object of {widest} keys")
+    return out
+
+
+#: More keys than any answer's object has by its form.
+MOST_KEYS = 60
+
+
+def _widest(node: Any) -> int:
+    if isinstance(node, dict):
+        return max([len(node), *(_widest(v) for v in node.values())])
+    return max((_widest(v) for v in node), default=0) if isinstance(node, list) else 0
+
+
+def test_a_walk_over_no_row_is_seen() -> None:
+    """On 98b81856 ``errands`` was asked for no place, to which it answers no
+    row, and passed."""
+    assert _proves_nothing({"items": [], "next_cursor": None}) == ["no row was read"]
+    assert _proves_nothing([]) and _proves_nothing(None)
+    assert _proves_nothing({"by_name": {str(i): i for i in range(ROWS)}, "items": [1]})
+    assert not _proves_nothing({"items": [1]}) and not _proves_nothing({"id": "x"})
+
+
+def _named_in(node: Any) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every call an answer names for what it left out: the ones an ``ask``
+    writes out, and ``read_text`` for the cursor of a text."""
+    if isinstance(node, list):
+        for v in node:
+            yield from _named_in(v)
+    if not isinstance(node, dict):
+        return
+    for key, value in node.items():
+        if isinstance(value, dict | list):
+            yield from _named_in(value)
+        elif isinstance(value, str) and (key == "ask" or key.endswith("_ask")):
+            yield from _calls(
+                _plain(value).replace("<", "'<").replace(">", ">'").replace("''", "'")
+            )
+        elif isinstance(value, str) and key.endswith("_cursor"):
+            if isinstance(node.get(key.removesuffix("_cursor")), str):
+                yield "read_text", {"cursor": value}
+
+
+async def _beyond(name: str, arguments: dict[str, Any]) -> list[str]:
+    """The calls the first page of ``name`` names that a credential with each
+    scope that is enough for ``name``, and no other, is refused."""
+    keys = (
+        {required_scope_for_call(name, arguments)}
+        if name in DYNAMIC_TOOL_SCOPES
+        else required_keys(name) or set()
+    )
+    out = set()
+    for key in keys:
+        token = _PRINCIPAL_SCOPE.set([str(key)])
+        try:
+            got = await execute_tool(name=name, arguments=arguments)
+            out |= {f"{key}: {n}" for n, given in _named_in(got) if scope_gate.lacking(n, given)}
+        finally:
+            _PRINCIPAL_SCOPE.reset(token)
+    return sorted(out)
+
+
 async def test_every_read_of_a_task_is_walked_to_its_end_within_the_budget() -> None:
     """Every page of every read of the inventory is within the budget and its
-    envelope, and the pages together carry every row the tool answers."""
+    envelope, the pages together carry every row the tool answers, and there
+    is one. Each call an answer names is one its own scope is enough for: on
+    98b81856 ``get_task`` named ``list_dependencies``, refused to a caller
+    with ``tasks:read`` alone."""
     failed: dict[str, Any] = {}
     async with _agent():
         seed = await _seeded()
@@ -1187,6 +1430,8 @@ async def test_every_read_of_a_task_is_walked_to_its_end_within_the_budget() -> 
                 for key, n in expected.items()
                 if counted.get(key, 0) < n
             ]
+            wrong += _proves_nothing(got)
+            wrong += [f"beyond its scope: {n}" for n in await _beyond(name, arguments)]
             most = sorted(counted.items(), key=lambda c: -c[1])[:3]
             print(
                 f"{name}: {len(walk.sizes)} pages, largest {max(walk.sizes)}, "
@@ -1419,6 +1664,332 @@ async def test_a_refusal_that_names_rows_is_bounded_too() -> None:
     assert "bytes in all" in said, got
     assert all(len(uuid.UUID(i).hex) == 32 for i in named.split(","))
     assert "held_back_by" in got["error"]["detail"]
+
+
+# --------------------------------------------------------------------------
+# A call named to a reader it is refused to
+# --------------------------------------------------------------------------
+
+
+def _rows_asks(fn: Any, seen: set[Any]) -> set[str]:
+    """The tools named by the ``Rows(ask=...)`` in the source of ``fn`` or of
+    a helper of this package it calls."""
+    if fn in seen:
+        return set()
+    seen.add(fn)
+    out: set[str] = set()
+    module = inspect.getmodule(fn)
+    for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn)))):
+        if isinstance(node, ast.Name):
+            helper = getattr(module, node.id, None)
+            if inspect.isfunction(helper) and helper.__module__.startswith("mycelium_mcp"):
+                out |= _rows_asks(_bare(helper), seen)
+        if isinstance(node, ast.Call):
+            for word in node.keywords:
+                if word.arg == "ask" and isinstance(node.func, ast.Attribute | ast.Name):
+                    out |= set(re.findall(r"(\w+)\(", ast.unparse(word.value)))
+    return out & {t.name for t in mcp._tool_manager.list_tools()}
+
+
+def _enough(answering: str, named: str) -> bool:
+    """Whether whoever may call ``answering`` may call ``named``."""
+    has, wants = required_keys(answering), required_keys(named)
+    return wants is None or (has is not None and has <= wants)
+
+
+def test_a_read_names_only_calls_its_own_scope_is_enough_for() -> None:
+    """From the scope map, for every tool and every call its source names for
+    a list it had to cut. A tool that only reads names one it may be followed
+    by; one that writes may name a read its caller has no scope for, a write
+    scope being no read one, and the answer then says the scope: the next
+    test reads it.
+
+    On 98b81856 ``_holds`` named ``list_dependencies`` (``dependencies:read``)
+    to ``get_task`` (``tasks:read``), and this fails there with that pair."""
+    beyond, unread, asks = set(), set(), 0
+    registered = _tools(writing=False)
+    for writing in (False, True):
+        for name, tool in _tools(writing=writing).items():
+            named = _rows_asks(_bare(tool.fn), set())
+            by = getattr(tool.fn, "__read_by__", None)
+            if by is not None:
+                named |= set(re.findall(r"(\w+)\(", by))
+            asks += len(named)
+            unread |= {(name, n) for n in named if n not in registered}
+            if not writing:
+                beyond |= {(name, n) for n in named if not _enough(name, n)}
+    assert asks > 15, "the check sees the calls"
+    assert not unread, "a call named for the rest of a list is a read"
+    assert not beyond, sorted(beyond)
+    assert not _enough("get_task", "list_dependencies"), "the check sees the defect"
+
+
+def _unsaid(node: Any, where: str = "") -> list[str]:
+    """The calls and cursors of an answer that its caller is refused, where
+    the answer does not say the scope beside them."""
+    if isinstance(node, list):
+        return [d for i, v in enumerate(node) for d in _unsaid(v, f"{where}/{i}")]
+    if not isinstance(node, dict):
+        return []
+    out = []
+    for key, value in node.items():
+        if key in {"omitted", "text"} and "budget_tokens" in node:
+            continue
+        out += _unsaid(value, f"{where}/{key}")
+        if not isinstance(value, str):
+            continue
+        base = key.removesuffix("_ask") if key.endswith("_ask") else None
+        if key == "ask" or base is not None:
+            lacks = {scope_gate.lacking(n) for n, _ in _calls(_plain(value))}
+        elif key.endswith("_cursor") and isinstance(node.get(key[: -len("_cursor")]), str):
+            base = key[: -len("_cursor")]
+            lacks = {scope_gate.lacking("read_text", {"cursor": value})}
+        else:
+            continue
+        said = set(node.get("needs" if base is None else f"{base}_needs", []))
+        if lacks - {None} != said:
+            out.append(f"{where}/{key}: lacks {lacks - {None}}, says {said}")
+    if "budget_tokens" in node:
+        lacks = {
+            (scope_gate.lacking(n, given if n == "read_text" else None), n)
+            for o in node["omitted"]
+            for n, given in _calls_of(o)
+        }
+        told = {(scope, n) for scope, names in node.get("needs", {}).items() for n in names}
+        if {lack for lack in lacks if lack[0]} != told:
+            out.append(f"{where}: lacks {lacks}, says {told}")
+    return out
+
+
+def _calls_of(omission: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    if "cursor" in omission:
+        return [("read_text", {"cursor": omission["cursor"]})]
+    ask = re.sub(r"<[^>]*>", "'x'", omission["ask"].replace("'<", "<").replace(">'", ">"))
+    return _calls(ask)
+
+
+async def test_a_write_says_the_scope_its_reader_lacks_for_the_rest() -> None:
+    """A caller that may write and not read is answered what its write gives
+    back, and cannot call the read that has the rest: beside each call and
+    each cursor stands the scope it asks for, in ``K_needs``, or in the
+    ``needs`` of a take's context. With the scopes, nothing is said.
+
+    ``tasks:write`` alone is such a caller, and so is one with ``tasks:read``
+    and not ``comments:read`` where the send-back's comments were cut."""
+    said: dict[str, Any] = {}
+    async with _agent():
+        seed = await _seeded()
+        task = seed.ids["task"]
+        worker = (await _call("worker_open", label="takes"))["worker_id"]
+        for scopes in (["tasks:write"], ["tasks:write", "tasks:read"], None):
+            async with seed.session() as s:
+                await s.execute(
+                    text(
+                        "UPDATE task_leases SET released_at = now(), release_reason = 'preempted'"
+                        " WHERE task_id = :t AND released_at IS NULL"
+                    ),
+                    {"t": task},
+                )
+            token = _PRINCIPAL_SCOPE.set(scopes)
+            try:
+                got = await _call("task_lease_acquire", task_id=task, worker_id=worker)
+                offered = await _call("task_offer", task_id=task)
+                wrong = _unsaid(got, "take") + _unsaid(offered, "offer")
+            finally:
+                _PRINCIPAL_SCOPE.reset(token)
+            assert not wrong, (scopes, wrong)
+            assert _size(got) <= LIMIT, (scopes, _size(got))
+            said[str(scopes)] = (got["context"].get("needs"), offered.get("tags_needs"))
+    print("said", said)
+    alone, reading, whole = said.values()
+    assert "tasks:read" in alone[0] and alone[1] == ["tasks:read"]
+    assert "tasks:read" not in (reading[0] or {}) and "comments:read" in reading[0]
+    assert whole == (None, None)
+
+
+async def test_a_stop_of_every_session_answers_one_request_and_its_rows_are_read_on() -> None:
+    """Over MCP a stop is a request to the person: one row, however many
+    sessions are open. What it did to each is the answer of the act, which
+    ``decision_status`` gives once the person confirmed, a page at a time.
+
+    On 98b81856 the two stops were said to answer "one row", which was true of
+    the request and not of the type the inventory read, a row a session."""
+    async with _agent():
+        seed = _Seed()
+        asked = await _call("agent_stop_all")
+        assert set(asked) == {"status", "decision_id", "operation", "decision_url", "expires_at"}
+        done = {
+            "sessions": [
+                {"session_id": str(uuid.uuid4()), "machine": _text(i, 120), "asked": True}
+                for i in range(ROWS)
+            ],
+            "withdrawn": [str(uuid.uuid4()) for _ in range(ROWS)],
+            "stopping": [],
+        }
+        table = seed.tables["decision_requests"]
+        (row,) = await seed.rows("decision_requests", id=asked["decision_id"])
+        as_owner(
+            update(table)
+            .where(table.c.id == uuid.UUID(asked["decision_id"]))
+            .values(
+                answered_at=dt.datetime.now(dt.UTC),
+                answered_via="option",
+                channel="person_session",
+                state="answered",
+                answer_key=row["options"][0]["key"],
+                result=done,
+            )
+        )
+        walk = _Walk("decision_status", {"decision_id": asked["decision_id"]})
+        got = await walk.whole()
+    assert got["answer"]["result"] == done
+    assert len(walk.sizes) > 1, walk.sizes
+
+
+# --------------------------------------------------------------------------
+# A cursor nobody gave
+# --------------------------------------------------------------------------
+
+_SOMEBODY = str(uuid.UUID(int=1))
+#: What a caller can send in place of a cursor: words, a copy cut short, and
+#: values of the wrong number, type or range.
+_NO_CURSOR: dict[str, str] = {
+    "words": "the next page",
+    "not ASCII": "漢字",
+    "cut short": encode_cursor(["2026-01-01T00:00:00+00:00", _SOMEBODY])[:-7],
+    "nothing in it": encode_cursor([]),
+    "nulls": encode_cursor([None, None]),
+    "numbers": encode_cursor([1, 2]),
+    "an object": base64.urlsafe_b64encode(b'{"a": 1}').decode(),
+    "too deep": base64.urlsafe_b64encode(b"[" * 100_000).decode(),
+    "three values": encode_cursor(["2026-01-01T00:00:00+00:00", _SOMEBODY, 1]),
+    "no zone": encode_cursor(["2026-01-01T00:00:00", _SOMEBODY]),
+    "past the last year": encode_cursor(["9999-12-31T23:59:59-12:00", _SOMEBODY]),
+    "no id": encode_cursor(["2026-01-01T00:00:00+00:00", "x"]),
+    "a number too large": encode_cursor([10**30, "2026-01-01T00:00:00+00:00", _SOMEBODY]),
+    "a turn too far": encode_cursor([10**30, _SOMEBODY]),
+}
+
+
+def _given_for(tool: Any, ids: dict[str, str]) -> dict[str, Any]:
+    """The arguments ``tool`` requires, from the inventory or its schema."""
+    if tool.name in READS:
+        with contextlib.suppress(KeyError):
+            return {
+                k: v.format(**ids) if isinstance(v, str) else v
+                for k, v in READS[tool.name][0].items()
+            }
+    schema = tool.parameters
+    out: dict[str, Any] = {}
+    for name in schema.get("required", []):
+        if name in {"token", "org_id", "cursor"}:
+            continue
+        of = schema["properties"][name]
+        kinds = {of.get("type"), *(o.get("type") for o in of.get("anyOf", []))}
+        if "integer" in kinds or "number" in kinds:
+            out[name] = 1
+        elif "array" in kinds:
+            out[name] = [ids["task"]]
+        else:
+            out[name] = ids["note"] if "note" in name else ids["task"]
+    return out
+
+
+async def test_a_cursor_nobody_gave_is_refused_the_same_way_by_every_read() -> None:
+    """``operation.invalid_argument``, whichever list was asked and whatever
+    was sent, from the one place that decodes a cursor to its values. On
+    98b81856 twenty-three lists raised the error of the cast, or of the
+    statement, that failed, and every read that of a cursor nested too deep,
+    with no code to branch on."""
+    wrong: dict[str, Any] = {}
+    refused = set()
+    async with _agent():
+        seed = _Seed()
+        made = await _call("create_task", title="uno")
+        (task,) = await seed.rows("tasks", id=made["id"])
+        note = await _call("create_note", kind="text", title="due", text="testo")
+        (full,) = await seed.rows("notes", id=note["id"])
+        comment = await _call("add_comment", task_id=str(task["id"]), body="tre")
+        (part,) = await seed.rows("note_part", note_id=full["id"])
+        ids = {
+            "task": str(task["id"]),
+            "note": str(full["id"]),
+            "comment": str((await seed.rows("comments", id=comment["id"]))[0]["id"]),
+            "part": str(part["id"]),
+        } | _dates()
+        paged = [
+            t for t in _tools(writing=False).values() if "cursor" in t.parameters["properties"]
+        ]
+        for tool in paged:
+            arguments = _given_for(tool, ids)
+            for what, cursor in _NO_CURSOR.items():
+                try:
+                    got = await execute_tool(
+                        name=tool.name, arguments={**arguments, "cursor": cursor}
+                    )
+                except Exception as exc:
+                    wrong[f"{tool.name}, {what}"] = repr(exc)[:120]
+                    continue
+                code = got.get("error", {}).get("code") if isinstance(got, dict) else None
+                if code == MessageCode.OPERATION_INVALID_ARGUMENT:
+                    refused.add(tool.name)
+                elif code is None or "not_found" not in code:
+                    wrong[f"{tool.name}, {what}"] = code or "answered"
+    asked = {t.name for t in paged}
+    print(f"{len(asked)} paged reads, not refused: {asked - refused}, wrong: {wrong}")
+    assert not wrong, wrong
+    # A read of a row this test did not write is not found before its cursor.
+    assert not asked & set(READS) - refused
+    assert len(asked - refused) <= 1, asked - refused
+
+
+async def test_a_step_says_whether_repeating_it_is_safe() -> None:
+    """``answered``: its outcome is on record; ``yours``: the account the
+    caller acts for claimed it. Repeating a call of another account's applies
+    it twice, and one with no outcome is the one to repeat. On 98b81856 both
+    could be answered true of every step with no test red."""
+    from mycelium_core.db import admin_session
+    from mycelium_core.services.auth import signup
+    from mycelium_core.services.memberships import add_member
+
+    async with _agent():
+        seed = _Seed()
+        email = f"{uuid.uuid4().hex[:10]}@example.test"
+        async with admin_session() as s:
+            await signup(s, email=email, password="pw-strong-123", org_name="other")
+        async with seed.session() as s:
+            other = await add_member(
+                s, org_id=seed.org, actor_id=seed.user, email=email, role="member"
+            )
+        made = await _call("create_task", title="passi")
+        (task,) = await seed.rows("tasks", id=made["id"])
+        told = {
+            f"{who}{answered}": (account, answered)
+            for who, account in (("mine", seed.user), ("theirs", other))
+            for answered in (True, False)
+        }
+        await seed.add(
+            "api_idempotency",
+            [
+                {
+                    "id": uuid.uuid4(),
+                    "org_id": seed.org,
+                    "actor_id": account,
+                    "endpoint": "add_comment",
+                    "idempotency_key": f"task:{task['id']}:round:{task['check_round']}"
+                    f":step:{step}:call:0",
+                    "task_id": task["id"],
+                    "check_round": task["check_round"],
+                    "request_hash": b"x" * 32,
+                    "response_snapshot": {"ok": True} if answered else None,
+                }
+                for step, (account, answered) in told.items()
+            ],
+        )
+        got = await _call("task_steps", task_id=str(task["id"]))
+    assert {r["step"]: (r["yours"], r["answered"]) for r in got["items"]} == {
+        step: (account == seed.user, answered) for step, (account, answered) in told.items()
+    }
 
 
 # --------------------------------------------------------------------------
