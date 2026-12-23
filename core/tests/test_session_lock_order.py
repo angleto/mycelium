@@ -40,6 +40,9 @@ _LOCK = {
     "agent_session_seen": (
         "SELECT 1 FROM agent_session_seen WHERE session_id = :i FOR NO KEY UPDATE"
     ),
+    "agent_session_mutes": (
+        "SELECT 1 FROM agent_session_mutes WHERE session_id = :i FOR NO KEY UPDATE"
+    ),
 }
 _SEVERAL = 7
 
@@ -137,3 +140,18 @@ async def test_a_session_is_locked_before_its_seen_mark() -> None:
     await seen()
     rows = [("agent_sessions", sid), ("agent_session_seen", sid)]
     assert await _taken(d, rows, seen()) == rows
+
+
+async def test_a_session_is_locked_before_its_mute() -> None:
+    """A close locks the session, then deletes the mute. On f6707d65 the
+    person's choice was written without the session being locked."""
+    d = await _desk()
+    sid = await d.session()
+
+    async def mute(muted: bool) -> None:
+        async with d.person() as s:
+            await svc.set_muted(s, **d.who, session_id=sid, muted=muted)
+
+    await mute(True)
+    rows = [("agent_sessions", sid), ("agent_session_mutes", sid)]
+    assert await _taken(d, rows, mute(False)) == rows
