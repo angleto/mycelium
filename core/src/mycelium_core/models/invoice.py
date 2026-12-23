@@ -25,7 +25,6 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
-    LargeBinary,
     Numeric,
     PrimaryKeyConstraint,
     String,
@@ -44,6 +43,7 @@ from mycelium_core.models.base import (
     UUIDPKMixin,
     VersionMixin,
 )
+from mycelium_core.storable import StorableBinary
 
 
 class ConservationAdhesion(enum.StrEnum):
@@ -192,7 +192,8 @@ class IssuerProfile(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     letterhead: Mapped[str | None] = mapped_column(Text, nullable=True)
     logo_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     logo_filename: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    logo_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    # Written only as ``StorableBytes`` (an image without its metadata).
+    logo_data: Mapped[bytes | None] = mapped_column(StorableBinary, nullable=True, deferred=True)
     # How the stored logo was produced: a plain uploaded "image", the user's
     # "avatar" (pure mycelium), or "avatar_qr" (the scannable mycelium-QR). The
     # bytes are always a PNG in ``logo_data``; ``logo_kind`` drives the PDF box

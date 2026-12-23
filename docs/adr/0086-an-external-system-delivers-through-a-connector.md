@@ -8,6 +8,13 @@ Relates to: ADR-0047 (signed outbound webhooks, the shape this mirrors for the
 other direction), ADR-0021 (a note with no project is personal), ADR-0069
 (OAuth, for phase 3).
 
+Note (2026-12-22): where this record calls a note with no project
+personal, it means a note filed in no project. It is not private: the
+reading boundary is the workspace, and every member of the workspace,
+guests included, reads the note
+([ADR-0101](0101-a-workspace-can-be-marked-personal.md)). The text below
+is kept as decided.
+
 This record decides how a system outside Mycelium (an automation tool such as
 Zapier, n8n or IFTTT, a script, a phone agent) creates and updates notes and
 tasks. It configures an **inbound connector**, which owns a bearer key and

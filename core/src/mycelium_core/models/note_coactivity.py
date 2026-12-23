@@ -17,7 +17,7 @@ One row per *undirected* pair, canonicalised ``note_a_id <= note_b_id``
 (string order, matching ``services/graph._pair_key``). ``session_count``
 is the number of distinct working sessions in which the pair co-occurred;
 the read side squashes it into ``[0, 1]``. RLS-scoped by ``org_id``
-(ADR-0007); the note FKs cascade so a hard-deleted note drops its edges.
+(ADR-0002); the note FKs cascade so a hard-deleted note drops its edges.
 """
 
 from __future__ import annotations

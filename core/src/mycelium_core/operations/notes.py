@@ -41,6 +41,7 @@ from mycelium_core.operations.notes_views import (
     TagBrief,
 )
 from mycelium_core.services import ingest_routing, note_inert, text_patch
+from mycelium_core.services import note_erasure as erasure_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import note_pins as pins_svc
@@ -484,10 +485,9 @@ class NoteErasedOut(BaseModel):
     targets=(Target("notes", "note_id"),),
 )
 async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
-    """Erase a note for good, under the GDPR: its memory blobs and
-    conversation turns, then the note. Unlike deleting it, nothing can bring
-    it back. A person's act."""
-    res = await notes_svc.gdpr_erase_note(
+    """Erase a note for good, under the GDPR, with everything written from
+    it. Unlike deleting it, nothing can bring it back. A person's act."""
+    res = await erasure_svc.gdpr_erase_note(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, note_id=p.note_id
     )
     return NoteErasedOut(

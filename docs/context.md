@@ -23,7 +23,8 @@ discussion sometimes called a "card").
   within a spending budget), with a deterministic decision core and
   LLM/MCP as the natural-language interface.
 - Organize information on the user's behalf without mixing contexts: no
-  data leak across tenants nor across projects.
+  workspace reads another's data. A project is a filter, not a boundary
+  (ADR-0101, ADR-0123).
 - Realistic planning of the user's time: no ubiquity (not two
   concurrent engagements for the same person); tasks the user must do
   in person are not concurrent, unless delegated to an LLM agent.
@@ -41,8 +42,8 @@ reality, not by convenience.
 Tasks, taxonomy, configurable workflows, dependencies and graph,
 deterministic scheduler, time tracking, appointment-tasks +
 no-ubiquity per identity (mig 0094 / ADR-0008 addendum), human/LLM
-executor, Gmail + generic IMAP email, memory with per-project
-isolation, personal domain + budget, advisory planning assistant, MCP,
+executor, Gmail + generic IMAP email, memory isolated per
+workspace and filtered by project, personal domain + budget, advisory planning assistant, MCP,
 multi-tenant with RLS and optimistic concurrency.
 
 ### Layered (layered MVP, confirmed choice)

@@ -190,17 +190,12 @@ export function TaskDetailRoute({
   const [propsOpen, setPropsOpen] = useState(false)
   // Feed the Cmd+K palette's "Recent" section. Write-only side effect:
   // it touches localStorage, never the render, so it cannot regress the
-  // task view. Records once the task (and its title) have loaded.
+  // task view. Records the id once the task has loaded; the title is
+  // asked of the API when the list is shown, never stored (lib/recents.ts).
+  const recordedId = task?.id
   useEffect(() => {
-    if (task) {
-      pushRecent({
-        kind: 'task',
-        id: task.id,
-        title: task.title,
-        route: `/tasks/${task.id}`,
-      })
-    }
-  }, [task])
+    if (recordedId) pushRecent({ kind: 'task', id: recordedId })
+  }, [recordedId])
   const [checklistCount, setChecklistCount] = useState<{
     done: number
     total: number

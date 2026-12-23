@@ -1447,16 +1447,37 @@ export interface paths {
          * @description What happened on the tasks of a client or project in a window: the
          *     material of a progress report, collected, not summarised.
          *
-         *     Every task with something in ``[start_from, start_to)``, most recent
-         *     activity first, each with its events in order: created, state changes,
-         *     description edits (consecutive ones folded, ``count``), work-diary
-         *     comments in full, and the time entries started in the window with their
-         *     memo: every person's for the owner, the caller's own otherwise. Hours
-         *     count completed entries only; a running timer is listed with
-         *     ``running``. Tasks in the bin are left out, archived ones kept.
-         *     Without client or project, the whole workspace. Sections the
-         *     credential may not read (tasks, comments, time) are named in
-         *     ``withheld``. To write the report, compose from this and cite each task.
+         *     Every task with something in ``[start_from, start_to)``, each with its
+         *     events: created, state changes, description edits (consecutive ones
+         *     folded, ``count``), work-diary comments in full, and the time entries
+         *     started in the window with their memo: every person's for the owner,
+         *     the caller's own otherwise. Hours count completed entries only; a
+         *     running timer is listed with ``running``. Tasks in the bin are left
+         *     out, archived ones kept. Without client or project, the whole
+         *     workspace. Sections the credential may not read (tasks, comments, time)
+         *     are named in ``withheld``. To write the report, compose from this and
+         *     cite each task.
+         *
+         *     Over REST, which the web reads whole, it is one page, every task with
+         *     all its events, most recent activity first, each task's events in the
+         *     order they happened; a cursor there is refused, since none is issued.
+         *
+         *     Over MCP the answer comes in pages of at most 24,000 bytes, as many
+         *     tasks as fit: pass ``next_cursor`` back as ``cursor`` for the next,
+         *     until it is null. The pages list the tasks in the order they were
+         *     created, each task's events in the order they were recorded, an order
+         *     no write moves. The first page fixes ``as_of`` and the cursor carries
+         *     it: every page reads the digest as of that instant, so every event
+         *     recorded by then is on exactly one page, whatever is written during the
+         *     walk, and what is recorded after it is on none. The hours are the whole
+         *     window's on every page. A task whose events do not fit one page goes on
+         *     over the next: ``events_total`` says how many it has, and the page that
+         *     continues it says ``events_from`` and leaves out the description it
+         *     already gave. A page folds the consecutive description edits it
+         *     carries, never across two pages. One event larger than a page is a page of its own, and
+         *     its texts are cut to fit: a text cut says ``<field>_truncated`` and its
+         *     whole ``<field>_bytes``, and read_text with its ``<field>_cursor`` reads
+         *     on.
          */
         get: operations["work_digest_tasks_digest_get"];
         put?: never;
@@ -9372,7 +9393,9 @@ export interface paths {
          *     ``outcome`` says which happened: ``created``, ``updated``, ``unchanged``
          *     (the same payload again: the first answer is replayed), ``kept_local_edits``
          *     (someone edited it in Mycelium since: their edit stays) or
-         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back).
+         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back) or
+         *     ``erased`` (a person erased it: nothing is written, and nothing of this
+         *     payload is kept).
          */
         post: operations["deliver_api_v1_ingest_post"];
         delete?: never;
@@ -13217,7 +13240,8 @@ export interface components {
         };
         /**
          * ContextOmission
-         * @description Something the context does not carry whole, and how to have it.
+         * @description Something the context does not carry whole, and how to have it: the
+         *     call that returns it, or the cursor of a text it cut, one of the two.
          */
         ContextOmission: {
             section: components["schemas"]["ContextSection"];
@@ -13226,7 +13250,17 @@ export interface components {
              * Ask
              * @description The tool call that returns it.
              */
-            ask: string;
+            ask?: string | null;
+            /**
+             * Cursor
+             * @description Where a text the context cut goes on: read_text(cursor=...) returns the rest, window by window.
+             */
+            cursor?: string | null;
+            /**
+             * Count
+             * @description How many things this one line stands for, when it stands for a section or more rather than for one text.
+             */
+            count?: number | null;
         };
         /**
          * ContextSection
@@ -16598,7 +16632,7 @@ export interface components {
          * @description What the last delivery of a reference did.
          * @enum {string}
          */
-        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted";
+        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted" | "erased";
         /**
          * IngestPullConnectorCreateIn
          * @description Create a connector that reads from an external source the person
@@ -17818,7 +17852,7 @@ export interface components {
          * @description Why something is not in the context, or not whole.
          * @enum {string}
          */
-        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task";
+        LeftOut: "budget" | "cut" | "scope" | "own_handoff" | "no_notes_recorded" | "written_on_no_notes" | "notes_gone" | "notes_not_readable" | "notes_over_budget" | "no_handoff_this_round" | "handoff_of_no_task" | "listed" | "listed_section" | "listed_all";
         /**
          * Listing
          * @enum {string}
@@ -18257,7 +18291,7 @@ export interface components {
              * Format: uuid
              */
             blob_id: string;
-            /** @description 'workspace': recalled from every project, labelled with its origin; 'project': recalled from its origin project only. */
+            /** @description Which searches return the memory, never who reads it: every workspace member reads every memory. 'workspace': every search, labelled with its origin; 'project': a search filtered on its origin project or naming no project, not one filtered on another project. */
             reach: components["schemas"]["Reach"];
             /** @description The reach you read on the memory. If it changed since, nothing changes and the refusal names the current one. */
             expected_reach: components["schemas"]["Reach"];
@@ -18701,12 +18735,41 @@ export interface components {
             /** Extra Tag Ids */
             extra_tag_ids?: string[];
         };
-        /** NoteEraseOut */
+        /**
+         * NoteEraseOut
+         * @description What the erasure removed, by kind (docs/adr/0106).
+         */
         NoteEraseOut: {
             /** Audio Ref */
             audio_ref: string | null;
             /** Memory Blobs Deleted */
             memory_blobs_deleted: number;
+            /** Note Ids */
+            note_ids: string[];
+            /** Part Ids */
+            part_ids: string[];
+            /** Memory Blob Ids */
+            memory_blob_ids: string[];
+            /** Attachment Ids */
+            attachment_ids: string[];
+            /** Kg Fact Ids */
+            kg_fact_ids: string[];
+            /** Host Note Ids */
+            host_note_ids: string[];
+            /** Ingest Item Ids */
+            ingest_item_ids: string[];
+            /** Email Message Ids */
+            email_message_ids: string[];
+            /** Assistant Reply Ids */
+            assistant_reply_ids: string[];
+            /** Email Draft Ids */
+            email_draft_ids: string[];
+            /** Task Ids */
+            task_ids: string[];
+            /** Comment Ids */
+            comment_ids: string[];
+            /** Activity Rows Redacted */
+            activity_rows_redacted: number;
         };
         /**
          * NoteHistoryEventOut
@@ -21042,10 +21105,12 @@ export interface components {
         RateUnit: "token" | "audio_min" | "tts_char" | "gb_month";
         /**
          * Reach
-         * @description How far a memory is recalled from (docs/adr/0123, migration 0099).
+         * @description Which searches return a memory (docs/adr/0123, migration 0099); never
+         *     who reads it, which is every member of the workspace.
          *
-         *     ``project``: from its origin project only. ``workspace``: from every
-         *     project of the workspace, labelled with its origin. The origin itself is
+         *     ``project``: a search filtered on its origin project, or naming no
+         *     project; not one filtered on another project. ``workspace``: every
+         *     search, labelled with its origin. The origin itself is
          *     ``project_id`` and does not move with the reach (ADR-0114).
          * @enum {string}
          */
@@ -21895,7 +21960,7 @@ export interface components {
          *     scores exactly ``0.2/(60+rank)`` whatever its cosine was. Empty on
          *     the entity-code path, where nothing was ranked.
          *
-         *     ``scope`` says which boundary the row was retrieved under, ``org`` or ``project``, and
+         *     ``scope`` says which filter the row was retrieved under, ``org`` or ``project``, and
          *     ``model_id`` is the backing blob's embedding model, where ``none`` means the row is
          *     keyword-only and carries no dense vector. Both had been on the MCP surface for some time
          *     and on this one not at all, although the two run the same function: a REST caller could
@@ -23392,12 +23457,12 @@ export interface components {
             text: string;
             /**
              * Tokens
-             * @description The text's size, estimated from it.
+             * @description What the text and the list of what it left out cost together, estimated from them.
              */
             tokens: number;
             /**
              * Budget Tokens
-             * @description What it was composed within. The last send-back, the step to do next and the handoff a checker reads are whole even past it.
+             * @description What it was composed within, the text and the list of what it left out together: a text that does not fit is cut, and its omission carries the cursor that reads it on.
              */
             budget_tokens: number;
             /**
@@ -23407,7 +23472,7 @@ export interface components {
             sections: components["schemas"]["ContextSection"][];
             /**
              * Omitted
-             * @description What is left out or cut, why, and the call that returns it.
+             * @description What is left out or cut, why, and the call or the cursor that has it. The text does not repeat it.
              */
             omitted: components["schemas"]["ContextOmission"][];
             /** @description A step started in this round with no outcome on record: do it first, repeating the call with its key. */
@@ -23585,6 +23650,18 @@ export interface components {
             billable_seconds: number;
             /** Events */
             events: components["schemas"]["DigestEventOut"][];
+            /**
+             * Events From
+             * @description Where in the task's events this page begins: past 0 the page continues the task the previous page began, and leaves its description out.
+             * @default 0
+             */
+            events_from?: number;
+            /**
+             * Events Total
+             * @description The task's events in the window, over every page, each description edit one: a page folds consecutive edits into one event with a count.
+             * @default 0
+             */
+            events_total?: number;
         };
         /** TaskIdOut */
         TaskIdOut: {
@@ -24950,18 +25027,40 @@ export interface components {
              * Format: date-time
              */
             start_to: string;
+            /**
+             * As Of
+             * Format: date-time
+             * @description The instant the digest is read as of: set by the first page and carried by the cursor, so every page reads the same digest. What was recorded after it is on no page; read the digest again for it.
+             */
+            as_of: string;
             /** Client Tag Id */
             client_tag_id?: string | null;
             /** Project Tag Id */
             project_tag_id?: string | null;
             /** Withheld */
             withheld: string[];
-            /** Seconds */
+            /**
+             * Seconds
+             * @description The whole window's, over every page.
+             */
             seconds: number;
-            /** Billable Seconds */
+            /**
+             * Billable Seconds
+             * @description The whole window's, over every page.
+             */
             billable_seconds: number;
             /** Tasks */
             tasks: components["schemas"]["TaskDigestOut"][];
+            /**
+             * Next Cursor
+             * @description Pass back as cursor for the next tasks; null on the last page.
+             */
+            next_cursor?: string | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
         };
         /** WorkHandoffOut */
         WorkHandoffOut: {
@@ -28461,6 +28560,8 @@ export interface operations {
                 client_tag_id?: string | null;
                 /** @description Only the tasks of this project (its project tag). */
                 project_tag_id?: string | null;
+                /** @description The next_cursor of the previous page, with the same window and scope. */
+                cursor?: string | null;
             };
             header: {
                 "x-workspace-id": string;

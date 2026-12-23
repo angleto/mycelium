@@ -93,7 +93,7 @@ _CALLING_GATEWAY = (
     "'memory_write', the whole catalogue) runs as execute_tool(name='<tool>', "
     "arguments={...}); a tool written with its arguments in a description or a result is a "
     "name and a signature, never a tool you can call directly. Find tools with search_tools, "
-    "their schemas with describe_tools, and the documentation with "
+    "their schemas with describe_tools, and docs with "
     "execute_tool(name='help', arguments={'topic': '<topic>'})."
 )
 

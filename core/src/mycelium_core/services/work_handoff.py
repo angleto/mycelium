@@ -47,6 +47,7 @@ import datetime as dt
 import uuid
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -239,23 +240,64 @@ async def latest(
     return await _find(session, org_id=org_id, task_id=task_id)
 
 
-def context_block(handoff: WorkHandoff, locale: str = DEFAULT_LOCALE) -> str:
-    """The handoff as the context of a task carries it: what lives outside
-    the hub first, with the instruction to read its state again, then the rest
-    in the order it was written. Outside first because it is the one section
-    that goes stale by itself: everything else is as true as when it was
-    written."""
-    nothing = render(MessageCode.HANDOFF_NOTHING, locale)
+def texts(sections: Sections) -> dict[str, Any]:
+    """The texts of a handoff as its readers are given them, under the
+    names they have there: what ``tasks.handoff_get`` and
+    ``tasks.handoff_write`` answer, and what a cursor on one of them reads on
+    (``read_text``), so the two cannot name a field differently."""
+    text = sections.text
+    return {
+        "outside": [item.model_dump() for item in sections.outside],
+        "outside_text": text[HandoffSection.outside],
+        "done": text[HandoffSection.done],
+        "remaining": text[HandoffSection.remaining],
+        "decided": text[HandoffSection.decided],
+        "doubts": text[HandoffSection.doubts],
+    }
+
+
+async def of_part(
+    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID, part_id: uuid.UUID
+) -> tuple[Sections, int]:
+    """The handoff that ``part_id`` is, on the task ``task_id``, and the
+    part's version: the part must be of the task's work note and have the
+    form, anything else is not found. That the caller reads the task is the
+    caller's to check first (``tasks.get_task``), as ``tasks.handoff_get``
+    does: the task service imports this module."""
+    part = await parts_svc.get_part(session, org_id=org_id, part_id=part_id)
+    notes = await note_links_svc.notes_for_task(
+        session, org_id=org_id, task_id=task_id, kinds=("artifact",)
+    )
+    sections = parse(part.body or "") if part.note_id in notes else None
+    if sections is None:
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+    return sections, part.version
+
+
+#: The handoff's fields as a task's context quotes them: what lives outside
+#: the hub first, then the rest in the order it is written. Outside first
+#: because it is the one section that goes stale by itself: everything else
+#: is as true as when it was written. Each name is the field's in
+#: :func:`texts`, which is how ``read_text`` reads one on.
+CONTEXT_ORDER: tuple[tuple[str, HandoffSection], ...] = (
+    ("outside_text", HandoffSection.outside),
+    ("done", HandoffSection.done),
+    ("remaining", HandoffSection.remaining),
+    ("decided", HandoffSection.decided),
+    ("doubts", HandoffSection.doubts),
+)
+
+
+def context_entries(
+    handoff: WorkHandoff, locale: str = DEFAULT_LOCALE
+) -> list[tuple[str, str, str]]:
+    """The handoff as a task's context carries it, as ``(field, heading,
+    text)`` in :data:`CONTEXT_ORDER`: each text whole, as :func:`texts` has
+    it, so a context that cuts one can give the cursor that reads it on."""
     text = handoff.sections.text
-    outside = text[HandoffSection.outside]
-    blocks = [
-        f"## {render(MessageCode.HANDOFF_OUTSIDE, locale)}",
-        f"{render(MessageCode.HANDOFF_REREAD_FIRST, locale)}\n\n{outside}" if outside else nothing,
+    return [
+        (name, render(HEADINGS[section], locale), text[section]) for name, section in CONTEXT_ORDER
     ]
-    for section, code in HEADINGS.items():
-        if section is not HandoffSection.outside:
-            blocks += [f"## {render(code, locale)}", text[section] or nothing]
-    return "\n\n".join(blocks)
 
 
 class NoBasis(StrEnum):
@@ -514,6 +556,7 @@ async def assert_written(
 
 
 __all__ = [
+    "CONTEXT_ORDER",
     "Basis",
     "BasisNote",
     "NoBasis",
@@ -521,8 +564,10 @@ __all__ = [
     "WorkHandoff",
     "assert_written",
     "basis",
-    "context_block",
+    "context_entries",
     "latest",
     "of_no_task",
+    "of_part",
+    "texts",
     "write",
 ]

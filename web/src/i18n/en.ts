@@ -482,27 +482,43 @@ export const en = {
       task: 'This task is not connected to anything.',
     },
     kind: { note: 'Note', task: 'Task' },
-    fixed: {
-      mentions: 'mentioned in the text: changes when the text changes',
-      promoted: 'promotion: cannot be disconnected',
+    promotionFixed: 'promotion: cannot be disconnected',
+    alsoMentioned: {
+      out: 'also mentioned in this text',
+      in: 'also mentions this in its text',
+      both: 'they also mention each other in the text',
     },
+    mentionsTitle: 'Mentions in the text',
+    mentionsHint: 'They change when the text changes.',
     depType: {
       FS: 'until it finishes',
       SS: 'until it starts',
       FF: 'planned dates only: finishes no earlier than it finishes',
       SF: 'planned dates only: finishes no earlier than it starts',
     },
-    group: {
-      related: { none: 'Connected' },
-      derives_from: { out: 'Comes from', in: 'Gave rise to' },
-      works_on: { out: 'Works on', in: 'Worked on by' },
-      promoted_to: { out: 'Became the task', in: 'Promoted from' },
-      result_of: { out: 'Produced by', in: 'Produced' },
-      supersedes: { out: 'Supersedes', in: 'Superseded by' },
-      contradicts: { out: 'Contradicts', in: 'Contradicted by' },
-      subtask_of: { out: 'Part of', in: 'Subtasks' },
-      depends_on: { out: 'Waits for', in: 'Waited for by' },
-      mentions: { out: 'Mentions in the text', in: 'Mentioned in the text of' },
+    // Seen from the item the page is on, which each side of the pair says
+    // its own way.
+    relation: {
+      note: {
+        related: { none: 'Connected to' },
+        derives_from: { out: 'Comes from', in: 'Gave rise to' },
+        works_on: { in: 'Worked on by' },
+        promoted_to: { out: 'Became' },
+        result_of: { out: 'Produced by' },
+        supersedes: { out: 'Supersedes', in: 'Superseded by' },
+        contradicts: { out: 'Contradicts', in: 'Contradicted by' },
+        mentions: { out: 'Mentions', in: 'Mentioned by', both: 'Mention each other' },
+      },
+      task: {
+        related: { none: 'Connected to' },
+        derives_from: { out: 'Comes from' },
+        works_on: { out: 'Works on' },
+        promoted_to: { in: 'Promoted from' },
+        result_of: { in: 'Produced' },
+        subtask_of: { out: 'Subtask of', in: 'Has subtask' },
+        depends_on: { out: 'Waits for', in: 'Waited for by' },
+        mentions: { out: 'Mentions', in: 'Mentioned by', both: 'Mention each other' },
+      },
     },
     choice: {
       note: {
@@ -1527,7 +1543,7 @@ export const en = {
     archived: 'archived',
     personal: 'personal',
     personalHint:
-      'Only you are a member, and no account-wide connection (browser panel, device login) reaches it. Personal and health data belong here.',
+      'Only you are a member, and no account-wide connection (browser panel, device login) reaches it. Use it for what nobody else should read.',
     markPersonal: 'Make personal',
     unmarkPersonal: 'Make ordinary',
     current: 'current',
@@ -1602,7 +1618,7 @@ export const en = {
     ingestNewProject: 'Project',
     ingestNoProject: 'no project',
     ingestNewProjectHint:
-      'Where an item lands when it names no project. Without one, a note stays personal and a task goes to General.',
+      'Where an item lands when it names no project. Without one, a note is filed in no project and a task goes to General; every workspace member reads both.',
     ingestRevokeHint:
       'The connection appears under the connector in Settings → Connections, where you can revoke it at any time.',
     ingestPickConnector: 'Choose a connector, or name a new one.',
@@ -2876,7 +2892,7 @@ export const en = {
     howConsolidate:
       'Consolidation (done by the AI) merges several related snippets of the same workspace/project into one "consolidated" concept; the originals keep their provenance.',
     howIsolation:
-      'Hard-isolated: a search only ever sees this workspace (and project, if set), never another tenant.',
+      'A search only ever sees this workspace, never another one. With a project set, it finds that project’s snippets and those written to be recalled from the whole workspace.',
     tierLegend:
       'Each result shows its tier (hot/warm/cold = recency hint, not retention) and rrf (relevance score, higher = better).',
     humus: {
@@ -3549,7 +3565,7 @@ export const en = {
     kind: { note: 'notes', task: 'tasks' },
     defaultProject: 'Project',
     defaultProjectHint:
-      'Where an item lands when it names no project. Without one, a note stays personal and a task goes to General.',
+      'Where an item lands when it names no project. Without one, a note is filed in no project and a task goes to General; every workspace member reads both.',
     tags: {
       default_tag_ids: 'Tags on every item',
       unplaced_tag_ids: 'Tags added when the item names no project',

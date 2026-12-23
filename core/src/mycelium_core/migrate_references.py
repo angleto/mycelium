@@ -58,7 +58,10 @@ from mycelium_core.models.body_reference import BodyReference, BodyReferenceSour
 from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.note import Note, NoteTurn
 from mycelium_core.models.note_part import NotePart
-from mycelium_core.models.reference_migration_ledger import ReferenceMigrationLedger
+from mycelium_core.models.reference_migration_ledger import (
+    DOC_COLUMN,
+    ReferenceMigrationLedger,
+)
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.services import annotations as annotations_svc
@@ -636,7 +639,7 @@ async def _write_in(
         ReferenceMigrationLedger(
             org_id=org_id,
             source=source,
-            doc_id=doc_id,
+            **{DOC_COLUMN[source]: doc_id},
             before=live.text,
             after=plan.new_body,
             edits=len(plan.edits),
@@ -666,7 +669,7 @@ async def undo_doc(
                     select(ReferenceMigrationLedger).where(
                         ReferenceMigrationLedger.org_id == org_id,
                         ReferenceMigrationLedger.source == source,
-                        ReferenceMigrationLedger.doc_id == doc_id,
+                        ReferenceMigrationLedger.doc(source) == doc_id,
                         ReferenceMigrationLedger.undone_at.is_(None),
                     )
                 )
@@ -845,14 +848,17 @@ async def undo_async(out: Path, *, only: set[tuple[str, uuid.UUID]], every: bool
     for org_id, actor_id in orgs.items():
         async with tenant_session(str(org_id), str(actor_id)) as session:
             await session.execute(text("SET LOCAL transaction_read_only = on"))
-            rows = (
-                await session.execute(
-                    select(ReferenceMigrationLedger.source, ReferenceMigrationLedger.doc_id).where(
-                        ReferenceMigrationLedger.org_id == org_id,
-                        ReferenceMigrationLedger.undone_at.is_(None),
+            rows = [
+                (row.source, row.doc_id)
+                for row in (
+                    await session.execute(
+                        select(ReferenceMigrationLedger).where(
+                            ReferenceMigrationLedger.org_id == org_id,
+                            ReferenceMigrationLedger.undone_at.is_(None),
+                        )
                     )
-                )
-            ).all()
+                ).scalars()
+            ]
         for source, doc_id in rows:
             if every or (source, doc_id) in only:
                 outcomes.append(await undo_doc(org_id, actor_id, source, doc_id))

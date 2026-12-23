@@ -124,18 +124,25 @@ async def test_reading_one_task_does_not_scale_with_its_description() -> None:
     assert _size(got) <= _FULL_TASK_BYTES, f"get_task is now {_size(got)} bytes"
     # And the caller can still tell that it was cut, and by how much.
     assert got["description_truncated"] is True
-    assert got["description_chars"] == 30_000
+    assert got["description_bytes"] == 30_000
 
 
-async def test_the_escape_hatch_is_not_budgeted() -> None:
+async def test_the_escape_hatch_reads_the_whole_text_in_windows() -> None:
     """The bound above must not be enforceable against a caller that asked for
     the whole text: a cap that cannot be opted out of is data loss wearing an
-    optimization's clothes."""
+    optimization's clothes. Since task 0fa73a5c the whole text comes in
+    windows of the read budget, because a description of 1 MiB inlined in one
+    answer is refused by the client, which is data loss of another kind."""
     async with _principal():
         created = await _task_with_long_brief()
         got = await execute_tool(
             name="get_task",
             arguments={"task_id": created["id"], "full_description": True},
         )
-    assert _size(got) > _FULL_TASK_BYTES
-    assert len(got["description"]) == 30_000
+        assert _size(got) > _FULL_TASK_BYTES
+        pieces, cursor = [got["description"]], got.get("description_cursor")
+        while cursor is not None:
+            more = await execute_tool(name="read_text", arguments={"cursor": cursor})
+            pieces.append(more["text"])
+            cursor = more.get("text_cursor")
+    assert len("".join(pieces)) == 30_000

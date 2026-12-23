@@ -7,6 +7,13 @@ ADR-0002 (tenant invariants in the schema, RLS as the primary defense),
 ADR-0049 (working memory is delegated to the calling agent), migration
 `0007` (`index_scope` on `tasks` and `notes`).
 
+Note (2026-12-22): the (org, project) isolation of ADR-0007 that this
+record uses as current was never built, and ADR-0007 is superseded by
+[ADR-0101](0101-a-workspace-can-be-marked-personal.md). The reading
+boundary is the workspace: a project files and filters work, and every
+member of the workspace, guests included, reads it. The text below is
+kept as decided.
+
 ## Context
 
 Two indexers write to `memory_blobs` on their own initiative. A task's

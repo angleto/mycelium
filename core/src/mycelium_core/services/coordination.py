@@ -316,6 +316,7 @@ async def _deliver_one(
             title=f"Handoff: {predecessor.title}",
             body=message,
             dedupe_key=f"task_handoff:{ho.id}:{uid}",
+            subject_task_id=predecessor.id,
         )
     # Give the human context: link the artifact note to the successor
     # task as a typed artifact link (docs/adr/0029 P3: replaces the
@@ -639,6 +640,7 @@ async def offer_task(
             title=f"Task offered: {task.title}",
             body=f"'{task.title}' is open to claim.",
             dedupe_key=f"task_offer:{task.id}:{task.version}:{uid}",
+            subject_task_id=task.id,
         )
     await audit.log(
         session,
@@ -767,6 +769,7 @@ async def claim_task(
         title=f"Task claimed: {task.title}",
         body=f"'{task.title}' was claimed.",
         dedupe_key=f"task_claim:{task.id}:{actor_id}",
+        subject_task_id=task.id,
     )
     await audit.log(
         session,
@@ -808,6 +811,7 @@ async def decline_task(
         title=f"Task declined: {task.title}",
         body=f"'{task.title}' was declined by a member.",
         dedupe_key=f"task_decline:{task.id}:{actor_id}",
+        subject_task_id=task.id,
     )
     await audit.log(
         session,

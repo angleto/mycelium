@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.mcp_scopes import SCOPE_CATALOG
 from mycelium_core.models.ai_assistant import AiAssistant, AssistantRuntime
 from mycelium_core.models.identity import Identity
+from mycelium_core.models.note import Note
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE, acting_as
 
@@ -624,3 +625,37 @@ async def step_schema(step: str, revision: str) -> None:
     await asyncio.to_thread(getattr(command, step), cfg, revision)
     if _db._engine is not None:
         await _db._engine.dispose()
+
+
+async def written_by_a_model(
+    s: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    note: Note,
+    model: str,
+    source_note_id: uuid.UUID | None = None,
+) -> None:
+    """Stamp ``note`` as a model's (``origin_model_id``) the way a generator
+    does: with the note it was written from recorded beside it, which the
+    database requires at commit (migration 0112). A fresh source note is
+    created when the test has none of its own."""
+    from mycelium_core.models.note import NoteKind
+    from mycelium_core.services import note_derivation
+    from mycelium_core.services import notes as notes_svc
+
+    if source_note_id is None:
+        source = await notes_svc.create_note(
+            s,
+            org_id=org_id,
+            actor_id=actor_id,
+            kind=NoteKind.text,
+            title="source",
+            text="what the model read",
+        )
+        source_note_id = source.id
+    note.origin_model_id = model
+    await s.flush()
+    await note_derivation.record(
+        s, org_id=org_id, derived_note_id=note.id, source_note_ids=[source_note_id]
+    )

@@ -2,6 +2,13 @@
 
 Status: accepted.
 
+Note (2026-12-22): the (org, project) isolation of ADR-0007 that this
+record uses as current was never built, and ADR-0007 is superseded by
+[ADR-0101](0101-a-workspace-can-be-marked-personal.md). The reading
+boundary is the workspace: a project files and filters work, and every
+member of the workspace, guests included, reads it. The text below is
+kept as decided.
+
 ## Context
 
 We need a multi-level memory that summarizes the old, sends it to

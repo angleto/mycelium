@@ -1,6 +1,8 @@
 """A personal workspace: one person's own, and nobody else's (docs/adr/0101).
 
-Personal and health data live in the owner's personal workspace. The
+A workspace its owner marks personal is read by nobody else: an option a
+person chooses for their personal data, not the place every personal datum
+must go (that is the project the person names, ADR-0101 as amended). The
 workspace is already the reading boundary row-level security draws on every
 table, so what makes it personal is two rules on who may come in:
 

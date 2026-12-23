@@ -43,6 +43,7 @@ from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_mcp import tool_scopes
 from mycelium_mcp.arg_shape import ClosedArgsFastMCP
+from mycelium_mcp.read_budget import budgeted
 from mycelium_mcp.step_key_arg import with_step_key
 
 WORKER_ARG = "worker_id"
@@ -181,6 +182,14 @@ class Registry(ClosedArgsFastMCP):
     itself, and asks :meth:`declares` which arguments a tool takes, to pass
     the ones it injects."""
 
+    def add_tool(self, fn: Any, name: str | None = None, *args: Any, **kwargs: Any) -> None:
+        super().add_tool(fn, name, *args, **kwargs)
+        tool = self._tool_manager.get_tool(name or fn.__name__)
+        if tool is not None:
+            # After the schema was built from the tool's own function: what is
+            # replaced is the callable every surface runs.
+            tool.fn = budgeted(tool.fn, name=tool.name)
+
     def declares(self, name: str) -> frozenset[str]:
         """The arguments the tool ``name`` takes, none for an unknown tool."""
         tool = self._tool_manager.get_tool(name)
@@ -214,7 +223,10 @@ class Registry(ClosedArgsFastMCP):
                 with_worker(with_step_key(fn, tool_name)) if writes(tool_name, annotations) else fn
             )
             register(tool_fn)
-            return tool_fn
+            # The rendered callable: a Python caller of a tool (a test, an
+            # evaluation scenario) reads what a client reads.
+            added = self._tool_manager.get_tool(tool_name)
+            return added.fn if added is not None else tool_fn
 
         return decorator
 

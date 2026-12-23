@@ -22,8 +22,10 @@ os.environ.setdefault("MYCELIUM_ISSUER_KEY_PEPPER", "test-only-issuer-key-pepper
 # variables explicitly (api/tests/test_oauth_open_endpoints_gate.py).
 os.environ.setdefault("MYCELIUM_OAUTH_UNATTRIBUTED_ORIGINS_OK", "true")
 
+import logging
 import pathlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Generator, Iterator
+from typing import Any
 
 import pytest
 
@@ -95,6 +97,17 @@ def _db_name(url: str) -> str:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "uncursored_cut: the test cuts a text with no cursor on purpose and reads the "
+        "warning itself (the uncursored_cuts fixture), so the gate does not fail it",
+    )
+    config.addinivalue_line(
+        "markers",
+        "over_budget: the test makes an MCP answer longer than the read budget on purpose "
+        "and reads the warning itself (the over_budget_answers fixture), so the gate does "
+        "not fail it",
+    )
     sync_url = os.environ.get("MYCELIUM_DATABASE_URL_SYNC")
     async_url = os.environ.get("MYCELIUM_DATABASE_URL")
     if not sync_url or not async_url:
@@ -155,6 +168,76 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 # The database this process created, and the URL of the server to drop it on.
 _OWN_DB = pytest.StashKey[tuple[str, str]]()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Mark the adversarial cases whose input is now refused as expected to
+    fail, strictly, by refusal (``pytest_runtest_call`` below); the list and
+    the measurement behind each entry are in ``_adversarial_exceptions.py``.
+    An entry naming no test of a suite collected whole is stale, and fails
+    the collection. This runs before ``-k`` and ``-m`` deselect anything."""
+    from _adversarial_exceptions import EXCEPTIONS, ExpectedRefusal
+
+    collected = set()
+    for item in items:
+        collected.add(item.nodeid.split("::", 1)[0])
+        entry = EXCEPTIONS.get(item.nodeid)
+        if entry is not None:
+            item.stash[_EXCEPTED] = entry.raises
+            mark = pytest.mark.xfail(strict=True, raises=ExpectedRefusal, reason=entry.why)
+            item.add_marker(mark)
+    ids = {item.nodeid for item in items}
+    stale = [n for n in EXCEPTIONS if n.split("::", 1)[0] in collected and n not in ids]
+    if stale and not any("::" in arg for arg in config.args):
+        raise pytest.UsageError(f"adversarial exceptions naming no test: {stale}")
+
+
+# The exception an excepted adversarial case fails with once its input is
+# refused, by name (``Refused.raises``).
+_EXCEPTED = pytest.StashKey[str]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, object, object]:
+    """Run an excepted case recording every refusal of an image, and turn
+    the exception it fails with into ``ExpectedRefusal`` only when it is the
+    one its entry names and an image was refused meanwhile. The name alone
+    would not tell a refusal from a leak: an upload refused answers 400 and
+    fails ``assert resp.status_code == 200``, an upload stored with its
+    metadata fails a leak assertion, and both are an ``AssertionError``.
+
+    Every refusal is an ``ImageRefused`` built by ``storable``, in the test's
+    thread or in the walk's pool, so the record is its constructor, replaced
+    for the duration of the case and restored after it."""
+    expected = item.stash.get(_EXCEPTED, None)
+    if expected is None:
+        return (yield)
+    from _adversarial_exceptions import ExpectedRefusal
+
+    from mycelium_core.errors import DomainError
+    from mycelium_core.storable import ImageRefused
+
+    raised: dict[str, type[BaseException]] = {
+        "ImageRefused": ImageRefused,
+        "AssertionError": AssertionError,
+        "DomainError": DomainError,
+    }
+    refusals: list[ImageRefused] = []
+    build = ImageRefused.__init__
+
+    def recorded(self: ImageRefused, *args: Any, **kwargs: Any) -> None:
+        build(self, *args, **kwargs)
+        refusals.append(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ImageRefused, "__init__", recorded)
+        try:
+            return (yield)
+        except raised[expected] as exc:
+            if not refusals:
+                raise
+            reasons = sorted({r.reason.value for r in refusals})
+            raise ExpectedRefusal(f"refused ({', '.join(reasons)}): {exc!r}") from exc
 
 
 @pytest.fixture
@@ -382,3 +465,101 @@ def _empty_auth_throttle() -> Iterator[None]:
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("DELETE FROM auth_throttle")
     yield
+
+
+class _Uncursored(logging.Handler):
+    """The warnings of the MCP read budget: a text cut with no cursor, as
+    ``(tool, where)`` pairs in ``cuts``, and a whole answer past the budget
+    and its envelope, as ``(tool, bytes)`` pairs in ``over``."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.cuts: list[tuple[str | None, str]] = []
+        self.over: list[tuple[str | None, int]] = []
+        self.composed: list[tuple[str | None, tuple[int, int]]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        tool = getattr(record, "read_budget_tool", None)
+        self.cuts += [(tool, w) for w in getattr(record, "read_budget_uncursored", ())]
+        size = getattr(record, "read_budget_over", None)
+        if size is not None:
+            self.over.append((tool, size))
+        past = getattr(record, "read_budget_composed_over", None)
+        if past is not None:
+            self.composed.append((tool, past))
+
+
+@pytest.fixture
+def uncursored_cuts() -> Iterator[list[tuple[str | None, str]]]:
+    """What the read budget cut with no cursor during the test, for a test
+    marked ``uncursored_cut`` that cuts one on purpose."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield handler.cuts
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.fixture
+def over_budget_answers() -> Iterator[list[tuple[str | None, int]]]:
+    """The MCP answers longer than the read budget and its envelope during
+    the test, as ``(tool, bytes)``, for a test marked ``over_budget``."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield handler.over
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.fixture(autouse=True)
+def _no_text_cut_without_a_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fails a test in which any MCP tool's answer cut a text it gave no
+    cursor for (``mycelium_mcp.read_budget.render`` logs each such cut,
+    naming the tool and where the text stood): what was cut is lost for that
+    read, which no real text may be. So every test that sends a long text
+    through a tool is also a check that the tool addresses that text for
+    ``read_text``, hand-written tools included, whatever the field is called.
+    A test that cuts one on purpose says so with the ``uncursored_cut``
+    marker and reads the cuts from the ``uncursored_cuts`` fixture.
+
+    It fails too a test in which an MCP answer, once spent, was still longer
+    than the read budget and its envelope (``render`` logs those as well):
+    no text cut could have made it so, so it carries a list bounded by a
+    count of rows, or by nothing, and every test that feeds a tool enough
+    rows checks that the tool pages by bytes. A test that does it on purpose
+    says so with the ``over_budget`` marker and reads the answers from the
+    ``over_budget_answers`` fixture.
+
+    And it fails, with no marker to say otherwise, a test in which a part an
+    answer composed within a budget of its own was longer on the wire than
+    the size it declares (``read_budget.Composed``): its composer spent past
+    its budget, and nothing downstream cuts a composed part."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+    if handler.cuts and request.node.get_closest_marker("uncursored_cut") is None:
+        pytest.fail(
+            "an MCP answer cut a text it gives no cursor for, so the rest is lost for that "
+            f"read: {handler.cuts}. Address the text for read_text (a read_budget.Long with a "
+            "kind and a ref, or a Mark on a bound tool) or shorten what the answer carries."
+        )
+    if handler.over and request.node.get_closest_marker("over_budget") is None:
+        pytest.fail(
+            "an MCP answer, once its texts were spent, was still longer than the read budget "
+            f"and its envelope: {handler.over}. Page the list it carries by the bytes of its "
+            "rows (mycelium_core.text_window.page) rather than by a count."
+        )
+    if handler.composed:
+        pytest.fail(
+            "an MCP answer carried a composed part longer than the size it declares, as "
+            f"(tool, (bytes, declared)): {handler.composed}. Its composer must charge everything "
+            "it writes against its budget."
+        )

@@ -5,7 +5,7 @@ Capture is unmetered and offline-friendly; STT/LLM/TTS processing is
 metered (ADR-0019) and idempotent by operation_id. The canonical
 command grammar is deterministic, offline and unmetered; project slots
 are resolved by name and ambiguity is surfaced, never mis-scoped
-(ADR-0021/0007). Transcripts feed hierarchical memory with note
+(ADR-0021). Transcripts feed hierarchical memory with note
 provenance; erasure cascades there.
 """
 
@@ -61,7 +61,6 @@ from mycelium_core.services import (
 )
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import lookup as lookup_svc
-from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services.llm_resolver import resolve_provider
 from mycelium_core.services.note_effective import effective_note_clause, note_is_effective
@@ -92,12 +91,6 @@ class ParsedCommand:
     raw: str
 
 
-@dataclass(frozen=True)
-class NoteErasure:
-    audio_ref: str | None
-    memory_blobs_deleted: int
-
-
 _CREATE_NOTE = re.compile(r"\b(create|crea|new|nuova|nuovo)\b.*\b(note|nota)\b", re.I)
 _START_CONV = re.compile(r"\b(conversation|conversazione|session|sessione)\b", re.I)
 _PROJECT = re.compile(
@@ -126,11 +119,11 @@ async def resolve_project(
     session: AsyncSession, *, org_id: uuid.UUID, name: str | None, fuzzy: bool = True
 ) -> uuid.UUID | None:
     """Exact, then unambiguous fuzzy; ambiguous/unknown -> clarify.
-    Never silently defaults to another project (ADR-0007/0021).
+    Never silently defaults to another project (ADR-0021).
     ``fuzzy`` off for a name no person gave, a repository's directory: part
     of it would match a project it is not."""
     if name is None:
-        return None  # explicit "no project" = personal inbox scope
+        return None  # explicit "no project" = the note is filed in no project
     exact = (
         (
             await session.execute(
@@ -475,7 +468,7 @@ async def get_note(
 
 async def project_tag_for_note(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
     """The note's project tag id, or ``None`` for a projectless
-    (personal) note. The project is just the project-kind tag in the
+    note. The project is just the project-kind tag in the
     junction; migration 0016 dropped the legacy ``notes.project_id``
     column.
 
@@ -556,7 +549,7 @@ async def attach_tag(
 
     Every client/project junction write goes through tag_assignment,
     which also re-scopes the note's indexed blobs on a project change
-    (the ADR-0007 retrieval perimeter, task 1d152747) and writes the
+    (the project search filter, task 1d152747) and writes the
     audit row -- hence none here."""
     await require_role(session, org_id, actor_id, Role.member)
     await get_note(session, org_id=org_id, note_id=note_id)
@@ -632,15 +625,15 @@ async def detach_tag(
     """Detach one tag. A note's CLIENT is structural: dropping it would
     leave the note with no perimeter at all, so it is refused
     (TAG_STRUCTURAL_REQUIRED); it is changed by attaching another client
-    instead. The PROJECT may go -- that is the un-share path, and it
-    sends the note's blobs back to the personal (NULL project)
-    perimeter at once rather than at the next content edit (task
+    instead. The PROJECT may go -- that files the note in no project,
+    and it re-files the note's blobs under no project (``project_id``
+    NULL) at once rather than at the next content edit (task
     1d152747, core/tests/test_f6b_notes.py).
 
     Requires an EFFECTIVE note, like its twin ``attach_tag`` already did
     (task a186c989). It is not symmetry for its own sake: dropping the
-    project of a note in the bin re-scopes its indexed blobs to the
-    personal perimeter, which is a retrieval-visible change made through a
+    project of a note in the bin re-files its indexed blobs under no
+    project, which changes what a project filter finds, made through a
     door that no read surface opens. The structural REPAIR paths
     (``taxonomy`` re-homing the survivors of a purged client) deliberately
     keep reaching trashed notes and do not come through here -- they must,
@@ -1733,13 +1726,13 @@ async def create_note(
     session.add(note)
     await session.flush()
     # Every note belongs to exactly one client and to AT MOST one
-    # project, both carried in ``note_tags`` (migration 0016, ADR-0007
-    # single-source-of-truth, mirrors task_tags). tag_assignment owns
+    # project, both carried in ``note_tags`` (migration 0016, the
+    # single source of truth, mirrors task_tags). tag_assignment owns
     # that pair: it checks ``project_id`` really is a project tag and
     # derives the client from it, so a client id passed here is now
     # refused instead of being inserted as the project and paired with
     # the "Personal" fallback -- which left the note with two clients.
-    # No project means the personal perimeter (docs/adr/0021), not a
+    # No project means a note filed in no project (docs/adr/0021), not a
     # defect: the project stays NULL and the default client applies.
     structural = await tag_assignment.resolve_structural(
         session,
@@ -2296,6 +2289,25 @@ async def list_turns(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def get_turn(
+    session: AsyncSession, *, org_id: uuid.UUID, turn_id: uuid.UUID
+) -> tuple[NoteTurn, int]:
+    """One conversation turn with the version of its note, under the same
+    gate as :func:`list_turns`: a turn of a note that is not effective is
+    not found. A turn is never edited, so its note's version is the one a
+    stale read is told to re-read against."""
+    row = (
+        await session.execute(
+            select(NoteTurn, Note.version)
+            .join(Note, Note.id == NoteTurn.note_id)
+            .where(NoteTurn.id == turn_id, NoteTurn.org_id == org_id, effective_note_clause())
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+    return row[0], row[1]
+
+
 async def synthesize(
     session: AsyncSession,
     *,
@@ -2320,102 +2332,3 @@ async def synthesize(
         basis=CostBasis.local,
     )
     return {"audio_ref": res.audio_ref, "model_id": res.model_id}
-
-
-async def gdpr_erase_note(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID,
-    note_id: uuid.UUID,
-) -> NoteErasure:
-    """Cascade: memory blobs (by note provenance) + note + turns. The
-    S3 audio_ref is returned for the caller/worker to delete.
-
-    Two provenance shapes are erased: the legacy note-level blob
-    (``source_kind='note'``, written by older transcribes) and the
-    per-part search blobs (``source_kind='note_part'``) that the note
-    search index (services.note_search) now writes for every part. Both
-    must go so an erase leaves no embedding behind.
-
-    Trashed parts (``note_part_trash``, migration 0089) hold bodies too;
-    they go with the note row via the FK CASCADE, and their blobs were
-    already dropped when they were trashed -- so an erase leaves nothing
-    of them behind either.
-
-    **The note's row is locked first, before anything of it is deleted.**
-    It is the order of every path that moves, erases or purges a note: a
-    move (``tag_assignment`` locks the note, then re-scopes its blobs), the
-    inbound router (the note, then its item, then the move), the purge
-    (:func:`trash.purge_rows`) and the retention sweep. The erasure used to
-    delete the blobs first and the note last, so a router that held the
-    note and re-scoped its blobs while the erasure held them deadlocked with
-    it, and Postgres cancelled the erasure a person had asked for (10 to 15
-    times out of 20 random interleavings, task e78478c3). Locked first, the
-    erasure waits for the move to commit, or the move waits for the erasure
-    and finds the note gone."""
-    from mycelium_core.models.note_part import NotePart
-
-    await require_role(session, org_id, actor_id, Role.member)
-    await session.execute(select(Note.id).where(Note.id == note_id).with_for_update(of=Note))
-    note = await get_note(session, org_id=org_id, note_id=note_id)
-    # Erasure is the most irreversible write there is, so it gets the
-    # same rule rather than an exemption: a danger-scoped tool must not
-    # be a way around a gate that the ordinary ones respect.
-    await _assert_writable_by_this_credential(session, note)
-    audio_ref = note.audio_ref
-    part_ids = (
-        (await session.execute(select(NotePart.id).where(NotePart.note_id == note_id)))
-        .scalars()
-        .all()
-    )
-    blobs_deleted = await memory_svc.gdpr_erase(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        source_kind="note",
-        source_id=str(note_id),
-    )
-    for pid in part_ids:
-        blobs_deleted += await memory_svc.gdpr_erase(
-            session,
-            org_id=org_id,
-            actor_id=actor_id,
-            source_kind="note_part",
-            source_id=str(pid),
-        )
-    # The annotations on its parts die with them, and their blobs quote the
-    # note as much as the parts do (docs/adr/0120).
-    from mycelium_core.services import comment_search as _comment_search
-
-    for kind, sid in await _comment_search.sources_of_parts(session, part_ids):
-        blobs_deleted += await memory_svc.gdpr_erase(
-            session, org_id=org_id, actor_id=actor_id, source_kind=kind, source_id=sid
-        )
-    # Erase any knowledge-graph facts extracted from this note BEFORE the note
-    # row goes (the FK is ON DELETE SET NULL, which would otherwise sever the
-    # provenance handle and strand the facts). GDPR right-to-erasure overrides
-    # invalidate-not-delete -- this is the only sanctioned KG hard-delete.
-    from mycelium_core.services import kg as kg_svc
-
-    await kg_svc.erase_by_source(session, org_id=org_id, actor_id=actor_id, source_note_id=note_id)
-    # The recovery history holds FULL COPIES of the body (``transcript``,
-    # plus the per-part ``parts`` since migration 0089), and it is NOT
-    # reached by a foreign key -- ``entity_revision`` is polymorphic on
-    # ``(entity_kind, entity_id)``. What clears it is the AFTER DELETE
-    # trigger ``trg_note_revision_cascade`` (migration 0006), which fires
-    # on the row delete below. No explicit sweep here: a second delete
-    # would be dead code whose only effect is to suggest the trigger
-    # cannot be relied on.
-    await session.delete(note)
-    await session.flush()
-    await audit.log(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        entity="note",
-        entity_id=note_id,
-        action="gdpr_erase",
-        diff={"memory_blobs": str(blobs_deleted)},
-    )
-    return NoteErasure(audio_ref=audio_ref, memory_blobs_deleted=blobs_deleted)

@@ -20,9 +20,11 @@ identity wrote.
 
 **Order and budget.** The tasks come first, then what changes at every start:
 what waits for a person, and who holds what. The budget is in tokens
-estimated from the text, and the whole text stays within it. A task whose
-context cannot be made that small (a long send-back is never cut) is left out
-and named with the call that returns it. Everything left out is counted.
+estimated from the text, and the whole text stays within it. Each task's
+context is composed within its part of the budget, cutting its long texts
+with the cursors that read them on; a task whose context still does not fit
+is left out and named with the call that returns it. Everything left out is
+counted.
 
 State comes from the tasks' tables. Memory enters only inside a task's
 context, where it is asked for constraints and lessons.
@@ -63,8 +65,9 @@ from mycelium_core.services.billing import estimate_tokens
 from mycelium_core.services.quoting import short
 from mycelium_core.services.rbac import require_role
 
-#: A task's context below this says little more than its title.
-_MIN_TASK_TOKENS = 500
+#: A task's context below this says little more than its title, and the
+#: list of what it left out is held to its share only from here.
+_MIN_TASK_TOKENS = task_context.MIN_BUDGET_TOKENS
 #: The room is split among this many tasks of the queue; what they leave goes
 #: to the next ones. One task alone would use it all, and the session may be
 #: there for the second.
@@ -72,6 +75,9 @@ _QUEUE_SHARE = 3
 #: What waits for a person and who holds what may take this part of the
 #: budget between them.
 _TAIL_PART = 3
+#: The call that lists what a session holds, for the held tasks a start
+#: context does not carry.
+_HELD_ASK = "sessions_list()"
 #: How many tasks waiting for a person are read: more lines than the tail of
 #: the default budget holds. The rest are counted.
 _DECISIONS_READ = 20
@@ -448,7 +454,15 @@ async def _compose(
     else:
         intro = say(MessageCode.STARTUP_NO_PROJECT, project=short(called) if called else '""')
     lead = [intro]
-    if held or project is not None:
+    if held:
+        # One line a held task, as many as a part of the budget holds: a
+        # session may hold any number. A task past them has no context here
+        # either, so it is among those counted as not given, which one call
+        # lists.
+        block, _shown = _listed(head, said, budget // _TAIL_PART)
+        if block is not None:
+            lead.append(block)
+    elif project is not None:
         lead.append("\n\n".join([f"# {head}", *said]))
 
     given: list[tuple[uuid.UUID, str]] = []
@@ -460,8 +474,9 @@ async def _compose(
         if not missing:
             return out
         if held:
-            asks = ", ".join(h.ask for h in held if h.task_id in missing)
-            section = StartSection.held
+            # One call for them all, however many: one per task made the
+            # list as long as what a session holds.
+            asks, section = _HELD_ASK, StartSection.held
         else:
             asks, section = by_project, StartSection.queue
         out.append(
@@ -497,7 +512,9 @@ async def _compose(
             scopes=scopes,
             budget_tokens=part,
         )
-        given.append((task_id, context.text))
+        # One text: the list of what it left out written into it, which its
+        # budget already paid for.
+        given.append((task_id, context.one_text()))
         if estimate_tokens(text()) > budget:
             given.pop()
 

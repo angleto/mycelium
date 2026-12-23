@@ -4051,16 +4051,26 @@ button.btn--danger:hover {
   gap: var(--sp-8);
   container-type: inline-size;
 }
-/* The kind, a body, the act. The body has whatever the other two leave, and
-   everything said of the item is in it, one line under the other: beside the
-   title, the reason of a wait took its width and left it a column of a few
-   characters (task 87e0f3b2). */
+/* The relation, a body, the act. The relation has one width for the whole
+   panel, so that the titles line up and the relations read as a column. The
+   body has whatever the other two leave, and everything said of the item is
+   in it, one line under the other: beside the title, the reason of a wait
+   took its width and left it a column of a few characters (task 87e0f3b2). */
 .connections__row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--sp-4) var(--sp-8);
   font-size: 0.9rem;
+}
+.connections__relation {
+  font-weight: 600;
+  color: var(--text-h);
+}
+/* A mention is what a text says, not a relation someone set. */
+.connections__relation--mention {
+  font-weight: 400;
+  color: var(--muted);
 }
 .connections__row--ended {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -4076,6 +4086,9 @@ button.btn--danger:hover {
    text than to the next row. Every other act stays beside its title: under
    it, "Disconnect" read as belonging to the item below. */
 @container (max-width: 32rem) {
+  .connections__row:not(.connections__row--ended) {
+    grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+  }
   .connections__row--wait > button {
     grid-column: 2;
     justify-self: start;

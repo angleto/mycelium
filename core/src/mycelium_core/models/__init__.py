@@ -147,6 +147,7 @@ from mycelium_core.models.note import (
     TurnRole,
 )
 from mycelium_core.models.note_coactivity import NoteCoactivity
+from mycelium_core.models.note_derivation import GenerationSource, NoteDerivation
 from mycelium_core.models.note_edge_usage import NoteEdgeUsage
 from mycelium_core.models.note_link import (
     NOTE_NOTE_LINK_KINDS,
@@ -321,6 +322,7 @@ __all__ = [
     "FailureCause",
     "GardenGraphSnapshot",
     "GardenHealthDaily",
+    "GenerationSource",
     "GoogleCalendarStatus",
     "GrantRevokedReason",
     "HandoffStatus",
@@ -361,6 +363,7 @@ __all__ = [
     "Necessity",
     "Note",
     "NoteCoactivity",
+    "NoteDerivation",
     "NoteEdgeUsage",
     "NoteKind",
     "NoteMaturity",

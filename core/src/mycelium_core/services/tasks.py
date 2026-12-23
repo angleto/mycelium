@@ -2442,8 +2442,20 @@ async def add_comment(
 
 
 async def list_comments(
-    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    limit: int | None = None,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[Annotation]:
+    """A task's comments, oldest first; ``limit`` and the ``after`` keyset
+    page them (``annotations.list_for_doc``)."""
     return await _annotations.list_for_doc(
-        session, org_id=org_id, doc_kind="task_description", doc_id=task_id
+        session,
+        org_id=org_id,
+        doc_kind="task_description",
+        doc_id=task_id,
+        limit=limit,
+        after=after,
     )

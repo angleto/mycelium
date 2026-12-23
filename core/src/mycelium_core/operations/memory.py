@@ -29,8 +29,10 @@ class MemoryReachIn(BaseModel):
     blob_id: uuid.UUID
     reach: Reach = Field(
         description=(
-            "'workspace': recalled from every project, labelled with its origin; "
-            "'project': recalled from its origin project only."
+            "Which searches return the memory, never who reads it: every workspace "
+            "member reads every memory. 'workspace': every search, labelled with its "
+            "origin; 'project': a search filtered on its origin project or naming no "
+            "project, not one filtered on another project."
         )
     )
     expected_reach: Reach = Field(

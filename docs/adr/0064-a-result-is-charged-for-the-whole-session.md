@@ -234,11 +234,10 @@ MCP surface's (`mycelium_mcp/read_budget.py`), and the web reads whole.
 **Limits.** The budget counts the text's bytes, not its JSON: a newline or
 a quote is two bytes on the wire and a control character six, which the
 margin to the client's limit absorbs for markdown and not for text made of
-nothing else. The checks attached to a proposal are outside the budget: each
+nothing else (the next amendment, as corrected, counts the wire's bytes). The checks attached to a proposal are outside the budget: each
 is capped where it is written (a 2,000-character summary, 50 findings), but
-their number is not. Task text is not covered yet: `work_digest`, `get_task` with
-`full_description` and the brief that `task_pull` delivers are still whole
-(task 0fa73a5c).
+their number is not. Task text was not covered by this amendment; the next
+one covers it, and moves the cut out of the note tools.
 
 **And a read capability is single-use** (same task, 2026-11-27). Point 4
 above offered `get_text_block_capability` as the way to a whole text. Its
@@ -257,3 +256,195 @@ What it does not close: the window between minting a token and its first
 use, for reads and for the single-use write and patch tokens alike, and
 `attachment:read`, which stays multi-use for its TTL because one token
 downloads every file of a parent.
+
+## Amendment (2026-12-08, corrected 2026-12-22, task 0fa73a5c): every string, cut in one place, in the wire's bytes
+
+The note amendment left the task texts whole, and they broke a client the
+same way. Measured on 2026-12-08 through the gateway, over one task with a
+124,000-byte description and three comments as long: `work_digest` answered
+513,059 bytes (about 245,700 tokens at 2.87 bytes a token), `get_task` with
+`full_description` 128,629 and `task_pull` 129,046, against the 24,000 of
+text the note reads are held to. And the note budget was spent by each note
+tool calling it, so a tool that forgot to was unbounded and nothing said so.
+
+The first form of this amendment (631f46d4) cut only the texts a serializer
+had wrapped, and found the ones left unwrapped by a list of field names; its
+first non-author check measured what that missed, through the gateway:
+`task_handoff_get` answering 521,005 bytes and `task_handoff_write` echoing
+520,993 (handoff fields are capped one by one at write, not together),
+`task_escalations` 129,514 and `escalate_task` 129,304, and a new
+hand-written tool returning a description whole at 220,062 bytes with every
+budget test green. It also counted UTF-8 where the wire carries JSON: 120,000
+bytes of U+0001 went out whole at 720,018, and a 30 kB coloured log whole at
+39 kB. The review of the correction measured what a budget on strings alone
+leaves: `work_digest` over 250 tasks titled in four-byte characters answered
+399,782 bytes, every title under the size that is ever cut, because the list
+was not paged at all, and the lists that are paged count rows that cost
+anything from 400 bytes to 1,600. This text is the corrected decision.
+
+**Decision.** The budget belongs to the answer, not to the tool, and sees
+every string in it. The registry every tool is added to renders each answer
+after the tool returns (`mycelium_mcp/read_budget.py`), so the cut is made
+in one place for every tool, hand-written or bound to an operation, on both
+transports. It spends one budget of 24,000 bytes, counted as the gateway
+writes them (JSON with `ensure_ascii=False`: a quote or a newline two bytes,
+a control character six; `text_window.wire_bytes`), over every string of the
+answer in the order the answer lists them, in two passes: first the strings
+nothing else reads on, then the texts that carry a way to read on, which
+take what is left. Whatever its key, a string that does not fit is cut and
+says so under its own key `K`: `K_truncated` and the whole text's `K_bytes`
+(its UTF-8 size). A list of texts each under the budget is held to it in
+total: the later ones come back empty, declared.
+
+A serializer adds the way on. It wraps a long text in a marker that is
+still a `str` and names what it is and where the rest is read; a tool bound
+to an operation names its texts by path instead. Such a text, cut, also
+carries `K_cursor` (`next_cursor` on a note part, the name it already had),
+and one tool, `read_text`, continues any of them. Its scope is the read
+scope of the kind of text the cursor names, and the read goes through the
+same service read as the tool that showed the text, so a cursor naming
+another workspace's text reads as absent. `read_text` takes a smaller
+`max_bytes`; a larger one gets the ceiling and the answer says which
+applied.
+
+What carries a cursor: a task's description (`get_task`, the work-handing
+tools, `work_digest`), a comment's body and what it quotes, replaces and
+proposes (every comment and annotation tool, `work_digest`, `today`), an
+item of a
+task's checklist, a note part, a note's summary, a conversation turn, a time
+entry's memo, every text in the snapshot of a revision of a task, a comment
+or a note (addressed by the revision and by where in the snapshot it
+stands), every field of a task's handoff (done, remaining, decided, doubts,
+the outside section and each outside entry's what, state and command, on
+`task_handoff_get` and `task_handoff_write` alike, addressed by the task,
+the part of the work note that is the handoff, and the field), every text
+of an escalation's question (context, question, each option's label and
+consequence, recommendation, answer, on `task_escalations`,
+`escalate_task` and the person's day, `today`, addressed by the request
+that asks it), and the reason of a person's decision (`task_decisions`). A note's transcript is cut without one: its
+parts reach every byte of it.
+
+A string cut with no cursor is lost for that read, which no real text may
+be, so the render logs a warning naming the tool and where the text stood,
+and the test suite fails any test in which a tool's answer made such a cut.
+That is the guard on the next tool, in place of the list of field names: a
+test that sends a long text through a tool fails if the tool gives it no
+way on, whatever the field is called.
+
+Decision 4 changes with it. `get_task` still answers a head of 1,200 by
+default, now in bytes like the budget, with `description_bytes` in place of
+`description_chars` and a cursor. `full_description=True` is a first window
+of the full budget rather than the whole text, since a description of 1 MiB
+in one answer is a refused answer. The work-handing tools are budgeted, not
+headed: the brief is what they deliver, in windows.
+
+A cursor carries the kind and the address of its text with the offset and
+a prefix of the text's SHA-256: a cursor read after the text changed is
+`concurrency.stale_version`, with the current version where the row has one
+(an escalation's request and a person's decision have none), never a splice
+of two revisions. A window is the longest piece whose JSON fits, and ends,
+where it holds one, at a line end outside a markdown code block, so a reader
+is not handed half a fenced block; it holds at least one character,
+whatever was asked, or its cursor would be the one it came with.
+
+A cut never makes an answer longer: a cut is compared with the whole in the
+same unit, markers included, and a text no longer than what a cut would
+leave goes whole. 2,000 rows of 60 bytes had come back longer than they
+were. A part composed within a budget of its own, which says itself what it
+left out, is charged first and not cut again: the start context that taking
+a task answers with (the brief beside it has what is left, 1,200 bytes at
+least; added to a brief with the whole budget, it answered 45 kB), a problem
+report read by position, a page of recalled memories, and `garden_review_read`,
+which shares its window among the proposal, the original and the sources.
+That holds only if such a part never gives a text whole past its own
+budget, and the start context did: the send-back and a checker's handoff,
+whole by rule, made a checker's take answer 446,682 bytes. It now cuts them
+like any other piece, each text cut listed with the cursor that reads it on
+(docs/adr/0126, amendment); a note of a check's report is a kind of text
+with a cursor of its own for it.
+
+A list of a task's texts is paged over MCP by what its rows cost, not by
+how many there are: `work_digest`, `list_turns`, `list_comments` and
+`list_annotations` end a page before the first row that would take it past
+the budget, each row measured as the answer writes it, and say
+`next_cursor` (a keyset on the list's order, so every row is on exactly one
+page and none is cut mid-list) and `truncated`. The keyset holds only on
+keys no write changes: `list_turns` orders by the turn's ordinal,
+`list_comments` and `list_annotations` by creation time and id, and the
+digest by the task's creation and each event's recording, read as of the
+instant its first page fixes and its cursor carries (`as_of`, docs/adr/0070,
+amendment). Ordered by latest activity, a digest walk lost a task commented
+on while it walked: 39 of 40 tasks read. A row larger than the budget
+is a page of its own, and the render windows its texts as it windows any
+answer's. `list_comments` answered a bare list before and answers that
+envelope now, as `list_annotations` already did; 250 comments as long as a
+title made it 169,501 bytes. The rule is one function, `text_window.page`,
+which every list read calls with how it writes a row and the reader's
+budget; no tool weighs rows of its own. The budget is the reader's, not the
+list's: an operation bound to both transports receives it in its context
+(`OpCtx.page_bytes`), set by MCP and left empty by REST, so the web, which
+renders a digest whole and copies it as markdown, keeps getting all of it in
+one answer. With the page in the shared operation for every transport, the
+web Diary received the first page only, 12 tasks of 250. The digest's unit
+is the event, not the task: a task with 250 comments in the window answered
+79,972 bytes as one row, of ids and times no text cut shortens, so a task
+whose events do not fit goes on over the next page, which says
+`events_from` and leaves out the description already given, and
+`events_total` says how many there are. Its hours stay the whole window's,
+on every page.
+
+So the guard has a second half. After spending, the render measures the
+whole answer on the wire, and one longer than the budget and an envelope of
+8,000 bytes (what the budget does not charge: keys, ids, numbers, the
+markers of the texts it cut) is logged as a warning naming the tool and its
+size, and fails the test in which it happened, like a cut with no cursor. A
+tool that returns a list bounded by a count, or by nothing, fails the first
+test that feeds it enough rows, whatever it is called and however it was
+written.
+
+**Alternatives rejected.** Re-running the tool to serve the next window,
+with the tool's arguments in the cursor: generic, and wrong for the tools
+that matter most here, since re-running `task_pull` takes another task.
+Cutting in the gateway's `execute_tool`: one place, but not the stdio
+surface's. A `shares`-style fair split among the texts of a list, as
+`garden_review_read` does among its sources: in a digest of thirty tasks it
+gives each a sliver of every text and a cursor on all of them, where the
+order of the answer gives the first ones whole. Finding the texts to budget
+by their field names, which was this amendment's first form: a name outside
+the list was neither budgeted nor declared, and a handoff of 521 kB passed.
+Charging every string in one pass in answer order: a title after a full
+window would be the string cut, with no way on, while the text before it had
+one.
+
+**Limits.** A plain string no longer than a title (1,200 bytes, a
+300-character title in four-byte characters) is charged and never cut, and
+keys are not charged: what bounds a list of them is its paging, and only the
+lists above page by bytes. The read tools that a workspace of 250 tasks, 250
+notes and 250 comments on one task still makes answer past the budget and
+its envelope, measured on 2026-12-22 and declared in the test that measures
+them (`core/tests/test_read_budget_every_string.py`, which fails when one is
+added or removed): `graph` 312,912 bytes (the dependency graph, unpaged),
+`list_tasks` 84,630 and `list_notes` 75,778 (50 rows at their default
+limit). They are the
+follow-up's, with the lists that workspace does not fill (time entries,
+memories, projects and the rest), which the gate catches only where a test
+fills them. A start context is bounded by its own budget in estimated
+tokens, not by this one. A composed part is bounded by its own budget, not
+by this one: the checks attached to a garden proposal are capped where they
+are written (a 2,000-character summary, 50 findings) but their number is
+not. An element of a list has nowhere beside it to say it was cut: the
+object holding the list says it under the list's key, and it has no cursor.
+The texts that have no cursor yet are cut, declared and logged rather than
+sent whole: a memory blob read whole, client, project, workflow, state and
+invoice-line descriptions, and the texts of the tools outside the task's
+(email bodies among them). The guard is behavioural: it catches a text with
+no way on, or a list with no bound in bytes, only where some test sends a
+long text or enough rows through the tool. One test does that for every tool
+that only reads, over a workspace where every text is long, and another over
+a workspace of many rows (both in `core/tests/test_read_budget_every_string.py`),
+and they list what is still without a cursor or a bound, so the lists can
+only shrink; a read tool whose arguments those workspaces do not supply, and
+every tool that writes, is covered only by the tests that call it. A page
+is a keyset on the list's order, so a row whose place in it moves between
+two calls (new activity in the digest's window) can be read twice or not at
+all.

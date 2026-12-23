@@ -27,6 +27,7 @@ const TASK = '00000000-0000-4000-8000-0000000000a1'
 const DIGEST: WorkDigest = {
   start_from: '2026-11-09T00:00:00Z',
   start_to: '2026-11-16T00:00:00Z',
+  as_of: '2026-11-16T09:00:00Z',
   withheld: [],
   seconds: 5400,
   billable_seconds: 5400,

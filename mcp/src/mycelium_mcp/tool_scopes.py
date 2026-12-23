@@ -39,6 +39,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from mycelium_core import text_window
+from mycelium_core.errors import DomainError
+from mycelium_mcp.read_budget import TextKind
+
 # Sentinel distinct from ``None``: ``None`` = META (allowed), a missing key
 # = UNMAPPED (denied, fail-closed).
 UNMAPPED: object = object()
@@ -212,7 +216,7 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | None] = {
     # The single-valued structural doors of a NOTE follow the note, not
     # the taxonomy: they are the replacement for add_note_tag /
     # remove_note_tag (notes:write), so an assistant that could already
-    # share a note keeps that ability instead of needing tags:write.
+    # file a note in a project keeps that ability instead of needing tags:write.
     "clear_note_project": "notes:write",
     "create_note": "notes:write",
     "create_task_note": "notes:write",
@@ -429,7 +433,51 @@ def _list_attachments_scope(arguments: dict[str, Any]) -> str | None:
     return None
 
 
+#: The read scope of each kind of text ``read_text`` continues: the scope of
+#: the tool that reads that text whole (``get_task``, ``get_comment``,
+#: ``get_note_part``, ``get_note``, ``list_turns``, ``get_time_entry``).
+_READ_TEXT_SCOPES: dict[TextKind, str] = {
+    TextKind.task: "tasks:read",
+    TextKind.comment: "comments:read",
+    TextKind.part: "notes:read",
+    TextKind.summary: "notes:read",
+    TextKind.turn: "notes:read",
+    TextKind.memo: "time:read",
+    TextKind.task_revision: "tasks:read",
+    TextKind.comment_revision: "comments:read",
+    TextKind.note_revision: "notes:read",
+    # As task_handoff_get, task_escalations and task_decisions read them.
+    TextKind.handoff: "tasks:read",
+    TextKind.escalation: "tasks:read",
+    TextKind.decision: "tasks:read",
+    TextKind.comment_field: "comments:read",
+    TextKind.checklist: "tasks:read",
+    # As tasks.checks reads a check's report.
+    TextKind.verification: "tasks:read",
+}
+
+
+def _read_text_scope(arguments: dict[str, Any]) -> str | None:
+    """``read_text`` reads whichever text its cursor addresses, so the scope
+    follows the kind the cursor names. A cursor that names none is
+    indeterminate and fails closed; one that names a kind the caller may
+    read and an id it may not is refused by the read itself, as absent."""
+    cursor = arguments.get("cursor")
+    if not isinstance(cursor, str):
+        return None
+    try:
+        kind, _ref = text_window.address(cursor, length=2, operation="read_text")
+    except DomainError:
+        return None
+    try:
+        text_kind = TextKind(kind)
+    except ValueError:
+        return None
+    return _READ_TEXT_SCOPES.get(text_kind)
+
+
 DYNAMIC_TOOL_SCOPES: dict[str, tuple[Callable[[dict[str, Any]], str | None], frozenset[str]]] = {
+    "read_text": (_read_text_scope, frozenset(_READ_TEXT_SCOPES.values())),
     "get_text_block_capability": (
         _text_block_scope("read"),
         frozenset({"annotations:read", "tasks:read"}),

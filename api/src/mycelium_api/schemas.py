@@ -2394,7 +2394,7 @@ class EmbedderProviderSetIn(BaseModel):
     api_key: str | None = None
 
 
-# --- F6: hierarchical memory (FR-8, docs/adr/0005, 0007, 0016) ---
+# --- F6: hierarchical memory (FR-8, docs/adr/0005, 0016, 0101) ---
 
 
 class MemoryWriteIn(BaseModel):
@@ -2587,9 +2587,9 @@ class NoteCreateIn(BaseModel):
     # precedence question, so it is refused instead of arbitrated.
     project_tag_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
-    # A note is at-most-one-project: no project is a first-class
-    # personal perimeter (docs/adr/0021), and this is the only way to
-    # say WHICH client that perimeter belongs to -- omitted, the note
+    # A note is at-most-one-project: no project is a first-class state
+    # (docs/adr/0021), and this is the only way to say WHICH client a
+    # projectless note is filed under -- omitted, the note
     # lands on the workspace default client. A client that contradicts
     # the project is refused (TAG_CLIENT_PROJECT_MISMATCH).
     client_tag_id: uuid.UUID | None = None
@@ -2949,9 +2949,9 @@ class NotePatchIn(BaseModel):
     # Structural re-tagging, single-valued (docs/adr/0003). Same
     # model_fields_set semantics as ``task_id``: omitting the key
     # changes nothing. Stating ``project_tag_id`` is a MOVE (the client
-    # follows the project); an explicit null CLEARS the project -- the
-    # un-share path, which sends the note's blobs back to the personal
-    # perimeter (docs/adr/0021) and is legal only because a note is
+    # follows the project); an explicit null CLEARS the project -- it
+    # files the note in no project and re-files its blobs under no
+    # project (docs/adr/0021), and is legal only because a note is
     # at-most-one-project. ``client_tag_id`` re-points the client and is
     # refused when it contradicts the attached project; an explicit null
     # there is refused too (a note always has exactly one client).
@@ -3021,8 +3021,39 @@ class CommandIn(BaseModel):
 
 
 class NoteEraseOut(BaseModel):
+    """What the erasure removed, by kind (docs/adr/0106)."""
+
     audio_ref: str | None
     memory_blobs_deleted: int
+    #: The note named, then the notes written from it, directly or not.
+    note_ids: list[uuid.UUID]
+    #: Every part that went, the notes' own and those merged out of them.
+    part_ids: list[uuid.UUID]
+    memory_blob_ids: list[uuid.UUID]
+    attachment_ids: list[uuid.UUID]
+    kg_fact_ids: list[uuid.UUID]
+    #: Notes that stay, without the parts merged into them from an erased
+    #: note and without what was generated from them.
+    host_note_ids: list[uuid.UUID]
+    #: Connector references the note came from, kept as tombstones so a
+    #: re-delivery does not bring it back.
+    ingest_item_ids: list[uuid.UUID]
+    #: Email messages a note was made from, kept as tombstones with no
+    #: content so the next sync does not store them again.
+    email_message_ids: list[uuid.UUID]
+    #: Telegram assistant replies written from what went, deleted with the
+    #: conversation turns that held them.
+    assistant_reply_ids: list[uuid.UUID]
+    #: Email replies drafted from what went, kept as tombstones with no draft
+    #: so the message is not drafted again.
+    email_draft_ids: list[uuid.UUID]
+    #: Tasks a model created or rewrote from what went: kept, for what depends
+    #: on them, with no title, no description and no revisions.
+    task_ids: list[uuid.UUID]
+    #: Task comments a model wrote from what went, and the replies to them,
+    #: whoever wrote those, deleted.
+    comment_ids: list[uuid.UUID]
+    activity_rows_redacted: int
 
 
 class AttachmentOut(BaseModel):
@@ -4031,7 +4062,7 @@ class SearchHit(BaseModel):
     scores exactly ``0.2/(60+rank)`` whatever its cosine was. Empty on
     the entity-code path, where nothing was ranked.
 
-    ``scope`` says which boundary the row was retrieved under, ``org`` or ``project``, and
+    ``scope`` says which filter the row was retrieved under, ``org`` or ``project``, and
     ``model_id`` is the backing blob's embedding model, where ``none`` means the row is
     keyword-only and carries no dense vector. Both had been on the MCP surface for some time
     and on this one not at all, although the two run the same function: a REST caller could

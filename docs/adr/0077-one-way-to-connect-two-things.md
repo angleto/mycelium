@@ -63,17 +63,27 @@ What a person meets:
 A connection links two items, each a note or a task. Every page shows them in
 one panel, Connections, with the same layout on a note and on a task:
 
-- grouped by meaning, not by table: what this item comes from, what comes from
+- ordered by meaning, not by table: what this item comes from, what comes from
   it, what it is related to, what it replaces or contradicts, and for a task
   the structure of the work (parent, subtasks, what it waits for, what waits
   for it);
-- each row a sentence with its direction in words ("this note comes from
-  X", "T was created from this note"), the other item's kind and title, and
-  Disconnect where the connection can be removed;
-- a mention written in a body is a row of the same list, marked as mentioned
-  in the text, with no Disconnect: it is removed by editing the text;
+- each row a sentence that starts with its relation, its direction in words
+  ("Comes from X", "Gave rise to X"), then the other item's kind and title,
+  and Disconnect where the connection can be removed;
+- a mention written in a body is not a relation someone set. Of an item that
+  has a typed connection it is a mark on that row; of any other item it is one
+  row, also when each mentions the other, in a section of its own that says
+  once that a mention is changed by editing the text;
 - one Connect: pick any note or task, then one of the relations valid for
-  that pair, each described in words.
+  that pair, each described in words. A mention never keeps an item from
+  being picked; a connection by the same relation does.
+
+Amended on 2026-12-22 (Angelo, task 269b5e10). The panel first said the
+relation in a heading over each group and gave a mention a row like any other.
+On a note with 171 connections, 106 rows stood under one heading and none said
+what it was; an item both connected and mentioned was two rows; and an item
+the text mentions could not be picked, so naming a task kept a person from
+connecting it.
 
 Every word on the screen comes from the i18n catalogue (English and Italian
 today); the relations below are codes, and their sentences are catalogue

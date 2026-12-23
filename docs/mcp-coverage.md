@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**382 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**383 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -339,7 +339,7 @@ over-fetch the org table and filter in its head.
 | `append_note_part` | Stream a LARGE markdown body into a note part in chunks, past the |
 | `append_to_note` | Append ``text`` to ``note.summary`` (default) or ``note.transcript`` |
 | `archive_note` | Archive (or unarchive with ``archived=False``) a note. |
-| `clear_note_project` | Un-share a note: drop its project, KEEP its client. A projectless |
+| `clear_note_project` | File a note in no project: drop its project, KEEP its client. A |
 | `create_note` | Capture a note (voice\|text\|conversation). Unmetered. |
 | `create_task_note` | TASK-side of the bidirectional Proposal A link: create a *fresh* |
 | `delete_note` | Soft-delete a note (recoverable via restore_note). |
@@ -363,7 +363,7 @@ over-fetch the org table and filter in its head.
 | `list_trashed_note_parts` | Parts of a note that were trashed and can still be restored, most |
 | `list_turns` | List the turns of a conversation note, in order. Returns the paginated |
 | `merge_notes` | Fold the source note's parts into the target (task 7070a456 |
-| `move_note_to_project` | Move a note into a project (share it). A note has at most one |
+| `move_note_to_project` | File a note in a project. A note has at most one |
 | `patch_note_part_body_capability` | Mint a single-use ``note_part_body:patch`` capability and return a |
 | `patch_text_block_capability` | Mint a single-use ``<kind>:patch`` capability for a task description |
 | `pin_note` | Pin a note for the person this credential acts for: it is listed |
@@ -541,7 +541,7 @@ over-fetch the org table and filter in its head.
 | `upload_attachment_instructions` | Stream a huge file (GB, DICOM, MRI) as attachment; needs s3 and a personal access token. |
 | `work_digest` | What happened on the tasks of a client or project in a window: the |
 
-### misc (22)
+### misc (23)
 
 | Tool | Summary |
 |---|---|
@@ -563,6 +563,7 @@ over-fetch the org table and filter in its head.
 | `list_issuer_profiles` | List the workspace's issuer profiles (the cedente VAT subjects) so an |
 | `list_time_entries` | List time entries, newest first, each with its ``memo`` (the free-text |
 | `ping` | Liveness probe; returns the mycelium-core version. |
+| `read_text` | Read on in a long text that an answer cut: a task's description, a |
 | `reopen_annotation` | Reopen a resolved comment thread. |
 | `set_issuer_profile` | Create-or-update the default issuer profile, the invoice |
 | `spawn_due_recurrences` | Materialize due recurrences as independent task rows. |

@@ -188,6 +188,9 @@ class MessageCode(enum.StrEnum):
     ATTACHMENT_NOT_FOUND = "attachment.not_found"
     ATTACHMENT_TOO_LARGE = "attachment.too_large"
     ATTACHMENT_STREAM_UNSUPPORTED = "attachment.stream_unsupported"
+    ATTACHMENT_IMAGE_FORMAT_UNSUPPORTED = "attachment.image_format_unsupported"
+    ATTACHMENT_IMAGE_UNREADABLE = "attachment.image_unreadable"
+    ATTACHMENT_IMAGE_TOO_LARGE = "attachment.image_too_large"
     BODY_LIMIT_EXCEEDED = "body.limit_exceeded"
     INTENT_UNRECOGNIZED = "intent.unrecognized"
     INVOICE_NOT_FOUND = "invoice.not_found"
@@ -279,6 +282,7 @@ class MessageCode(enum.StrEnum):
     IDEMPOTENCY_KEY_INVALID = "idempotency.key_invalid"
     IDEMPOTENCY_STEP_KEY_INVALID = "idempotency.step_key_invalid"
     IDEMPOTENCY_ROUND_CLOSED = "idempotency.round_closed"
+    IDEMPOTENCY_ANSWER_ERASED = "idempotency.answer_erased"
     IDEMPOTENCY_KEY_NOT_STEP = "idempotency.key_not_step"
     IDEMPOTENCY_STEP_KEY_NOT_TAKEN = "idempotency.step_key_not_taken"
     COMPOSE_RECIPIENT_INVALID = "invoice.compose_recipient_invalid"
@@ -423,6 +427,10 @@ class MessageCode(enum.StrEnum):
     TASK_CONTEXT_LEFT_NOTES_OVER_BUDGET = "task.context.left.notes_over_budget"
     TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND = "task.context.left.no_handoff_this_round"
     TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK = "task.context.left.handoff_of_no_task"
+    TASK_CONTEXT_LEFT_LISTED = "task.context.left.listed"
+    TASK_CONTEXT_LEFT_LISTED_SECTION = "task.context.left.listed_section"
+    TASK_CONTEXT_LEFT_LISTED_ALL = "task.context.left.listed_all"
+    TASK_CONTEXT_LEFT_BESIDE = "task.context.left.beside"
     STARTUP_INTRO = "startup.intro"
     STARTUP_NO_PROJECT = "startup.no_project"
     STARTUP_HELD = "startup.held"
@@ -1089,7 +1097,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TAG_STRUCTURAL_REQUIRED: (
             "The client and project tags cannot be detached: attach another "
             "project to move this item instead (only a note may drop its "
-            "project, which makes it personal again)"
+            "project, which files it in no project)"
         ),
         MessageCode.PROJECT_CLIENT_REQUIRED: (
             "Every project belongs to a client: provide client_tag_id"
@@ -1240,7 +1248,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             " {project_tags}. Pass one project, as project_id or as its tag, not two."
         ),
         MessageCode.MEMORY_CROSS_SUBJECT: (
-            "Consolidation cannot cross org/project (hard isolation)"
+            "Memories of different workspaces or projects cannot be consolidated together"
         ),
         MessageCode.MEMORY_REACH_REQUIRED: (
             "A memory on the {channel} channel states its reach: 'project' for a fact about"
@@ -1284,6 +1292,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ATTACHMENT_TOO_LARGE: "Attachment exceeds the maximum size",
         MessageCode.ATTACHMENT_STREAM_UNSUPPORTED: (
             "Streaming upload requires the s3 attachment backend"
+        ),
+        MessageCode.ATTACHMENT_IMAGE_FORMAT_UNSUPPORTED: (
+            "{format} images cannot be stored, because their metadata (location included) "
+            "cannot be removed: convert the image to JPEG, PNG, WebP or GIF"
+        ),
+        MessageCode.ATTACHMENT_IMAGE_UNREADABLE: (
+            "The file is an image that could not be read, so its metadata could not be "
+            "removed and it was not stored"
+        ),
+        MessageCode.ATTACHMENT_IMAGE_TOO_LARGE: (
+            "The image is too large to be cleaned of its metadata: at most {max_pixels} "
+            "pixels and {max_bytes} bytes"
         ),
         MessageCode.BODY_LIMIT_EXCEEDED: (
             "Append would exceed the maximum body size ({max_bytes} bytes)"
@@ -1503,6 +1523,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.IDEMPOTENCY_STEP_KEY_INVALID: (
             "A key starting with 'task:' is a step key and must read "
             "task:<task id>:round:<round>:step:<step id>:call:<index>"
+        ),
+        MessageCode.IDEMPOTENCY_ANSWER_ERASED: (
+            "This call was applied once and what it wrote was erased since: it is not applied again"
         ),
         MessageCode.IDEMPOTENCY_ROUND_CLOSED: (
             "This step key names round {key_round} of the task, which is now in round "
@@ -2055,6 +2078,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND: (
             "no handoff was written in the round you are checking; an earlier one, if any:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED: (
+            "more than the budget can list one by one; the call lists them, from the first "
+            "not given:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION: (
+            "left out or cut in this section, more than the budget lists line by line; the "
+            "call has all of them:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
+            "left out or cut across the sections, more than this budget names call by call; "
+            "the call of the first section:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
+            "{count} left out or cut, each listed in omitted with the call or the cursor "
+            "that has it."
         ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
             "a part of the task's notes has the form of a handoff and is no task's: "
@@ -3287,6 +3326,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND: (
             "nel giro che stai verificando non è stata scritta una consegna; una precedente, se "
             "c'è:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED: (
+            "più di quanti il budget possa elencare uno per uno; la chiamata li elenca, dal "
+            "primo non dato:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION: (
+            "rimasti fuori o tagliati in questa sezione, più di quanti il budget elenchi riga "
+            "per riga; la chiamata li dà tutti:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
+            "rimasti fuori o tagliati nelle sezioni, più di quanti questo budget nomini "
+            "chiamata per chiamata; la chiamata della prima sezione:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
+            "{count} rimasti fuori o tagliati, ciascuno elencato in omitted con la chiamata o "
+            "il cursore che lo dà."
         ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
             "una parte delle note del task ha la forma di una consegna e non è di nessun task: "

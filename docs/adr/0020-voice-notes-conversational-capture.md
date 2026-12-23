@@ -4,6 +4,13 @@ Status: accepted. Reuses ADR-0012 (provider abstraction), ADR-0016
 (hierarchical memory), ADR-0007 (isolation), ADR-0018/0019 (S3 +
 metering). Refines ADR-0019 (metering unit).
 
+Note (2026-12-22): the (org, project) isolation of ADR-0007 that this
+record uses as current was never built, and ADR-0007 is superseded by
+[ADR-0101](0101-a-workspace-can-be-marked-personal.md). The reading
+boundary is the workspace: a project files and filters work, and every
+member of the workspace, guests included, reads it. The text below is
+kept as decided.
+
 ## Context
 
 The user wants low-friction capture of ideas/notes by voice and a

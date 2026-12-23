@@ -295,6 +295,10 @@ class Settings(BaseSettings):
     # payload_snapshot carries cessionario data; the invoice itself is the
     # durable fiscal record).
     webhook_delivery_retention_days: int = 90
+    # Retention of what the assistant and the email responder wrote and was
+    # deleted: a rejected draft's text, a reply and a conversation of a chat
+    # no longer bound (docs/adr/0106). Valid content has no time limit.
+    deleted_output_retention_days: int = 90
 
     # Inbound payment connectors: provider events -> FatturaPA (ADR-0051).
     # Fail-closed like the outbound side: OFF by default, so an unconfigured
@@ -404,6 +408,15 @@ class Settings(BaseSettings):
     # incrementally so an oversize body is aborted mid-stream. Override via
     # MYCELIUM_ATTACHMENT_STREAM_MAX_BYTES.
     attachment_stream_max_bytes: int = 512 * 1024 * 1024
+    # Largest image canvas (width x height, summed over the frames when an
+    # animation has to be decoded) that is cleaned of its metadata before it
+    # is stored (``storable``); a larger image is refused. It bounds the
+    # memory of a decode: 50 million pixels is about 200 MB as RGBA, twice
+    # that while a rotation is applied, and it admits a 48-megapixel phone
+    # photo (8064 x 6048). A streamed image is held whole to be cleaned, so
+    # it is bounded in bytes by ``attachment_max_bytes_ceiling`` rather than
+    # by the streaming cap. Override via MYCELIUM_ATTACHMENT_IMAGE_MAX_PIXELS.
+    attachment_image_max_pixels: int = 50_000_000
 
     # What one person may store in the workspace that handles reports, per
     # rolling day: the text of their reports and messages and the files they
