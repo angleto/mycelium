@@ -52,9 +52,10 @@ for the copies.
 
 - What a person downloads is what they uploaded: its digest is the same.
 - A photo keeps its position and the other metadata it had, and whoever may
-  download it can read them. A logo's metadata travel in the invoice PDFs it
-  is embedded in. This is accepted: a person who does not want them there
-  removes them before the upload.
+  download it can read them. A JPEG logo is embedded in the invoice PDFs as
+  it is, metadata included; a PNG's pixels are, without its metadata. This is
+  accepted: a person who does not want them there removes them before the
+  upload.
 
 ## Alternatives rejected
 
