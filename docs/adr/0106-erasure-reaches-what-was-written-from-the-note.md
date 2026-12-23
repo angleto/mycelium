@@ -739,8 +739,10 @@ What this does not reach, measured or by construction:
   writers whose model runs inside Mycelium read and write in one request and
   record it (point 10). The tables that exist to carry such an agent's words
   are named here: an outside agent session's title, messages and exchanges
-  (`agent_sessions`, `agent_session_messages`, `agent_session_exchanges`), a
-  request for a person's decision (`decision_requests`), an escalation's
+  (`agent_sessions`, `agent_session_messages`, `agent_session_exchanges`), the
+  instruction of an order that starts one on a person's machine
+  (`agent_orders`, written by the person, or proposed by a model and
+  confirmed by them), a request for a person's decision (`decision_requests`), an escalation's
   detail (`task_escalations`), the reason of a decision taken under a
   workspace's delegation (`delegated_decision`), the evidence an outside link
   proposer sends (`link_proposal`), and a report and its messages

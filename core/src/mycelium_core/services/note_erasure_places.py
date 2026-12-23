@@ -94,6 +94,17 @@ PLACES: tuple[Place, ...] = (
         "body into context_json; no path of the product calls it",
     ),
     Place(
+        "agent_machines",
+        Keeps.NOTHING,
+        "a machine's name, the names of the projects it may work in, its seats and the "
+        "services it offers, declared by its orchestrator",
+    ),
+    Place(
+        "agent_orders",
+        Keeps.LIMIT,
+        "the instruction a person writes for an outside agent a machine starts",
+    ),
+    Place(
         "agent_runs",
         Keeps.NOTHING,
         "status, a blocked reason code and an error: the rendered message of a coded domain "
@@ -496,6 +507,7 @@ UNKEYED: tuple[Place, ...] = (
         Keeps.NOTHING,
         "an id one erasure declares, gone at its commit",
     ),
+    Place("agent_machines.token_id", Keeps.NOTHING, _ACTOR),
     Place(
         "agent_runs.artifact_note_id",
         Keeps.NOTHING,
