@@ -114,6 +114,7 @@ def _target_shape(outer: Mapping[str, Any]) -> Shape:
     return Shape(
         tool=tool.name,
         accepted=[p for p in tool.parameters.get("properties", {}) if p not in AUTH_PARAMS],
+        required=tool.parameters.get("required", ()),
         injected=AUTH_PARAMS,
     )
 
@@ -1048,6 +1049,7 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
         Shape(
             tool=name,
             accepted=[p for p in props if p not in AUTH_PARAMS],
+            required=(tool.parameters or {}).get("required", ()),
             injected=auth if bound else (),
             tolerated=() if bound else auth,
         ),
