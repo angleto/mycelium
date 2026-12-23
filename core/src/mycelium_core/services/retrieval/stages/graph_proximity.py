@@ -1,8 +1,8 @@
 """Graph-proximity retrieval source (Fase 4 of the search-informed graph,
 task 561c6aca). DARK by default -- this is the publishable A/B lever.
 
-Unlike the humus branch (a PARALLEL pre-fusion source), a graph seed does
-not exist before the first pass: the graph is walked FROM the notes the
+Unlike the lexical and dense branches, a graph seed does not exist before
+the first pass: the graph is walked FROM the notes the
 first pass already found. So this stage runs AFTER ``RRFFusionStage``:
 
 1. seeds = the top-``seeds`` fused candidates (already ranked by ``score``);
@@ -17,7 +17,7 @@ first pass already found. So this stage runs AFTER ``RRFFusionStage``:
    can attribute the delta.
 
 Byte-identical when off: the stage is only mounted when ``use_graph`` (like
-``use_humus`` / ``use_rerank``); when the gate skips or the walk reaches
+``use_rerank``); when the gate skips or the walk reaches
 nothing new, the candidate list and scores are untouched. It records
 ``ctx.extras['graph_diag'] = {'ran', 'contributed'}`` for RetrievalMeta.
 """

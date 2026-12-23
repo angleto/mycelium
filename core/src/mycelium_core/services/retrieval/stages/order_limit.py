@@ -219,7 +219,7 @@ class RelativeFloorStage(Stage):
     def _matched_lexically(candidate: Candidate) -> bool:
         """Whether any lexical stage ranked this candidate. The stage names
         are the branch names ``lexical_exact`` / ``lexical_stem``; anything
-        else (semantic, semantic_hosted, humus) is a similarity signal."""
+        else (semantic, semantic_hosted) is a similarity signal."""
         return any(name.startswith("lexical") for name in candidate.scores_by_stage)
 
     async def run(

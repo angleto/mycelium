@@ -10,7 +10,7 @@ workspace; never point it at prod):
     MYCELIUM_DATABASE_URL_SYNC=... MYCELIUM_DATABASE_URL=... \
         uv run python scripts/eval_baselines.py --scale 1000 --out ~/…/t6
 
-Systems: mycelium (full), mycelium_humus_off, optional mycelium_rerank
+Systems: mycelium (full), optional mycelium_rerank
 (--rerank; needs the sentence-transformers extra), bm25 (proxy ablation
 lexical-only), dense_only (proxy ablation), naive_rag. Output: one JSONL
 per system in the eval_report dialect + manifest with SHA256 + the paired

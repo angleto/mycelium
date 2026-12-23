@@ -130,7 +130,6 @@ async def _search(
             query=query,
             operation_id=f"vb-{uuid.uuid4().hex[:8]}",
             limit=100,
-            humus=False,
         )
         return {h.blob.id: dict(h.scores_by_stage) for h in hits}
 
