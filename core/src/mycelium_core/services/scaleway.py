@@ -31,8 +31,7 @@ from mycelium_core.services.llm_resolver import get_org_llm_provider
 # knows is not offered. ``tests/test_provider_prices.py`` compares the two.
 # Left out on 23 December 2026 for that reason:
 #   * gemma-3-27b-it and glm-5.2 -- no longer in Scaleway's price list of
-#     7 December 2026. glm-5.3, which replaced glm-5.2 there, is priced and
-#     joins the roster once it has been tried.
+#     7 December 2026, nor in the live ``/v1/models`` of 23 December.
 #   * mistral-large-3-675b-instruct-2512 -- never served, never priced.
 #
 # Deliberately NOT listed (measured/vetted exclusions, 2026-07-02):
@@ -49,6 +48,10 @@ CURATED_SCALEWAY_MODELS: tuple[str, ...] = (
     "gpt-oss-120b",  # human-blind favourite BUT the bench's only factual hallucination
     "qwen3-235b-a22b-instruct-2507",  # large general, long context; follows source language
     "llama-3.3-70b-instruct",  # general chat; bench: 1 shape fail + 1 fabricated addition
+    # Took glm-5.2's place. Tried live on 23 December 2026, three short calls,
+    # not benched: right facts, in the note's language, none cut short; 75-94%
+    # of the completion is reasoning, billed as output.
+    "glm-5.3",
     "gemma-4-26b-a4b-it",  # clean atoms; verbose (~6x tokens), follows source language
     "qwen3.6-35b-a3b",  # clean atoms; most verbose (~10x tokens), slowest
 )
