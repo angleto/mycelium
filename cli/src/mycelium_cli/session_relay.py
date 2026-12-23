@@ -287,6 +287,30 @@ class Relay:
         self.unsent = None
 
 
+#: A lock file younger than this may belong to a relay that has created it
+#: and not locked it yet.
+_STARTING_S = 5.0
+
+
+def serving(host_pid: int) -> bool:
+    """Whether a relay serves the process, read from the lock it holds.
+
+    The question is asked by trying the lock, and a relay that starts while
+    it is held here would leave, taking this for another relay. So a file
+    just created is answered without trying: its relay is starting."""
+    try:
+        with _lock(host_pid).open("rb") as lock:
+            if time.time() - os.fstat(lock.fileno()).st_mtime < _STARTING_S:
+                return True
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            return False
+    except OSError:
+        return False
+
+
 def run(inbox: Inbox) -> None:
     """Serve the process until it is gone. Returns at once when another
     relay already serves it."""

@@ -1,0 +1,471 @@
+"""``mycelium doctor``: each check tells a broken state from a healthy one,
+says what to do about it, and does not pass when it could not look.
+
+The server's side is a transport that answers what the routes answer; one
+test runs the checks against the real API, so the shapes assumed here are
+the ones it serves. The hosts are the real adapters over a settings file and
+a ``claude`` executable the test owns, and a relay is known by a real lock.
+
+Seen failing, 23 December 2026: on 062028bc ``install-hooks --apply`` left a
+hook whose executable was gone as it was and said the hooks were already
+there; ``auth status`` said "reachable: yes", exit 0, of a revoked token, and
+ended in a ``ConnectError`` traceback when no server answered. Seventeen
+faults put one at a time in the code these tests read (each condition of
+``doctor.py``, the relay's lock, the repair of a hook) were each caught.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import fcntl
+import json
+import os
+import stat
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from cli.tests.reset_server import LiveServer
+from typer.testing import CliRunner
+
+from mycelium_cli import agent_host, session_hook, session_relay
+from mycelium_cli import http as cli_http
+from mycelium_cli.cmds import doctor
+from mycelium_cli.cmds import session as session_cmd
+from mycelium_cli.cmds.doctor import Check, Status
+from mycelium_cli.credentials import Credential
+from mycelium_cli.main import app
+
+runner = CliRunner()
+NOW = dt.datetime(2026, 12, 23, 12, 0, tzinfo=dt.UTC)
+CRED = Credential(token="mycelium_at_the-secret", email="p@example.org")
+
+Answer = Callable[[httpx.Request], httpx.Response]
+
+
+def _executable(path: Path, body: str = "exit 0") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A machine of its own: a home, a state directory, and a PATH holding
+    Claude Code and this CLI's hook, and nothing else."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("MYCELIUM_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("MYCELIUM_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    monkeypatch.setenv("COLUMNS", "200")
+    _executable(tmp_path / "bin" / "mycelium-hook")
+    _registry(tmp_path)
+    return tmp_path
+
+
+def _registry(home: Path, *rows: dict[str, Any]) -> None:
+    listing = home / "registry.json"
+    listing.write_text(json.dumps(rows), encoding="utf-8")
+    _executable(home / "bin" / "claude", f'while read -r l; do echo "$l"; done < {listing}')
+    listing.write_text(json.dumps(rows) + "\n", encoding="utf-8")
+
+
+def _client(answer: Answer) -> httpx.Client:
+    return httpx.Client(base_url="https://hub.test/api", transport=httpx.MockTransport(answer))
+
+
+def _json(body: Any, status: int = 200) -> Answer:
+    return lambda _r: httpx.Response(status, json=body)
+
+
+def _down(_r: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused")
+
+
+def _page(_r: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, html="<!doctype html><title>Mycelium</title>")
+
+
+def _said(check: Check, status: Status, *words: str) -> None:
+    assert check.status is status, check
+    for w in words:
+        assert w in f"{check.message} {check.fix}", check
+    # What does not pass says what to do.
+    assert check.status is Status.PASS or check.fix
+
+
+# ---------------------------------------------------------------------------
+# The server, the credential, the versions
+# ---------------------------------------------------------------------------
+
+
+def test_a_server_that_is_ready_passes_and_every_other_answer_fails() -> None:
+    _said(doctor.check_server(_client(_json({"status": "ready"}))), Status.PASS, "hub.test")
+    _said(
+        doctor.check_server(
+            _client(_json({"status": "not-ready", "dependency": "database"}, status=503))
+        ),
+        Status.FAIL,
+        "503",
+        "database",
+    )
+    _said(doctor.check_server(_client(_down)), Status.FAIL, "ConnectError", "base_url")
+    # The web app answers its page at an address that is not the API's.
+    _said(doctor.check_server(_client(_page)), Status.FAIL, "/api")
+    _said(doctor.check_server(_client(_json({"status": "ok"}))), Status.FAIL, "/api")
+
+
+def _self(expires_at: str | None = None) -> Answer:
+    return _json(
+        {
+            "workspace": {"id": "w", "name": "Personal", "role": "member"},
+            "identity": {},
+            "token": {"prefix": "mycelium_at_x", "expires_at": expires_at},
+        }
+    )
+
+
+def test_the_credential_is_the_servers_answer_never_the_file_alone() -> None:
+    _said(doctor.check_credential(_client(_self()), None, NOW), Status.FAIL, "auth login")
+    _said(
+        doctor.check_credential(_client(_self()), CRED, NOW),
+        Status.PASS,
+        "p@example.org",
+        "Personal",
+        "member",
+    )
+    refused = _json({"code": "auth.token_invalid", "detail": "revoked"}, status=401)
+    _said(doctor.check_credential(_client(refused), CRED, NOW), Status.FAIL, "auth login")
+    outside = _json({"code": "org.not_a_member", "detail": "not a member"}, status=403)
+    _said(doctor.check_credential(_client(outside), CRED, NOW), Status.FAIL, "not a member")
+
+
+def test_a_token_about_to_end_is_said_before_it_does() -> None:
+    soon = (NOW + dt.timedelta(days=2)).isoformat()
+    later = (NOW + dt.timedelta(days=60)).isoformat()
+    _said(doctor.check_credential(_client(_self(soon)), CRED, NOW), Status.WARN, "2026-12-25")
+    _said(doctor.check_credential(_client(_self(later)), CRED, NOW), Status.PASS)
+
+
+def test_what_a_silent_server_leaves_unknown_does_not_pass() -> None:
+    _said(doctor.check_credential(_client(_down), CRED, NOW), Status.WARN, "not checked")
+    _said(doctor.check_version(_client(_down), "2.6.16"), Status.WARN, "not checked")
+
+
+@pytest.mark.parametrize(
+    ("cli", "server", "status", "word"),
+    [
+        ("2.6.16", "2.6.16", Status.PASS, "2.6.16"),
+        ("2.6.5", "2.6.16", Status.WARN, "older"),
+        ("2.6.9", "2.6.10", Status.WARN, "older"),  # as numbers, not as text
+        ("2.6.16.dev3+gabc", "2.6.16", Status.WARN, "older"),
+        ("2.6.17", "2.6.16", Status.WARN, "newer"),
+        ("2.10.0", "2.9.4", Status.WARN, "newer"),
+        ("0.0.0+dev", "2.6.16", Status.WARN, "development"),
+        ("2.6.16", "dev", Status.WARN, "development"),
+    ],
+)
+def test_the_versions_are_compared_as_releases(
+    cli: str, server: str, status: Status, word: str
+) -> None:
+    check = doctor.check_version(_client(_json({"version": server})), cli)
+    _said(check, status, word)
+
+
+# ---------------------------------------------------------------------------
+# The hooks
+# ---------------------------------------------------------------------------
+
+
+def _claude() -> agent_host.AgentHostAdapter:
+    return agent_host.get_host("claude_code")
+
+
+def _hooks() -> Check:
+    return doctor.check_hooks(_claude(), session_cmd.hook_command())
+
+
+def _install(*args: str) -> str:
+    r = runner.invoke(app, ["session", "install-hooks", "--apply", *args])
+    assert r.exit_code == 0, r.output
+    return r.output
+
+
+def _settings(home: Path) -> Path:
+    return home / ".claude" / "settings.json"
+
+
+def test_the_hooks_pass_only_after_what_the_fix_says(machine: Path) -> None:
+    _said(_hooks(), Status.WARN, "none in", "install-hooks --apply")
+    _install()
+    _said(_hooks(), Status.PASS, "current")
+    # An event a newer release reads, missing from what an older one wrote.
+    doc = json.loads(_settings(machine).read_text(encoding="utf-8"))
+    del doc["hooks"]["PreCompact"]
+    _settings(machine).write_text(json.dumps(doc), encoding="utf-8")
+    before = _settings(machine).read_bytes()
+    _said(_hooks(), Status.WARN, "PreCompact", "install-hooks --apply")
+    assert _settings(machine).read_bytes() == before  # asked on a copy
+    _install()
+    _said(_hooks(), Status.PASS)
+
+
+def test_a_hook_whose_executable_is_gone_fails_and_the_fix_repairs_it(machine: Path) -> None:
+    old = _executable(machine / "old" / "bin" / "mycelium-hook")
+    settings: dict[str, Any] = {}
+    session_cmd.merge_hooks(settings, str(old), relay=True)
+    theirs = {"hooks": [{"type": "command", "command": "/gone/other-tool"}]}
+    settings["hooks"]["Stop"].append(theirs)
+    _settings(machine).parent.mkdir()
+    _settings(machine).write_text(json.dumps(settings), encoding="utf-8")
+    # Another installation that works is the person's choice: said, not moved.
+    _said(_hooks(), Status.WARN, "another installation")
+    assert "nothing changed" in _install()
+
+    old.unlink()
+    _said(_hooks(), Status.FAIL, str(old), "install-hooks --apply")
+    _install()
+    _said(_hooks(), Status.PASS)
+    doc = json.loads(_settings(machine).read_text(encoding="utf-8"))
+    current = str(machine / "bin" / "mycelium-hook")
+    assert doc["hooks"]["SessionStart"][0]["hooks"][0]["command"] == f"{current} --with-relay"
+    assert {h["command"] for h in session_cmd.our_hooks(doc["hooks"]["Stop"])} == {
+        current,
+        f"{current} --boundary",
+    }
+    assert theirs in doc["hooks"]["Stop"]
+
+
+@pytest.mark.parametrize("host", ["codex", "gemini_cli", "agy"])
+def test_every_host_is_read_by_the_rule_that_installs_it(host: str, machine: Path) -> None:
+    adapter = agent_host.get_host(host)
+    command = session_cmd.hook_command()
+    _said(doctor.check_hooks(adapter, command), Status.WARN, "none in", f"--host {host}")
+    _install("--host", host)
+    _said(doctor.check_hooks(adapter, command), Status.PASS, "current")
+    path = session_cmd.host_settings_path(adapter)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(command, "/gone/mycelium-hook"), encoding="utf-8"
+    )
+    _said(doctor.check_hooks(adapter, command), Status.FAIL, "/gone/mycelium-hook")
+    _install("--host", host)
+    _said(doctor.check_hooks(adapter, command), Status.PASS)
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"hooks": []}'])
+def test_a_settings_file_that_cannot_be_read_fails(text: str, machine: Path) -> None:
+    _settings(machine).parent.mkdir()
+    _settings(machine).write_text(text, encoding="utf-8")
+    _said(_hooks(), Status.FAIL, "repair the file")
+    r = runner.invoke(app, ["session", "install-hooks", "--apply"])
+    assert r.exit_code != 0
+    assert _settings(machine).read_text(encoding="utf-8") == text
+
+
+# ---------------------------------------------------------------------------
+# The relay
+# ---------------------------------------------------------------------------
+
+
+def _row(ref: str, pid: int | None, name: str) -> dict[str, Any]:
+    kind = "interactive" if pid else "background"
+    row = {"cwd": f"/w/{name}", "kind": kind, "sessionId": ref, "name": name, "status": "idle"}
+    return row | ({"pid": pid} if pid else {})
+
+
+def _opened(ref: str, *, accepts: bool = True) -> None:
+    agent_host.save_state(
+        agent_host.HookState(ref, f"hub-{ref}", "your_turn:", accepts_messages=accepts)
+    )
+
+
+@pytest.fixture
+def relays(machine: Path) -> Iterator[Callable[[int], None]]:
+    """Holds a process's relay lock, as the relay serving it does."""
+    held = []
+
+    def serve(pid: int) -> None:
+        path = _lock(machine, pid)
+        f = path.open("a")
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.append(f)
+        _age(path)
+
+    yield serve
+    for f in held:
+        f.close()
+
+
+def _lock(home: Path, pid: int) -> Path:
+    d = home / "state" / "relay"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{pid}.lock"
+
+
+def _age(path: Path) -> None:
+    """Past the time a relay may take between creating its lock and taking it."""
+    os.utime(path, (1, 1))
+
+
+def test_a_relay_that_is_off_is_the_persons_choice() -> None:
+    _install()
+    _said(doctor.check_relay(_claude()), Status.PASS, "off", "--relay")
+
+
+def test_a_session_with_no_relay_fails_by_name(
+    machine: Path, relays: Callable[[int], None]
+) -> None:
+    _install("--relay")
+    _registry(
+        machine, _row("a", 101, "humus"), _row("b", 102, "symbolum"), _row("c", None, "nightly")
+    )
+    for ref in ("a", "b", "c"):
+        _opened(ref)
+    relays(101)
+    relays(102)
+    _said(doctor.check_relay(_claude()), Status.PASS, "2 live sessions", "1 in the background")
+
+    # A relay killed outright leaves its lock file, and holds it no longer.
+    _registry(machine, _row("a", 101, "humus"), _row("d", 103, "kiwi"), _row("e", 104, "atlas"))
+    _opened("d")
+    _opened("e")
+    _lock(machine, 103).touch()
+    _age(_lock(machine, 103))
+    check = doctor.check_relay(_claude())
+    _said(check, Status.FAIL, "2 of 3", "kiwi", "atlas", "restart")
+    assert "humus" not in check.message
+
+
+def test_a_session_opened_without_messages_misses_no_relay(machine: Path) -> None:
+    _install("--relay")
+    _registry(machine, _row("a", 101, "humus"), _row("b", 102, "unknown to the hooks"))
+    _opened("a", accepts=False)
+    _said(doctor.check_relay(_claude()), Status.PASS, "0 live sessions")
+
+
+def test_a_registry_that_does_not_answer_leaves_the_relay_unknown(machine: Path) -> None:
+    _install("--relay")
+    _executable(machine / "bin" / "claude", "exit 3")
+    _said(doctor.check_relay(_claude()), Status.WARN, "not checked", "claude agents --json")
+
+
+def test_asking_never_takes_the_lock_from_a_relay_that_is_starting(machine: Path) -> None:
+    _lock(machine, 105).touch()
+    assert session_relay.serving(105)  # just created: its relay may not have locked it yet
+    _age(_lock(machine, 105))
+    assert not session_relay.serving(105)
+    with _lock(machine, 105).open("a") as relay:  # and the question leaves it free
+        fcntl.flock(relay, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert not session_relay.serving(106)
+    assert not _lock(machine, 106).exists()
+
+
+# ---------------------------------------------------------------------------
+# The log
+# ---------------------------------------------------------------------------
+
+
+def test_the_log_is_news_for_a_day_and_a_traceback_is_one_error() -> None:
+    now = dt.datetime.now(dt.UTC)
+    _said(doctor.check_log(now), Status.PASS, "ever")
+    session_hook.log("relay: ConnectTimeout: timed out")
+    session_hook.log("ValueError: [red]x\nTraceback (most recent call last):\n  File y")
+    _said(doctor.check_log(now), Status.WARN, "2 errors", "ValueError: [red]x", "hooks.log")
+    _said(doctor.check_log(now + dt.timedelta(hours=25)), Status.PASS, "last 24 hours")
+
+
+# ---------------------------------------------------------------------------
+# The command
+# ---------------------------------------------------------------------------
+
+
+def _configure(home: Path, base_url: str) -> None:
+    d = home / "config"
+    d.mkdir(exist_ok=True)
+    (d / "config.toml").write_text(
+        f'current_profile = "default"\n[profiles.default]\nbase_url = "{base_url}"\n',
+        encoding="utf-8",
+    )
+
+
+def _checks(output: str) -> dict[str, dict[str, Any]]:
+    return {c["name"]: c for c in json.loads(output)["checks"]}
+
+
+def test_against_the_real_api_a_revoked_token_is_the_one_failure(
+    machine: Path, live: LiveServer
+) -> None:
+    live.person(machine / "config")
+    _install()
+    good = runner.invoke(app, ["doctor", "--json"])
+    checks = _checks(good.output)
+    assert good.exit_code == 0, good.output
+    assert json.loads(good.output)["ok"] is True
+    assert checks["server"]["status"] == "pass"
+    assert checks["credential"]["status"] == "pass"
+    assert checks["hooks: Claude Code"]["status"] == "pass"
+    assert runner.invoke(app, ["auth", "status"]).exit_code == 0
+
+    path = machine / "config" / "credentials.toml"
+    text = path.read_text(encoding="utf-8")
+    token = text.split('token = "')[1].split('"')[0]
+    bad_token = f"{token[:-6]}000000"
+    path.write_text(text.replace(token, bad_token), encoding="utf-8")
+    bad = runner.invoke(app, ["doctor", "--json"])
+    assert bad.exit_code == 1
+    assert [n for n, c in _checks(bad.output).items() if c["status"] == "fail"] == ["credential"]
+    assert token not in good.output
+    assert bad_token not in bad.output
+    # The server is reached and the credential refused: two facts, not one.
+    status = runner.invoke(app, ["--json", "auth", "status"])
+    assert status.exit_code == 1
+    said = json.loads(status.output)
+    assert (said["reachable"], said["credential_accepted"]) == (True, False)
+
+
+def test_a_server_that_is_not_there_fails_without_a_traceback(machine: Path) -> None:
+    _configure(machine, "http://127.0.0.1:9")
+    (machine / "config" / "credentials.toml").write_text(
+        '[credentials.default]\ntoken = "x"\n', encoding="utf-8"
+    )
+    r = runner.invoke(app, ["doctor"])
+    assert r.exit_code == 1
+    assert r.exception is None or isinstance(r.exception, SystemExit)
+    assert "did not answer" in r.output
+    status = runner.invoke(app, ["--json", "auth", "status"])
+    assert status.exit_code == 1
+    assert json.loads(status.output)["credential_accepted"] is None
+
+
+def test_the_checks_of_this_machine_run_without_a_login_or_a_configuration(machine: Path) -> None:
+    _configure(machine, "http://127.0.0.1:9")
+    r = runner.invoke(app, ["doctor", "--json"])
+    assert r.exit_code == 1
+    assert _checks(r.output)["credential"]["fix"] == "Run: mycelium auth login"
+    assert "hooks: Claude Code" in _checks(r.output)
+
+    (machine / "config" / "config.toml").write_text("not toml [", encoding="utf-8")
+    r = runner.invoke(app, ["doctor", "--json"])
+    assert r.exit_code == 1
+    assert _checks(r.output)["configuration"]["status"] == "fail"
+    assert "hooks log" in _checks(r.output)
+
+
+def test_one_checks_fault_is_its_own_result(machine: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(machine, "http://127.0.0.1:9")
+    _install("--relay")
+    # A registry row of a shape nothing expected, through the real adapter.
+    _registry(machine, {"cwd": 1, "kind": 2, "sessionId": "a", "pid": 5, "status": ["x"]})
+    r = runner.invoke(app, ["doctor", "--json"])
+    checks = _checks(r.output)
+    assert checks["relay"]["status"] == "fail"
+    assert "the check itself failed" in checks["relay"]["message"]
+    assert "hooks log" in checks
+
+
+def test_a_page_in_place_of_the_api_is_refused_wherever_it_is_read() -> None:
+    with pytest.raises(cli_http.CLIError, match="not as Mycelium's API"):
+        cli_http.read_object(_client(_page), "/buildinfo")

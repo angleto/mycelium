@@ -60,6 +60,7 @@ _CASES = [
     (["task", "graph", "--help"], "predecessors"),
     (["workflow", "--help"], "export"),
     (["workflow", "export", "--help"], "--file"),
+    (["doctor", "--help"], "--json"),
     (["worker", "--help"], "open"),
     (["worker", "close", "--help"], "MYCELIUM_WORKER"),
     (["task", "done", "--help"], "--worker"),
