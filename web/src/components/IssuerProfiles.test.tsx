@@ -4,7 +4,7 @@
 // Pinned: the form shows the profile's zone and sends what the person writes,
 // emptied as null (the server then puts back the country's default); a new
 // counter is offered for the year the SERVER says this issuer numbers in, not
-// for this browser's.
+// for this browser's (seen failing with 2026 when the form read the clock here).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
