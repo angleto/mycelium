@@ -879,8 +879,6 @@ async def get_preview(
     invoice_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoicePreviewOut:
-    import datetime as _dt
-
     inv, p = await svc.get_preview(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
     )
@@ -930,9 +928,9 @@ async def get_preview(
     return InvoicePreviewOut(
         number=p.number,
         series=inv.series,
-        year=inv.year,
+        year=p.year,
         document_type=inv.document_type,
-        date=(inv.issued_at or _dt.datetime.now(tz=_dt.UTC)).date(),
+        date=p.document_date,
         payment_due_date=inv.payment_due_date,
         issuer=issuer,
         client=client,

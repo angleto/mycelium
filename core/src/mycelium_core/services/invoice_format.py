@@ -503,12 +503,17 @@ def _build_xml(
     client: ClientProfile,
     lines: Sequence[InvoiceLine],
     progressivo: str,
+    *,
+    document_date: dt.date,
     numero_override: str | None = None,
     collegata: tuple[str, dt.date] | None = None,
     intermediary: IntermediaryIdentity | None = None,
     altri_dati: Mapping[uuid.UUID, Sequence[InvoiceLineAltriDati]] | None = None,
 ) -> str:
-    """``altri_dati`` maps an InvoiceLine id to its AltriDatiGestionali
+    """``document_date`` is ``<Data>``, resolved by the caller
+    (``issuer_calendar.document_date``): this module derives no date.
+
+    ``altri_dati`` maps an InvoiceLine id to its AltriDatiGestionali
     rows (invoice_line_altri_dati). Absent/empty -> the line emits no
     block at all, which is the default: the feature is opt-in per line."""
     ET.register_namespace("p", _NS)
@@ -635,7 +640,7 @@ def _build_xml(
     dgd = _sub(dg, "DatiGeneraliDocumento")
     _sub(dgd, "TipoDocumento", inv.document_type.value)
     _sub(dgd, "Divisa", inv.currency)
-    _sub(dgd, "Data", (inv.issued_at or dt.datetime.now(tz=dt.UTC)).date().isoformat())
+    _sub(dgd, "Data", document_date.isoformat())
     _sub(dgd, "Numero", numero_override or emitted_numero(inv))
     # Virtual stamp duty: DatiBollo goes AFTER Numero and BEFORE
     # ImportoTotaleDocumento (FatturaPA 1.2 element order). Only when it
