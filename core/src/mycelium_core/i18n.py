@@ -624,6 +624,11 @@ class MessageCode(enum.StrEnum):
     DOMAIN_ERROR = "domain.error"
     FIELD_NOT_NULLABLE = "field.not_nullable"
     PROVIDER_KEY_INVALID = "provider.key_invalid"
+    PROVIDER_MODEL_NOT_FOUND = "provider.model_not_found"
+    PROVIDER_CHECK_FAILED = "provider.check_failed"
+    PROVIDER_ADDRESS_NEEDS_KEY = "provider.address_needs_key"
+    PROVIDER_MODEL_NOT_PRICED = "provider.model_not_priced"
+    PROVIDER_MODEL_WRONG_SIZE = "provider.model_wrong_size"
     # Worker-generated reminder text (localised per recipient, see
     # services.notifications.scan_reminders). ``{when}`` is the due
     # date/datetime, ``{offset}`` the humanised lead time.
@@ -2541,6 +2546,26 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.PROVIDER_KEY_INVALID: (
             "The provider API key could not be validated; check the key and model."
         ),
+        MessageCode.PROVIDER_MODEL_NOT_FOUND: (
+            "The provider has no model '{model}' at this address, or this key may not use it. "
+            "Choose another model; the key was not saved."
+        ),
+        MessageCode.PROVIDER_CHECK_FAILED: (
+            "The provider did not confirm the key: it could not be reached, or it answered with "
+            "an error that is about neither the key nor the model. Nothing was saved; try again."
+        ),
+        MessageCode.PROVIDER_MODEL_NOT_PRICED: (
+            "The platform's key cannot be used with '{model}': nobody has recorded what the "
+            "provider charges for it. Choose another model, or enter a key of your own."
+        ),
+        MessageCode.PROVIDER_MODEL_WRONG_SIZE: (
+            "'{model}' answers, but its embeddings have {size} dimensions and {expected} are "
+            "needed. Choose another model; the key was not saved."
+        ),
+        MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
+            "Enter the API key together with an address of your own: the key goes only "
+            "to the address it was given for."
+        ),
         MessageCode.REMINDER_TITLE: "Task due: {title}",
         MessageCode.REMINDER_DUE: "Due {when}",
         MessageCode.REMINDER_DUE_BEFORE: "Due {when} ({offset} before)",
@@ -3400,6 +3425,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.SOURCE_NO_TRANSCRIPT_YET: (
             "Ancora nessuna trascrizione: si aggiunge qui quando la fonte la ha"
         ),
+        MessageCode.PROVIDER_MODEL_NOT_PRICED: (
+            "La chiave della piattaforma non si può usare con '{model}': nessuno ha registrato "
+            "quanto lo fa pagare il fornitore. Scegli un altro modello o inserisci una tua chiave."
+        ),
+        MessageCode.PROVIDER_MODEL_WRONG_SIZE: (
+            "'{model}' risponde, ma i suoi embedding hanno {size} dimensioni e ne servono "
+            "{expected}. Scegli un altro modello; la chiave non è stata salvata."
+        ),
+        MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
+            "Inserisci la chiave API insieme a un indirizzo tuo: la chiave va solo "
+            "all'indirizzo per cui è stata data."
+        ),
         MessageCode.REMINDER_TITLE: "Attività in scadenza: {title}",
         MessageCode.REMINDER_DUE: "In scadenza {when}",
         MessageCode.REMINDER_DUE_BEFORE: "In scadenza {when} ({offset} prima)",
@@ -3890,6 +3927,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Il collegamento di questa installazione è sospeso: per ora non si accetta niente."
         ),
         MessageCode.REPORT_INTAKE_PAIRING_INVALID: "Codice di accoppiamento errato o scaduto.",
+        MessageCode.PROVIDER_MODEL_NOT_FOUND: (
+            "Il fornitore non ha un modello '{model}' a questo indirizzo, o questa chiave non può "
+            "usarlo. Scegli un altro modello; la chiave non è stata salvata."
+        ),
+        MessageCode.PROVIDER_CHECK_FAILED: (
+            "Il fornitore non ha confermato la chiave: non era raggiungibile, o ha risposto con un "
+            "errore che non riguarda né la chiave né il modello. Non è stato salvato niente: "
+            "riprova."
+        ),
         MessageCode.REPORT_INTAKE_KEY_INVALID: (
             "La chiave pubblica non è una chiave Ed25519 valida."
         ),

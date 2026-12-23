@@ -388,7 +388,7 @@ class DebateStrategy:
                         "rationale": rationale,
                         "changed_mind": changed_mind,
                         "model_id": result.model_id,
-                        "tokens_in": result.tokens_in,
+                        "tokens_in": result.prompt_tokens,
                         "tokens_out": result.tokens_out,
                         "devils_advocate": is_devil,
                     },
@@ -452,7 +452,7 @@ class DebateStrategy:
                         for d in dissent
                     ],
                     "model_id": judge_result.model_id,
-                    "tokens_in": judge_result.tokens_in,
+                    "tokens_in": judge_result.prompt_tokens,
                     "tokens_out": judge_result.tokens_out,
                 },
                 agent_id="judge",

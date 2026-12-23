@@ -128,10 +128,12 @@ org-scoped entity. Memory is partitioned by `org_id`.
   ref, created_at)` append-only (trigger); idempotent on
   (org_id, operation_id)
 - `model_rate_cards(model_id PK, provider, credits_in_per_ktok,
-  credits_out_per_ktok, provider_cost_basis?, markup_pct, tier,
+  credits_out_per_ktok, markup_pct, tier,
   is_active)`
 - `storage_rates(scope[db|s3] PK, credits_per_gb_month)`
 - `usage_records(id, org_id, op, model_id?, tokens_in?, tokens_out?,
+  cache_read?, cache_write?, cache_write_1h?, reasoning?, provider?,
+  provider_cost?, currency?, price_source?, (cost NULL = unknown; units_in is the whole prompt)
   bytes?, period?, credits, created_at)`
 - `byok_accounts(id, org_id, user_id, provider, secret_ref,
   platform_fee_factor)` (encrypted key, ADR-0006)

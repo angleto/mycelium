@@ -125,7 +125,7 @@ async def test_set_org_embedder_provider_probe_rejects_wrong_dim() -> None:
                 model="qwen3-embedding-8b",
                 api_key="scw-bad",
             )
-        assert exc.value.code is MessageCode.PROVIDER_KEY_INVALID
+        assert exc.value.code is MessageCode.PROVIDER_MODEL_WRONG_SIZE
         assert await embedder_resolver.get_org_embedder_provider(s, org) is None
 
 

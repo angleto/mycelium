@@ -2230,9 +2230,7 @@ async def append_message(
         actor_id=actor_id,
         operation_id=operation_id,
         op="llm",
-        model_id=res.model_id,
-        units_in=Decimal(res.tokens_in),
-        units_out=Decimal(res.tokens_out),
+        call=res,
         basis=basis,
     )
     reply = NoteTurn(

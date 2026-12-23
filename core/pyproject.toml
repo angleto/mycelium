@@ -36,6 +36,12 @@ dependencies = [
     # release this was built and tested against (1.27.1 is locked); the
     # helpers' signatures changed across earlier 1.x releases.
     "mcp>=1.27",
+    # What the providers charge (services/provider_prices). Pinned exactly,
+    # because the version IS the price list: a different one changes what a
+    # call is recorded to have cost, and it should change in a commit. It is
+    # also a 0.x whose data format is moving from v2 to v3, and
+    # provider_prices builds a Provider from its types.
+    "genai-prices==0.4.1",
 ]
 
 # Opt-in local embedder (ADR-0012): the privacy-first default runs a
