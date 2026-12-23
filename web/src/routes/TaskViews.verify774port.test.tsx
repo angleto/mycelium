@@ -56,7 +56,15 @@ function answer() {
       '/tasks/escalations': {
         task_id: ID, waiting: false, escalations: [], failures: 0, threshold: 3,
         budget: { tokens: null, credits: null, seconds: null },
-        spent: { tokens: null, credits: null, seconds: null },
+        spent: {
+          tokens: 0,
+          credits: '0',
+          seconds: 0,
+          possessions: 0,
+          tokens_undeclared: 0,
+          credits_undeclared: 0,
+        },
+        budget_check: { tokens: null, credits: null, seconds: null },
       },
       '/tasks/decisions': { decisions: [] },
       '/dependencies/ended': { items: [], next_cursor: null },

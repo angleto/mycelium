@@ -37,6 +37,7 @@ task f17b0650).
 from __future__ import annotations
 
 import datetime as dt
+import enum
 import math
 import uuid
 from dataclasses import dataclass
@@ -501,9 +502,58 @@ async def after_check(
 
 @dataclass(frozen=True, slots=True)
 class Spend:
-    tokens: int
-    credits: Decimal
+    """What the task's possessions cost. Seconds are measured by the server.
+    Tokens and credits are what the holders declared: None when an agent held
+    the task and none of them declared any, and otherwise the declared sum,
+    which is all of it only when ``*_undeclared``, the agents' possessions
+    that declared nothing, is zero. Zero is a cost: nobody but a person held
+    the task, or a holder declared zero."""
+
+    tokens: int | None
+    credits: Decimal | None
     seconds: int
+    #: The agents' possessions, one still held included.
+    possessions: int
+    tokens_undeclared: int
+    credits_undeclared: int
+
+
+class BudgetCheck(enum.StrEnum):
+    """Whether a spend is within a limit. ``unknown`` is neither: what was
+    declared is below it and something was not declared."""
+
+    within = "within"
+    exceeded = "exceeded"
+    unknown = "unknown"
+
+
+def check_limit[N: (int, Decimal)](
+    limit: N | None, spent: N | None, undeclared: int = 0
+) -> BudgetCheck | None:
+    """None where there is no limit. A partial spend that reaches the limit
+    already exceeds it, whatever the rest was."""
+    if limit is None:
+        return None
+    if spent is not None and spent >= limit:
+        return BudgetCheck.exceeded
+    return BudgetCheck.unknown if undeclared or spent is None else BudgetCheck.within
+
+
+@dataclass(frozen=True, slots=True)
+class BudgetChecks:
+    tokens: BudgetCheck | None
+    credits: BudgetCheck | None
+    seconds: BudgetCheck | None
+
+
+def check_budget(task: Task, spend: Spend) -> BudgetChecks:
+    """Each limit of the task against what it spent: the one place the two
+    are compared, for the escalation and for every surface."""
+    return BudgetChecks(
+        tokens=check_limit(task.budget_tokens, spend.tokens, spend.tokens_undeclared),
+        credits=check_limit(task.budget_credits, spend.credits, spend.credits_undeclared),
+        seconds=check_limit(task.budget_seconds, spend.seconds),
+    )
 
 
 #: What a budget escalation's ``detail`` says that is the owner's
@@ -553,17 +603,36 @@ async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
     holders reported, and the seconds the server measured, a possession
     still held counted up to now (second verification of task f17b0650: a
     holder that renewed forever never ended one, and was never counted),
-    the sum rounded up to the whole second (:func:`_whole_seconds_up`)."""
-    tokens, credits, seconds = (
+    the sum rounded up to the whole second (:func:`_whole_seconds_up`).
+
+    A possession without a worker is a person's (``task_leases._admit``
+    refuses a model one) and spends no tokens: it declares nothing because
+    there is nothing to declare."""
+    by_agent = TaskLease.holder_worker_id.is_not(None)
+    tokens, credits, seconds, possessions, no_tokens, no_credits = (
         await session.execute(
             select(
-                func.coalesce(func.sum(TaskLease.cost_tokens), 0),
-                func.coalesce(func.sum(TaskLease.cost_credits), 0),
+                func.sum(TaskLease.cost_tokens),
+                func.sum(TaskLease.cost_credits),
                 _held_seconds(),
+                func.count().filter(by_agent),
+                func.count().filter(by_agent, TaskLease.cost_tokens.is_(None)),
+                func.count().filter(by_agent, TaskLease.cost_credits.is_(None)),
             ).where(TaskLease.task_id == task_id)
         )
     ).one()
-    return Spend(tokens=int(tokens), credits=Decimal(credits), seconds=_whole_seconds_up(seconds))
+    if tokens is None and not no_tokens:
+        tokens = 0
+    if credits is None and not no_credits:
+        credits = Decimal(0)
+    return Spend(
+        tokens=None if tokens is None else int(tokens),
+        credits=credits,
+        seconds=_whole_seconds_up(seconds),
+        possessions=possessions,
+        tokens_undeclared=no_tokens,
+        credits_undeclared=no_credits,
+    )
 
 
 async def renewal_over_budget(
@@ -690,15 +759,48 @@ async def refuse_renewal(
     raise ConflictError(MessageCode.LEASE_BUDGET_SPENT, escalation_id=escalation_id)
 
 
-def _exhausted(task: Task, spend: Spend) -> dict[str, Any] | None:
+def _exhausted(task: Task, spend: Spend, checks: BudgetChecks) -> dict[str, Any] | None:
     over: dict[str, Any] = {}
-    if task.budget_tokens is not None and spend.tokens >= task.budget_tokens:
+    if checks.tokens is BudgetCheck.exceeded:
         over["tokens"] = {"spent": spend.tokens, "budget": task.budget_tokens}
-    if task.budget_credits is not None and spend.credits >= task.budget_credits:
+    if checks.credits is BudgetCheck.exceeded:
         over["credits"] = {"spent": str(spend.credits), "budget": str(task.budget_credits)}
-    if task.budget_seconds is not None and spend.seconds >= task.budget_seconds:
+    if checks.seconds is BudgetCheck.exceeded:
         over["seconds"] = {"spent": spend.seconds, "budget": task.budget_seconds}
     return over or None
+
+
+async def _record_unknown(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID | None,
+    task_id: uuid.UUID,
+    spend: Spend,
+    checks: BudgetChecks,
+) -> None:
+    """Write in the task's history that a limit could not be checked. No
+    amount goes in it: the log is not behind the grant that shows amounts
+    (docs/adr/0109). ``scripts/perf/unknown_budgets.sql`` counts these by
+    week."""
+    undeclared = {
+        name: count
+        for name, check, count in (
+            ("tokens", checks.tokens, spend.tokens_undeclared),
+            ("credits", checks.credits, spend.credits_undeclared),
+        )
+        if check is BudgetCheck.unknown
+    }
+    if undeclared:
+        await audit.log(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            entity="task",
+            entity_id=task_id,
+            action="budget_unknown",
+            diff={"undeclared": undeclared, "possessions": spend.possessions},
+        )
 
 
 async def after_spend(
@@ -709,17 +811,27 @@ async def after_spend(
     task_id: uuid.UUID,
     on_behalf_of: uuid.UUID | None = None,
     ends_work: bool = False,
+    taking: bool = False,
 ) -> TaskEscalation | None:
     """Escalate when the task's spend has reached its budget, after a move
-    or a release ended a possession. A move that ends the work escalates
+    or a release ended a possession; where the spend is unknown, record that
+    the limit could not be checked and escalate nothing, because nothing says
+    it was reached. ``taking``: read again before a take, when no possession
+    has ended since the last record. A move that ends the work escalates
     nothing: there is nothing left to spend on. The escalation names the
     worker of the call; ``on_behalf_of`` only for the sweep (``_raise``)."""
-    if ends_work:
-        return None
     task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
     if task.budget_tokens is None and task.budget_credits is None and task.budget_seconds is None:
         return None
-    over = _exhausted(task, await spent(session, task_id=task_id))
+    spend = await spent(session, task_id=task_id)
+    checks = check_budget(task, spend)
+    if not taking:
+        await _record_unknown(
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, spend=spend, checks=checks
+        )
+    if ends_work:
+        return None
+    over = _exhausted(task, spend, checks)
     if over is None:
         return None
     return await _raise(
@@ -1055,6 +1167,7 @@ class State:
     budget_credits: Decimal | None
     budget_seconds: int | None
     spend: Spend
+    checks: BudgetChecks
 
 
 async def state_of(
@@ -1079,6 +1192,7 @@ async def state_of(
         )
     ).scalars()
     workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
+    spend = await spent(session, task_id=task_id)
     return State(
         escalations=list(rows),
         threshold=workflow.escalate_after_failures,
@@ -1086,7 +1200,8 @@ async def state_of(
         budget_tokens=task.budget_tokens,
         budget_credits=task.budget_credits,
         budget_seconds=task.budget_seconds,
-        spend=await spent(session, task_id=task_id),
+        spend=spend,
+        checks=check_budget(task, spend),
     )
 
 

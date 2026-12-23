@@ -171,7 +171,40 @@ function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   })
 }
 
+const declared = { possessions: 0, tokens_undeclared: 0, credits_undeclared: 0 }
+const noLimit = { tokens: null, credits: null, seconds: null }
+
 describe('TaskEscalation', () => {
+  it.each([
+    [null, 2, 'unknown', 'Spent: tokens unknown (not declared in 2 of 2 possessions) · 1 min.'],
+    [600, 1, 'unknown', 'Spent: at least 600 tokens (cost not declared in 1 of 2 possessions) · 1 min.'],
+    [0, 0, 'within', 'Spent: 0 tokens · 1 min.'],
+  ])('says a spend of %s with %i undeclared as it is known', async (tokens, missing, check, said) => {
+    state = {
+      task_id: 't-1',
+      waiting: false,
+      escalations: [],
+      failures: 0,
+      threshold: 3,
+      budget: { tokens: 1000, credits: null, seconds: null },
+      spent: {
+        tokens,
+        credits: null,
+        seconds: 60,
+        possessions: 2,
+        tokens_undeclared: missing,
+        credits_undeclared: 2,
+      },
+      budget_check: { tokens: check, credits: null, seconds: null },
+    }
+    act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
+    await flush()
+    await flush()
+    expect(host.querySelector('[data-testid="escalation-spend"]')?.textContent).toContain(said)
+    const warned = host.querySelector('[data-testid="escalation-unchecked"]')
+    expect(warned !== null).toBe(check === 'unknown')
+  })
+
   it('shows why a waiting task came back, and the person it asks answers there', async () => {
     state = {
       task_id: 't-1',
@@ -180,7 +213,8 @@ describe('TaskEscalation', () => {
       failures: 1,
       threshold: 3,
       budget: { tokens: 5000, credits: null, seconds: null },
-      spent: { tokens: 1200, credits: null, seconds: 600 },
+      spent: { tokens: 1200, credits: null, seconds: 600, ...declared },
+      budget_check: noLimit,
     }
     const changed = vi.fn()
     act(() => root.render(<TaskEscalation taskId="t-1" version={2} onChanged={changed} />))
@@ -232,7 +266,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -256,7 +291,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -276,7 +312,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -291,7 +328,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -318,7 +356,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: 120 },
+      spent: { tokens: null, credits: null, seconds: 120, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()

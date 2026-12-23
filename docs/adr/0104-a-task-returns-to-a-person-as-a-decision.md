@@ -315,8 +315,16 @@ many send-backs as that leaves before an escalation stops it.
 
 ## Limits
 
-- Tokens and credits are what the holders report (ADR-0103); an agent that
-  reports nothing spends nothing in this count. Seconds are measured.
+- Tokens and credits are what the holders report (ADR-0103); seconds are
+  measured. An agent that reports nothing leaves the spend unknown, or
+  partial beside others that did, never zero (`escalations.Spend`, task
+  dbd0d3df). A limit is then answered `unknown`, which no surface shows as
+  kept; it is written in the task's history as `budget_unknown` and does not
+  return the task, because nothing says the limit was reached. A partial
+  spend that alone reaches the limit does. How often it happens is read by
+  `scripts/perf/unknown_budgets.sql`, until the cost is measured (task
+  a52e1fdf). A person's possession spends no tokens and leaves nothing
+  unknown.
 - The overrun is zero against the budget a take or a renewal was granted
   under: a person lowering the budget does not shorten a possession already
   granted; its next renewal is refused.

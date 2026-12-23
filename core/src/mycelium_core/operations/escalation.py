@@ -139,6 +139,28 @@ class TaskBudgetOut(BaseModel):
     seconds: int | None
 
 
+class TaskSpendOut(TaskBudgetOut):
+    """``tokens`` and ``credits`` are what the agents declared, null when none
+    of them did. Whoever may not read amounts gets null too; the counts below
+    tell the two apart."""
+
+    possessions: int = Field(description="Times an agent held the task, one still held included.")
+    tokens_undeclared: int = Field(
+        description="Of those, how many declared no tokens. Above zero, the spend is `tokens` or "
+        "more; equal to `possessions`, it is unknown. Never read it as zero."
+    )
+    credits_undeclared: int = Field(description="The same, for `credits`.")
+
+
+class BudgetCheckOut(BaseModel):
+    """Each limit against the spend; null where there is no limit (tokens and
+    credits: or where the reader may not read it)."""
+
+    tokens: Economic[svc.BudgetCheck]
+    credits: Economic[svc.BudgetCheck]
+    seconds: svc.BudgetCheck | None
+
+
 class EscalationStateOut(BaseModel):
     task_id: uuid.UUID
     waiting: bool = Field(
@@ -154,7 +176,13 @@ class EscalationStateOut(BaseModel):
     failures: int = Field(description="Send-backs from a checking station since it last came back.")
     threshold: int = Field(description="Send-backs that bring it back (the workflow's).")
     budget: TaskBudgetOut = Field(description="What it may cost; null is no limit.")
-    spent: TaskBudgetOut = Field(description="What its ended possessions cost.")
+    spent: TaskSpendOut = Field(
+        description="What its possessions cost: seconds measured, tokens and credits declared."
+    )
+    budget_check: BudgetCheckOut = Field(
+        description="within, exceeded, or unknown: an agent did not declare its cost, so nothing "
+        "says the limit was kept."
+    )
 
 
 @operation(
@@ -186,10 +214,18 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
             credits=Economic.of(grant, st.budget_credits),
             seconds=st.budget_seconds,
         ),
-        spent=TaskBudgetOut(
+        spent=TaskSpendOut(
             tokens=Economic.of(grant, st.spend.tokens),
             credits=Economic.of(grant, st.spend.credits),
             seconds=st.spend.seconds,
+            possessions=st.spend.possessions,
+            tokens_undeclared=st.spend.tokens_undeclared,
+            credits_undeclared=st.spend.credits_undeclared,
+        ),
+        budget_check=BudgetCheckOut(
+            tokens=Economic.of(grant, st.checks.tokens),
+            credits=Economic.of(grant, st.checks.credits),
+            seconds=st.checks.seconds,
         ),
     )
 

@@ -607,7 +607,7 @@ async def _admit(
         raise ForbiddenError(MessageCode.LEASE_NEEDS_WORKER)
     if extending is None:
         await escalations_svc.after_spend(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id
+            session, org_id=org_id, actor_id=actor_id, task_id=task_id, taking=True
         )
     await escalations_svc.assert_not_waiting(session, task_id=task_id)
     ttl = _ttl(ttl_seconds)

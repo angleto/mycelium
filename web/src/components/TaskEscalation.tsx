@@ -22,6 +22,7 @@ import type { components } from '../shared'
 
 type State = components['schemas']['EscalationStateOut']
 type Budget = components['schemas']['TaskBudgetOut']
+type Spent = components['schemas']['TaskSpendOut']
 type Escalation = components['schemas']['EscalationOut']
 type Decision = components['schemas']['mycelium_core__operations__person_decisions__DecisionOut']
 type Waiting = components['schemas']['WaitingTaskOut']
@@ -146,14 +147,36 @@ export function TaskEscalation({
   if (st === null) return err ? <p className="error">{err}</p> : null
   const open = st.escalations.filter((x) => x.resolved_at === null)
   const past = st.escalations.filter((x) => x.resolved_at !== null)
-  const spend = (b: Budget) =>
-    [
+  const parts = (all: (string | null)[]) =>
+    all.filter(Boolean).join(' · ') || t('escalation.nothing')
+  const minutes = (s: number | null) =>
+    s != null ? t('escalation.minutes', { n: Math.round(s / 60) }) : null
+  const limits = (b: Budget) =>
+    parts([
       b.tokens != null ? t('escalation.tokens', { n: b.tokens }) : null,
       b.credits != null ? t('escalation.credits', { n: b.credits }) : null,
-      b.seconds != null ? t('escalation.minutes', { n: Math.round(b.seconds / 60) }) : null,
-    ]
-      .filter(Boolean)
-      .join(' · ') || t('escalation.nothing')
+      minutes(b.seconds),
+    ])
+  // What an agent did not declare is unknown, never zero. An amount that is
+  // null with every possession declared is one this reader may not see.
+  const declared = (s: Spent, kind: 'tokens' | 'credits') => {
+    const n = s[kind]
+    const missing = s[`${kind}_undeclared`]
+    const of = { missing, possessions: s.possessions }
+    const said = n != null ? t(`escalation.${kind}`, { n }) : null
+    if (missing === 0) return said
+    if (said) return t('escalation.atLeast', { amount: said, ...of })
+    return missing === s.possessions ? t(`escalation.${kind}Unknown`, of) : null
+  }
+  const spent = (s: Spent) =>
+    parts([
+      declared(s, 'tokens'),
+      // Most agents have no credits to declare: said only where they matter.
+      s.credits != null || st.budget.credits != null ? declared(s, 'credits') : null,
+      minutes(s.seconds),
+    ])
+  const unchecked =
+    st.budget_check.tokens === 'unknown' || st.budget_check.credits === 'unknown'
 
   return (
     <section className="taskescalation">
@@ -174,8 +197,13 @@ export function TaskEscalation({
         {t('escalation.count', { failures: st.failures, threshold: st.threshold })}
       </p>
       <p data-testid="escalation-spend">
-        {t('escalation.spent', { spent: spend(st.spent), budget: spend(st.budget) })}
+        {t('escalation.spent', { spent: spent(st.spent), budget: limits(st.budget) })}
       </p>
+      {unchecked && (
+        <p className="hint" data-testid="escalation-unchecked">
+          {t('escalation.unchecked')}
+        </p>
+      )}
       {readsMoney && (
       <>
       <form className="row" onSubmit={(e) => void onBudget(e)}>

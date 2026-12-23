@@ -1899,6 +1899,16 @@ def _truncate(s: str, n: int) -> str:
 # ----- a task returned to a person as a decision (docs/adr/0104) ----------
 
 
+def _spent(spent: dict[str, Any], key: str) -> str:
+    """What was spent, said as what is known of it: an agent that declared no
+    cost did not spend zero."""
+    missing = spent.get(f"{key}_undeclared", 0)
+    if not missing:
+        return str(spent[key])
+    held = f"{missing} of {spent['possessions']} possessions declared none"
+    return f"unknown ({held})" if spent[key] is None else f"at least {spent[key]} ({held})"
+
+
 @app.command()
 def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_id)) -> None:
     """Whether the task waits for a person's decision, and why: its
@@ -1916,10 +1926,10 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
     )
     if st.get("round_is_a_persons"):
         out().print("  in a round only a person may close")
-    budget, spent = st["budget"], st["spent"]
+    budget, checks = st["budget"], st["budget_check"]
     for key in ("tokens", "credits", "seconds"):
         if budget.get(key) is not None:
-            out().print(f"  {key}: {spent.get(key)} of {budget[key]}")
+            out().print(f"  {key}: {_spent(st['spent'], key)} of {budget[key]}: {checks[key]}")
     for e in st["escalations"]:
         q = e["question"]
         state = f"answered: {q['answer']}" if q.get("answer") else q["status"]
