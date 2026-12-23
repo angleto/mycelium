@@ -41,6 +41,7 @@ from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.membership import Role
 from mycelium_core.models.org_llm_provider import LLMProviderKind, OrgLLMProvider
 from mycelium_core.services import audit, billing
+from mycelium_core.services.provider_endpoint import endpoint, require_key_with_address
 from mycelium_core.services.rbac import require_role
 
 # Safety-net model ids if a hosted provider is configured without a model.
@@ -122,25 +123,31 @@ async def resolve_provider(
         return get_llm(), CostBasis.local
     settings = get_settings()
     kind = LLMProviderKind(choice.provider)
-    key = own_key or getattr(settings, _PLATFORM_KEY[kind])
+    platform_key = getattr(settings, _PLATFORM_KEY[kind])
     model = cast(str, choice.model)
     provider: LLMProvider
     if kind == LLMProviderKind.anthropic:
         provider = AnthropicLLM(
-            api_key=key,
+            api_key=own_key or platform_key,
             model=model,
             base_url=settings.anthropic_base_url,
             version=settings.anthropic_version,
         )
     else:
         # Scaleway Generative APIs are OpenAI-compatible: OpenAILLM with a
-        # Scaleway base_url (per-row override or the global default).
+        # Scaleway base_url.
         default_url = (
             settings.scaleway_base_url
             if kind == LLMProviderKind.scaleway
             else settings.openai_base_url
         )
-        provider = OpenAILLM(api_key=key, model=model, base_url=cfg.base_url or default_url)
+        at = endpoint(
+            own_key=own_key,
+            own_address=cfg.base_url,
+            platform_key=platform_key,
+            platform_address=default_url,
+        )
+        provider = OpenAILLM(api_key=at.key, model=model, base_url=at.base_url)
     return provider, choice.basis
 
 
@@ -295,7 +302,8 @@ async def set_org_llm_provider(
     """Admin: select the org's provider. ``api_key`` semantics on update:
     ``None`` leaves the stored key untouched, ``""`` clears it (back to
     our-key/local), a value (re)encrypts and stores it (BYOK). ``base_url``
-    overrides the provider's global endpoint for this org (NULL = default).
+    is an address of the workspace's own and comes with its key
+    (``provider_endpoint``); NULL is the provider's.
 
     ``validate_key``: when a NEW ``api_key`` is supplied for a hosted
     provider, fail-closed probe it (1-token call) before persisting, so a
@@ -308,10 +316,16 @@ async def set_org_llm_provider(
     except ValueError as exc:
         raise DomainError(MessageCode.DOMAIN_ERROR) from exc
 
+    existing = await get_org_llm_provider(session, org_id)
+    require_key_with_address(
+        address=base_url,
+        api_key=api_key,
+        stored_address=existing.base_url if existing else None,
+        has_stored_key=bool(existing and existing.api_key_ciphertext),
+    )
     if validate_key and api_key and kind != LLMProviderKind.local:
         await _probe_provider_key(kind, key=api_key, model=model, base_url=base_url)
 
-    existing = await get_org_llm_provider(session, org_id)
     if existing is None:
         row = OrgLLMProvider(
             org_id=org_id,

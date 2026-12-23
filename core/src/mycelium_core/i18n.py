@@ -604,6 +604,7 @@ class MessageCode(enum.StrEnum):
     DOMAIN_ERROR = "domain.error"
     FIELD_NOT_NULLABLE = "field.not_nullable"
     PROVIDER_KEY_INVALID = "provider.key_invalid"
+    PROVIDER_ADDRESS_NEEDS_KEY = "provider.address_needs_key"
     # Worker-generated reminder text (localised per recipient, see
     # services.notifications.scan_reminders). ``{when}`` is the due
     # date/datetime, ``{offset}`` the humanised lead time.
@@ -2454,6 +2455,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.PROVIDER_KEY_INVALID: (
             "The provider API key could not be validated; check the key and model."
         ),
+        MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
+            "Enter the API key together with an address of your own: the key goes only "
+            "to the address it was given for."
+        ),
         MessageCode.REMINDER_TITLE: "Task due: {title}",
         MessageCode.REMINDER_DUE: "Due {when}",
         MessageCode.REMINDER_DUE_BEFORE: "Due {when} ({offset} before)",
@@ -3278,6 +3283,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.SOURCE_OUTLINE: "Indice",
         MessageCode.SOURCE_NO_TRANSCRIPT_YET: (
             "Ancora nessuna trascrizione: si aggiunge qui quando la fonte la ha"
+        ),
+        MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
+            "Inserisci la chiave API insieme a un indirizzo tuo: la chiave va solo "
+            "all'indirizzo per cui è stata data."
         ),
         MessageCode.REMINDER_TITLE: "Attività in scadenza: {title}",
         MessageCode.REMINDER_DUE: "In scadenza {when}",

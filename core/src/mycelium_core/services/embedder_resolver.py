@@ -38,6 +38,7 @@ from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.membership import Role
 from mycelium_core.models.org_embedder_provider import EmbedderProviderKind, OrgEmbedderProvider
 from mycelium_core.services import audit
+from mycelium_core.services.provider_endpoint import endpoint, require_key_with_address
 from mycelium_core.services.rbac import require_role
 
 # Default Scaleway embedding model (SHORT id, as ``/v1/models`` lists).
@@ -116,8 +117,14 @@ async def resolve_hosted_embedder(
     choice = effective_hosted_embedder(cfg, own_key=bool(own_key))
     if choice is None or cfg is None:
         return None
-    key = own_key or get_settings().scaleway_api_key
-    embedder = _build_scaleway_embedder(key=key, model=choice.model, base_url=cfg.base_url)
+    settings = get_settings()
+    at = endpoint(
+        own_key=own_key,
+        own_address=cfg.base_url,
+        platform_key=settings.scaleway_api_key,
+        platform_address=settings.scaleway_base_url,
+    )
+    embedder = _build_scaleway_embedder(key=at.key, model=choice.model, base_url=at.base_url)
     return embedder, choice.basis
 
 
@@ -162,10 +169,16 @@ async def set_org_embedder_provider(
     except ValueError as exc:
         raise DomainError(MessageCode.DOMAIN_ERROR) from exc
 
+    existing = await get_org_embedder_provider(session, org_id)
+    require_key_with_address(
+        address=base_url,
+        api_key=api_key,
+        stored_address=existing.base_url if existing else None,
+        has_stored_key=bool(existing and existing.api_key_ciphertext),
+    )
     if validate_key and api_key and kind != EmbedderProviderKind.local:
         await _probe_embedder_key(kind, key=api_key, model=model, base_url=base_url)
 
-    existing = await get_org_embedder_provider(session, org_id)
     if existing is None:
         row = OrgEmbedderProvider(
             org_id=org_id,

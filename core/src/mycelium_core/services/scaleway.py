@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret
 from mycelium_core.services.llm_resolver import get_org_llm_provider
+from mycelium_core.services.provider_endpoint import endpoint
 
 # Curated Scaleway serverless chat models. SHORT ids, as returned by the
 # live ``/v1/models`` (verified against the real endpoint 2026-06-04; roster
@@ -76,33 +77,40 @@ async def available_models(session: AsyncSession, org_id: uuid.UUID) -> list[str
     """Curated roster for the picker, validated against the org's live
     Scaleway endpoint when a key is resolvable.
 
-    Key/endpoint come from the org's stored config (BYOK key + per-row
-    base_url) falling back to our settings. With no key resolvable (e.g.
+    Key and address come as a pair from ``provider_endpoint``. With no key resolvable (e.g.
     BYOK-first setup before the key is saved) we return the curated list
     unverified, so the admin can still pick a model and then save+probe.
     """
     cfg = await get_org_llm_provider(session, org_id)
     settings = get_settings()
     own_key = decrypt_secret(cfg.api_key_ciphertext) if cfg and cfg.api_key_ciphertext else None
-    api_key = own_key or settings.scaleway_api_key
-    base_url = (cfg.base_url if cfg else None) or settings.scaleway_base_url
-    if not api_key:
+    at = endpoint(
+        own_key=own_key,
+        own_address=cfg.base_url if cfg else None,
+        platform_key=settings.scaleway_api_key,
+        platform_address=settings.scaleway_base_url,
+    )
+    if not at.key:
         return list(CURATED_SCALEWAY_MODELS)
-    live = set(await list_live_models(api_key=api_key, base_url=base_url))
+    live = set(await list_live_models(api_key=at.key, base_url=at.base_url))
     return [m for m in CURATED_SCALEWAY_MODELS if m in live]
 
 
 async def available_embedding_models(session: AsyncSession, org_id: uuid.UUID) -> list[str]:
     """Curated embedding roster, validated against the org's live Scaleway
-    endpoint (key/base_url from ``org_embedder_provider``, else settings)."""
+    endpoint (``provider_endpoint``, from ``org_embedder_provider``)."""
     from mycelium_core.services.embedder_resolver import get_org_embedder_provider
 
     cfg = await get_org_embedder_provider(session, org_id)
     settings = get_settings()
     own_key = decrypt_secret(cfg.api_key_ciphertext) if cfg and cfg.api_key_ciphertext else None
-    api_key = own_key or settings.scaleway_api_key
-    base_url = (cfg.base_url if cfg else None) or settings.scaleway_base_url
-    if not api_key:
+    at = endpoint(
+        own_key=own_key,
+        own_address=cfg.base_url if cfg else None,
+        platform_key=settings.scaleway_api_key,
+        platform_address=settings.scaleway_base_url,
+    )
+    if not at.key:
         return list(CURATED_SCALEWAY_EMBED_MODELS)
-    live = set(await list_live_models(api_key=api_key, base_url=base_url))
+    live = set(await list_live_models(api_key=at.key, base_url=at.base_url))
     return [m for m in CURATED_SCALEWAY_EMBED_MODELS if m in live]
