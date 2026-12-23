@@ -851,9 +851,7 @@ async def _memory(
     Asked of the agent lane in the project, which brings the lessons that
     reach the whole workspace. A memory that cites this very task is left
     out: it can only be about its state, which is read from its tables."""
-    ask = (
-        f"memory_search(query={short(task.title)}, operation_id='<a new one>', channel_key='agent')"
-    )
+    ask = f"memory_search(query={short(task.title)}, channel_key='agent')"
     if not reader.may("memory:read"):
         draft.leave(ContextSection.memory, LeftOut.scope, ask)
         return

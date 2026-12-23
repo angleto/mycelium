@@ -17,6 +17,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import embedder_available, set_embedder_override
+from mycelium_core.models.billing import UsageRecord
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.organization import Organization
 from mycelium_core.services import billing
@@ -145,7 +146,7 @@ async def test_mcp_tools_return_the_meta_envelope(_fake_embedder: None) -> None:
     assert set(ms) == {"hits", "meta"}
     assert set(ms["meta"]) == _META_KEYS
 
-    us = await search(token=token, org_id=org, q="kilo", project_id=proj)
+    us = await search(token=token, org_id=org, query="kilo", project_id=proj)
     assert set(us) == {"hits", "meta"}
     # ``search`` adds one key the memory envelope does not have: the
     # retrieval model. It used to sit on every hit, identical on each; it is
@@ -155,6 +156,31 @@ async def test_mcp_tools_return_the_meta_envelope(_fake_embedder: None) -> None:
     # shared meta still fails both callers.
     assert set(us["meta"]) == _META_KEYS | {"model_id"}
     assert all("model_id" not in h for h in us["hits"])
+
+
+async def test_each_search_without_an_operation_id_is_its_own_operation(
+    _fake_embedder: None,
+) -> None:
+    """Metering is idempotent by ``operation_id``, so an id shared by every call
+    meters the first one only.
+
+    Observed failing on 062028bc, where ``search`` defaulted to the constant
+    ``'search'`` and ``memory_search`` refused the call."""
+    token, org, org_id, user_id = await _seed()
+    for _ in range(2):
+        await search(token=token, org_id=org, query="kilo", kinds=["note"])
+        await memory_search(token=token, org_id=org, query="kilo")
+    async with tenant_session(org, str(user_id)) as s:
+        ids = list(
+            (
+                await s.execute(
+                    select(UsageRecord.operation_id).where(
+                        UsageRecord.org_id == org_id, UsageRecord.op == "embed_query"
+                    )
+                )
+            ).scalars()
+        )
+    assert len(ids) == len(set(ids)) == 4
 
 
 async def test_meta_query_not_embedded_without_embedder() -> None:

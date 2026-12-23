@@ -86,7 +86,7 @@ async def test_task_branch_scope_label_and_task_scope(_fake_embedder: None) -> N
     # hits, each labelled scope='org' so the caller is never misled. search()
     # now returns the {hits, meta} envelope (task 4f3c2207).
     envelope = await search(
-        token=token, org_id=org, q="zephyrtoken", kinds=["task"], project_id=proj_id
+        token=token, org_id=org, query="zephyrtoken", kinds=["task"], project_id=proj_id
     )
     assert "meta" in envelope
     res = envelope["hits"]
@@ -101,7 +101,7 @@ async def test_task_branch_scope_label_and_task_scope(_fake_embedder: None) -> N
         await search(
             token=token,
             org_id=org,
-            q="zephyrtoken",
+            query="zephyrtoken",
             kinds=["task"],
             project_id=proj_id,
             task_scope="project",
@@ -133,25 +133,31 @@ async def test_task_branch_facets(_fake_embedder: None) -> None:
         )
 
     # No facet: both found.
-    both = (await search(token=token, org_id=org, q="quokkatoken", kinds=["task"]))["hits"]
+    both = (await search(token=token, org_id=org, query="quokkatoken", kinds=["task"]))["hits"]
     assert len({h["title"] for h in both}) == 2
 
     # due_before facet (half-open upper bound): only the soon task.
     cutoff = (today + dt.timedelta(days=3)).isoformat()
     soon = (
-        await search(token=token, org_id=org, q="quokkatoken", kinds=["task"], due_before=cutoff)
+        await search(
+            token=token, org_id=org, query="quokkatoken", kinds=["task"], due_before=cutoff
+        )
     )["hits"]
     stitles = {h["title"] for h in soon}
     assert any("soon" in t for t in stitles) and not any("far" in t for t in stitles)
 
     # A non-matching state filters every task hit out (the state facet runs).
     none_state = await search(
-        token=token, org_id=org, q="quokkatoken", kinds=["task"], state_id=str(uuid.uuid4())
+        token=token, org_id=org, query="quokkatoken", kinds=["task"], state_id=str(uuid.uuid4())
     )
     assert none_state["hits"] == []
 
     # A bogus assignee handle likewise filters every task hit out.
     none_assignee = await search(
-        token=token, org_id=org, q="quokkatoken", kinds=["task"], assignee_handles=["ghost-nobody"]
+        token=token,
+        org_id=org,
+        query="quokkatoken",
+        kinds=["task"],
+        assignee_handles=["ghost-nobody"],
     )
     assert none_assignee["hits"] == []

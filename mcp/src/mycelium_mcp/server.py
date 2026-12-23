@@ -5865,7 +5865,7 @@ async def memory_search(
     token: str,
     org_id: str,
     query: str,
-    operation_id: str,
+    operation_id: str | None = None,
     project_id: str | None = None,
     no_project: bool = False,
     limit: int = 10,
@@ -5878,6 +5878,8 @@ async def memory_search(
     explain: bool = False,
 ) -> dict[str, Any]:
     """Hybrid RRF retrieval over the workspace's memory.
+    ``operation_id`` meters the call: leave it out unless you retry one and
+    want it charged once.
     ``project_id`` names a project: the perimeter is its members (the blobs
     written in it and the task, email and other blobs that carry its tag,
     ADR-0114) plus every memory of ANY project whose reach is ``workspace``
@@ -5921,7 +5923,7 @@ async def memory_search(
                 uuid.UUID(project_id) if project_id else None, no_project=no_project
             ),
             query=query,
-            operation_id=operation_id,
+            operation_id=operation_id or f"memory_search:{uuid.uuid4()}",
             limit=limit + max(0, offset),
             tag_ids=[uuid.UUID(t) for t in (tag_ids or [])],
             channel_tag_id=uuid.UUID(channel_tag_id) if channel_tag_id else None,
@@ -6098,8 +6100,8 @@ async def kg_neighbors(
 async def search(
     token: str,
     org_id: str,
-    q: str,
-    operation_id: str = "search",
+    query: str,
+    operation_id: str | None = None,
     kinds: list[str] | None = None,
     project_id: str | None = None,
     limit: int = 20,
@@ -6179,7 +6181,7 @@ async def search(
             org_id=org,
             actor_id=user,
             project_id=uuid.UUID(project_id) if project_id else None,
-            query=q,
+            query=query,
             kinds=kinds or ["task", "blob", "note"],
             tag_ids=[uuid.UUID(t) for t in (tag_ids or [])],
             channel_keys=channel_keys or [],
@@ -6188,7 +6190,7 @@ async def search(
             include_deleted=include_deleted,
             rerank=rerank,
             rerank_budget_ms=rerank_budget_ms,
-            operation_id=operation_id,
+            operation_id=operation_id or f"search:{uuid.uuid4()}",
             task_scope=task_scope,
             due_before=due_before_dt,
             assignee_handles=assignee_handles,

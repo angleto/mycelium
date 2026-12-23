@@ -65,13 +65,20 @@ def closed_schema(schema: Mapping[str, Any] | None) -> dict[str, Any]:
 
 def _closest(key: str, accepted: Sequence[str]) -> str | None:
     """The published key a slip most plausibly meant: same letters in another
-    case or with ``-`` for ``_`` first, then a close spelling."""
+    case or with ``-`` for ``_`` first, then a close spelling, then the one
+    key it is the beginning of."""
     folded = key.casefold().replace("-", "_")
     for a in accepted:
         if a.casefold() == folded:
             return a
     near = difflib.get_close_matches(key, accepted, n=1, cutoff=0.8)
-    return near[0] if near else None
+    if near:
+        return near[0]
+    # A short form is far from the word it shortens (``q`` against ``query``
+    # scores 0.33), so it is matched as what it is: the start of one published
+    # key and of no other.
+    starts = [a for a in accepted if a.casefold().startswith(folded)]
+    return starts[0] if len(starts) == 1 else None
 
 
 def _show(value: Any) -> str:

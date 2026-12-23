@@ -65,7 +65,7 @@ async def test_both_surfaces_explain_the_same_blob_the_same_way(_fake_embedder: 
         q = "misura del reranker sul nodo"
         mem = await memory_search(token="", org_id="", query=q, operation_id="agree-m", limit=10)
         uni = await search(
-            token="", org_id="", q=q, operation_id="agree-s", kinds=["blob"], limit=10
+            token="", org_id="", query=q, operation_id="agree-s", kinds=["blob"], limit=10
         )
     finally:
         _PRINCIPAL.reset(reset)
@@ -106,7 +106,7 @@ async def test_the_unified_surface_does_not_return_an_empty_breakdown(
         uni = await search(
             token="",
             org_id="",
-            q="collasso per nota",
+            query="collasso per nota",
             operation_id="agree-s2",
             kinds=["blob"],
             limit=10,
@@ -115,7 +115,7 @@ async def test_the_unified_surface_does_not_return_an_empty_breakdown(
         plain = await search(
             token="",
             org_id="",
-            q="collasso per nota",
+            query="collasso per nota",
             operation_id="agree-s3",
             kinds=["blob"],
             limit=10,

@@ -366,7 +366,7 @@ async def test_the_search_meta_keeps_its_shape_when_nothing_matched() -> None:
     async with _as_principal(org):
         empty = await execute_tool(
             name="search",
-            arguments={"q": "zzzzzzzz-no-such-thing-zzzzzzzz", "operation_id": "econ-empty"},
+            arguments={"query": "zzzzzzzz-no-such-thing-zzzzzzzz", "operation_id": "econ-empty"},
         )
     assert empty["hits"] == []
     assert "model_id" in empty["meta"]
