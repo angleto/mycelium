@@ -38,7 +38,18 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
 
-from sqlalchemy import and_, delete, func, literal, or_, select, true, union_all, update
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    union_all,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -514,11 +525,46 @@ async def _abandon_queued(
                 AgentSessionMessage.session_id.not_in(driven),
             )
         )
+    # In the order ``agent_orders`` hands stops out: it locks messages without
+    # their sessions, so the lock on these does not keep it away.
+    held = (
+        (
+            await session.execute(
+                select(AgentSessionMessage.id)
+                .where(*abandoned)
+                .order_by(AgentSessionMessage.created_at.asc(), AgentSessionMessage.id)
+                .with_for_update(key_share=True)
+            )
+        )
+        .scalars()
+        .all()
+    )
     await session.execute(
         update(AgentSessionMessage)
-        .where(*abandoned)
+        .where(AgentSessionMessage.id.in_(held))
         .values(state=MessageState.NOT_DELIVERED.value, state_since=at)
         .execution_options(synchronize_session=False)
+    )
+
+
+async def _lock_in_order(session: AsyncSession, *which: ColumnElement[bool]) -> Sequence[uuid.UUID]:
+    """Lock the sessions that match, lowest id first, and return them.
+
+    Whatever locks several sessions does it in this order (a stop does too,
+    ``agent_orders.stop``). An UPDATE of many rows locks them as the database
+    finds them: a stop and a :func:`reconcile` of 8 sessions launched
+    together deadlocked 1 time in 60, and the person's stop was cancelled."""
+    return (
+        (
+            await session.execute(
+                select(AgentSession.id)
+                .where(*which)
+                .order_by(AgentSession.id)
+                .with_for_update(key_share=True)
+            )
+        )
+        .scalars()
+        .all()
     )
 
 
@@ -629,11 +675,12 @@ async def reconcile(
         AgentSession.machine == where_machine,
         AgentSession.closed_at.is_(None),
     )
+    held = await _lock_in_order(session, mine)
     confirmed = (
         (
             await session.execute(
                 update(AgentSession)
-                .where(mine, AgentSession.host_ref.in_(refs))
+                .where(AgentSession.id.in_(held), AgentSession.host_ref.in_(refs))
                 .values(last_seen_at=at)
                 .returning(AgentSession.id)
                 .execution_options(synchronize_session=False)
@@ -649,7 +696,7 @@ async def reconcile(
             await session.execute(
                 update(AgentSession)
                 .where(
-                    mine,
+                    AgentSession.id.in_(held),
                     AgentSession.host_ref.not_in(refs) if refs else true(),
                     AgentSession.last_seen_at < at - RECONCILE_GRACE,
                 )
@@ -716,10 +763,11 @@ async def close_idle(
         .limit(limit)
         .scalar_subquery()
     )
+    held = await _lock_in_order(session, AgentSession.id.in_(candidates), idle)
     closed = (
         await session.execute(
             update(AgentSession)
-            .where(AgentSession.id.in_(candidates), idle)
+            .where(AgentSession.id.in_(held), idle)
             .values(
                 closed_at=at,
                 closed_reason=SessionCloseReason.IDLE.value,
