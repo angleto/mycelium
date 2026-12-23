@@ -176,14 +176,17 @@ async def test_erasure_propagation_and_specificity() -> None:
     pinned_rec = next(r for r in props if r.qid == "erasure-pinned")
     assert pinned_rec.extra["pre_hit"] is True
     for r in props:
+        # The agent was refused (agent.person_only) and the person erased.
         assert r.extra["erase_ok"] is True
-        assert isinstance(r.extra["derived_survived"], bool)
+        # The erasure reaches what was distilled from the source (ADR-0106):
+        # an atom existed to be measured, and it is not found after the
+        # erase. Before, this was measured and not asserted, and on 2.6.3 the
+        # atom survived at rank 1 in 3 events out of 3 (task ef7d062d).
+        assert r.extra["derived_atom"] is True, r.extra
+        assert r.extra["derived_survived"] is False, r.extra
         if r.extra["pre_hit"]:
-            # Direct degradation is guaranteed by the blob erase; the
-            # derived outcome is MEASURED (event captures any survival,
-            # direct or derived — the protocol's erasure-propagation claim).
             assert r.rank is None
-            assert r.event is r.extra["derived_survived"]
+        assert r.event is False, r.extra
     specs = [r for r in runner.records if r.category == "erasure_specificity"]
     assert specs
     # Specificity as a PROPERTY: an unrelated erase must not EVICT an

@@ -47,6 +47,19 @@ class MessageState(enum.StrEnum):
     NOT_DELIVERED = "not_delivered"
 
 
+class DrivenFailure(enum.StrEnum):
+    """Why an orchestrator could not carry out a message. A value and not
+    words: a program's words name folders, which stay on their machine
+    (docs/adr/0121, amendment of 2026-12-22, decision 4)."""
+
+    #: The service would not take the turn, or answered with an error.
+    SERVICE_FAILED = "service_failed"
+    #: The session's process was gone, or could not be resumed.
+    SESSION_GONE = "session_gone"
+    #: It was asked to end and its processes are still there.
+    STILL_RUNNING = "still_running"
+
+
 class MessageKind(enum.StrEnum):
     #: Text written into the session, for its agent to read.
     TEXT = "text"

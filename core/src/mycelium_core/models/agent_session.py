@@ -28,8 +28,10 @@ import datetime as dt
 import enum
 import hashlib
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -47,19 +49,23 @@ def hash_join_key(key: str) -> str:
     return hashlib.sha256(key.strip().encode("utf-8")).hexdigest()
 
 
-class SessionAgent(enum.StrEnum):
-    """Which host runs the session. ``unknown`` is never stored: it is how a
-    worker opened outside any session is shown, so the page stays complete."""
+#: How a session's service names itself: a key, stored and compared, never
+#: branched on (docs/adr/0121, amendment of 2026-12-22). Which services exist
+#: is not known here, so a new one needs no migration and no release; the
+#: form is bounded because the key identifies the session with ``host_ref``.
+SERVICE_KEY_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 
-    CLAUDE_CODE = "claude_code"
-    CODEX = "codex"
-    GEMINI_CLI = "gemini_cli"
-    AGY = "agy"
+#: Shown as the service of a worker opened outside any session, so the page
+#: stays complete. Reserved: no session may carry it.
+UNKNOWN_SERVICE = "unknown"
+
+MAX_SERVICE_NAME_CHARS = 64
 
 
 class HostCapability(enum.StrEnum):
-    """Declared host capabilities surfaced on the sessions page and ``workers_list``
-    (docs/adr/0078, amendment of 2026-12-17)."""
+    """What a session's service can do, as whoever opens the session declares
+    it (docs/adr/0078, amendment of 2026-12-17). Closed, unlike the services:
+    the page has words for each and the server acts on some."""
 
     LIVE_REGISTRY = "live_registry"
     LIFECYCLE_EVENTS = "lifecycle_events"
@@ -67,61 +73,60 @@ class HostCapability(enum.StrEnum):
     WAKE = "wake"
     USAGE_EXPORT = "usage_export"
     HUB_SESSION_ID = "hub_session_id"
+    #: The three of a driver (docs/adr/0121, amendment of 2026-12-22): the
+    #: session can be taken up again by its id, asks its person through the
+    #: orchestrator before acting, and takes a message during a turn.
+    RESUME = "resume"
+    PERMISSION_PROMPTS = "permission_prompts"
+    MESSAGES_IN_TURN = "messages_in_turn"
 
 
-#: Static capability declarations per host. Kept in parity with the CLI's
-#: discovered host adapters by a contract test.
-HOST_CAPABILITIES: dict[SessionAgent, frozenset[HostCapability]] = {
-    SessionAgent.CLAUDE_CODE: frozenset(
-        {
-            HostCapability.LIVE_REGISTRY,
-            HostCapability.LIFECYCLE_EVENTS,
-            HostCapability.CONTEXT_INJECTION,
-            HostCapability.WAKE,
-            HostCapability.USAGE_EXPORT,
-            HostCapability.HUB_SESSION_ID,
-        }
-    ),
-    SessionAgent.CODEX: frozenset(
-        {
-            HostCapability.LIFECYCLE_EVENTS,
-            HostCapability.CONTEXT_INJECTION,
-            HostCapability.USAGE_EXPORT,
-        }
-    ),
-    SessionAgent.GEMINI_CLI: frozenset(
-        {
-            HostCapability.LIFECYCLE_EVENTS,
-            HostCapability.CONTEXT_INJECTION,
-            HostCapability.USAGE_EXPORT,
-            HostCapability.HUB_SESSION_ID,
-        }
-    ),
-    SessionAgent.AGY: frozenset(
-        {
-            HostCapability.LIFECYCLE_EVENTS,
-            HostCapability.CONTEXT_INJECTION,
-            HostCapability.USAGE_EXPORT,
-        }
-    ),
+class SessionReporter(enum.StrEnum):
+    """Who tells the server about the session. One at a time: what the last
+    opening said. A person who takes a session from the orchestrator to a
+    terminal opens it again there, and its hooks report it from then on."""
+
+    #: The host's own hooks, in a session a person started.
+    HOOKS = "hooks"
+    #: The orchestrator on the person's machine, which drives the session.
+    ORCHESTRATOR = "orchestrator"
+
+
+#: The capabilities that mean something for each reporter, so a gap shown is
+#: one the person can feel. In a terminal the person answers a prompt, sends
+#: a message and resumes by hand: the three of a driver do not apply. A
+#: driven session is reported by the orchestrator, which knows what it runs:
+#: the service's own registry and hooks do not apply.
+_CAPABILITIES_OF: dict[SessionReporter, frozenset[HostCapability]] = {
+    SessionReporter.HOOKS: frozenset(HostCapability)
+    - {
+        HostCapability.RESUME,
+        HostCapability.PERMISSION_PROMPTS,
+        HostCapability.MESSAGES_IN_TURN,
+    },
+    SessionReporter.ORCHESTRATOR: frozenset(HostCapability)
+    - {HostCapability.LIVE_REGISTRY, HostCapability.LIFECYCLE_EVENTS},
 }
 
 
-def missing_capabilities_for(
-    agent: str | None, *, accepts_messages: bool | None = None
-) -> list[HostCapability]:
-    """The capabilities absent on a session of ``agent``.
-
-    An unknown host has none. When ``accepts_messages`` is False (no relay
-    delivers messages to this session), ``wake`` is missing even on a host
-    that supports relays. Returned in declaration order."""
-    try:
-        supported = set(HOST_CAPABILITIES[SessionAgent(agent)]) if agent else set()
-    except ValueError:
-        supported = set()
-    if accepts_messages is False:
+def missing_capabilities(
+    declared: Iterable[str] | None,
+    *,
+    reported_by: SessionReporter = SessionReporter.HOOKS,
+    accepts_messages: bool = True,
+) -> list[HostCapability] | None:
+    """The capabilities a session lacks, in declaration order, out of those
+    that apply to its reporter. None when nothing was declared (a CLI older
+    than the declaration, a worker outside any session): not known is not
+    the same as missing. Without a relay (``accepts_messages`` False) ``wake``
+    is missing even on a service that has it."""
+    if declared is None:
+        return None
+    supported = {HostCapability(c) for c in declared}
+    if not accepts_messages:
         supported.discard(HostCapability.WAKE)
-    return [cap for cap in HostCapability if cap not in supported]
+    applies = _CAPABILITIES_OF[reported_by]
+    return [cap for cap in HostCapability if cap in applies and cap not in supported]
 
 
 class SessionStart(enum.StrEnum):
@@ -180,8 +185,16 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     __tablename__ = "agent_sessions"
     __table_args__ = (
         CheckConstraint(
-            "agent IN ('claude_code', 'codex', 'gemini_cli', 'agy')",
+            f"agent ~ '{SERVICE_KEY_PATTERN}' AND agent <> '{UNKNOWN_SERVICE}'",
             name="ck_agent_sessions_agent",
+        ),
+        CheckConstraint(
+            f"capabilities <@ ARRAY[{', '.join(repr(c.value) for c in HostCapability)}]::varchar[]",
+            name="ck_agent_sessions_capabilities",
+        ),
+        CheckConstraint(
+            "reported_by IN ('hooks', 'orchestrator')",
+            name="ck_agent_sessions_reported_by",
         ),
         CheckConstraint(
             "attention IN ('working', 'blocked', 'your_turn')",
@@ -224,7 +237,15 @@ class AgentSession(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         PG_UUID(as_uuid=True), nullable=True
     )
 
+    # The service that runs the session, as whoever opened it declares it:
+    # its key, the name a person reads, and what it can do. NULL name or
+    # capabilities: not declared, by a CLI that sends the key alone.
     agent: Mapped[str] = mapped_column(String(32), nullable=False)
+    agent_name: Mapped[str | None] = mapped_column(String(MAX_SERVICE_NAME_CHARS), nullable=True)
+    capabilities: Mapped[list[str] | None] = mapped_column(ARRAY(String(32)), nullable=True)
+    reported_by: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default=text("'hooks'")
+    )
     # The host's own id for the session, the retry key per opening
     # credential: a resume, or a reply lost to a timeout, finds the same row.
     host_ref: Mapped[str] = mapped_column(String(128), nullable=False)

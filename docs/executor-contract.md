@@ -125,6 +125,9 @@ In this order, in the transaction of the write:
    request returns the first answer and applies nothing. The same key with
    another request, on the same tool or another, is refused,
    `idempotency.body_mismatch` (422: stop, the executor has a defect).
+   When a person has since erased what the call wrote, the kept answer goes
+   with it and a repeat is refused, `idempotency.answer_erased` (404: the
+   step was applied; go on without its answer).
 
 Before all three, a repeat sent while the first call is still in flight (an
 upload still streaming, say) is `idempotency.in_progress` (409: retry

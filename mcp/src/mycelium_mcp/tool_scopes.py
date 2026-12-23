@@ -216,7 +216,7 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | None] = {
     # The single-valued structural doors of a NOTE follow the note, not
     # the taxonomy: they are the replacement for add_note_tag /
     # remove_note_tag (notes:write), so an assistant that could already
-    # share a note keeps that ability instead of needing tags:write.
+    # file a note in a project keeps that ability instead of needing tags:write.
     "clear_note_project": "notes:write",
     "create_note": "notes:write",
     "create_task_note": "notes:write",

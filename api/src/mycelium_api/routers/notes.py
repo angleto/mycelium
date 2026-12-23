@@ -97,6 +97,7 @@ from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import attachments as att_svc
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import entity_revisions as rev_svc
+from mycelium_core.services import note_erasure as erasure_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as svc
@@ -478,8 +479,8 @@ async def update_note(
     # the project the note still carries and 400.
     if "project_tag_id" in body.model_fields_set:
         if body.project_tag_id is None:
-            # The un-share path (docs/adr/0021): drop the project, keep
-            # the client, send the blobs back to the personal perimeter.
+            # File the note in no project (docs/adr/0021): drop the
+            # project, keep the client, re-file the blobs under no project.
             # Legal for a note, never for a task. The service needs the
             # tag id to dispatch on; no project attached = nothing to do.
             current = await svc.project_tag_for_note(ctx.session, note_id=note_id)
@@ -1303,7 +1304,7 @@ async def erase(
     note_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> NoteEraseOut:
-    res = await svc.gdpr_erase_note(
+    res = await erasure_svc.gdpr_erase_note(
         ctx.session,
         org_id=ctx.org_id,
         actor_id=ctx.user_id,
@@ -1312,6 +1313,19 @@ async def erase(
     return NoteEraseOut(
         audio_ref=res.audio_ref,
         memory_blobs_deleted=res.memory_blobs_deleted,
+        note_ids=list(res.note_ids),
+        part_ids=list(res.part_ids),
+        memory_blob_ids=list(res.memory_blob_ids),
+        attachment_ids=list(res.attachment_ids),
+        kg_fact_ids=list(res.kg_fact_ids),
+        host_note_ids=list(res.host_note_ids),
+        ingest_item_ids=list(res.ingest_item_ids),
+        email_message_ids=list(res.email_message_ids),
+        assistant_reply_ids=list(res.assistant_reply_ids),
+        email_draft_ids=list(res.email_draft_ids),
+        task_ids=list(res.task_ids),
+        comment_ids=list(res.comment_ids),
+        activity_rows_redacted=res.activity_rows_redacted,
     )
 
 

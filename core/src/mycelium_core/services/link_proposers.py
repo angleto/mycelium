@@ -41,11 +41,11 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.services import candidates as candidates_svc
 from mycelium_core.services import link_proposals as proposals
+from mycelium_core.services.link_proposals import UNLINKED_MENTION, quote_around
 from mycelium_core.services.md_anchor import render_text
 from mycelium_core.services.note_effective import effective_note_clause
 
 LINK_ADD = "builtin:link_add"
-UNLINKED_MENTION = "builtin:unlinked_mention"
 
 LINK_ADD_PER_RUN = 20
 MENTION_PER_RUN = 20
@@ -57,7 +57,6 @@ MENTION_MAX_DF_SHARE = 0.05
 # proposing; so the cap never drops below this. The decisions measure the
 # rest (precision per proposer).
 MENTION_MIN_DF_CAP = 5
-_QUOTE_CONTEXT = 80
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
@@ -94,15 +93,6 @@ async def run_link_add(session: AsyncSession, *, org_id: uuid.UUID) -> RunReport
 
 def _words(text: str) -> list[str]:
     return [w.casefold() for w in _WORD_RE.findall(text)]
-
-
-def _quote(rendered: str, title: str) -> str:
-    idx = rendered.casefold().find(title.casefold())
-    if idx < 0:
-        return ""
-    lo = max(0, idx - _QUOTE_CONTEXT)
-    hi = min(len(rendered), idx + len(title) + _QUOTE_CONTEXT)
-    return rendered[lo:hi].strip()
 
 
 async def run_unlinked_mention(session: AsyncSession, *, org_id: uuid.UUID) -> RunReport:
@@ -164,15 +154,17 @@ async def run_unlinked_mention(session: AsyncSession, *, org_id: uuid.UUID) -> R
     submitted = 0
     title_text = {nid: (t or "") for nid, t, _s in notes}
     for score, src, target, _words_t in candidates[:MENTION_PER_RUN]:
-        part_id, quote = _first_quote(rendered_by_part, src, title_text[target])
+        # The part, not its words: the queue reads the passage from it each
+        # time (``link_proposals._mention_evidence``), so it goes with the part.
+        part_id = _first_quoting_part(rendered_by_part, src, title_text[target])
         res = await proposals.submit(
             session,
             org_id=org_id,
             proposer=UNLINKED_MENTION,
             source_note_id=src,
             target_note_id=target,
-            evidence={"title": title_text[target], "quote": quote},
-            evidence_ref=f"note_part:{part_id}" if part_id else None,
+            evidence={},
+            evidence_ref=proposals.part_ref(part_id) if part_id else None,
             score=score,
         )
         if res.skipped:
@@ -182,15 +174,13 @@ async def run_unlinked_mention(session: AsyncSession, *, org_id: uuid.UUID) -> R
     return RunReport(UNLINKED_MENTION, submitted, dict(skipped))
 
 
-def _first_quote(
+def _first_quoting_part(
     rendered_by_part: dict[uuid.UUID, tuple[uuid.UUID, str]], note_id: uuid.UUID, title: str
-) -> tuple[uuid.UUID | None, str]:
+) -> uuid.UUID | None:
     for part_id, (nid, rendered) in rendered_by_part.items():
-        if nid == note_id:
-            q = _quote(rendered, title)
-            if q:
-                return part_id, q
-    return None, ""
+        if nid == note_id and quote_around(rendered, title):
+            return part_id
+    return None
 
 
 async def _written_pairs(

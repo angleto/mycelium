@@ -9,6 +9,7 @@ from mycelium_core.models.adjudication import (
     AdjudicationStep,
     AdjudicationStepKind,
 )
+from mycelium_core.models.agent_order import AgentMachine, AgentOrder
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 from mycelium_core.models.agent_session import AgentSession
 from mycelium_core.models.agent_session_exchange import (
@@ -146,6 +147,7 @@ from mycelium_core.models.note import (
     TurnRole,
 )
 from mycelium_core.models.note_coactivity import NoteCoactivity
+from mycelium_core.models.note_derivation import GenerationSource, NoteDerivation
 from mycelium_core.models.note_edge_usage import NoteEdgeUsage
 from mycelium_core.models.note_link import (
     NOTE_NOTE_LINK_KINDS,
@@ -251,6 +253,8 @@ __all__ = [
     "AdjudicationStatus",
     "AdjudicationStep",
     "AdjudicationStepKind",
+    "AgentMachine",
+    "AgentOrder",
     "AgentRun",
     "AgentRunStatus",
     "AgentSession",
@@ -318,6 +322,7 @@ __all__ = [
     "FailureCause",
     "GardenGraphSnapshot",
     "GardenHealthDaily",
+    "GenerationSource",
     "GoogleCalendarStatus",
     "GrantRevokedReason",
     "HandoffStatus",
@@ -358,6 +363,7 @@ __all__ = [
     "Necessity",
     "Note",
     "NoteCoactivity",
+    "NoteDerivation",
     "NoteEdgeUsage",
     "NoteKind",
     "NoteMaturity",

@@ -54,7 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core import db as db_ctx
 from mycelium_core.ai_providers import LLMProvider, LocalLLM, get_llm
-from mycelium_core.errors import DomainError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_run import AgentRun, AgentRunStatus
 from mycelium_core.models.agent_worker import AgentWorker
@@ -67,7 +67,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import ExecKind, Task
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, billing, handoff_form
+from mycelium_core.services import audit, billing, handoff_form, note_derivation
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import memory as memory_svc
@@ -159,7 +159,7 @@ async def _assigned_executor(session: AsyncSession, *, task_id: uuid.UUID) -> Ex
 
 
 async def _build_context(
-    session: AsyncSession, *, org_id: uuid.UUID, task: Task
+    session: AsyncSession, *, org_id: uuid.UUID, task: Task, reads: note_derivation.ReadSet
 ) -> list[tuple[str, str]]:
     """Small, deterministic context: the task title/description, the
     titles/bodies of the notes already linked to it, and (docs/adr/0025
@@ -167,7 +167,11 @@ async def _build_context(
     handoffs for the task: each predecessor's title + the handoff
     message + the artifact note title/body. Kept compact and
     order-stable (notes by created_at,id; handoffs by created_at,id) so
-    a scripted provider yields a reproducible run."""
+    a scripted provider yields a reproducible run.
+
+    Every note whose text goes into the prompt goes into ``reads`` with
+    the text read, and so does what a task in the prompt was written from:
+    what the run writes is written from it (docs/adr/0106)."""
     lines = [f"Task: {task.title}"]
     if task.description:
         lines.append(f"Description: {task.description}")
@@ -179,10 +183,15 @@ async def _build_context(
     # not the dropped ``transcript`` column.
     from mycelium_core.services.notes import get_body as _get_body
 
+    # The task's title and description, and its predecessors' titles, enter
+    # the prompt: a task a model wrote from a note brings that note with it.
+    await reads.read_outputs(session, task_ids=[task.id, *(pred.id for _, pred, _ in incoming)])
     for ho, pred, note in incoming:
         lines.append(f"Handoff from [{pred.title}]: {ho.message}")
         if note is not None:
-            body = (await _get_body(session, note_id=note.id)).strip()[:500]
+            full = await _get_body(session, note_id=note.id)
+            reads.add_note(note.id, full)
+            body = full.strip()[:500]
             lines.append(f"Handoff artifact[{note.title or 'untitled'}]: {body}")
     # docs/adr/0029 P3: notes linked to the task come through the
     # typed link (any kind) instead of the legacy ``Note.task_id``.
@@ -203,8 +212,9 @@ async def _build_context(
         else []
     )
     for n in linked:
-        body = (await _get_body(session, note_id=n.id)).strip()
-        snippet = body[:500]
+        full = await _get_body(session, note_id=n.id)
+        reads.add_note(n.id, full)
+        snippet = full.strip()[:500]
         lines.append(f"Note[{n.title or 'untitled'}]: {snippet}")
     return [("user", "\n".join(lines))]
 
@@ -217,10 +227,17 @@ async def _run_tool(
     run: AgentRun,
     task: Task,
     action: _Action,
+    reads: note_derivation.ReadSet,
+    model_id: str,
 ) -> str | None:
     """Execute one allowlisted tool as the actor (RLS + require_role
     inside each service call). Returns a short observation string for
     the next prompt, or ``None`` for ``finish`` (handled by the caller).
+
+    The observations of ``read_task_notes``, ``recall_memory`` and
+    ``search`` are counts: no text of a note or a blob reaches the model
+    through them, so they add nothing to ``reads``. The writes hold and
+    record ``reads`` (:func:`_write_note`, :func:`_write_memory`).
 
     Pre-condition: ``action.tool`` is in :data:`TOOL_ALLOWLIST` (the
     caller blocks anything else BEFORE side effects)."""
@@ -300,13 +317,15 @@ async def _run_tool(
         )
         return f"search:{len(search_hits)}"
     if tool == "append_work_note":
-        note = await notes_svc.create_note_for_task(
+        note = await _write_note(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            task_id=task.id,
+            task=task,
             title=str(args["title"]) if args.get("title") else None,
             text=str(args.get("text") or ""),
+            reads=reads,
+            model_id=model_id,
         )
         # Record the artifact note id (the last appended note is the
         # work artifact; a later explicit ``finish`` output supersedes
@@ -315,6 +334,7 @@ async def _run_tool(
         await session.flush()
         return f"note:{note.id}"
     if tool == "write_handoff":
+        await reads.hold(session)
         handoff = await handoff_svc.write(
             session,
             org_id=org_id,
@@ -322,23 +342,22 @@ async def _run_tool(
             task_id=task.id,
             handoff=handoff_form.from_model(args),
         )
+        if reads:
+            await note_derivation.record_reads(
+                session, org_id=org_id, reads=reads, part_id=handoff.part_id
+            )
         return f"handoff:{handoff.part_id}"
     if tool == "write_memory":
-        blob = await memory_svc.write_blob(
+        blob_id = await _write_memory(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            project_id=None,
-            text_body=str(args.get("text") or ""),
+            task=task,
+            text=str(args.get("text") or ""),
             operation_id=f"agentrun:{run.id}:{run.steps}:mem",
-            namespace="agent",
-            sources=[("task", str(task.id))],
-            channel_key=_AGENT_CHANNEL,
-            # A run's working memory is about its task: it stays in its
-            # origin until someone widens it (docs/adr/0123).
-            reach=Reach.project,
+            reads=reads,
         )
-        return f"mem:{blob.id}"
+        return f"mem:{blob_id}"
     if tool == "set_task_state":
         state_id = uuid.UUID(str(args["state_id"]))
         await tasks_svc.set_state(
@@ -361,6 +380,69 @@ def _model_id(executor: Executor) -> str:
     return executor.model_id or "agent"
 
 
+async def _write_note(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task: Task,
+    title: str | None,
+    text: str,
+    reads: note_derivation.ReadSet,
+    model_id: str,
+) -> Note:
+    """A note the run writes, linked to the task. Written from what the run
+    read: the sources are held first (refused if one was erased or changed
+    since it was read), and the note records them and the model that wrote
+    it, so the erasure of a source reaches it (docs/adr/0106). A run that
+    read no note has no source to record, and its note is written as before."""
+    await reads.hold(session)
+    note = await notes_svc.create_note_for_task(
+        session, org_id=org_id, actor_id=actor_id, task_id=task.id, title=title, text=text
+    )
+    if reads:
+        note.origin_model_id = model_id
+        await session.flush()
+        await note_derivation.record_reads(
+            session, org_id=org_id, reads=reads, derived_note_id=note.id
+        )
+    return note
+
+
+async def _write_memory(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task: Task,
+    text: str,
+    operation_id: str,
+    reads: note_derivation.ReadSet,
+) -> uuid.UUID:
+    """A memory blob on the agent channel, citing the task and what the run
+    read, held first (docs/adr/0106)."""
+    await reads.hold(session)
+    blob = await memory_svc.write_blob(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        project_id=None,
+        text_body=text,
+        operation_id=operation_id,
+        namespace="agent",
+        sources=[
+            ("task", str(task.id)),
+            *(("note", str(n)) for n in sorted(reads.notes, key=str)),
+            *(("email_message", str(m)) for m in sorted(reads.email_messages, key=str)),
+        ],
+        channel_key=_AGENT_CHANNEL,
+        # A run's working memory is about its task: it stays in its origin
+        # until someone widens it (docs/adr/0123).
+        reach=Reach.project,
+    )
+    return blob.id
+
+
 async def _finalize_artifact(
     session: AsyncSession,
     *,
@@ -369,37 +451,36 @@ async def _finalize_artifact(
     run: AgentRun,
     task: Task,
     output: str,
+    reads: note_derivation.ReadSet,
+    model_id: str,
 ) -> None:
     """Ensure the run has a Proposal-A work-note artifact. If the agent
     already appended one (``artifact_note_id`` set) keep it; otherwise
     create the final answer as the artifact note linked to the task. A
     memory blob on the ``agent`` channel mirrors the artifact so it is
-    recallable by later runs."""
+    recallable by later runs. Both record what the run read."""
     if run.artifact_note_id is None:
-        note = await notes_svc.create_note_for_task(
+        note = await _write_note(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            task_id=task.id,
+            task=task,
             title=f"Agent result: {task.title}"[:120],
             text=output,
+            reads=reads,
+            model_id=model_id,
         )
         run.artifact_note_id = note.id
         await session.flush()
     if output.strip():
-        await memory_svc.write_blob(
+        await _write_memory(
             session,
             org_id=org_id,
             actor_id=actor_id,
-            project_id=None,
-            text_body=output,
+            task=task,
+            text=output,
             operation_id=f"agentrun:{run.id}:final:mem",
-            namespace="agent",
-            sources=[("task", str(task.id))],
-            channel_key=_AGENT_CHANNEL,
-            # A run's working memory is about its task: it stays in its
-            # origin until someone widens it (docs/adr/0123).
-            reach=Reach.project,
+            reads=reads,
         )
 
 
@@ -651,7 +732,12 @@ async def _drive(
     state (succeeded|failed|cancelled|blocked). Never raises for a
     provider error (captured as status=failed) or a guardrail stop."""
     budget: Decimal | None = executor.credit_budget
-    history: list[tuple[str, str]] = await _build_context(session, org_id=org_id, task=task)
+    # What enters the model's context in this run (docs/adr/0106): every
+    # write of the run holds it and records it.
+    reads = note_derivation.ReadSet()
+    history: list[tuple[str, str]] = await _build_context(
+        session, org_id=org_id, task=task, reads=reads
+    )
     system = (
         "You are a Mycelium work agent executing a single assigned task. "
         'Respond with a JSON object {"tool": name, "args": {...}}. '
@@ -731,6 +817,8 @@ async def _drive(
                 run=run,
                 task=task,
                 action=action,
+                reads=reads,
+                model_id=_model_id(executor),
             )
         except DomainError as exc:
             # An allowlisted tool that failed its own validation (bad
@@ -748,14 +836,25 @@ async def _drive(
         # artifact from whatever the last output was (bounded success).
         last_output = last_output or f"Agent reached the step limit on: {task.title}"
 
-    await _finalize_artifact(
-        session,
-        org_id=org_id,
-        actor_id=actor_id,
-        run=run,
-        task=task,
-        output=last_output,
-    )
+    try:
+        await _finalize_artifact(
+            session,
+            org_id=org_id,
+            actor_id=actor_id,
+            run=run,
+            task=task,
+            output=last_output,
+            reads=reads,
+            model_id=_model_id(executor),
+        )
+    except (NotFoundError, ConflictError) as exc:
+        # A note the run read was erased, or changed, while it ran: nothing
+        # is written from what it read (docs/adr/0106).
+        run.status = AgentRunStatus.failed
+        run.error = _truncate(f"finish: {exc}")
+        run.ended_at = dt.datetime.now(tz=dt.UTC)
+        await session.flush()
+        return
     run.status = AgentRunStatus.succeeded
     run.ended_at = dt.datetime.now(tz=dt.UTC)
     await session.flush()

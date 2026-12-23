@@ -35,7 +35,7 @@ from mycelium_core.models.ingest_connector import IngestItem, RoutingState
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.services import ingest_routing as routing
-from mycelium_core.services import notes as notes_svc
+from mycelium_core.services import note_erasure
 from mycelium_worker import ingest_routing as worker_routing
 
 # The delivery's autouse fixture: the deterministic bag-of-words embedder.
@@ -203,7 +203,7 @@ async def test_an_erasure_while_the_router_scores_does_not_deadlock(
 
     async def erase() -> None:
         async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
-            await notes_svc.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
+            await note_erasure.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
 
     router = asyncio.create_task(_route(w, res.item_id))
     await scored.wait()

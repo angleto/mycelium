@@ -40,6 +40,7 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_link import NoteNoteLink
+from mycelium_core.services import note_derivation
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services.llm_resolver import resolve_llm
 from mycelium_core.services.note_effective import DECLINED
@@ -278,6 +279,10 @@ async def distill_note(
     # Migration 0016: the source's project lives in the junction;
     # carry it over so the distillation lands in the same project.
     source_project_id = await notes_svc.project_tag_for_note(session, note_id=source.id)
+    # Before the first write: an erasure of the source and this generation
+    # are serialized here, and a source erased or edited while the model was
+    # reading it writes nothing (services.note_derivation).
+    await note_derivation.hold_sources(session, read={source.id: body})
     distilled = await notes_svc.create_note(
         session,
         org_id=org_id,
@@ -321,7 +326,9 @@ async def distill_note(
             created_by=identity_id,
         )
     )
-    await session.flush()
+    await note_derivation.record(
+        session, org_id=org_id, derived_note_id=distilled.id, source_note_ids=[source.id]
+    )
     return DistillationResult(
         distilled_note_id=distilled.id, model_id=model_id, created=True, review_state=_BORN
     )
@@ -385,13 +392,12 @@ async def _existing_humus(
     ).scalar_one_or_none()
 
 
-async def _assemble_bodies(session: AsyncSession, notes: list[Note]) -> str:
+def _assemble_bodies(notes: list[Note], bodies: dict[uuid.UUID, str]) -> str:
     """Title + head-of-body for each source, bounded per source, joined with
     separators -- the LLM input for a synthesis."""
     parts: list[str] = []
     for n in notes:
-        body = await notes_svc.get_body(session, note_id=n.id)
-        head = (body or "").strip()[:_PER_SOURCE_CHARS]
+        head = (bodies[n.id] or "").strip()[:_PER_SOURCE_CHARS]
         title = (n.title or "").strip()
         parts.append(f"## {title or 'untitled'}\n{head}".strip())
     return "\n\n---\n\n".join(parts)
@@ -420,7 +426,8 @@ async def _synthesise_humus(
     existing = await _existing_humus(session, org_id=org_id, kind=kind, signature=signature)
     if existing is not None:
         return HumusResult(note_id=existing, model_id="cached", created=False)
-    body = await _assemble_bodies(session, sources)
+    read = {src.id: await notes_svc.get_body(session, note_id=src.id) for src in sources}
+    body = _assemble_bodies(sources, read)
     if not body.strip():
         raise DomainError(MessageCode.DOMAIN_ERROR)
     if synthesized_text is not None and synthesized_text.strip():
@@ -437,6 +444,8 @@ async def _synthesise_humus(
         )
         res = await provider.complete(system=system_prompt, messages=[("user", body)])
         text, model_id = res.text, res.model_id
+    # Before the first write (services.note_derivation).
+    await note_derivation.hold_sources(session, read=read)
     note = await notes_svc.create_note(
         session,
         org_id=org_id,
@@ -471,7 +480,12 @@ async def _synthesise_humus(
                 created_by=identity_id,
             )
         )
-    await session.flush()
+    await note_derivation.record(
+        session,
+        org_id=org_id,
+        derived_note_id=note.id,
+        source_note_ids=[src.id for src in sources],
+    )
     return HumusResult(note_id=note.id, model_id=model_id, created=True)
 
 

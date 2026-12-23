@@ -12,6 +12,12 @@ Session discipline mirrors ``telegram_assistant``: claiming (mark running)
 and drafting run in separate tenant sessions so a slow model call never
 holds the queue row lock. The worker (``mycelium_worker.email_responder``)
 enumerates workspaces and drives these two steps per org.
+
+What the draft is written from is recorded (docs/adr/0106): every message of
+the thread and every memory blob retrieved for context enter the prompt, so
+they go into the job's ``note_derivation.ReadSet`` (a blob by what it was
+written from); the draft holds them when it is stored and records them, and
+the erasure of a note, or of the message a note was made from, reaches it.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.email import EmailMessage, EmailResponderJob
 from mycelium_core.services import email as email_svc
 from mycelium_core.services import memory as memory_svc
+from mycelium_core.services import note_derivation
 from mycelium_core.services.llm_resolver import resolve_llm
 
 _log = logging.getLogger("mycelium.email_responder")
@@ -99,16 +106,21 @@ async def generate_draft(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     job: EmailResponderJob,
+    reads: note_derivation.ReadSet,
     provider: LLMProvider | None = None,
 ) -> tuple[str, str | None]:
     """Produce the draft text (and the model id that wrote it) for a job:
     the latest message + its thread + the account's tagged email memory, in
     one metered completion. ``provider`` is injectable for tests; in prod the
-    metered per-org provider is resolved."""
+    metered per-org provider is resolved. What enters the prompt goes into
+    ``reads``."""
     msg = await email_svc.get_message(session, org_id=org_id, message_id=job.message_id)
     thread = await email_svc.get_thread_for_message(
         session, org_id=org_id, message_id=job.message_id
     )
+    reads.add_message(msg.id)
+    for m in thread:
+        reads.add_message(m.id)
     # Ground the draft in the account's tagged email memory (best-effort: a
     # retrieval/embed hiccup must not fail the draft).
     context_texts: list[str] = []
@@ -127,10 +139,13 @@ async def generate_draft(
                 tag_ids=default_tags or None,
                 limit=_CONTEXT_HITS,
             )
+            used: list[uuid.UUID] = []
             for h in hits:
                 text = (getattr(h.blob, "text", None) or "").strip()[:_CONTEXT_BODY_MAX]
                 if text:
                     context_texts.append(text)
+                    used.append(h.blob.id)
+            await reads.read_blobs(session, used)
         except Exception:  # context is a nicety, not a requirement
             _log.warning("email draft: context retrieval failed for job=%s", job.id)
 
@@ -163,9 +178,14 @@ async def draft_job(
     if job is None:
         raise NotFoundError(MessageCode.EMAIL_DRAFT_NOT_FOUND)
     try:
+        reads = note_derivation.ReadSet()
         draft, model_id = await generate_draft(
-            session, org_id=org_id, actor_id=actor_id, job=job, provider=provider
+            session, org_id=org_id, actor_id=actor_id, job=job, reads=reads, provider=provider
         )
+        # Before the draft is stored: what it was written from is held, and
+        # refused if an erasure reached it while the model was writing.
+        await reads.hold(session)
+        await note_derivation.record_reads(session, org_id=org_id, reads=reads, email_job_id=job.id)
         job.draft_reply = draft
         job.origin_model_id = model_id
         job.status = "drafted"

@@ -8306,6 +8306,230 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Machines
+         * @description The machines that can start agents in this workspace: which are heard,
+         *     and what each offers (projects, services, models, permission modes).
+         */
+        get: operations["list_agent_machines_agents_machines_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/machines/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Agent Machine
+         * @description Say what this machine offers now, whole: what is left out is no longer
+         *     offered. The same credential and name find the same machine.
+         */
+        post: operations["register_agent_machine_agents_machines_register_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/machines/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Poll Agent Machine
+         * @description Say the machine is there and take what waits for it: every stop, or
+         *     else one order.
+         */
+        post: operations["poll_agent_machine_agents_machines_poll_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/machines/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Agent Machine
+         * @description Stop every session of one of your machines, and the orders that would
+         *     open one. A machine that is off is given the stop first thing when it is
+         *     back. Read what became of each with agents.stops. Yours to decide: over
+         *     MCP it is a proposal you confirm.
+         */
+        post: operations["stop_agent_machine_agents_machines_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/machines/forget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Forget Agent Machine
+         * @description Remove a machine of yours that is no longer heard, with its orders.
+         */
+        post: operations["forget_agent_machine_agents_machines_forget_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Orders
+         * @description The latest orders to start an agent in this workspace, with what became
+         *     of each: its machine, service and state, never its instruction.
+         */
+        get: operations["list_agent_orders_agents_orders_get"];
+        put?: never;
+        /**
+         * Write Agent Order
+         * @description Order one of your machines to start an agent, on a task or an
+         *     instruction. It starts at most once, within five minutes or never. Yours
+         *     to decide: over MCP it is a proposal you confirm.
+         */
+        post: operations["write_agent_order_agents_orders_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/orders/{order_id}/instruction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Agent Order Words
+         * @description The instruction of an order you wrote. Nobody else reads it here: its
+         *     machine is given it when it takes the order.
+         */
+        get: operations["agent_order_words_agents_orders__order_id__instruction_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/orders/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw Agent Order
+         * @description Take back an order you wrote. If its machine is already starting it,
+         *     the session it becomes is asked to end. Yours to decide: over MCP it is a
+         *     proposal you confirm.
+         */
+        post: operations["withdraw_agent_order_agents_orders_withdraw_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/orders/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report Agent Order
+         * @description Say what became of an order this machine took. The first answer
+         *     counts, however late it comes. Answered as not found, the person removed
+         *     the machine meanwhile: end the session it started.
+         */
+        post: operations["report_agent_order_agents_orders_report_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/agents/stops": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Stops
+         * @description What became of the stops you asked for, one per session.
+         */
+        get: operations["list_agent_stops_agents_stops_get"];
+        put?: never;
+        /**
+         * Stop All Agents
+         * @description Stop every session you opened, on every machine and in a terminal too,
+         *     and the orders that would open one. As agents.machine_stop otherwise.
+         *     Yours to decide: over MCP it is a proposal you confirm.
+         */
+        post: operations["stop_all_agents_agents_stops_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/today": {
         parameters: {
             query?: never;
@@ -9169,7 +9393,9 @@ export interface paths {
          *     ``outcome`` says which happened: ``created``, ``updated``, ``unchanged``
          *     (the same payload again: the first answer is replayed), ``kept_local_edits``
          *     (someone edited it in Mycelium since: their edit stays) or
-         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back).
+         *     ``target_deleted`` (it was deleted in Mycelium and is not brought back) or
+         *     ``erased`` (a person erased it: nothing is written, and nothing of this
+         *     payload is kept).
          */
         post: operations["deliver_api_v1_ingest_post"];
         delete?: never;
@@ -11214,6 +11440,43 @@ export interface components {
             /** Is Active */
             is_active?: boolean | null;
         };
+        /** AgentMachineOut */
+        AgentMachineOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Mine
+             * @description Registered by you: only its person orders it.
+             */
+            mine: boolean;
+            /**
+             * Heard
+             * @description It asked for work within the last minute. An order to one that is not heard is refused.
+             */
+            heard: boolean;
+            /**
+             * Heard At
+             * Format: date-time
+             */
+            heard_at: string;
+            /**
+             * Seats
+             * @description How many agents it runs at once.
+             */
+            seats: number;
+            /**
+             * Projects
+             * @description The projects it may work in, by name.
+             */
+            projects: string[];
+            /** Services */
+            services: components["schemas"]["AgentService"][];
+        };
         /**
          * AgentMode
          * @description How a report counts agents' time (docs/adr/0083): ``elapsed``, the
@@ -11221,6 +11484,59 @@ export interface components {
          * @enum {string}
          */
         AgentMode: "elapsed" | "sum";
+        /** AgentOrderOut */
+        AgentOrderOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Machine Id
+             * Format: uuid
+             */
+            machine_id: string;
+            /** Machine */
+            machine: string;
+            /**
+             * Mine
+             * @description Written by you.
+             */
+            mine: boolean;
+            /** Project */
+            project: string;
+            /** Task Id */
+            task_id: string | null;
+            /** Service */
+            service: string;
+            /** Service Name */
+            service_name: string | null;
+            /** Model */
+            model: string | null;
+            mode: components["schemas"]["PermissionMode"];
+            /** Worktree */
+            worktree: boolean;
+            /** @description queued; claimed (its machine took it); started (see session_id); refused or failed (see reason); withdrawn; expired (nobody took it within five minutes: it never starts); uncertain (taken over two minutes ago and not reported: it may have started). Nothing is started again on its own. */
+            status: components["schemas"]["OrderStatus"];
+            /**
+             * Status Since
+             * Format: date-time
+             */
+            status_since: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            reason: components["schemas"]["OrderReason"] | null;
+            /**
+             * Stop Asked
+             * @description Withdrawn while its machine was starting it: the session it becomes is asked to end.
+             */
+            stop_asked: boolean;
+            /** Session Id */
+            session_id: string | null;
+        };
         /** AgentRunOut */
         AgentRunOut: {
             /**
@@ -11260,6 +11576,31 @@ export interface components {
          * @enum {string}
          */
         AgentRunStatus: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "blocked";
+        /**
+         * AgentService
+         * @description One service a machine can run, as its driver declares it.
+         */
+        AgentService: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+            /**
+             * Models
+             * @description The models an order may name. Empty: only the service's own default.
+             */
+            models?: string[];
+            /**
+             * Modes
+             * @description The permission modes its driver can honour, within the machine's ceiling.
+             */
+            modes: components["schemas"]["PermissionMode"][];
+            /**
+             * Capabilities
+             * @description What it can do, complete: one not named is missing.
+             */
+            capabilities?: components["schemas"]["HostCapability"][];
+        };
         /**
          * AgentTokenCreateIn
          * @description Mint a long-lived bearer credential for MCP / external automation.
@@ -12417,6 +12758,27 @@ export interface components {
          * @enum {string}
          */
         ClaimStatus: "supported" | "unsupported" | "contradicted" | "unclear";
+        /** ClaimedOrderOut */
+        ClaimedOrderOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Project */
+            project: string;
+            /** Task Id */
+            task_id: string | null;
+            /** Instruction */
+            instruction: string | null;
+            /** Service */
+            service: string;
+            /** Model */
+            model: string | null;
+            mode: components["schemas"]["PermissionMode"];
+            /** Worktree */
+            worktree: boolean;
+        };
         /** ClientCreateIn */
         ClientCreateIn: {
             /** Name */
@@ -13554,6 +13916,14 @@ export interface components {
              */
             job_id: string;
         };
+        /**
+         * DrivenFailure
+         * @description Why an orchestrator could not carry out a message. A value and not
+         *     words: a program's words name folders, which stay on their machine
+         *     (docs/adr/0121, amendment of 2026-12-22, decision 4).
+         * @enum {string}
+         */
+        DrivenFailure: "service_failed" | "session_gone" | "still_running";
         /**
          * EditSessionSealIn
          * @description Body of ``POST /{tasks|notes}/{id}/edit-session/seal``.
@@ -15940,11 +16310,12 @@ export interface components {
         };
         /**
          * HostCapability
-         * @description Declared host capabilities surfaced on the sessions page and ``workers_list``
-         *     (docs/adr/0078, amendment of 2026-12-17).
+         * @description What a session's service can do, as whoever opens the session declares
+         *     it (docs/adr/0078, amendment of 2026-12-17). Closed, unlike the services:
+         *     the page has words for each and the server acts on some.
          * @enum {string}
          */
-        HostCapability: "live_registry" | "lifecycle_events" | "context_injection" | "wake" | "usage_export" | "hub_session_id";
+        HostCapability: "live_registry" | "lifecycle_events" | "context_injection" | "wake" | "usage_export" | "hub_session_id" | "resume" | "permission_prompts" | "messages_in_turn";
         /**
          * IdentityKind
          * @enum {string}
@@ -16261,7 +16632,7 @@ export interface components {
          * @description What the last delivery of a reference did.
          * @enum {string}
          */
-        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted";
+        IngestOutcome: "created" | "updated" | "unchanged" | "kept_local_edits" | "target_deleted" | "erased";
         /**
          * IngestPullConnectorCreateIn
          * @description Create a connector that reads from an external source the person
@@ -17556,6 +17927,70 @@ export interface components {
             /** Matches */
             matches: components["schemas"]["LookupMatchOut"][];
         };
+        /** MachineForgottenOut */
+        MachineForgottenOut: {
+            /**
+             * Machine Id
+             * Format: uuid
+             */
+            machine_id: string;
+        };
+        /** MachinePollIn */
+        MachinePollIn: {
+            /**
+             * Machine Id
+             * Format: uuid
+             */
+            machine_id: string;
+            /**
+             * Free Seats
+             * @description 0 takes no order; stops come anyway.
+             */
+            free_seats: number;
+        };
+        /** MachinePollOut */
+        MachinePollOut: {
+            /**
+             * Stops
+             * @description End these sessions before anything else. Handed out at every call until each has an outcome.
+             */
+            stops: components["schemas"]["PendingStopOut"][];
+            /** @description An order that is now this machine's, handed out once. None while there are stops. */
+            order: components["schemas"]["ClaimedOrderOut"] | null;
+        };
+        /** MachineRefIn */
+        MachineRefIn: {
+            /**
+             * Machine Id
+             * Format: uuid
+             */
+            machine_id: string;
+        };
+        /** MachineRegisterIn */
+        MachineRegisterIn: {
+            /**
+             * Name
+             * @description The machine's label, the one its sessions are opened with.
+             */
+            name: string;
+            /**
+             * Projects
+             * @description The projects it may work in: names, never paths.
+             */
+            projects: string[];
+            /** Seats */
+            seats: number;
+            /** Services */
+            services: components["schemas"]["AgentService"][];
+        };
+        /** MachinesOut */
+        MachinesOut: {
+            /**
+             * Machines
+             * @description Yours first, then the last heard.
+             */
+            machines: components["schemas"]["AgentMachineOut"][];
+        };
         /**
          * McpConnectionConsentOut
          * @description Where to send the person's browser to consent at the server.
@@ -17856,7 +18291,7 @@ export interface components {
              * Format: uuid
              */
             blob_id: string;
-            /** @description 'workspace': recalled from every project, labelled with its origin; 'project': recalled from its origin project only. */
+            /** @description Which searches return the memory, never who reads it: every workspace member reads every memory. 'workspace': every search, labelled with its origin; 'project': a search filtered on its origin project or naming no project, not one filtered on another project. */
             reach: components["schemas"]["Reach"];
             /** @description The reach you read on the memory. If it changed since, nothing changes and the refusal names the current one. */
             expected_reach: components["schemas"]["Reach"];
@@ -18300,12 +18735,41 @@ export interface components {
             /** Extra Tag Ids */
             extra_tag_ids?: string[];
         };
-        /** NoteEraseOut */
+        /**
+         * NoteEraseOut
+         * @description What the erasure removed, by kind (docs/adr/0106).
+         */
         NoteEraseOut: {
             /** Audio Ref */
             audio_ref: string | null;
             /** Memory Blobs Deleted */
             memory_blobs_deleted: number;
+            /** Note Ids */
+            note_ids: string[];
+            /** Part Ids */
+            part_ids: string[];
+            /** Memory Blob Ids */
+            memory_blob_ids: string[];
+            /** Attachment Ids */
+            attachment_ids: string[];
+            /** Kg Fact Ids */
+            kg_fact_ids: string[];
+            /** Host Note Ids */
+            host_note_ids: string[];
+            /** Ingest Item Ids */
+            ingest_item_ids: string[];
+            /** Email Message Ids */
+            email_message_ids: string[];
+            /** Assistant Reply Ids */
+            assistant_reply_ids: string[];
+            /** Email Draft Ids */
+            email_draft_ids: string[];
+            /** Task Ids */
+            task_ids: string[];
+            /** Comment Ids */
+            comment_ids: string[];
+            /** Activity Rows Redacted */
+            activity_rows_redacted: number;
         };
         /**
          * NoteHistoryEventOut
@@ -19349,6 +19813,105 @@ export interface components {
             /** @description The act that runs, as the person's, when they pick it. */
             act?: components["schemas"]["ActOut"] | null;
         };
+        /** OrderInstructionOut */
+        OrderInstructionOut: {
+            /**
+             * Order Id
+             * Format: uuid
+             */
+            order_id: string;
+            /** Instruction */
+            instruction: string | null;
+        };
+        /**
+         * OrderReason
+         * @description Why a machine did not start an order.
+         * @enum {string}
+         */
+        OrderReason: "project_not_allowed" | "service_not_allowed" | "mode_not_allowed" | "no_free_seat" | "folder_in_use" | "worktree_failed" | "service_not_found" | "service_not_signed_in" | "service_failed";
+        /** OrderRefIn */
+        OrderRefIn: {
+            /**
+             * Order Id
+             * Format: uuid
+             */
+            order_id: string;
+        };
+        /** OrderReportIn */
+        OrderReportIn: {
+            /**
+             * Order Id
+             * Format: uuid
+             */
+            order_id: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "started" | "refused" | "failed";
+            /**
+             * Session Id
+             * @description With started, and only with it: the session it became.
+             */
+            session_id?: string | null;
+            /** @description With refused (outside the machine's limits) or failed (it tried). A value and not words: a program's words name folders. */
+            reason?: components["schemas"]["OrderReason"] | null;
+        };
+        /**
+         * OrderStatus
+         * @description What a person reads: the states stored, and two the time decides.
+         * @enum {string}
+         */
+        OrderStatus: "queued" | "claimed" | "started" | "refused" | "failed" | "withdrawn" | "expired" | "uncertain";
+        /** OrderWriteIn */
+        OrderWriteIn: {
+            /**
+             * Machine Id
+             * Format: uuid
+             */
+            machine_id: string;
+            /**
+             * Project
+             * @description One of the machine's, by name.
+             */
+            project: string;
+            /**
+             * Service
+             * @description The key of one of the machine's services.
+             */
+            service: string;
+            /** @description What it may do without asking: read_only; ask (before acting); edit (files, without asking); never_ask. */
+            mode: components["schemas"]["PermissionMode"];
+            /**
+             * Task Id
+             * @description The task to work on. This, an instruction, or both.
+             */
+            task_id?: string | null;
+            /**
+             * Instruction
+             * @description What to do, up to 8000 characters. The order shows it to its author alone, but from the start it is the first prompt of the session, which the workspace reads, redacted, like any last prompt.
+             */
+            instruction?: string | null;
+            /**
+             * Model
+             * @description One of the service's models; left out, its own default.
+             */
+            model?: string | null;
+            /**
+             * Worktree
+             * @description Work in a working copy of its own, beside the others.
+             * @default true
+             */
+            worktree?: boolean;
+        };
+        /** OrdersOut */
+        OrdersOut: {
+            /**
+             * Orders
+             * @description Newest first. Never the instruction.
+             */
+            orders: components["schemas"]["AgentOrderOut"][];
+        };
         /**
          * OutsideItem
          * @description One effect or resource that lives outside the hub.
@@ -19896,6 +20459,32 @@ export interface components {
              */
             decisions: components["schemas"]["mycelium_core__operations__decisions__DecisionOut"][];
         };
+        /** PendingStopOut */
+        PendingStopOut: {
+            /**
+             * Message Id
+             * Format: uuid
+             * @description Report it with sessions.message_outcome.
+             */
+            message_id: string;
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /** Host Ref */
+            host_ref: string;
+            /** Service */
+            service: string;
+        };
+        /**
+         * PermissionMode
+         * @description What an agent may do without asking, ours and not a service's: each
+         *     driver maps it to its own. Declared from the tightest to the loosest: a
+         *     machine's ceiling allows the ones up to it.
+         * @enum {string}
+         */
+        PermissionMode: "read_only" | "ask" | "edit" | "never_ask";
         /**
          * Phase
          * @description What the reporter is told of their report. Derived when read from the
@@ -20516,10 +21105,12 @@ export interface components {
         RateUnit: "token" | "audio_min" | "tts_char" | "gb_month";
         /**
          * Reach
-         * @description How far a memory is recalled from (docs/adr/0123, migration 0099).
+         * @description Which searches return a memory (docs/adr/0123, migration 0099); never
+         *     who reads it, which is every member of the workspace.
          *
-         *     ``project``: from its origin project only. ``workspace``: from every
-         *     project of the workspace, labelled with its origin. The origin itself is
+         *     ``project``: a search filtered on its origin project, or naming no
+         *     project; not one filtered on another project. ``workspace``: every
+         *     search, labelled with its origin. The origin itself is
          *     ``project_id`` and does not move with the reach (ADR-0114).
          * @enum {string}
          */
@@ -21369,7 +21960,7 @@ export interface components {
          *     scores exactly ``0.2/(60+rank)`` whatever its cosine was. Empty on
          *     the entity-code path, where nothing was ranked.
          *
-         *     ``scope`` says which boundary the row was retrieved under, ``org`` or ``project``, and
+         *     ``scope`` says which filter the row was retrieved under, ``org`` or ``project``, and
          *     ``model_id`` is the backing blob's embedding model, where ``none`` means the row is
          *     keyword-only and carries no dense vector. Both had been on the MCP surface for some time
          *     and on this one not at all, although the two run the same function: a REST caller could
@@ -21573,13 +22164,6 @@ export interface components {
             sent_id: string;
         };
         /**
-         * SessionAgent
-         * @description Which host runs the session. ``unknown`` is never stored: it is how a
-         *     worker opened outside any session is shown, so the page stays complete.
-         * @enum {string}
-         */
-        SessionAgent: "claude_code" | "codex" | "gemini_cli" | "agy";
-        /**
          * SessionAlertLevel
          * @description Which waiting sessions are told to their person: every one, only
          *     those that cannot go on without them, or none.
@@ -21709,7 +22293,7 @@ export interface components {
             delivered: boolean;
             /**
              * Failure
-             * @description Why it could not be written, when it was not.
+             * @description Why it could not be written, when it was not. From an orchestrator: service_failed, session_gone or still_running, and no words.
              */
             failure?: string | null;
         };
@@ -21747,8 +22331,26 @@ export interface components {
         };
         /** SessionOpenIn */
         SessionOpenIn: {
-            /** @description Which host runs the session. */
-            agent: components["schemas"]["SessionAgent"];
+            /**
+             * Agent
+             * @description The key of the service that runs the session, as its adapter declares it (claude_code, for one). Any service may name itself: the server keeps no list.
+             */
+            agent: string;
+            /**
+             * Agent Name
+             * @description The name a person reads for the service. Left out, the one an earlier opening gave is kept; without any, its key is shown.
+             */
+            agent_name?: string | null;
+            /**
+             * Capabilities
+             * @description What the service can do in this session, complete: one not named is shown as missing. Left out, not declared.
+             */
+            capabilities?: components["schemas"]["HostCapability"][] | null;
+            /**
+             * @description Who reports the session from now on: the host's own hooks, or the orchestrator that drives it. Said on every opening.
+             * @default hooks
+             */
+            reported_by?: components["schemas"]["SessionReporter"];
             /**
              * Host Ref
              * @description The host's own id for the session (Claude Code's session_id). Opening again with the same one, from the same credential, returns the same session.
@@ -21822,7 +22424,11 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            agent: components["schemas"]["SessionAgent"];
+            /** Agent */
+            agent: string;
+            /** Agent Name */
+            agent_name: string | null;
+            reported_by: components["schemas"]["SessionReporter"];
             /** Project */
             project: string | null;
             /** Machine */
@@ -21856,9 +22462,18 @@ export interface components {
         };
         /** SessionReconcileIn */
         SessionReconcileIn: {
-            agent: components["schemas"]["SessionAgent"];
+            /**
+             * Agent
+             * @description The key of the service that runs the session, as its adapter declares it (claude_code, for one). Any service may name itself: the server keeps no list.
+             */
+            agent: string;
             /** Machine */
             machine: string;
+            /**
+             * @description Whose list this is. Only the sessions this one reports are confirmed or closed.
+             * @default hooks
+             */
+            reported_by?: components["schemas"]["SessionReporter"];
             /**
              * Alive
              * @description The host ids of every session the host lists as alive on this machine.
@@ -21917,6 +22532,14 @@ export interface components {
              */
             person_prompt_at?: string | null;
         };
+        /**
+         * SessionReporter
+         * @description Who tells the server about the session. One at a time: what the last
+         *     opening said. A person who takes a session from the orchestrator to a
+         *     terminal opens it again there, and its hooks report it from then on.
+         * @enum {string}
+         */
+        SessionReporter: "hooks" | "orchestrator";
         /** SessionRequestCloseIn */
         SessionRequestCloseIn: {
             /**
@@ -22065,8 +22688,18 @@ export interface components {
             session_id: string | null;
             /** Worker Ids */
             worker_ids: string[];
-            /** Agent */
-            agent: components["schemas"]["SessionAgent"] | "unknown";
+            /**
+             * Agent
+             * @description The key of the service that runs the session; unknown for a worker that joined none.
+             */
+            agent: string;
+            /**
+             * Agent Name
+             * @description The name the service declared, as plain text. None: show the key.
+             */
+            agent_name?: string | null;
+            /** @description Who reports the session. None for a worker that joined none. */
+            reported_by?: components["schemas"]["SessionReporter"] | null;
             /** Project */
             project: string | null;
             /** Machine */
@@ -22085,9 +22718,9 @@ export interface components {
             model?: string | null;
             /**
              * Missing Capabilities
-             * @description Host capabilities absent on this session (for example wake when no relay delivers messages to it).
+             * @description Capabilities absent on this session (for example wake when no relay delivers messages to it), of those that apply to who reports it. None: the service declared none, so what it lacks is not known.
              */
-            missing_capabilities?: components["schemas"]["HostCapability"][];
+            missing_capabilities?: components["schemas"]["HostCapability"][] | null;
             attention: components["schemas"]["Attention"] | null;
             blocked_on: components["schemas"]["BlockedOn"] | null;
             /** Attention Since */
@@ -22460,6 +23093,57 @@ export interface components {
             accepting: boolean;
             /** Accepts */
             accepts: string[];
+        };
+        /** StopAllIn */
+        StopAllIn: Record<string, never>;
+        /** StopOut */
+        StopOut: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /** Title */
+            title: string | null;
+            /** Project */
+            project: string | null;
+            /** Machine */
+            machine: string | null;
+            /**
+             * Status
+             * @description queued: not carried out yet, and it waits for the machine if that is off; claimed; delivered: the session ended and what its agents held is free; failed; uncertain; not_delivered: the session ended first. null: nothing on its machine can end it, so end it where it runs.
+             */
+            status: ("queued" | "claimed" | "uncertain" | "delivered" | "failed" | "not_delivered") | null;
+            /** Status Since */
+            status_since: string | null;
+            /** @description Why, when an orchestrator says so. What a terminal's relay said is with the session's messages. */
+            failure: components["schemas"]["DrivenFailure"] | null;
+        };
+        /** StoppedOut */
+        StoppedOut: {
+            /**
+             * Sessions
+             * @description What was asked of each session.
+             */
+            sessions: components["schemas"]["StopOut"][];
+            /**
+             * Withdrawn
+             * @description The orders that will not start.
+             */
+            withdrawn: string[];
+            /**
+             * Stopping
+             * @description The orders a machine was starting: each session is asked to end as soon as it is there.
+             */
+            stopping: string[];
+        };
+        /** StopsOut */
+        StopsOut: {
+            /**
+             * Stops
+             * @description Newest first: every one not carried out yet, and the rest of two weeks.
+             */
+            stops: components["schemas"]["StopOut"][];
         };
         /**
          * StorageKind
@@ -24529,13 +25213,15 @@ export interface components {
              * Host
              * @default unknown
              */
-            host?: components["schemas"]["SessionAgent"] | "unknown";
+            host?: string;
+            /** Host Name */
+            host_name?: string | null;
             /** Model */
             model?: string | null;
             /** Provider */
             provider?: string | null;
             /** Missing Capabilities */
-            missing_capabilities?: components["schemas"]["HostCapability"][];
+            missing_capabilities?: components["schemas"]["HostCapability"][] | null;
         };
         /** WorkerRefOut */
         WorkerRefOut: {
@@ -42796,6 +43482,474 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionResetRedeemOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_agent_machines_agents_machines_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_agent_machine_agents_machines_register_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineRegisterIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentMachineOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    poll_agent_machine_agents_machines_poll_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachinePollIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinePollOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_agent_machine_agents_machines_stop_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineRefIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoppedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    forget_agent_machine_agents_machines_forget_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineRefIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineForgottenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_agent_orders_agents_orders_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrdersOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    write_agent_order_agents_orders_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderWriteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOrderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_order_words_agents_orders__order_id__instruction_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderInstructionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    withdraw_agent_order_agents_orders_withdraw_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderRefIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOrderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    report_agent_order_agents_orders_report_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderReportIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentOrderOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_agent_stops_agents_stops_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StopsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_all_agents_agents_stops_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopAllIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoppedOut"];
                 };
             };
             /** @description Validation Error */

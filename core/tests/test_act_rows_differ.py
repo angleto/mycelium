@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import json
 import os
 import typing
 import uuid
@@ -108,6 +109,29 @@ class _World:
             {"r": row, "o": self.org, "seed": self.seed},
         )
         return row
+
+    def machine(self) -> uuid.UUID:
+        """One heard now, that offers what the acts here order."""
+        services = [
+            {
+                "key": key,
+                "name": key,
+                "models": ["alpha", "beta"],
+                "modes": ["read_only", "ask", "edit", "never_ask"],
+                "capabilities": [],
+            }
+            for key in ("claude_code", "alpha", "beta")
+        ]
+        return self.add(
+            "agent_machines",
+            user_id=self.user,
+            token_id=uuid.uuid4(),
+            name="workbench",
+            projects=["website", "alpha", "beta"],
+            seats=2,
+            services=json.dumps(services),
+            heard_at=dt.datetime.now(dt.UTC),
+        )
 
     def note(self, title: str = "Field notes") -> uuid.UUID:
         return self.filed("note_tags", "note_id", self.add("notes", kind="text", title=title))
@@ -259,6 +283,22 @@ _MAKERS: dict[str, tuple[Callable[[_World], uuid.UUID], tuple[str, ...]]] = {
         ),
         ("Fix the build",),
     ),
+    "agent_machines": (lambda w: w.machine(), ("workbench",)),
+    "agent_orders": (
+        lambda w: w.add(
+            "agent_orders",
+            machine_id=w.machine(),
+            author_user_id=w.user,
+            project="website",
+            instruction="Port the footer",
+            service="claude_code",
+            mode="edit",
+            worktree=True,
+            state="queued",
+            state_since=dt.datetime.now(dt.UTC),
+        ),
+        ("website", "workbench", "claude_code"),
+    ),
 }
 
 _STATES = [
@@ -285,6 +325,12 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     },
     "garden.proposals.reopen": {"kind": "fact"},
     "sessions.set_alerts": {"level": "all"},
+    "agents.order_write": {
+        "project": "website",
+        "service": "claude_code",
+        "mode": "ask",
+        "instruction": "Port the footer",
+    },
     "annotations.suggestion.accept": {"expected_version": 1},
     "annotations.suggestion.reject": {"expected_version": 1},
     "time.entry.update": {"expected_version": 1},
@@ -415,6 +461,8 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
         link = str(_MAKERS["link_proposal"][0](world))
         # An edit of a workflow that is not there is not proposed.
         workflow = str(_MAKERS["workflow_defs"][0](world))
+        # Nor is an order to a machine that is not there.
+        machine = str(world.machine())
     engine.dispose()
     show = ops.get("decisions.show")
     asked: list[tuple[str, str, list[uuid.UUID]]] = []
@@ -422,13 +470,17 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
         ids = _given(
             op,
             {
-                f: workflow if table == "workflow_defs" else str(uuid.uuid4())
+                f: {"workflow_defs": workflow, "agent_machines": machine}.get(
+                    table, str(uuid.uuid4())
+                )
                 for f, table, _ in _cases(op)
                 if _required(op, f)
             },
         )
         many = {f: [v] for f, v in ids.items() if f.endswith("_ids")}
         base = {**ids, **many, **_ARGUMENTS.get(op.id, {})}
+        if op.id == "agents.order_write":
+            base["task_id"] = str(seed)  # an order with no instruction needs one
         touched = {t.field for t in op.targets} | {t.by for t in op.targets}
         for name, fi in op.params.model_fields.items():
             if name in touched or name in act_words.BOOKKEEPING:

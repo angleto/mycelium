@@ -148,9 +148,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - `note_tags(note_id, tag_id)` (one relation per kind, like
   `task_tags`; migration 0016 dropped `notes.project_id`, so the
   junction is the only truth). A note carries exactly one `client` row
-  and AT MOST one `project` row: no project = the personal retrieval
-  perimeter (`memory_blobs.project_id` NULL), a first-class state and
-  not a missing field. ADR-0050.
+  and AT MOST one `project` row: no project = the no-project search
+  filter (`memory_blobs.project_id` NULL), a first-class state and not
+  a missing field. It does not restrict who reads the note: every
+  member of the workspace does (ADR-0101). ADR-0050.
 - `note_turns(note_id, ord, role[user|llm], content)` (conversation
   kind)
 - `note_tasks(note_id, task_id)` (action item -> Task, the email->task
@@ -159,7 +160,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
   retention (default: delete after confirmed transcription)
 - rate card / `usage_records`: first-class unit
   (token|audio_minutes|tts_chars|gb_month), refines ADR-0019
-- (org, project) isolation + provenance for cascading GDPR erasure
+- workspace isolation + provenance for cascading GDPR erasure
   (S3 audio + transcript + memory blob + generated tasks). See
   ADR-0020.
 
@@ -186,13 +187,16 @@ org-scoped entity. Memory is partitioned by `org_id`.
   importance, concept_id?)` (access_score = frequency + recency with
   decay; tiering driven by score+importance, ADR-0016; cold stays
   always queryable)
-  - `PARTITION BY org_id`; mandatory RLS; mandatory
-    (org_id, project_id) predicate in every query. `project_id` NULL is
-    the personal perimeter, not "unscoped": it is where a projectless
-    note indexes, and it is queried explicitly (ADR-0050)
-  - `memory_blob_tags` is deliberately NOT cardinality-constrained:
-    consolidation unions the member blobs' tags as provenance, and the
-    authoritative perimeter is the scalar `project_id` above (ADR-0050)
+  - `PARTITION BY org_id`; mandatory RLS on `org_id`: the
+    workspace is the reading boundary (ADR-0101). `project_id` is a
+    filter: a search that names no project reads the whole workspace, and
+    one that names a project also finds the blobs whose reach is the
+    workspace (ADR-0123). NULL means written in no project, where a
+    projectless note indexes, and can be asked for explicitly (ADR-0050)
+  - `memory_blob_tags` holds at most one project tag per blob, and it
+    agrees with `project_id` (enforced by the database, migration 0081);
+    the other tags are not limited, since consolidation unions those of
+    the blobs it merges as provenance (ADR-0050)
   - per-partition indexes: HNSW on `embedding`, GIN on `fts`, GIN/GiST
     trigram on `trgm`
 - `blob_sources(blob_id, source_kind, source_id, created_at)`

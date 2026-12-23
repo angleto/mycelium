@@ -1,8 +1,9 @@
 """Memory router: write, hybrid search (retrieval-as-tool), get, GDPR
 erase, consolidate, tier recompute, tag curation. Thin adapter
-(docs/adr/0001, 0003, 0005, 0007, 0016, FR-8). The (org, project)
-predicate is enforced in the service; tags are an orthogonal facet
-inside that boundary; the embedder is injected (fake in tests)."""
+(docs/adr/0001, 0003, 0005, 0016, 0101, FR-8). The workspace is
+the boundary, enforced by the database (ADR-0101); the project is a
+filter applied in the service (ADR-0123) and tags are another; the
+embedder is injected (fake in tests)."""
 
 from __future__ import annotations
 

@@ -68,20 +68,11 @@ export function sessionTone(r: SessionRow): 'blocked' | 'turn' | 'working' | 'qu
 
 export type HostCapability = components['schemas']['HostCapability']
 
-/** Human-readable name for the session's agent host. */
-export function sessionHostLabel(agent: SessionRow['agent'], t: TFunction): string {
-  switch (agent) {
-    case 'claude_code':
-      return t('sessions.host.claude_code')
-    case 'codex':
-      return t('sessions.host.codex')
-    case 'gemini_cli':
-      return t('sessions.host.gemini_cli')
-    case 'agy':
-      return t('sessions.host.agy')
-    default:
-      return t('sessions.host.unknown')
-  }
+/** The name of the service that runs the session: the one it declared, else
+ * its key. Words from outside, always drawn as text. */
+export function sessionHostLabel(r: Pick<SessionRow, 'agent' | 'agent_name'>, t: TFunction): string {
+  if (r.agent === 'unknown') return t('sessions.host.unknown')
+  return r.agent_name || r.agent
 }
 
 /** Human-readable label for a declared host capability absent on a session. */
@@ -99,6 +90,12 @@ export function missingCapabilityLabel(cap: HostCapability, t: TFunction): strin
       return t('sessions.missing.usage_export')
     case 'hub_session_id':
       return t('sessions.missing.hub_session_id')
+    case 'resume':
+      return t('sessions.missing.resume')
+    case 'permission_prompts':
+      return t('sessions.missing.permission_prompts')
+    case 'messages_in_turn':
+      return t('sessions.missing.messages_in_turn')
   }
 }
 
@@ -107,7 +104,7 @@ export function missingCapabilityLabel(cap: HostCapability, t: TFunction): strin
  * from. Only what adds to the name: the project already leads. */
 export function sessionMeta(r: SessionRow, nowMs: number, t: TFunction): string[] {
   const name = sessionName(r, t)
-  const parts: string[] = [sessionHostLabel(r.agent, t)]
+  const parts: string[] = [sessionHostLabel(r, t)]
   if (r.model) parts.push(r.model)
   if (r.machine && r.machine !== name) parts.push(r.machine)
   const alias = r.title || r.label
@@ -115,6 +112,9 @@ export function sessionMeta(r: SessionRow, nowMs: number, t: TFunction): string[
   for (const cap of r.missing_capabilities ?? []) {
     parts.push(missingCapabilityLabel(cap, t))
   }
+  // Nothing declared is not nothing missing. A worker outside any session
+  // already says so by its host.
+  if (r.session_id && r.missing_capabilities == null) parts.push(t('sessions.missing.undeclared'))
   // A quiet row's state already says how long it has been silent.
   if (r.group !== 'quiet') {
     parts.push(t('sessions.meta.heard', { d: waited(since(r.heard_at, nowMs), t) }))

@@ -34,7 +34,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import ForbiddenError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import Attention, SessionAgent
+from mycelium_core.models.agent_session import Attention
 from mycelium_core.models.agent_session_exchange import AgentSessionExchange, AgentSessionSeen
 from mycelium_core.models.agent_session_message import MessageKind
 from mycelium_core.models.agent_worker import AgentWorker
@@ -52,7 +52,7 @@ from mycelium_core.services import workflow as wf_svc
 from mycelium_core.services.auth import signup
 from mycelium_core.services.memberships import add_member
 
-CC = SessionAgent.CLAUDE_CODE
+CC = "claude_code"
 
 FIRST = (
     "Stato: il gate è verde e il branch è pushato.\n\n"

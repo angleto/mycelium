@@ -160,15 +160,9 @@ export function GardenRoute() {
     }
   }, [view, workspaceId])
 
-  // Focus (sidebar): a client (all its projects) or one project.
-  // Same predicate as NotesRoute so /garden and /notes always agree
-  // on what "in scope" means.
-  const {
-    projectId: focusProject,
-    clientId: focusClient,
-    focusIds,
-    active: focusActive,
-  } = useFocus()
+  // Focus (sidebar): a client or one project, by the one membership rule
+  // every view shares (lib/focusScope.ts).
+  const { inFocus } = useFocus()
 
   // The map shows the whole workspace, so it reads every page. It used to
   // read the list's single answer, which held the newest 200 notes: past
@@ -222,32 +216,10 @@ export function GardenRoute() {
     }
   }, [])
 
-  const inFocus = useCallback(
-    (n: Note): boolean => {
-      if (!focusActive) return true
-      if (n.project_id != null && focusIds.includes(n.project_id)) return true
-      const tagIds = (n.tags ?? []).map((g) => g.id)
-      if (tagIds.some((id) => focusIds.includes(id))) return true
-      // Client-only notes (no project) belong to /garden only when the
-      // sidebar focuses the whole client — narrowing to one project
-      // hides them, same rule as /notes.
-      if (
-        !focusProject &&
-        focusClient &&
-        (n.tags ?? []).some(
-          (g) => g.kind === 'client' && g.id === focusClient,
-        )
-      )
-        return true
-      return false
-    },
-    [focusActive, focusIds, focusProject, focusClient],
-  )
-
   // Every alive note in scope, before the "to decide" filter: what the
   // filter's own count is taken over.
   const alive = useMemo(
-    () => notes.filter((n) => !n.deleted_at && !n.is_archived && inFocus(n)),
+    () => notes.filter((n) => !n.deleted_at && !n.is_archived && inFocus(n.tags)),
     [notes, inFocus],
   )
   const closedCount = useMemo(() => alive.filter((n) => n.work_closed).length, [alive])

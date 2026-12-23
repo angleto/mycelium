@@ -53,6 +53,9 @@ class HostCapability(enum.StrEnum):
     WAKE = "wake"
     USAGE_EXPORT = "usage_export"
     HUB_SESSION_ID = "hub_session_id"
+    RESUME = "resume"
+    PERMISSION_PROMPTS = "permission_prompts"
+    MESSAGES_IN_TURN = "messages_in_turn"
 
 
 class HookEventKind(enum.StrEnum):
@@ -113,7 +116,11 @@ class UnknownHostError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class HostCapabilities:
-    """What a host supports, declared as data rather than prose."""
+    """What a host supports, declared as data rather than prose.
+
+    The last three are said by the driver of a session the orchestrator runs
+    (docs/adr/0121, amendment of 2026-12-22). They have a default because an
+    adapter that only observes a session a person started has none to say."""
 
     live_registry: bool
     lifecycle_events: bool
@@ -121,6 +128,9 @@ class HostCapabilities:
     wake: bool
     usage_export: bool
     hub_session_id: bool
+    resume: bool = False
+    permission_prompts: bool = False
+    messages_in_turn: bool = False
 
     def as_dict(self) -> dict[str, bool]:
         return {
@@ -130,15 +140,16 @@ class HostCapabilities:
             HostCapability.WAKE.value: self.wake,
             HostCapability.USAGE_EXPORT.value: self.usage_export,
             HostCapability.HUB_SESSION_ID.value: self.hub_session_id,
+            HostCapability.RESUME.value: self.resume,
+            HostCapability.PERMISSION_PROMPTS.value: self.permission_prompts,
+            HostCapability.MESSAGES_IN_TURN.value: self.messages_in_turn,
         }
 
-    def missing(self, *, accepts_messages: bool | None = None) -> tuple[HostCapability, ...]:
-        """Capabilities absent on this host (and wake when a session carries
-        no active relay)."""
-        values = self.as_dict()
-        if accepts_messages is False:
-            values[HostCapability.WAKE.value] = False
-        return tuple(cap for cap in HostCapability if not values[cap.value])
+    def declared(self) -> list[str]:
+        """The capabilities the host has, as an opening sends them. What a
+        session lacks is derived by the server, which knows whether a relay
+        serves it and who reports it."""
+        return [name for name, has in self.as_dict().items() if has]
 
 
 @dataclass(frozen=True, slots=True)
