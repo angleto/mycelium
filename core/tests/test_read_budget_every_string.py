@@ -591,8 +591,14 @@ async def test_every_read_tool_holds_a_workspace_of_long_texts_to_the_budget(
                 skipped[name] = got["error"]
                 continue
             walked.add(name)
-            if _wire_size(got) > BUDGET + 2 * _ENVELOPE:
-                oversize[name] = _wire_size(got)
+            while True:
+                if _wire_size(got) > BUDGET + 2 * _ENVELOPE:
+                    oversize[name] = _wire_size(got)
+                # A long text no longer shares its page with the row before
+                # it, so it is on a page of its own further on.
+                if not (isinstance(got, dict) and got.get("next_cursor")):
+                    break
+                got = await _tool(name, args | {"cursor": got["next_cursor"]})
     print(f"walked {len(walked)} read tools; not reached: {sorted(skipped)}")
     assert _MUST_WALK <= walked, (sorted(_MUST_WALK - walked), skipped)
     assert not oversize, sorted(oversize.items())
@@ -998,18 +1004,6 @@ async def test_a_checkers_take_cuts_its_context_and_every_text_reads_on() -> Non
     assert any(k.startswith("hoff:") for k in read), read
 
 
-#: The read tools that a workspace of many rows makes answer past the read
-#: budget and its envelope, because they page their rows by a count (or not
-#: at all): outside the scope of the task that pages ``work_digest``,
-#: ``list_turns``, ``list_comments`` and ``list_annotations`` by bytes, listed
-#: in ADR-0064's limits, each with the size the walk below measured.
-_UNBOUNDED_YET = {
-    "graph",  # 312,912 bytes: the dependency graph of 250 tasks, no paging
-    "list_tasks",  # 84,630: 50 rows at its default limit
-    "list_notes",  # 75,778: 50 rows at its default limit
-}
-
-
 async def _many_rows(org: uuid.UUID, user: uuid.UUID, task_id: uuid.UUID, n: int) -> None:
     """``n`` notes with long titles, and ``n`` comments of a title's size on
     ``task_id``, made in one transaction."""
@@ -1033,10 +1027,13 @@ async def test_every_read_tool_holds_a_workspace_of_many_rows_to_the_budget(
 ) -> None:
     """Each tool that only reads, called on a workspace of 250 tasks, 250
     notes and 250 comments on one task, each as long as a title is: the
-    render measures every whole answer, and the tools it finds past the
-    budget and its envelope are the ones declared, no more and no fewer.
+    render measures every whole answer, and finds none past the budget and its
+    envelope.
 
-    On d7a7bb0a nothing measured a whole answer, so nothing was found; the
+    On 22702991 (its ``core/src`` and ``mcp/src``) three were: ``graph``
+    312,912 bytes, ``list_tasks`` 84,630 and ``list_notes`` 75,778, declared
+    here as a limit until the rows of every answer were cut where its strings
+    are (``row_pages``). On d7a7bb0a nothing measured a whole answer, so nothing was found; the
     digest alone answered 395,532 bytes (the test above)."""
     from mycelium_mcp.server import _PRINCIPAL, mcp
 
@@ -1062,8 +1059,7 @@ async def test_every_read_tool_holds_a_workspace_of_many_rows_to_the_budget(
         over[tool or ""] = max(size, over.get(tool or "", 0))
     print(f"walked {len(walked)} read tools; past the budget: {sorted(over.items())}")
     assert {"work_digest", "list_tasks", "list_notes", "list_comments"} <= walked
-    assert set(over) <= _UNBOUNDED_YET, sorted(over.items())
-    assert _UNBOUNDED_YET <= set(over), sorted(_UNBOUNDED_YET - set(over))
+    assert not over, sorted(over.items())
 
 
 async def _sent_back_with(

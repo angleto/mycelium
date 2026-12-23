@@ -326,8 +326,18 @@ class Basis:
     """The notes a handoff was written on, all of them."""
 
     recorded_at: dt.datetime
+    note_revision_id: uuid.UUID
     notes: tuple[BasisNote, ...]
     memories: tuple[MemoryBlob, ...]
+
+
+async def memories_named(session: AsyncSession, *, part_id: uuid.UUID) -> list[uuid.UUID]:
+    """The memories the handoff in ``part_id`` names as what it relies on;
+    none when none was recorded."""
+    named = await session.scalar(
+        select(WorkHandoffBasis.memory_ids).where(WorkHandoffBasis.part_id == part_id)
+    )
+    return list(named or [])
 
 
 async def basis(session: AsyncSession, *, handoff: WorkHandoff) -> Basis | NoBasis:
@@ -376,6 +386,7 @@ async def basis(session: AsyncSession, *, handoff: WorkHandoff) -> Basis | NoBas
         return NoBasis.empty
     return Basis(
         recorded_at=row.created_at,
+        note_revision_id=row.note_revision_id,
         notes=tuple(BasisNote(title=p["title"], body=p["body"]) for p in written),
         memories=memories,
     )

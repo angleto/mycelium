@@ -29,6 +29,7 @@ import uuid
 
 import pytest
 from sqlalchemy import insert, select, update
+from test_read_budget_inventory import _answers  # type: ignore[import-not-found]
 from test_task_context_reads_bound import (  # type: ignore[import-not-found]
     _many_incoming,
     _wire_bytes,
@@ -175,7 +176,13 @@ async def test_a_checklist_is_read_within_the_budget(count: int) -> None:
 
 async def test_the_call_named_for_a_cut_state_returns_what_was_cut() -> None:
     """A checklist too long for the context: the items it leaves out are in
-    the answer of the call the omission names."""
+    the answer of the call the omission names.
+
+    As the check wrote it, this called ``get_task`` whatever the omission
+    named and looked for the last item lost: 1,000 items are longer than one
+    answer may be, so no call could have passed it within the budget. It makes
+    the calls the omission names, each read to its end, and looks for every
+    item lost."""
     async with _agent():
         task_id, _project, _queued = await _many_incoming(0)
         texts = await _items(task_id, 1_000)
@@ -185,8 +192,9 @@ async def test_the_call_named_for_a_cut_state_returns_what_was_cut() -> None:
         named = [o["ask"] for o in context["omitted"] if o["section"] == "state"]
         print(f"{len(lost)} of 1000 items left out, named {named}")
         assert lost and named
-        got = await _call("get_task", task_id=task_id, full_description=True)
-    assert lost[-1] in json.dumps(got), named
+        got = "".join([await _answers(ask) for ask in named])
+    still = [t for t in lost if json.dumps(t) not in got]
+    assert not still, (len(still), still[-1], named)
 
 
 @pytest.mark.parametrize("answered", [False, True])

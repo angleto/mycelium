@@ -81,7 +81,6 @@ from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.annotation import Annotation
-from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.contract import RevisionAuthor
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import MemoryBlob
@@ -103,7 +102,7 @@ from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.billing import BYTES_PER_TOKEN, estimate_tokens
-from mycelium_core.services.idempotency import step_key
+from mycelium_core.services.idempotency import round_claims, step_key_form
 from mycelium_core.services.quoting import frame, short
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.verifications import AssertionOutcome
@@ -401,8 +400,11 @@ def _section_calls(task: Task) -> dict[ContextSection, str]:
         ContextSection.handoff: f"task_handoff_get(task_id='{t}')",
         ContextSection.notes: f"task_handoff_get(task_id='{t}')",
         ContextSection.incoming: f"task_handoffs_list(task_id='{t}')",
-        ContextSection.next_step: f"get_task(task_id='{t}')",
-        ContextSection.state: f"get_task(task_id='{t}')",
+        ContextSection.next_step: f"task_steps(task_id='{t}')",
+        # The three the section is made of: the state, the items, the steps.
+        ContextSection.state: (
+            f"list_checklist(task_id='{t}'), task_steps(task_id='{t}'), get_task(task_id='{t}')"
+        ),
         ContextSection.memory: (
             f"memory_search(query={short(task.title, max_chars=_CALL_TITLE_CHARS)}, "
             "operation_id='<a new one>', channel_key='agent')"
@@ -689,7 +691,15 @@ async def _what_is_asked(
                 ],
                 []
                 if same or revision is None
-                else [_Quote(frozen or "", "contract", None, revision.created_at)],
+                else [
+                    _Quote(
+                        frozen or "",
+                        "contract",
+                        None,
+                        revision.created_at,
+                        source=(TextKind.contract, f"{task.id}/contract/description_snapshot"),
+                    )
+                ],
                 ask=ask,
             )
         )
@@ -866,12 +876,28 @@ async def _handoff(
             for n in basis.notes
         ]
         + [_memory_quote(e, b) for e, b in zip(entries, basis.memories, strict=True)],
-        ask=f"get_note(note_id='{found.note_id}')",
+        ask=_basis_calls(found, basis),
         together=True,
     )
     draft.calls[ContextSection.notes] = notes.ask
     draft.pieces += [piece, notes]
     return {b.id for b in basis.memories}
+
+
+def _basis_calls(handoff: handoff_svc.WorkHandoff, basis: handoff_svc.Basis) -> str:
+    """The calls that have the notes a handoff was written on, as they stood
+    then: the revision of its work note, and each memory it named."""
+    calls = []
+    if basis.notes:
+        calls.append(
+            f"get_note_revision(note_id='{handoff.note_id}', "
+            f"revision_id='{basis.note_revision_id}')"
+        )
+    if basis.memories:
+        # The handoff names its memories itself, however many they are.
+        calls.append(f"task_handoff_get(task_id='{handoff.task_id}')")
+        calls.append("memory_get_blob(blob_id=<each of its memory_ids>)")
+    return ", ".join(calls)
 
 
 # ---------------------------------------------------------------------------
@@ -892,27 +918,11 @@ async def _state(
     step keys claimed in this round with what each answered. Returns the step
     to do next, when one was started and has no outcome."""
     say = reader.say
-    claims = list(
-        (
-            await session.execute(
-                select(ApiIdempotency)
-                .where(
-                    ApiIdempotency.task_id == task.id,
-                    ApiIdempotency.check_round == task.check_round,
-                )
-                .order_by(ApiIdempotency.created_at, ApiIdempotency.id)
-            )
-        )
-        .scalars()
-        .all()
-    )
+    claims = await round_claims(session, task_id=task.id, check_round=task.check_round)
     unknown: list[NextStep] = []
     foreign: list[str] = []
     applied: list[str] = []
-    for c in claims:
-        key = step_key(c.idempotency_key)
-        if key is None:
-            continue
+    for key, c in claims:
         name = f"{key.step}, call {key.call} ({short(c.endpoint)})"
         if c.response_snapshot is not None:
             applied.append(f"- {name}, {_day(c.created_at)}")
@@ -949,6 +959,7 @@ async def _state(
                 ContextSection.next_step,
                 say(MessageCode.TASK_CONTEXT_NEXT_STEP),
                 said + foreign,
+                ask=draft.calls[ContextSection.next_step],
             )
         )
 
@@ -989,7 +1000,7 @@ async def _state(
     said.append(
         say(
             MessageCode.TASK_CONTEXT_STEP_KEY,
-            key=f"task:{task.id}:round:{task.check_round}:step:<step>:call:<index>",
+            key=step_key_form(task.id, task.check_round),
         )
     )
     draft.pieces.append(
@@ -997,7 +1008,7 @@ async def _state(
             ContextSection.state,
             say(MessageCode.TASK_CONTEXT_STATE),
             said,
-            ask=f"get_task(task_id='{task.id}')",
+            ask=draft.calls[ContextSection.state],
         )
     )
     return unknown[0] if unknown else None
@@ -1016,12 +1027,29 @@ async def _incoming(
     # a take to 16,892 tokens of 8,000, task 0fa73a5c), and their get_note
     # calls were ones the credential cannot make.
     unread = 0
+    bodies = (
+        await notes_svc.bodies_by_note(
+            session, note_ids=[n.id for _, _, n in found if n is not None]
+        )
+        if readable
+        else {}
+    )
+    rest = listing
+    if any(body.strip() for body in bodies.values()):
+        # One line for many of them names what has the messages, which gives
+        # the id of each note and not its text (task 0fa73a5c).
+        rest = f"{listing}, get_note(note_id=<each artifact_note_id of them>)"
+        draft.calls[ContextSection.incoming] = rest
     for handoff, predecessor, note in found:
         quotes = [_Quote(handoff.message, "message", None, handoff.created_at)]
+        # The message is in the list of handoffs and the note is not: with the
+        # note's call alone, a message left out was named by one without it.
+        ask = listing
         if note is not None and readable:
-            body = (await notes_svc.get_body(session, note_id=note.id)).strip()
+            body = bodies.get(note.id, "").strip()
             if body:
                 quotes.append(_Quote(body, "work note", None, note.created_at))
+                ask = f"{listing}, get_note(note_id='{note.id}')"
         elif note is not None:
             unread += 1
         draft.pieces.append(
@@ -1029,8 +1057,8 @@ async def _incoming(
                 ContextSection.incoming,
                 reader.say(MessageCode.TASK_CONTEXT_INCOMING, title=short(predecessor.title)),
                 quotes=quotes,
-                ask=f"get_note(note_id='{note.id}')" if note is not None and readable else listing,
-                rest=listing,
+                ask=ask,
+                rest=rest,
                 max_tokens=_INCOMING_MAX_TOKENS,
                 incoming_id=handoff.id,
             )

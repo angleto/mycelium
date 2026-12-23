@@ -44,6 +44,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_mcp import tool_scopes
 from mycelium_mcp.arg_shape import ClosedArgsFastMCP
 from mycelium_mcp.read_budget import budgeted
+from mycelium_mcp.row_pages import with_cursor
 from mycelium_mcp.step_key_arg import with_step_key
 
 WORKER_ARG = "worker_id"
@@ -170,7 +171,8 @@ def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 class Registry(ClosedArgsFastMCP):
     """The tool registry, whose write tools take ``worker_id`` and an
-    executor's step key (``step_key_arg``).
+    executor's step key (``step_key_arg``), and whose read tools take the
+    ``cursor`` of a list their answer cut (``row_pages``).
 
     Extends the public ``tool`` decorator rather than editing tools after
     registration: the argument has to be in the signature FastMCP builds the
@@ -218,9 +220,12 @@ class Registry(ClosedArgsFastMCP):
         def decorator(fn: AnyFunction) -> AnyFunction:
             tool_name = name or fn.__name__
             # The step key inside the worker: the session the keyed call
-            # opens must already know the worker it writes as.
+            # opens must already know the worker it writes as. A read takes
+            # the cursor its cut lists go on by instead (``row_pages``).
             tool_fn = (
-                with_worker(with_step_key(fn, tool_name)) if writes(tool_name, annotations) else fn
+                with_worker(with_step_key(fn, tool_name))
+                if writes(tool_name, annotations)
+                else with_cursor(fn, answer=getattr(fn, "__answer__", None))
             )
             register(tool_fn)
             # The rendered callable: a Python caller of a tool (a test, an

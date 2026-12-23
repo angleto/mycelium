@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**383 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**384 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -460,7 +460,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (76)
+### tasks (77)
 
 | Tool | Summary |
 |---|---|
@@ -485,7 +485,7 @@ over-fetch the org table and filter in its head.
 | `get_task` | Read one task with its full attribute set (for editing). Includes |
 | `get_task_revision` | Single revision lookup; 404 if the id doesn't belong to this |
 | `list_attachments` | List a note's OR a task's attachments (metadata only; the binary |
-| `list_checklist` | List a task's checklist items, ordered by position. |
+| `list_checklist` | List a task's checklist items, ordered by position. More than fit |
 | `list_comment_revisions` | Recovery-history timeline for ONE comment, most recent first |
 | `list_comments` | List a task's work-diary comments (doc_kind='task_description'), oldest |
 | `list_task_revisions` | Recovery-history timeline for a task, most recent first. |
@@ -530,6 +530,7 @@ over-fetch the org table and filter in its head.
 | `task_moves` | Who moved which task from where to where, and when, oldest first, a |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |
 | `task_revoke_decision` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `task_steps` | The calls made with a step key in the task's current round, oldest |
 | `tasks_waiting_for_person` | Every task of the workspace that waits for a person: those with an |
 | `unassign_task` | Unassign a user from a task. |
 | `uncheck_item` | Un-tick a checklist item (clears ``done_at`` / ``done_by``). |

@@ -86,6 +86,7 @@ from mycelium_core.services import attachments as attachments_svc
 from mycelium_core.services import billing as billing_svc
 from mycelium_core.services import budgets as budgets_svc
 from mycelium_core.services import calendar as calendars
+from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import decision_requests as decision_requests_svc
 from mycelium_core.services import decomposition as decomposition_svc
@@ -126,6 +127,7 @@ from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget, step_key_arg
+from mycelium_mcp.row_pages import Page, read_by
 from mycelium_mcp.tool_scopes import (
     DYNAMIC_TOOL_SCOPES,
     TOOL_SCOPES,
@@ -1460,6 +1462,7 @@ async def set_tag_scope(
 
 
 @mcp.tool()
+@read_by("get_task(task_id='{id}')")
 async def create_task(
     token: str,
     org_id: str,
@@ -2077,13 +2080,49 @@ async def restore_comment(
         return {"id": comment_id, "version": v, "deleted": False}
 
 
+def _after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
+    """The instant and the id of the last row of the page before, which the
+    opaque ``cursor`` of a list ordered by both carries."""
+    if not cursor:
+        return None
+    at, last = _decode_cursor(cursor)
+    return dt.datetime.fromisoformat(at), uuid.UUID(last)
+
+
+async def _revision_page(
+    s: AsyncSession,
+    *,
+    entity_kind: str,
+    entity_id: uuid.UUID,
+    limit: int,
+    before: dt.datetime | None,
+    cursor: str | None,
+    grant: EconomicGrant | None,
+) -> Page:
+    """A page of a timeline of revisions, 200 at most."""
+    limit = max(1, min(limit, 200))
+    rows = await revisions_svc.list_revisions(
+        s,
+        entity_kind=entity_kind,
+        entity_id=entity_id,
+        limit=limit + 1,
+        before=before,
+        after=_after(cursor),
+    )
+    rows, next_cursor, _ = _page_envelope(
+        rows, limit, key=lambda r: list(revisions_svc.timeline_key(r))
+    )
+    return Page([_revision_payload(r, grant=grant) for r in rows], next_cursor)
+
+
 @mcp.tool()
 async def list_comment_revisions(
     token: str,
     org_id: str,
     comment_id: str,
     limit: int = 50,
-) -> list[dict[str, Any]]:
+    cursor: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """Recovery-history timeline for ONE comment, most recent first
     (migration 0090). Comments were the last markdown document in the
     model with no history: ``version`` said an entry had changed and
@@ -2099,14 +2138,16 @@ async def list_comment_revisions(
         await annotations_svc.get_annotation(
             s, org_id=org, annotation_id=uuid.UUID(comment_id), include_deleted=True
         )
-        rows = await revisions_svc.list_revisions(
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        return await _revision_page(
             s,
             entity_kind=revisions_svc.ENTITY_KIND_ANNOTATION,
             entity_id=uuid.UUID(comment_id),
             limit=limit,
+            before=None,
+            cursor=cursor,
+            grant=grant,
         )
-        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
-        return [_revision_payload(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -2457,7 +2498,7 @@ def _task_full(
             # does: zero tokens on a task that may be started, and in sight
             # before a start is refused with ``task.held_back`` (task
             # c0010da1). Absent also where the caller did not ask.
-            "held_back_by": [_hold(h) for h in held_back_by] if held_back_by else None,
+            "held_back_by": _holds(held_back_by, t.id),
         }
     )
 
@@ -2479,7 +2520,10 @@ async def get_task(
     ``held_back_by`` lists what keeps the task from starting: the task waited
     for, why, who set the wait, and its ``dependency_id``; absent when nothing
     does. A held-back task is not started by an agent: wait, or propose ending
-    the hold to the person with ``release_dependency_hold``.
+    the hold to the person with ``release_dependency_hold``. When they are too
+    many to give whole, ``held_back_by_brief`` says each is only its task and
+    title, ``held_back_by_total`` how many there are if not all are named, and
+    ``held_back_by_ask`` the call that has them all.
 
     The ``description`` comes as its first 1,200 bytes, cut at the end of a
     line, and says so when it is longer: ``description_truncated``, the whole
@@ -3253,10 +3297,13 @@ async def list_assigned_annotations(
     org_id: str,
     assignee_handle: str | None = None,
     include_resolved: bool = False,
-) -> list[dict[str, Any]]:
+    cursor: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """The "assigned to me" inbox: annotations assigned to ``assignee_handle``
     (defaults to the calling identity), newest first. Open-only unless
-    ``include_resolved=true``. An unknown handle yields an empty list.
+    ``include_resolved=true``. An unknown handle yields an empty list. More
+    than 100 come as ``{items, next_cursor, truncated}``: pass
+    ``next_cursor`` back as ``cursor`` until it is null.
 
     A comment a person assigned to you is an INSTRUCTION: what to change in
     the passage it is anchored to (``anchor_quote``) or in the whole
@@ -3292,9 +3339,15 @@ async def list_assigned_annotations(
                 or (await identities_svc.ensure_for_user(s, org_id=org, user_id=user)).id
             )
         rows = await annotations_svc.list_assigned(
-            s, org_id=org, assignee_identity_id=ident_id, include_resolved=include_resolved
+            s,
+            org_id=org,
+            assignee_identity_id=ident_id,
+            include_resolved=include_resolved,
+            limit=101,
+            after=_after(cursor),
         )
-        return await _annotation_dicts(s, org, user, rows)
+        rows, next_cursor, _ = _page_envelope(rows, 100, key=lambda a: [a.created_at, a.id])
+        return Page(await _annotation_dicts(s, org, user, rows), next_cursor)
 
 
 @mcp.tool()
@@ -3389,6 +3442,19 @@ def _hold(h: waits_svc.Hold) -> dict[str, Any]:
     return h.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
 
 
+def _holds(holds: list[waits_svc.Hold] | None, task_id: uuid.UUID) -> read_budget.Rows | None:
+    """What keeps ``task_id`` from starting, None when nothing does. Too many
+    for the answer are named by task and title only, and past that the first
+    of them: ``list_dependencies`` has each whole."""
+    if not holds:
+        return None
+    return read_budget.Rows(
+        [_hold(h) for h in holds],
+        ask=f"list_dependencies(task_id='{task_id}')",
+        brief=lambda h: {"task_id": h["task_id"], "title": h["title"]},
+    )
+
+
 @mcp.tool()
 async def list_dependencies(
     token: str,
@@ -3403,9 +3469,9 @@ async def list_dependencies(
     ended (``put_back``), whether it holds the successor now (``holding``)
     and how many others do (``other_holds``). Without ``task_id`` this is
     the whole org graph. Returns the paginated envelope
-    ``{items, next_cursor, truncated}``: pass ``limit`` to page, then
-    ``next_cursor`` back as ``cursor`` for the next disjoint page
-    (keyset, no dupes/gaps)."""
+    ``{items, next_cursor, truncated}``: a page holds the ones that fit
+    24,000 bytes, and ``limit`` fewer if you ask; pass ``next_cursor`` back as
+    ``cursor`` (keyset, no dupes/gaps) until it is null."""
     after: tuple[dt.datetime, uuid.UUID] | None = None
     if cursor:
         cc, ci = _decode_cursor(cursor)
@@ -3421,11 +3487,16 @@ async def list_dependencies(
             limit=(limit + 1) if limit else None,
             after=after,
         )
-        items, next_cursor, truncated = _page_envelope(
-            rows, limit or 0, key=lambda d: [d.set_at, d.id]
+        written = [(w, w.model_dump(mode="json")) for w in rows]
+        items, next_cursor, truncated = text_window.page(
+            written,
+            budget=text_window.READ_BUDGET_BYTES,
+            as_written=lambda r: r[1],
+            key=lambda r: [r[0].set_at, r[0].id],
+            limit=limit or 0,
         )
         return {
-            "items": [w.model_dump(mode="json") for w in items],
+            "items": [w for _, w in items],
             "next_cursor": next_cursor,
             "truncated": truncated,
         }
@@ -4003,16 +4074,30 @@ def _handoff(h: TaskHandoff) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def task_handoffs_list(token: str, org_id: str, task_id: str) -> list[dict[str, Any]]:
+async def task_handoffs_list(
+    token: str, org_id: str, task_id: str, cursor: str | None = None
+) -> list[dict[str, Any]] | dict[str, Any]:
     """List the coordination handoffs touching a task (incoming +
-    outgoing). The on-completion creation is automatic (no create
-    tool). Member-level, RLS-scoped (a foreign task yields none)."""
+    outgoing), newest first. The on-completion creation is automatic (no
+    create tool). Member-level, RLS-scoped (a foreign task yields none).
+    More than 100, or than fit 24,000 bytes, come as ``{items, next_cursor,
+    truncated}``: pass ``next_cursor`` back as ``cursor`` until it is null."""
     async with _tenant(token, org_id) as (s, org, _user):
-        rows = await coordination_svc.list_handoffs(s, org_id=org, task_id=uuid.UUID(task_id))
-        return [_handoff(h) for h in rows]
+        rows = await coordination_svc.list_handoffs(
+            s, org_id=org, task_id=uuid.UUID(task_id), limit=101, after=_after(cursor)
+        )
+        rows, next_cursor, _ = text_window.page(
+            rows,
+            budget=text_window.READ_BUDGET_BYTES,
+            as_written=_handoff,
+            key=lambda h: [h.created_at, h.id],
+            limit=100,
+        )
+        return Page([_handoff(h) for h in rows], next_cursor)
 
 
 @mcp.tool()
+@read_by("get_task(task_id='{task_id}')")
 async def task_offer(token: str, org_id: str, task_id: str) -> dict[str, Any]:
     """Owner: announce a task to eligible members (contract-net call-
     for-proposals); marks it offered + notifies. Owner-gated in the
@@ -4029,6 +4114,7 @@ async def task_offer(token: str, org_id: str, task_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+@read_by("get_task(task_id='{task_id}')")
 async def task_claim(token: str, org_id: str, task_id: str) -> dict[str, Any]:
     """Member: claim an offered task (contract-net award) -> the caller
     becomes an assignee, ``offered`` is cleared, the offerer is
@@ -4044,6 +4130,7 @@ async def task_claim(token: str, org_id: str, task_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+@read_by("get_task(task_id='{task_id}')")
 async def task_decline(token: str, org_id: str, task_id: str) -> dict[str, Any]:
     """Member: decline an offered task (lightweight: notify the offerer
     + audit, no assignment, ``offered`` left set for others). Errors if
@@ -4162,11 +4249,15 @@ async def workers_list(
     mine_only: bool = True,
     include_closed: bool = False,
     limit: int = 50,
-) -> list[dict[str, Any]]:
+    cursor: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """The working sessions that are open, with each worker's host, model,
     and missing host capabilities. ``mine_only`` narrows to the ones opened
     on this credential, which is how a resumed session finds what it was;
-    turn it off to see what everybody is running."""
+    turn it off to see what everybody is running. More than ``limit`` come
+    as ``{items, next_cursor, truncated}``: pass ``next_cursor`` back as
+    ``cursor`` until it is null."""
+    limit = max(1, limit)
     async with _tenant(token, org_id) as (s, org, _user):
         principal = _PRINCIPAL.get()
         rows = await workers_svc.list_workers(
@@ -4174,13 +4265,19 @@ async def workers_list(
             org_id=org,
             token_id=(principal[2] if (mine_only and principal is not None) else None),
             include_closed=include_closed,
-            limit=limit,
+            limit=limit + 1,
+            after=_after(cursor),
         )
+        rows, next_cursor, _ = _page_envelope(list(rows), limit, key=lambda w: [w.opened_at, w.id])
         sessions = await workers_svc.sessions_for_workers(s, rows)
-        return [_worker(w, sessions.get(w.session_id) if w.session_id else None) for w in rows]
+        return Page(
+            [_worker(w, sessions.get(w.session_id) if w.session_id else None) for w in rows],
+            next_cursor,
+        )
 
 
 @mcp.tool()
+@read_by("task_leases_list(worker_id='{worker_id}', include_released=True)")
 async def worker_close(token: str, org_id: str, worker_id: str) -> dict[str, Any]:
     """End a working session and GIVE BACK every task it still holds.
 
@@ -4264,7 +4361,7 @@ def _lease(
             # Taking a task is not starting it (docs/adr/0113), so a lease on
             # a task a dependency holds back is granted; this says so at the
             # take, as ``get_task`` does (task c0010da1).
-            "held_back_by": [_hold(h) for h in held_back_by] if held_back_by else None,
+            "held_back_by": _holds(held_back_by, x.task_id),
         }
     )
 
@@ -4283,6 +4380,7 @@ async def _context_of_take(
 
 
 @mcp.tool()
+@read_by("get_task(task_id='{task[id]}')")
 async def task_pull(
     token: str,
     org_id: str,
@@ -4373,6 +4471,7 @@ async def task_pull(
 
 
 @mcp.tool()
+@read_by("get_task(task_id='{task_id}')")
 async def task_lease_acquire(
     token: str,
     org_id: str,
@@ -4396,7 +4495,7 @@ async def task_lease_acquire(
     Taking a task is not starting it, so a task a dependency holds back can
     be taken: ``held_back_by`` then says what it waits for and why, and
     moving it into work is refused with ``task.held_back`` until they let it
-    (see ``get_task``).
+    (see ``get_task``, also for how it is shortened when they are many).
 
     Outside a checking station an agent takes only a task with a contract,
     else ``task.contract_missing``; the take freezes the contract with
@@ -4538,12 +4637,16 @@ async def task_leases_list(
                 limit=(limit + 1) if limit > 0 else limit,
             )
         )
-        items, next_cursor, truncated = _page_envelope(
-            rows, limit, key=lambda x: [x.acquired_at, x.id]
+        labels = await task_leases_svc.labels_for(s, rows)
+        items, next_cursor, truncated = text_window.page(
+            [(x, _lease(x, labels[x.id])) for x in rows],
+            budget=text_window.READ_BUDGET_BYTES,
+            as_written=lambda r: r[1],
+            key=lambda r: [r[0].acquired_at, r[0].id],
+            limit=max(limit, 0),
         )
-        labels = await task_leases_svc.labels_for(s, items)
         return {
-            "items": [_lease(x, labels[x.id]) for x in items],
+            "items": [written for _, written in items],
             "next_cursor": next_cursor,
             "truncated": truncated,
         }
@@ -4857,7 +4960,8 @@ async def list_time_entries(
     fields: list[str] | None = None,
     limit: int = 100,
     offset: int = 0,
-) -> list[dict[str, Any]]:
+    cursor: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """List time entries, newest first, each with its ``memo`` (the free-text
     note of the session) and its task, project and client. Filters, as on
     ``GET /time/entries``: task, user, entries STARTED in the ISO-8601
@@ -4866,7 +4970,10 @@ async def list_time_entries(
     every person's entries; anyone else reads their own, and a ``user_id``
     naming somebody else is refused (``time_entry.own_only``).
     ``fields`` opt-in keeps only the named columns (``id`` always kept).
-    ``limit``/``offset`` paginate at the DB level (default limit 100)."""
+    ``limit``/``offset`` paginate at the DB level (default limit 100). When
+    there are more, the answer is ``{items, next_cursor, truncated}``: pass
+    ``next_cursor`` back as ``cursor`` until it is null."""
+    limit = max(1, limit)
     async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.list_entries(
             s,
@@ -4879,13 +4986,15 @@ async def list_time_entries(
             billable=billable,
             client_tag_id=uuid.UUID(client_tag_id) if client_tag_id else None,
             project_tag_id=uuid.UUID(project_tag_id) if project_tag_id else None,
-            limit=limit,
-            offset=offset,
+            limit=limit + 1,
+            offset=0 if cursor else offset,
+            after=_after(cursor),
         )
+        rows, next_cursor, _ = _page_envelope(rows, limit, key=lambda e: [e.started_at, e.id])
         entries = await _time_entries_many(
             s, rows, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         )
-        return [_project_fields(e, fields) for e in entries]
+        return Page([_project_fields(e, fields) for e in entries], next_cursor)
 
 
 @mcp.tool()
@@ -6856,6 +6965,7 @@ def _turn(t: NoteTurn) -> dict[str, Any]:
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def create_note(
     token: str,
     org_id: str,
@@ -7002,12 +7112,13 @@ async def update_note_part(
 
 
 @mcp.tool()
+@read_by("list_note_parts(note_id='{note_id}')")
 async def reorder_note_parts(
     token: str,
     org_id: str,
     note_id: str,
     part_ids: list[str],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | dict[str, Any]:
     """Rewrite the entire ordering of a note's parts. ``part_ids``
     must be the FULL set of the note's parts in the desired order; a
     missing or extra id raises a domain error. Returns the reordered
@@ -7273,6 +7384,14 @@ async def _text_source(
             v = await verifications_svc.get(s, org_id=org, actor_id=user, verification_id=ref)
             await tasks.get_task(s, org_id=org, task_id=v.task_id)
             return _field(verifications_svc.texts(v), path, MessageCode.TASK_NOT_FOUND), None
+        case read_budget.TextKind.contract:
+            # ``contract``, the revision in force, or ``revisions/<n>``, one of
+            # the history, as the two reads answer them.
+            await tasks.get_task(s, org_id=org, task_id=ref)
+            revisions, _ = await contracts_svc.history(s, org_id=org, actor_id=user, task_id=ref)
+            whole = [contracts_svc.texts(r) for r in revisions]
+            shown = {"contract": whole[-1] if whole else {}, "revisions": whole}
+            return _field(shown, path, MessageCode.TASK_NOT_FOUND), None
         case read_budget.TextKind.decision:
             # Recorded once and never rewritten, so no version either.
             d = await person_decisions_svc.get(s, org_id=org, actor_id=user, decision_id=ref)
@@ -7296,8 +7415,8 @@ async def read_text(
     entry's memo, a text in the snapshot of a revision of any of them, what
     a comment quotes, replaces or proposes, a checklist item, a field of a
     task's handoff, a text of an escalation's question, the reason of a
-    person's decision, or a note of a check's report that a task's context
-    quoted.
+    person's decision, a text of a task's contract, or a text of a check's
+    report.
 
     Every answer spends one budget of 24,000 bytes, counted as the wire
     carries them (JSON, so a quote or a newline is two bytes and a control
@@ -7478,6 +7597,7 @@ async def prepend_note_part(
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def merge_notes(
     token: str,
     org_id: str,
@@ -7511,6 +7631,7 @@ async def merge_notes(
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def get_or_create_task_note(
     token: str, org_id: str, task_id: str, include_part_bodies: bool = True
 ) -> dict[str, Any]:
@@ -7553,6 +7674,7 @@ async def get_or_create_task_note(
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def create_task_note(
     token: str,
     org_id: str,
@@ -7985,6 +8107,7 @@ async def list_turns(
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def start_conversation_session(
     token: str,
     org_id: str,
@@ -8025,6 +8148,7 @@ async def append_message(
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def transcribe_note(
     token: str, org_id: str, note_id: str, operation_id: str
 ) -> dict[str, Any]:
@@ -8044,6 +8168,7 @@ async def transcribe_note(
 
 
 @mcp.tool()
+@read_by("get_note(note_id='{id}')")
 async def run_command(token: str, org_id: str, text: str) -> dict[str, Any]:
     """Deterministic canonical NL command (offline, unmetered)."""
     async with _tenant(token, org_id) as (s, org, user):
@@ -10480,6 +10605,14 @@ async def resolve_prefix(
         ]
 
 
+def _relation(r: Any) -> dict[str, Any]:
+    return {
+        "relation_id": str(r.id),
+        "task_a_id": str(r.task_a_id),
+        "task_b_id": str(r.task_b_id),
+    }
+
+
 @mcp.tool()
 async def list_task_relations(
     token: str,
@@ -10492,8 +10625,9 @@ async def list_task_relations(
     distinct from dependencies: no direction, no cycle rules), newest
     first. Pass ``task_id`` for that task's relations, omit it for the whole
     workspace. Returns the paginated envelope ``{items, next_cursor,
-    truncated}``: pass ``limit`` to page, then ``next_cursor`` back as
-    ``cursor`` (keyset, no dupes/gaps). Each item is ``{relation_id,
+    truncated}``: a page holds the ones that fit 24,000 bytes, and ``limit``
+    fewer if you ask; pass ``next_cursor`` back as ``cursor`` (keyset, no
+    dupes/gaps) until it is null. Each item is ``{relation_id,
     task_a_id, task_b_id}``; the edge is the same regardless of order."""
     after: tuple[dt.datetime, uuid.UUID] | None = None
     if cursor:
@@ -10507,18 +10641,15 @@ async def list_task_relations(
             limit=(limit + 1) if limit else None,
             after=after,
         )
-        items, next_cursor, truncated = _page_envelope(
-            rels, limit or 0, key=lambda r: [r.created_at, r.id]
+        items, next_cursor, truncated = text_window.page(
+            rels,
+            budget=text_window.READ_BUDGET_BYTES,
+            as_written=_relation,
+            key=lambda r: [r.created_at, r.id],
+            limit=limit or 0,
         )
         return {
-            "items": [
-                {
-                    "relation_id": str(r.id),
-                    "task_a_id": str(r.task_a_id),
-                    "task_b_id": str(r.task_b_id),
-                }
-                for r in items
-            ],
+            "items": [_relation(r) for r in items],
             "next_cursor": next_cursor,
             "truncated": truncated,
         }
@@ -10682,7 +10813,9 @@ def _checklist_item(it: Any) -> dict[str, Any]:
 
 @mcp.tool()
 async def list_checklist(token: str, org_id: str, task_id: str) -> list[dict[str, Any]]:
-    """List a task's checklist items, ordered by position."""
+    """List a task's checklist items, ordered by position. More than fit
+    24,000 bytes come as ``{items, next_cursor, truncated, total}``: pass
+    ``next_cursor`` back as ``cursor`` until it is null."""
     async with _tenant(token, org_id) as (s, org, _user):
         rows = await checklist_svc.list_items(s, org_id=org, task_id=uuid.UUID(task_id))
         return [_checklist_item(r) for r in rows]
@@ -10838,24 +10971,28 @@ async def list_task_revisions(
     task_id: str,
     limit: int = 50,
     before: str | None = None,
-) -> list[dict[str, Any]]:
+    cursor: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """Recovery-history timeline for a task, most recent first.
     ``before`` is an ISO-8601 timestamp that filters on
     ``COALESCE(sealed_at, last_edit_at)`` and supports cursor-style
     paging. The open-window revision (sealed_at IS NULL) is included
-    at the head of the first page when present."""
+    at the head of the first page when present. More than ``limit`` (200 at
+    most) come as ``{items, next_cursor, truncated}``: pass ``next_cursor``
+    back as ``cursor`` until it is null."""
     cutoff = dt.datetime.fromisoformat(before) if before else None
     async with _tenant(token, org_id) as (s, org, user):
         await tasks.get_task(s, org_id=org, task_id=uuid.UUID(task_id), include_deleted=True)
-        rows = await revisions_svc.list_revisions(
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        return await _revision_page(
             s,
             entity_kind=revisions_svc.ENTITY_KIND_TASK,
             entity_id=uuid.UUID(task_id),
             limit=limit,
             before=cutoff,
+            cursor=cursor,
+            grant=grant,
         )
-        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
-        return [_revision_payload(r, grant=grant) for r in rows]
 
 
 @mcp.tool()
@@ -10918,21 +11055,23 @@ async def list_note_revisions(
     note_id: str,
     limit: int = 50,
     before: str | None = None,
-) -> list[dict[str, Any]]:
+    cursor: str | None = None,
+) -> list[dict[str, Any]] | dict[str, Any]:
     """Recovery-history timeline for a note, most recent first.
     Symmetric to ``list_task_revisions``."""
     cutoff = dt.datetime.fromisoformat(before) if before else None
     async with _tenant(token, org_id) as (s, org, user):
         await notes_svc.get_note(s, org_id=org, note_id=uuid.UUID(note_id), include_deleted=True)
-        rows = await revisions_svc.list_revisions(
+        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
+        return await _revision_page(
             s,
             entity_kind=revisions_svc.ENTITY_KIND_NOTE,
             entity_id=uuid.UUID(note_id),
             limit=limit,
             before=cutoff,
+            cursor=cursor,
+            grant=grant,
         )
-        grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
-        return [_revision_payload(r, grant=grant) for r in rows]
 
 
 @mcp.tool()

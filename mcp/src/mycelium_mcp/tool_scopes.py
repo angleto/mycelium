@@ -454,6 +454,8 @@ _READ_TEXT_SCOPES: dict[TextKind, str] = {
     TextKind.checklist: "tasks:read",
     # As tasks.checks reads a check's report.
     TextKind.verification: "tasks:read",
+    # As task_contract_get and task_contract_history read them.
+    TextKind.contract: "tasks:read",
 }
 
 

@@ -107,6 +107,10 @@ class TextKind(enum.StrEnum):
     # A note of a check's report (an assertion's or an attack's), by the
     # check and the note's path in the report.
     verification = "vrf"
+    # A text of a task's contract, by the task and its path in the revision in
+    # force or in the history: an assertion, a section, or the description a
+    # prose contract was read from.
+    contract = "cont"
 
 
 @dataclass(frozen=True)

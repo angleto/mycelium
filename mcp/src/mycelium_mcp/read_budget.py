@@ -41,27 +41,29 @@ by path instead (:class:`Mark`). A string with no cursor that does not fit
 is still cut and declared, but the rest of it is lost for that read, so the
 render logs a warning naming the tool and where the text stood, and the
 tests fail on it (the root conftest's ``_no_text_cut_without_a_cursor``).
-Then the render measures the whole answer on the wire, and one past the
-budget and :data:`ANSWER_ENVELOPE_BYTES` is logged the same way, with its
-size, and fails the test too: no cut of a text makes an answer that long,
-a list does, so a list must be paged by the bytes of its rows
-(``text_window.page``, the one place that rule lives).
+Then the render measures the whole answer on the wire. One past the budget
+and :data:`ANSWER_ENVELOPE_BYTES` is long because of its rows, so its lists
+are cut to the rows that fit, whole, each with the way to the others
+(``row_pages``): the same answer from the next row, on a tool that only
+reads. So is a list some of whose texts were cut with no cursor, since fewer
+rows give each text its room. What is still past the envelope after that, or
+a list cut in the answer of a tool that writes, which nothing goes on with,
+is logged the same way and fails the test too.
 
 The order is the answer's, in two passes: first the strings nothing else
 reads on, then the :class:`Long` texts, which take what is left. A text
 that can be read on loses least by being cut, and before this order a
 title after a full window would have been the one cut.
 
-What it does not cover. It does not page: a plain string no longer than a
-title (``_SHORT_BYTES``) is charged and never cut, and a cut never makes an
-answer longer, since a text no longer than what would be left of it with its
-markers goes whole, so a list of many short rows is bounded only by its own
-paging. The render says when that was not enough, after the fact: the lists
-still paged by a count or not at all are listed in ADR-0064's limits, with
-what the walk over a workspace of many rows measured. Keys are not charged,
-being names the code chose. A
-:class:`Composed` part is bounded by the budget it was composed in, not by
-this one. An element of a list has nowhere beside it to say it was cut:
+What it does not cover. A plain string no longer than a title
+(``_SHORT_BYTES``) is charged and never cut, and a cut never makes an answer
+longer, since a text no longer than what would be left of it with its markers
+goes whole: what bounds a list of them is the cut of its rows. Keys are not
+charged, being names the code chose, so an object used as a map, whose keys
+are data, is bounded by nothing here: the render logs the answer it makes too
+long. A :class:`Composed` part that declares its size is bounded by the
+budget it was composed in, not by this one. An element of a list has nowhere
+beside it to say it was cut:
 the object holding the list says it under the list's key, with no cursor.
 The cut is presentation, not data: the operations return whole texts, and
 the web, which renders them, reads them whole.
@@ -71,16 +73,20 @@ from __future__ import annotations
 
 import functools
 import inspect
+import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from mycelium_core import text_window
-from mycelium_core.errors import UnprocessableError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.errors import DomainError, UnprocessableError, jsonable_params
+from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode
+from mycelium_core.i18n import render as render_sentence
 from mycelium_core.services.text_patch import body_sha256
 from mycelium_core.text_window import TextKind
+from mycelium_mcp import row_pages
+from mycelium_mcp.row_pages import Rows
 
 #: The ceiling of one answer's texts, and of any budget a caller asks for.
 READ_BUDGET_BYTES = text_window.READ_BUDGET_BYTES
@@ -193,6 +199,16 @@ class Composed(dict[str, Any]):
         super().__init__(data)
         self.declared_bytes = declared_bytes
 
+    def like(self, data: dict[str, Any]) -> Composed:
+        """A part of the same kind holding ``data``."""
+        return Composed(data, declared_bytes=self.declared_bytes)
+
+
+class _Fitted(list[Any]):
+    """The rows of a :class:`row_pages.Rows` the answer keeps, sized already
+    and charged first, like a composed part: rows of names and lines, whose
+    strings are not cut again."""
+
 
 def _composed_past(node: Any) -> list[tuple[int, int]]:
     """``(size, declared)`` of each composed part past what it declares."""
@@ -228,7 +244,7 @@ def _members(members: dict[str, Any]) -> int:
 
 
 def _composed_bytes(node: Any) -> int:
-    if isinstance(node, Composed):
+    if isinstance(node, Composed | _Fitted):
         return text_window.wire_size(node)
     if isinstance(node, dict):
         return sum(_composed_bytes(v) for v in node.values())
@@ -343,8 +359,8 @@ class _Budget:
         return self._fill(skeleton)[0]
 
     def _collect(self, node: Any, slots: list[_Slot], path: str) -> Any:
-        if isinstance(node, Composed):
-            # Composed within a budget of its own, and charged first.
+        if isinstance(node, Composed | _Fitted):
+            # Sized within a budget of its own, and charged first.
             return node
         if isinstance(node, dict):
             out: dict[Any, Any] = {}
@@ -380,7 +396,7 @@ class _Budget:
         if isinstance(node, _Slot):
             members = node.members or {}
             return (members[""] if node.key is None else members), node.cut
-        if isinstance(node, Composed):
+        if isinstance(node, Composed | _Fitted):
             return node, False
         if isinstance(node, dict):
             out: dict[Any, Any] = {}
@@ -416,16 +432,216 @@ def memories(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
-def render(result: Any, *, tool: str | None = None) -> Any:
+def _rows_in(node: Any, path: row_pages.Path = ()) -> list[tuple[row_pages.Path, Rows]]:
+    """The :class:`Rows` of an answer, each under a key, with where it is."""
+    if isinstance(node, Rows):
+        return [(path, node)]
+    if isinstance(node, Composed):
+        return []
+    if isinstance(node, dict):
+        return [f for k, v in node.items() for f in _rows_in(v, (*path, k))]
+    if isinstance(node, list):
+        return [f for i, v in enumerate(node) for f in _rows_in(v, (*path, i))]
+    return []
+
+
+def _at(node: Any, path: row_pages.Path) -> Any:
+    for step in path:
+        node = node[step]
+    return node
+
+
+def _longs(node: Any) -> list[Long]:
+    """The texts of an answer that can be read on."""
+    if isinstance(node, Long):
+        return [node]
+    if isinstance(node, Composed):
+        return []
+    if isinstance(node, dict):
+        return [t for v in node.values() for t in _longs(v)]
+    if isinstance(node, list):
+        return [t for v in node for t in _longs(v)]
+    return []
+
+
+def _wanted(text: Long) -> int:
+    """What ``text`` would take of the budget, up to its ``cap``."""
+    size = text_window.wire_bytes(text[text.start :])
+    return size if text.cap is None else min(size, text.cap)
+
+
+def _fit_rows(result: Any) -> Any:
+    """``result`` with each :class:`Rows` in it as the rows that fit. They
+    have the budget the rest of the answer leaves, of which the texts that can
+    be read on keep half at most: such a text loses nothing by a shorter
+    window, and a row left out costs another call. ``ROWS_FLOOR_BYTES`` more,
+    out of the envelope, whatever the rest took: rows are measured whole, keys
+    and ids included, which the budget leaves to the envelope."""
+    found = _rows_in(result)
+    if not found:
+        return result
+    longs = _longs(result)
+    beside = text_window.wire_size(result) - sum(
+        text_window.wire_size(part) for part in (*(r for _, r in found), *longs)
+    )
+    texts = min(sum(_wanted(t) for t in longs), READ_BUDGET_BYTES // 2)
+    room = READ_BUDGET_BYTES - beside - texts
+    room = max(room, 0) + row_pages.ROWS_FLOOR_BYTES
+    shares = text_window.shares([text_window.wire_size(r) for _, r in found], room)
+    out = row_pages.cut_to(result, {})
+    out = result
+    for (path, rows), share in zip(found, shares, strict=True):
+        kept, said = rows.fitted(share)
+        out = row_pages.put(out, path, _Fitted(kept), said)
+    return out
+
+
+def _spent(result: Any) -> tuple[Any, _Budget]:
+    """``result`` with its strings spent from one budget, and that budget."""
+    budget = _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result)))
+    return budget.spend(result), budget
+
+
+def _opaque(node: Any) -> bool:
+    """A part no list of which is cut: sized already, or by its composer."""
+    return isinstance(node, _Fitted) or (
+        isinstance(node, Composed) and node.declared_bytes is not None
+    )
+
+
+def _too_long(out: Any, budget: _Budget, call: row_pages.Call) -> bool:
+    """Whether fewer rows would serve the answer ``out`` better: it is past
+    its envelope, or a text inside a list was cut with nothing to read it on,
+    which a page of fewer rows gives whole, where the other rows can be asked
+    for."""
+    if call.resumable and any("*" in where.split("/") for where in budget.uncursored):
+        return True
+    return text_window.wire_size(out) > READ_BUDGET_BYTES + ANSWER_ENVELOPE_BYTES
+
+
+#: How deep in one another the lists of an answer are cut: a list, the lists
+#: of one row of it too large for a page, and so on. No answer nests deeper.
+_DEPTH = 4
+
+
+def _cut_rows(
+    result: Any, out: Any, budget: _Budget, call: row_pages.Call
+) -> tuple[Any, _Budget, dict[row_pages.Path, int]]:
+    """``result`` with its lists cut to the rows that fit, spent again, and
+    how many rows each cut list kept. The outermost lists first, sharing the
+    room fairly; the lists inside a row only when the rows left are still too
+    long, which is when one row alone is."""
+    keep: dict[row_pages.Path, int] = {}
+    for depth in range(_DEPTH):
+        view = row_pages.cut_to(result, keep)
+        lists = dict(row_pages.lists_at(view, depth, opaque=_opaque))
+        if not lists:
+            continue
+        emptied = row_pages.cut_to(view, dict.fromkeys(lists, 0))
+        room = READ_BUDGET_BYTES - text_window.wire_size(_spent(emptied)[0])
+        cut = row_pages.allotted(lists, room)
+        if not cut:
+            continue
+        keep |= cut
+        out, budget = _spent(row_pages.cut_to(result, keep))
+        if not _too_long(out, budget, call):
+            break
+    return out, budget, keep
+
+
+def _declare(
+    out: Any,
+    whole: Any,
+    keep: Mapping[row_pages.Path, int],
+    shown: Any,
+    call: row_pages.Call,
+) -> Any:
+    """``out`` with each cut list of ``keep`` said cut beside itself: its key
+    ``K`` with ``K_truncated``, ``K_total`` and ``K_cursor``, or the
+    ``next_cursor`` and ``truncated`` of a page where the list is one.
+    ``shown`` is the answer before the cut and ``whole`` the read's whole one,
+    which a cursor addresses."""
+    main = _main_list(shown, call)
+    ask = call.ask(whole)
+    for path, n in sorted(keep.items(), key=lambda k: -len(k[0])):
+        total = len(_at(shown, path))
+        cursor = None
+        if call.resumable:
+            address, before = _address(path, call)
+            cursor = call.cursor(whole, address, before + n)
+            total += before
+        if path == ():
+            out = {"items": out, "next_cursor": cursor, "truncated": True, "total": total}
+            if ask is not None:
+                out["ask"] = ask
+            continue
+        said: dict[str, Any] = {"truncated": True, "total": total, "cursor": cursor, "ask": ask}
+        if path == main and cursor is not None:
+            _at(out, path[:-1]).update({"next_cursor": cursor, "truncated": True})
+        elif isinstance(path[-1], str):
+            holder = _at(out, path[:-1])
+            holder.update({f"{path[-1]}_{k}": v for k, v in said.items() if v is not None})
+    return out
+
+
+def _main_list(shown: Any, call: row_pages.Call) -> row_pages.Path | None:
+    """Where the list is that the answer is a page of, when it is one: the
+    ``items`` of a tool with pages of its own, or its one list beside a
+    ``truncated``. Its cut goes on by ``next_cursor``, the cursor its readers
+    follow. Without either the tool's own cursor is a text's
+    (``get_note_part``), and a list says its cut under its own key."""
+    if not isinstance(shown, dict):
+        return None
+    lists = [k for k, v in shown.items() if isinstance(v, list)]
+    paged = call.own or (call.resume is not None and call.resume.path == ())
+    if not paged or not lists:
+        return None
+    if "items" in lists:
+        return ("items",)
+    return (lists[0],) if len(lists) == 1 and "truncated" in shown else None
+
+
+def _address(path: row_pages.Path, call: row_pages.Call) -> tuple[row_pages.Path, int]:
+    """Where the list at ``path`` of the answer is in the read's whole answer,
+    and how many of its rows came before the first here: the same place, but
+    for an answer that goes on with one list, given under its key alone."""
+    at = call.resume
+    if at is None:
+        return path, 0
+    if len(path) == 1:
+        return at.path, at.given
+    return (*at.path, at.given + int(path[1]), *path[2:]), 0
+
+
+def _resumed(result: Any, at: row_pages.Resume, call: row_pages.Call) -> dict[str, Any]:
+    """The answer that goes on with the list ``at`` names: its next rows under
+    its own key, and nothing else of the answer, which the first gave, but the
+    tool's own way to its next page."""
+    rows = row_pages.rest(result, at)
+    if at.path == ():
+        return {"items": rows, "next_cursor": None, "truncated": False}
+    key = next((s for s in reversed(at.path) if isinstance(s, str)), "items")
+    page = {key: rows}
+    if call.own and len(at.path) == 1 and _main_list(result, call) == at.path:
+        page |= {k: result[k] for k in ("next_cursor", "truncated") if k in result}
+    return page
+
+
+def render(result: Any, *, tool: str | None = None, call: row_pages.Call | None = None) -> Any:
     """``result`` with every string in it spent from one shared budget and
-    every cut declared (:meth:`_Budget.spend`). A text cut with no cursor to
-    read the rest is logged as a warning naming ``tool`` and where the text
-    stood: that text is lost for this read, which no real text should be.
-    Then the whole answer is measured on the wire, and one past
-    ``READ_BUDGET_BYTES`` and :data:`ANSWER_ENVELOPE_BYTES` is logged as a
-    warning naming ``tool`` and its size: what made it so long is not a
-    text the budget could cut but a list paged by count (or not at all), or
-    a composed part past its own budget."""
+    every cut declared (:meth:`_Budget.spend`), and, when that leaves it too
+    long, its lists cut to the rows that fit (:func:`_cut_rows`). ``call`` is
+    the call that made it: whether the tool only reads, so that a list cut can
+    be read on by calling it again, and the list this call goes on with.
+
+    What nothing reads on is logged as a warning naming ``tool`` and where it
+    stood: a text cut with no cursor, and a list cut in the answer of a tool
+    that writes. So is an answer still past ``READ_BUDGET_BYTES`` and
+    :data:`ANSWER_ENVELOPE_BYTES`, with its size, and a composed part past
+    its own budget."""
+    call = call or row_pages.Call(tool=tool)
+    if isinstance(result, row_pages.Page):
+        result = result.shown(call)
     for size, declared in _composed_past(result):
         _log.warning(
             "read budget: %s composed a part of %d bytes, past the %d it declares",
@@ -434,14 +650,25 @@ def render(result: Any, *, tool: str | None = None) -> Any:
             declared,
             extra={"read_budget_tool": tool, "read_budget_composed_over": (size, declared)},
         )
-    budget = _Budget(max(_FLOOR_BYTES, READ_BUDGET_BYTES - _composed_bytes(result)))
-    out = budget.spend(result)
-    if budget.uncursored:
+    shown = result if call.resume is None else _resumed(result, call.resume, call)
+    shown = _fit_rows(shown)
+    out, budget = _spent(shown)
+    lost: list[str] = []
+    if _too_long(out, budget, call):
+        out, budget, keep = _cut_rows(shown, out, budget, call)
+        if keep:
+            out = _declare(out, result, keep, shown, call)
+        if not call.resumable and call.ask(result) is None:
+            lost = ["/".join("*" if isinstance(s, int) else s for s in p) or "*" for p in keep]
+    if budget.uncursored or lost:
         _log.warning(
             "read budget: %s cut %s with no cursor",
             tool,
-            ", ".join(budget.uncursored),
-            extra={"read_budget_tool": tool, "read_budget_uncursored": tuple(budget.uncursored)},
+            ", ".join([*budget.uncursored, *lost]),
+            extra={
+                "read_budget_tool": tool,
+                "read_budget_uncursored": (*budget.uncursored, *lost),
+            },
         )
     size = text_window.wire_size(out)
     if size > READ_BUDGET_BYTES + ANSWER_ENVELOPE_BYTES:
@@ -517,24 +744,69 @@ def cap(requested: int | None, *, operation: str) -> int:
     return min(requested, READ_BUDGET_BYTES)
 
 
+#: What one parameter of a refusal takes at most. A refusal says it twice, in
+#: its sentence and among its ``params``.
+REFUSAL_PARAM_BYTES = 4_000
+
+
+def shorten(refusal: DomainError) -> None:
+    """A refusal is an answer too, and one of its parameters can name rows:
+    ``task.held_back`` lists every wait that holds a task, 37 bytes each and
+    twice, so 1,000 waits made a refused start 74,434 bytes. The first ones
+    are kept, whole, with how many bytes there were; the sentence names where
+    the rest is, as it does for any of them (``held_back_by`` of the task).
+
+    Cut here, for every tool on both surfaces, and not where the refusal is
+    raised: REST and the web read the same parameters whole."""
+    if all(text_window.wire_size(v) <= REFUSAL_PARAM_BYTES for v in _plain(refusal).values()):
+        return
+    for key, value in _plain(refusal).items():
+        size = text_window.wire_size(value)
+        if size <= REFUSAL_PARAM_BYTES:
+            continue
+        said = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        head = text_window.window(said, budget=REFUSAL_PARAM_BYTES).text
+        # Not inside an id or a word, when there is a place to stop at.
+        stop = max(head.rfind(","), head.rfind(" "))
+        refusal.params[key] = f"{head[:stop] if stop > 0 else head} ... ({size} bytes in all)"
+    refusal.args = (render_sentence(refusal.wording, DEFAULT_LOCALE, **refusal.params),)
+
+
+def _plain(refusal: DomainError) -> dict[str, Any]:
+    return jsonable_params(refusal.params)
+
+
 def budgeted(fn: Callable[..., Any], *, name: str | None = None) -> Callable[..., Any]:
     """``fn`` with its answer rendered, as the tool ``name`` (its function's
-    name by default) for the warning a text cut with no cursor logs. Sync
-    stays sync: FastMCP decided how to call the tool when it was added, from
-    the function it was given."""
+    name by default) for the warnings the render logs, and with the cursor of
+    a list a former answer cut taken out of its arguments (``row_pages``).
+    Sync stays sync: FastMCP decided how to call the tool when it was added,
+    from the function it was given."""
     if getattr(fn, "__budgeted__", False):
         return fn
     name = name or getattr(fn, "__name__", None)
     if inspect.iscoroutinefunction(fn):
 
         async def run_async(*args: Any, **kwargs: Any) -> Any:
-            return render(await fn(*args, **kwargs), tool=name)
+            call, args, kwargs = row_pages.bind(fn, name, args, kwargs)
+            try:
+                answer = await fn(*args, **kwargs)
+            except DomainError as refusal:
+                shorten(refusal)
+                raise
+            return render(answer, tool=name, call=call)
 
         wrapped: Callable[..., Any] = functools.wraps(fn)(run_async)
     else:
 
         def run_sync(*args: Any, **kwargs: Any) -> Any:
-            return render(fn(*args, **kwargs), tool=name)
+            call, args, kwargs = row_pages.bind(fn, name, args, kwargs)
+            try:
+                answer = fn(*args, **kwargs)
+            except DomainError as refusal:
+                shorten(refusal)
+                raise
+            return render(answer, tool=name, call=call)
 
         wrapped = functools.wraps(fn)(run_sync)
     wrapped.__budgeted__ = True  # type: ignore[attr-defined]
@@ -633,6 +905,7 @@ __all__ = [
     "Composed",
     "Long",
     "Mark",
+    "Rows",
     "TextKind",
     "budgeted",
     "cap",

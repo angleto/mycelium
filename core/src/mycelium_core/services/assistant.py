@@ -285,7 +285,7 @@ async def _run_tool(
         # Phase 6 final: notes' body lives in note_part(ord=0)+; the
         # bodies map is batched so the list endpoint stays a single
         # round-trip even for the title fallback.
-        bodies = await notes_svc._bodies_by_note(session, note_ids=[n.id for n in note_rows])
+        bodies = await notes_svc.bodies_by_note(session, note_ids=[n.id for n in note_rows])
         for n in note_rows:
             await reads.read_note(session, n.id)
         note_lines = [f"- id={n.id} | {_short(n.title or bodies.get(n.id, ''))}" for n in note_rows]

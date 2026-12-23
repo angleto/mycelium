@@ -20,6 +20,9 @@ the commitment each attempt at it makes (``services/contracts``, migration
 The handoff is what whoever leaves a task says to whoever takes it next
 (``services/work_handoff``, docs/adr/0125): written into the task's work
 note, and the last one read back.
+
+The steps are the calls an executor made with a step key in the task's
+current round (``services/idempotency``), with an outcome on record or not.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import uuid
+from collections.abc import Sequence
 from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
@@ -37,6 +41,7 @@ from mycelium_core.models.contract import AssertionKind, ContractSection
 from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import handoff_form
+from mycelium_core.services import idempotency as idempotency_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_digest as digest_svc
@@ -608,6 +613,99 @@ async def contract_history(ctx: OpCtx, p: ContractTaskIn) -> ContractHistoryOut:
     )
 
 
+class TaskStepsIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose steps are read.")
+    cursor: str | None = Field(default=None, description="The next_cursor of the previous page.")
+
+
+class TaskStepOut(BaseModel):
+    id: uuid.UUID
+    key: str = Field(description="The idempotency key the call was made with.")
+    step: str
+    call: int
+    operation: str = Field(description="The operation the key was claimed for.")
+    started_at: dt.datetime
+    answered: bool = Field(
+        description="Whether its outcome is on record. false: repeat the call with its key, "
+        "when it is yours, and it is applied once."
+    )
+    yours: bool = Field(
+        description="Whether the account you act for claimed it: another's key, repeated under "
+        "yours, would be applied a second time."
+    )
+
+
+class TaskStepsOut(BaseModel):
+    task_id: uuid.UUID
+    check_round: int = Field(description="The round they were made in: the task's current one.")
+    key_form: str = Field(description="How a step's key is written in this round.")
+    items: list[TaskStepOut]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as cursor for the next steps; null on the last page."
+    )
+    truncated: bool = False
+
+
+@operation(
+    "tasks.steps",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=TaskStepsIn,
+    result=TaskStepsOut,
+)
+async def steps(ctx: OpCtx, p: TaskStepsIn) -> TaskStepsOut:
+    """The calls made with a step key in the task's current round, oldest
+    first: which step each is, when it began, and whether its outcome is on
+    record. One without an outcome was started and nobody knows how it ended:
+    do it first, repeating the call with its key. What the context of a take
+    leaves out of its steps is here."""
+    task = await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    claims = await idempotency_svc.round_claims(
+        ctx.session, task_id=task.id, check_round=task.check_round
+    )
+    after = _step_after(p.cursor)
+    rows = [
+        TaskStepOut(
+            id=c.id,
+            key=key.raw,
+            step=key.step,
+            call=key.call,
+            operation=c.endpoint,
+            started_at=c.created_at,
+            answered=c.response_snapshot is not None,
+            yours=c.actor_id == ctx.actor_id,
+        )
+        for key, c in claims
+        if after is None or (c.created_at, c.id) > after
+    ]
+    out = TaskStepsOut(
+        task_id=task.id,
+        check_round=task.check_round,
+        key_form=idempotency_svc.step_key_form(task.id, task.check_round),
+        items=[],
+    )
+    out.items, out.next_cursor, out.truncated = text_window.page(
+        rows,
+        budget=ctx.page_bytes,
+        as_written=lambda r: r.model_dump(mode="json"),
+        key=lambda r: [r.started_at, r.id],
+        beside=text_window.wire_size(out.model_dump(mode="json")),
+    )
+    return out
+
+
+def _step_after(cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
+    """Where a page of steps resumes: after the claim the cursor names."""
+    if not cursor:
+        return None
+    try:
+        at, last = paging.decode_cursor(cursor)
+        return dt.datetime.fromisoformat(at), uuid.UUID(last)
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise paging.invalid("tasks.steps", "cursor: not one this read issued") from exc
+
+
 class WorkHandoffTaskIn(BaseModel):
     task_id: uuid.UUID = Field(description="The task whose last handoff is read.")
 
@@ -651,6 +749,11 @@ class WorkHandoffOut(BaseModel):
     this_round: bool = Field(
         description="Written since the work last left a checking station or was reopened."
     )
+    memory_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        description="The memories it relies on, as its author named them; empty when none, or "
+        "not recorded.",
+    )
 
 
 class StrayHandoffOut(BaseModel):
@@ -672,7 +775,9 @@ class LastWorkHandoffOut(BaseModel):
     )
 
 
-def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
+def _handoff_out(
+    h: handoff_svc.WorkHandoff, memory_ids: Sequence[uuid.UUID] = ()
+) -> WorkHandoffOut:
     texts = handoff_svc.texts(h.sections)
     return WorkHandoffOut(
         **texts,
@@ -685,6 +790,7 @@ def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
         worker_id=h.worker_id,
         worker_label=h.worker_label,
         this_round=h.this_round,
+        memory_ids=list(memory_ids),
     )
 
 
@@ -710,8 +816,13 @@ async def handoff_get(ctx: OpCtx, p: WorkHandoffTaskIn) -> LastWorkHandoffOut:
     stray = await handoff_svc.of_no_task(
         ctx.session, org_id=ctx.org_id, task_id=p.task_id, since=found
     )
+    named = (
+        await handoff_svc.memories_named(ctx.session, part_id=found.part_id)
+        if found is not None
+        else []
+    )
     return LastWorkHandoffOut(
-        handoff=_handoff_out(found) if found is not None else None,
+        handoff=_handoff_out(found, named) if found is not None else None,
         of_no_task=None
         if stray is None
         else StrayHandoffOut(
@@ -752,4 +863,4 @@ async def handoff_write(ctx: OpCtx, p: WorkHandoffWriteIn) -> WorkHandoffOut:
         task_id=p.task_id,
         handoff=p,
     )
-    return _handoff_out(written)
+    return _handoff_out(written, p.memory_ids)

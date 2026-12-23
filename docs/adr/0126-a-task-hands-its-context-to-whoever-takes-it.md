@@ -207,7 +207,22 @@ named only by a budget that holds one line a section. At the default budget
 the list never gets there (one line a section at its longest is measured by
 `test_task_context_list_bound` well under half of 8,000), so it is the start
 of a session, whose parts may be 500 tokens, that can meet it, and the take
-of the task lists the rest. `task_handoffs_list`, which the line for
-unreadable notes names, is not paged: with thousands of handoffs its own
-answer is longer than the read budget, which the render logs and does not
-prevent.
+of the task lists the rest.
+
+**The call of a line has what the line leaves out** (corrected 2026-12-23,
+found by the fifth check). A checklist cut from the state named `get_task`,
+which carries none; the steps with no outcome were named by an empty call; an
+incoming message named `get_note`, which has the note handed over and not the
+message; and the notes a handoff was written on named `get_note`, which has
+them as they are now and never the memories. A line names every read its piece
+is made of: the state is `list_checklist`, `task_steps` and `get_task`; the
+steps are `task_steps`, a read added for it (the calls made with a step key in
+the round, paged, each with whether its outcome is on record); an incoming
+handoff is `task_handoffs_list`, and `get_note` when its note was quoted (one
+line for many of them says `get_note` of each `artifact_note_id` the list
+gives, since the list has the ids and not the texts); and
+what a handoff rests on is the revision of its note (`get_note_revision`) and
+its memories, whose ids `task_handoff_get` now answers. Each of those calls is
+held to the read budget and read on to its end (docs/adr/0064, amendment of
+2026-12-23), and the test that makes them, one for each section, is in
+`core/tests/test_read_budget_inventory.py`.

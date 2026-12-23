@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from mycelium_core.models.contract import ContractSection
 from mycelium_mcp.op_context import op_ctx
 from mycelium_mcp.op_tools import bind_tool
 from mycelium_mcp.read_budget import Mark, TextKind
@@ -58,18 +59,65 @@ def _escalation(at: tuple[str, ...]) -> tuple[Mark, ...]:
     )
 
 
+def _contract(at: tuple[str, ...]) -> tuple[Mark, ...]:
+    """The texts of the contract revision that stands at ``at``, addressed by
+    the task and their place: the sections, which nothing caps at write, and
+    the assertions, 100 of 4,000 characters."""
+    fields: list[tuple[str, ...]] = [("sections", s.value) for s in ContractSection]
+    fields += [("assertions", "*", "statement"), ("assertions", "*", "command")]
+    return tuple(Mark((*at, *f), kind=TextKind.contract, ref="task_id", anchor=0) for f in fields)
+
+
+def _check(at: tuple[str, ...]) -> tuple[Mark, ...]:
+    """The texts of the check that stands at ``at``, addressed by its id and
+    their place in its report."""
+    fields: tuple[tuple[str, ...], ...] = (
+        ("commands", "*", "command"),
+        ("assertions", "*", "command"),
+        ("assertions", "*", "note"),
+        ("attacks", "*", "command"),
+        ("attacks", "*", "clean", "command"),
+        ("attacks", "*", "note"),
+        ("base_tests", "*", "command"),
+        ("criteria", "*", "reason"),
+    )
+    return tuple(
+        Mark((*at, *f), kind=TextKind.verification, ref="id", anchor=len(at)) for f in fields
+    )
+
+
 TOOLS: dict[str, Any] = {
     "pin_task": bind_tool(mcp, op_ctx, "tasks.pin", name="pin_task"),
     "unpin_task": bind_tool(mcp, op_ctx, "tasks.unpin", name="unpin_task"),
     "set_task_verifier": bind_tool(mcp, op_ctx, "tasks.set_verifier", name="set_task_verifier"),
-    "task_checks": bind_tool(mcp, op_ctx, "tasks.checks", name="task_checks"),
-    "task_check_log": bind_tool(mcp, op_ctx, "tasks.check_log", name="task_check_log"),
+    "task_checks": bind_tool(mcp, op_ctx, "tasks.checks", name="task_checks", texts=_check(("*",))),
+    "task_check_log": bind_tool(
+        mcp, op_ctx, "tasks.check_log", name="task_check_log", texts=_check(("items", "*"))
+    ),
     "task_moves": bind_tool(mcp, op_ctx, "tasks.moves", name="task_moves"),
     "check_escape_rates": bind_tool(mcp, op_ctx, "tasks.escape_rates", name="check_escape_rates"),
-    "task_contract_get": bind_tool(mcp, op_ctx, "tasks.contract_get", name="task_contract_get"),
-    "task_contract_set": bind_tool(mcp, op_ctx, "tasks.contract_set", name="task_contract_set"),
+    "task_steps": bind_tool(mcp, op_ctx, "tasks.steps", name="task_steps"),
+    "task_contract_get": bind_tool(
+        mcp,
+        op_ctx,
+        "tasks.contract_get",
+        name="task_contract_get",
+        texts=_contract(("contract",)),
+    ),
+    "task_contract_set": bind_tool(
+        mcp,
+        op_ctx,
+        "tasks.contract_set",
+        name="task_contract_set",
+        texts=_contract(("contract",)),
+        read_by="task_contract_get(task_id='{task_id}')",
+    ),
     "task_contract_history": bind_tool(
-        mcp, op_ctx, "tasks.contract_history", name="task_contract_history"
+        mcp,
+        op_ctx,
+        "tasks.contract_history",
+        name="task_contract_history",
+        texts=_contract(("revisions", "*")),
     ),
     # A handoff's fields are capped one by one at write (20,000 characters,
     # 200 done items of 4,000, 100 outside items), not together: three
@@ -79,7 +127,12 @@ TOOLS: dict[str, Any] = {
         mcp, op_ctx, "tasks.handoff_get", name="task_handoff_get", texts=_handoff(("handoff",))
     ),
     "task_handoff_write": bind_tool(
-        mcp, op_ctx, "tasks.handoff_write", name="task_handoff_write", texts=_handoff(())
+        mcp,
+        op_ctx,
+        "tasks.handoff_write",
+        name="task_handoff_write",
+        texts=_handoff(()),
+        read_by="task_handoff_get(task_id='{task_id}')",
     ),
     # One escalation of four-byte characters answered 129,514 bytes.
     "task_escalations": bind_tool(
@@ -100,7 +153,12 @@ TOOLS: dict[str, Any] = {
         texts=(Mark(("decisions", "*", "reason"), kind=TextKind.decision, ref="id", anchor=2),),
     ),
     "escalate_task": bind_tool(
-        mcp, op_ctx, "tasks.escalate", name="escalate_task", texts=_escalation(())
+        mcp,
+        op_ctx,
+        "tasks.escalate",
+        name="escalate_task",
+        texts=_escalation(()),
+        read_by="task_escalations(task_id='{task_id}')",
     ),
     # Lean: an event carries a dozen optional fields and most are empty on
     # any one kind (a comment has no duration, a time entry no reply_to).

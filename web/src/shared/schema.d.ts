@@ -1178,6 +1178,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tasks/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Task Steps
+         * @description The calls made with a step key in the task's current round, oldest
+         *     first: which step each is, when it began, and whether its outcome is on
+         *     record. One without an outcome was started and nobody knows how it ended:
+         *     do it first, repeating the call with its key. What the context of a take
+         *     leaves out of its steps is here.
+         */
+        get: operations["task_steps_tasks_steps_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/handoff": {
         parameters: {
             query?: never;
@@ -23998,6 +24022,73 @@ export interface components {
             report?: components["schemas"]["CheckReport"] | null;
             cost?: components["schemas"]["PossessionCost"] | null;
         };
+        /** TaskStepOut */
+        TaskStepOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Key
+             * @description The idempotency key the call was made with.
+             */
+            key: string;
+            /** Step */
+            step: string;
+            /** Call */
+            call: number;
+            /**
+             * Operation
+             * @description The operation the key was claimed for.
+             */
+            operation: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Answered
+             * @description Whether its outcome is on record. false: repeat the call with its key, when it is yours, and it is applied once.
+             */
+            answered: boolean;
+            /**
+             * Yours
+             * @description Whether the account you act for claimed it: another's key, repeated under yours, would be applied a second time.
+             */
+            yours: boolean;
+        };
+        /** TaskStepsOut */
+        TaskStepsOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /**
+             * Check Round
+             * @description The round they were made in: the task's current one.
+             */
+            check_round: number;
+            /**
+             * Key Form
+             * @description How a step's key is written in this round.
+             */
+            key_form: string;
+            /** Items */
+            items: components["schemas"]["TaskStepOut"][];
+            /**
+             * Next Cursor
+             * @description Pass back as cursor for the next steps; null on the last page.
+             */
+            next_cursor?: string | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated?: boolean;
+        };
         /** TaskTimeReportOut */
         TaskTimeReportOut: {
             /**
@@ -25126,6 +25217,11 @@ export interface components {
              * @description Written since the work last left a checking station or was reopened.
              */
             this_round: boolean;
+            /**
+             * Memory Ids
+             * @description The memories it relies on, as its author named them; empty when none, or not recorded.
+             */
+            memory_ids?: string[];
         };
         /**
          * WorkHandoffWriteIn
@@ -28061,6 +28157,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ContractHistoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    task_steps_tasks_steps_get: {
+        parameters: {
+            query: {
+                /** @description The task whose steps are read. */
+                task_id: string;
+                /** @description The next_cursor of the previous page. */
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskStepsOut"];
                 };
             };
             /** @description Validation Error */

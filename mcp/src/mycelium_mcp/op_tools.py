@@ -26,7 +26,7 @@ from pydantic import Field
 from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.services import decision_requests as decisions_svc
-from mycelium_mcp import read_budget, tool_scopes
+from mycelium_mcp import read_budget, row_pages, tool_scopes
 
 #: tool name -> operation id, for every bound tool.
 TOOL_OPERATIONS: dict[str, str] = {}
@@ -161,6 +161,7 @@ def bind_tool(
     extras: dict[str, tuple[Any, Any, str]] | None = None,
     lean_keep: frozenset[str] = frozenset(),
     texts: tuple[read_budget.Mark, ...] = (),
+    read_by: str | None = None,
 ) -> Callable[..., Any]:
     """Expose ``op_id`` as the MCP tool ``name``.
 
@@ -187,7 +188,12 @@ def bind_tool(
     ``texts`` names the long texts of the operation's answer, by path in its
     dumped shape (before ``present``), with the kind and
     the id that address each for ``read_text``. They are cut where every
-    tool's answer is, by the registry (``read_budget``), and not here."""
+    tool's answer is, by the registry (``read_budget``), and not here.
+
+    ``read_by`` is for an operation that writes and echoes lists: the call
+    that reads what it wrote, with the answer's own fields in braces. A list
+    the answer has to cut names it, since a write is not run again to go on
+    (``row_pages.read_by``)."""
     op = ops.get(op_id)
     if op.only == "rest":
         raise RuntimeError(f"{op_id} is declared REST-only ({op.why}); it cannot bind {name}")
@@ -249,6 +255,11 @@ def bind_tool(
     tool.__doc__ = description
     tool.__signature__ = signature  # type: ignore[attr-defined]
     tool.__annotations__ = {p.name: p.annotation for p in params} | {"return": Any}
+    # What the answer can carry, which ``Any`` does not say (``row_pages``).
+    # ``present`` may make a list of anything, so of its answer nothing is said.
+    tool.__answer__ = op.result if present is None else Any  # type: ignore[attr-defined]
+    if read_by is not None:
+        row_pages.read_by(read_by)(tool)
 
     # What the registry hands back is the callable a client reaches, the
     # answer rendered (``read_budget``), and that is what a Python caller of

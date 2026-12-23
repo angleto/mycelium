@@ -418,17 +418,9 @@ one.
 
 **Limits.** A plain string no longer than a title (1,200 bytes, a
 300-character title in four-byte characters) is charged and never cut, and
-keys are not charged: what bounds a list of them is its paging, and only the
-lists above page by bytes. The read tools that a workspace of 250 tasks, 250
-notes and 250 comments on one task still makes answer past the budget and
-its envelope, measured on 2026-12-22 and declared in the test that measures
-them (`core/tests/test_read_budget_every_string.py`, which fails when one is
-added or removed): `graph` 312,912 bytes (the dependency graph, unpaged),
-`list_tasks` 84,630 and `list_notes` 75,778 (50 rows at their default
-limit). They are the
-follow-up's, with the lists that workspace does not fill (time entries,
-memories, projects and the rest), which the gate catches only where a test
-fills them. A start context is bounded by its own budget in estimated
+keys are not charged: what bounds a list of them is the cut of its rows
+(amendment of 2026-12-23, which closed the three reads this one left past the
+budget). A start context is bounded by its own budget in estimated
 tokens, not by this one. A composed part is bounded by its own budget, not
 by this one: the checks attached to a garden proposal are capped where they
 are written (a 2,000-character summary, 50 findings) but their number is
@@ -438,13 +430,103 @@ The texts that have no cursor yet are cut, declared and logged rather than
 sent whole: a memory blob read whole, client, project, workflow, state and
 invoice-line descriptions, and the texts of the tools outside the task's
 (email bodies among them). The guard is behavioural: it catches a text with
-no way on, or a list with no bound in bytes, only where some test sends a
-long text or enough rows through the tool. One test does that for every tool
-that only reads, over a workspace where every text is long, and another over
-a workspace of many rows (both in `core/tests/test_read_budget_every_string.py`),
-and they list what is still without a cursor or a bound, so the lists can
-only shrink; a read tool whose arguments those workspaces do not supply, and
-every tool that writes, is covered only by the tests that call it. A page
+no way on only where some test sends a long text through the tool. One test
+does that for every tool that only reads, over a workspace where every text
+is long (`core/tests/test_read_budget_every_string.py`), and lists what is
+still without a cursor, so the list can only shrink; a read tool whose
+arguments that workspace does not supply, and every tool that writes, is
+covered only by the tests that call it. A page
 is a keyset on the list's order, so a row whose place in it moves between
 two calls (new activity in the digest's window) can be read twice or not at
 all.
+
+## Amendment (2026-12-23, task 0fa73a5c): rows, cut where the strings are
+
+Each of five checks of the task found one more read, or one more kind of row,
+that nobody had bounded. The fifth measured, through the gateway, `get_task`
+at 67,199 bytes for a task that waits for 300 others, `task_lease_acquire` at
+97,313, `task_handoffs_list` at 153,891 for 100 handoffs and `list_checklist`
+at 58,581 for 300 items; `graph`, `list_tasks` and `list_notes` were known
+and declared. The rule of the amendment above, that a list read calls
+`text_window.page`, is right where it is called and says nothing of the list
+where nobody thought to call it. The person's decision for the task is that it
+closes with every read within the budget, whatever the number of rows, and no
+declared exception.
+
+**Decision.** The render that cuts the strings of every answer cuts its rows
+too (`mycelium_mcp/row_pages.py`, called from `read_budget.render`). An answer
+longer than the budget and its envelope, or one in a list of which a text was
+cut with nothing to read it on, keeps the first rows of its lists, whole, as
+many as fit: the outermost lists first, sharing the room, and the lists inside
+a row only when one row alone is too long. What was cut says so and gives the
+way on:
+
+- On a tool that only reads, a list `K` says `K_truncated`, `K_total` and
+  `K_cursor`, and the same call with that as `cursor` answers its next rows.
+  Every such tool whose answer can hold a list takes the argument, added by the
+  registry where the tool has none. Where the tool has pages of its own the cut
+  is said by the `next_cursor` its readers follow already, and the tool's own
+  comes back in its place once the page is read. An answer that is a bare list
+  becomes `{items, next_cursor, truncated, total}` when it does not fit, and
+  only then.
+- The cursor names the list, how many rows were given and a digest of which
+  ones, and the read is run again. If the list no longer begins with them the
+  answer is `concurrency.stale_version`, so no row is skipped or repeated
+  without the reader being told, on a list ordered by something a write moves
+  (a checklist's position) as on any other. It is refused with other
+  arguments.
+- A tool that writes is not run again. It names the read that has its lists
+  whole, and a list it cuts says that call as `K_ask`. The waits of a task
+  (`held_back_by`) are named by task and title when they do not all fit in
+  full, as many as the room beside the context holds (measured with 300:
+  `get_task` names them all, a take 85 and the total), with
+  `list_dependencies` for the rest.
+- A refusal is an answer too. `task.held_back` names every wait, in its
+  sentence and in its parameters: 74,434 bytes for 1,000. On MCP one parameter
+  of a refusal keeps its first 4,000 bytes, whole ids, and says how many there
+  were.
+
+Reads that ended a list at a count and said nothing of the rest page now: the
+revisions of a task, a comment and a note stopped at 50 (the service at 200,
+with no way past for a comment), time entries at 100, workers at 50, the comments
+assigned to one at 100. The bare list is unchanged when there is no other page.
+
+An answer whose rows are the keys of an object cannot be cut or read on:
+`garden_clusters` answers rows now, and the inventory refuses another.
+
+A bound on the answer does not help when the read behind it does not end. The
+waits of a task counted the other holds again for each of them: 13.1 s for
+300, more than nine minutes for 1,000. They are counted once a task
+(`services/waits.py`), 0.6 s for 1,000.
+
+All of this is on MCP. REST, the CLI, the web and the extension read the
+operations and services, whose answers did not change and stay whole.
+
+The guard is an inventory of the registered tools
+(`core/tests/test_read_budget_inventory.py`), not of the ones somebody
+remembered: a tool that only reads and is not in it fails, each read of a
+task or a conversation is walked to its end over hundreds of rows of every
+kind, every page measured, and what the pages carry is compared, list by list,
+with what the tool answers before any cut; and each write that answers a list
+names a read or says what bounds it.
+
+**Alternatives rejected.** A page in each tool, by `text_window.page`: it is
+what was done for four checks, and each left out the list nobody had thought
+of; it is kept where a list has an immutable order and may be long enough that
+reading it whole for every page matters (dependencies, handoffs, leases,
+relations, steps), as the cheaper read. A keyset for every list, derived by the seam: a
+render sees rows, not the query, and a checklist's order is a write's to
+change. Keeping the rows for the next page on the server: state per reader,
+lost at a restart and wrong on two replicas. Cutting the text of every row
+instead of dropping rows to a page: 300 rows of names and ids are too long with
+no text in them.
+
+**Limits.** The seam bounds what is on the wire, not what a read costs: a page
+runs the read whole, so a walk over n rows reads them once a page. An object
+used as a map, whose keys are data, is not a list and is not cut; the render
+logs an answer it leaves too long, which fails the test in which it happens. A
+row is told from another by its id, or by all it says when it has none, so a
+row given and then changed in a field that is not its id does not make the
+cursor stale. A list that is itself an element of a list is part of its row. A
+read that answers the best of a ranking (`search`, `memory_recall`) ends at its
+`limit`, which is the question asked.

@@ -33,7 +33,7 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, NotFoundError
@@ -628,6 +628,11 @@ def visible_snapshot(
     return snap
 
 
+def timeline_key(r: EntityRevision) -> tuple[dt.datetime, uuid.UUID]:
+    """What :func:`list_revisions` orders a revision by."""
+    return (r.sealed_at or r.last_edit_at, r.id)
+
+
 async def list_revisions(
     session: AsyncSession,
     *,
@@ -635,14 +640,18 @@ async def list_revisions(
     entity_id: uuid.UUID,
     limit: int = 50,
     before: dt.datetime | None = None,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[EntityRevision]:
     """Page through the timeline, most recent first. ``before`` filters
     on ``COALESCE(sealed_at, last_edit_at)`` so the open revision is
-    visible at the head when present.
+    visible at the head when present. ``after`` goes on past the revision
+    with that instant and id (:func:`timeline_key`), which ``before`` alone
+    cannot when two share the instant.
     """
     if entity_kind not in _VALID_KINDS:
         raise DomainError(MessageCode.DOMAIN_ERROR)
-    capped = max(1, min(int(limit), 200))
+    # One past the longest page, for a caller that asks whether there is more.
+    capped = max(1, min(int(limit), 201))
     order_expr = func.coalesce(EntityRevision.sealed_at, EntityRevision.last_edit_at)
     stmt = (
         select(EntityRevision)
@@ -655,6 +664,8 @@ async def list_revisions(
     )
     if before is not None:
         stmt = stmt.where(order_expr < before)
+    if after is not None:
+        stmt = stmt.where(tuple_(order_expr, EntityRevision.id) < after)
     return list((await session.execute(stmt)).scalars().all())
 
 

@@ -233,7 +233,8 @@ def test_the_list_is_held_to_its_share_whatever_it_holds(
 def test_one_line_a_section_fits_half_the_default_budget(locale: str) -> None:
     """The step before the one line for all, at its longest: every section
     one line, each with the longest call it can have (a stray handoff's two
-    calls, a parent's, the memory search with its title cut) and a count of
+    calls, what a handoff was written on, the incoming messages and their
+    notes, a parent's, the memory search with its title cut) and a count of
     ten million. The default budget's half holds it, so a take at the default
     never comes to the one line for all."""
     from mycelium_core.config import Settings
@@ -242,7 +243,11 @@ def test_one_line_a_section_fits_half_the_default_budget(locale: str) -> None:
     d = svc._Draft(calls=svc._section_calls(task))
     t = uuid.uuid4()
     d.calls[ContextSection.handoff] += f", get_note_part(part_id='{t}')"
-    d.calls[ContextSection.notes] = f"get_note(note_id='{t}')"
+    d.calls[ContextSection.notes] = (
+        f"get_note_revision(note_id='{t}', revision_id='{t}'), "
+        f"task_handoff_get(task_id='{t}'), memory_get_blob(blob_id=<each of its memory_ids>)"
+    )
+    d.calls[ContextSection.incoming] += ", get_note(note_id=<each artifact_note_id of them>)"
     d.calls[ContextSection.parent] = f"get_task(task_id='{t}', full_description=True)"
     made = svc._Assembly(d, _reader(locale), task=task, budget=8_000)
     index: list[svc._Entry] = []

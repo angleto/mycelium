@@ -136,6 +136,8 @@ bind_route(router, "POST", "/contract", "tasks.contract_set", name="task_contrac
 bind_route(
     router, "GET", "/contract-history", "tasks.contract_history", name="task_contract_history"
 )
+# The calls made with a step key in the task's round. MCP: ``task_steps``.
+bind_route(router, "GET", "/steps", "tasks.steps", name="task_steps")
 # ``task_handoff_get``, ``task_handoff_write``: the work's handoff, not the
 # coordination handoffs of ``/{task_id}/handoffs``.
 bind_route(router, "GET", "/handoff", "tasks.handoff_get", name="task_handoff_get")

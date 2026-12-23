@@ -392,7 +392,7 @@ async def list_(ctx: OpCtx, p: NotesListIn) -> NotesPage:
     closed = await note_inert.work_closed_note_ids(ctx.session, org_id=ctx.org_id, note_ids=ids)
     previews = await notes_svc._previews_by_note(ctx.session, note_ids=ids)
     bodies = (
-        await notes_svc._bodies_by_note(ctx.session, note_ids=ids) if p.include_transcript else {}
+        await notes_svc.bodies_by_note(ctx.session, note_ids=ids) if p.include_transcript else {}
     )
     out: list[NoteListOut] = []
     for n in items:
