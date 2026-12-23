@@ -155,3 +155,18 @@ async def test_a_session_is_locked_before_its_mute() -> None:
     await mute(True)
     rows = [("agent_sessions", sid), ("agent_session_mutes", sid)]
     assert await _taken(d, rows, mute(False)) == rows
+
+
+async def test_a_session_is_locked_before_it_is_muted() -> None:
+    """The first mute has no row to wait for, so the session is the only lock
+    to see. On f6707d65, and with the session locked only when the mute is
+    lifted, it was written without it and stayed on the closed session."""
+    d = await _desk()
+    sid = await d.session()
+
+    async def mute() -> None:
+        async with d.person() as s:
+            await svc.set_muted(s, **d.who, session_id=sid, muted=True)
+
+    rows = [("agent_sessions", sid)]
+    assert await _taken(d, rows, mute()) == rows
