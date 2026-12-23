@@ -216,6 +216,10 @@ def test_the_list_is_held_to_its_share_whatever_it_holds(
     # Nothing out of reach: each section left out somewhere is named, or the
     # one line for all counts it.
     alone = [o for o in context.omitted if o.reason is LeftOut.listed_all]
+    if budget >= 8_000:
+        # One line a section fits half the default budget, and the text
+        # does not shorten the list past what its half holds.
+        assert not alone, context.omitted
     if alone:
         assert len(context.omitted) == 1
         assert alone[0].count is not None and alone[0].count > 0

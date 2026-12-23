@@ -88,18 +88,10 @@ def _held(read: str, out: Any, sizes: list[str]) -> None:
 
 
 def _one_line_for_unread(context: dict[str, Any], unread: int) -> None:
-    """The notes a credential may not read are one line counting them, or
-    counted by the line that stands for their section or for all."""
-    incoming = [o for o in context["omitted"] if o["section"] == "incoming"]
-    scope = [o for o in incoming if o["reason"] == "scope"]
-    whole = [
-        o
-        for o in context["omitted"]
-        if o["reason"] == "listed_all" or (o["reason"] == "listed_section" and o in incoming)
-    ]
-    if whole:
-        assert not scope and whole[0]["count"] >= unread
-        return
+    """The notes a credential may not read are one line counting them,
+    named by the call that lists the handoffs, and at the default budget no
+    line for the whole section stands in its place."""
+    scope = [o for o in context["omitted"] if o["section"] == "incoming" and o["reason"] == "scope"]
     assert len(scope) == 1, scope[:3]
     assert scope[0]["count"] == unread
     assert scope[0]["ask"].startswith("task_handoffs_list(")

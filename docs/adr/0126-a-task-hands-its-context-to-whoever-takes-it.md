@@ -176,12 +176,15 @@ things close it:
   for; then one line for everything, the call of the first section in the
   order they are served, counting every line. That last line is a section
   name, a reason, a count and a call of fixed form (a title in it is cut to
-  40 characters), so its cost does not follow the rows. The text never takes
-  its room while anything is left out, and a budget is at least 500 tokens
-  (`task_context.MIN_BUDGET_TOKENS`, the setting's floor and the least part
-  of a session's start), half of which that line fits in every locale with
-  the opening sentence beside it. So the list fits whatever is left out, and
-  the take fits its budget.
+  40 characters), so its cost does not follow the rows. Which step the list
+  takes is decided by its half alone, never by how much text was given (a
+  text that took the list's room cut after cut shortened 100 lines of a
+  kind each down to the one line for all at 8,000); the text never takes
+  the one line's room while anything is left out; and a budget is at least
+  500 tokens (`task_context.MIN_BUDGET_TOKENS`, the setting's floor and the
+  least part of a session's start), half of which that line fits in every
+  locale with the opening sentence beside it. So the list fits whatever is
+  left out, and the take fits its budget.
 
 The take declares the size its context may take on the wire (its budget in
 bytes and a fixed allowance for its other fields), and the read budget logs

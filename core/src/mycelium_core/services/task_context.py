@@ -1122,6 +1122,9 @@ def _cut(piece: _Piece, room: int) -> _Cut | None:
     if room < _MIN_CUT_TOKENS:
         return None
     none = (0,) * len(piece.quotes)
+    if estimate_tokens(f"## {piece.heading}") > room:
+        # The heading and a line after it is the least a cut gives.
+        return None
     if estimate_tokens(piece.render([])) > room:
         lines = piece.render([]).splitlines()
         while lines and estimate_tokens("\n".join(lines)) > room:
@@ -1198,8 +1201,9 @@ class _Assembly:
     so its length is the budget's whatever the number of texts: a send-back
     of 60 comments made a take answer 39,005 bytes when it was not (task
     0fa73a5c). When the list does not fit its share, it is shortened a step
-    at a time (:meth:`_fit`), down to one line that counts everything, and
-    the text never takes that line's room, so the bound does not depend on
+    at a time (:meth:`_fit`), down to one line that counts everything. The
+    step is chosen by the list's share, never by the text given, and the
+    text never takes that line's room, so the bound does not depend on
     how many lines there are or of how many kinds: 300 lines each of a kind
     of its own made a take 16,892 tokens of 8,000 when the shortest list was
     given whatever it cost. Every step but the last keeps each section
@@ -1216,6 +1220,7 @@ class _Assembly:
         say = reader.say
         self._head = f"## {say(MessageCode.TASK_CONTEXT_LEFT_OUT)}"
         self._sizes: dict[tuple[object, ...], tuple[int, int]] = {}
+        self._held: dict[int, tuple[_Entry, tuple[int, int]]] = {}
         # The lines that do not change while the pieces are given: what was
         # decided before, and the line of each piece left out, made once
         # (a take of thousands of incoming handoffs builds the list for
@@ -1257,7 +1262,12 @@ class _Assembly:
 
     def _size(self, e: _Entry) -> tuple[int, int]:
         """What one line costs as written into a text and as an item of
-        ``omitted`` (every field, empty ones included, as REST writes it)."""
+        ``omitted`` (every field, empty ones included, as REST writes it).
+        Kept by the line itself, which the cache holds so its id is not
+        reused, and by what it says, for a line made again."""
+        held = self._held.get(id(e))
+        if held is not None:
+            return held[1]
         o = e.omission
         key = (o.section, o.reason, o.ask, o.cursor, o.count)
         if key not in self._sizes:
@@ -1269,6 +1279,7 @@ class _Assembly:
                 _wire(self._line(e)),
                 _wire(e.omission.model_dump(mode="json")) + 1,
             )
+        self._held[id(e)] = (e, self._sizes[key])
         return self._sizes[key]
 
     def _cost(self, index: list[_Entry]) -> int:
@@ -1276,8 +1287,9 @@ class _Assembly:
         with what stands in its place in the text when it is beside it."""
         if not index:
             return 0
-        as_lines = _wire(f"\n\n{self._head}\n\n") + sum(self._size(e)[0] for e in index)
-        beside = _wire(self._beside(len(index))) + sum(self._size(e)[1] for e in index)
+        sizes = [self._size(e) for e in index]
+        as_lines = _wire(f"\n\n{self._head}\n\n") + sum(a for a, _ in sizes)
+        beside = _wire(self._beside(len(index))) + sum(b for _, b in sizes)
         return math.ceil(max(as_lines, beside) / BYTES_PER_TOKEN) + 1
 
     def _beside(self, count: int) -> str:
@@ -1367,6 +1379,11 @@ class _Assembly:
         for section in by_count:
             collapsed = self._stand_for(collapsed, section, 0)
         for section in by_count if self._cost(collapsed) <= room else ():
+            none = self._stand_for(index, section, 0)
+            if self._cost(none) > room:
+                # Keeping none of them is the least it costs.
+                index = none
+                continue
             low, high = 0, counts[section] - 1
             best: list[_Entry] | None = None
             # The cost grows with what is kept, by one line at a time.
@@ -1383,11 +1400,17 @@ class _Assembly:
         index = collapsed
         if self._cost(index) <= room:
             return index
-        lines: dict[ContextSection, int] = {}
-        for e in index:
-            lines[e.omission.section] = lines.get(e.omission.section, 0) + 1
-        for section in sorted(lines, key=lambda x: -lines[x]):
-            if lines[section] < 2:
+        # One line a section, from the section it saves most on: a section
+        # of one line whose call is long (a memory search quoting a title)
+        # is one too, so this step is at most one line of fixed form a
+        # section, which half the default budget holds.
+        saving: dict[ContextSection, int] = {}
+        for section in counts:
+            mine = [e for e in index if e.omission.section is section]
+            one = self._for_section(mine, section, counts[section])
+            saving[section] = self._cost(mine) - self._cost(one)
+        for section in sorted(saving, key=lambda x: -saving[x]):
+            if saving[section] <= 0:
                 break
             index = self._for_section(index, section, counts[section])
             if self._cost(index) <= room:
@@ -1464,9 +1487,12 @@ class _Assembly:
             if cost > self._budget // _LIST_SHARE:
                 return -1
             return self._budget - body - max(cost, floor)
-        room = self._list_room()
-        cost = self._cost(self._fit(raw, room))
-        return -1 if cost > room else self._budget - body - max(cost, floor)
+        # The list as its share holds it, not as the text leaves it: a text
+        # that took the room the list had would shorten it a step at a time,
+        # cut after cut, down to its one line for all (100 lines of a kind
+        # each did that at a budget of 8,000).
+        cost = self._cost(self._fit(raw, self._budget // _LIST_SHARE))
+        return self._budget - body - max(cost, floor)
 
     def _line_tokens(self, i: int) -> int:
         """What the line of piece ``i``, left out, costs at most."""
@@ -1528,26 +1554,35 @@ class _Assembly:
                 if i == together[0] and not self._fits({j: pieces[j].render() for j in together}):
                     self._why |= dict.fromkeys(together, LeftOut.notes_over_budget)
                 continue
+            # The most room the piece could have: what is left now with the
+            # list as its share holds it, and the room of the piece's own
+            # line, which giving it takes away (four tokens for what rounding
+            # can save). Past it a piece is not tried, and once no cut can be
+            # made either it is not even rendered: trying measures the list
+            # again, for each of thousands of incoming handoffs once the
+            # budget is spent.
+            line = self._line_tokens(i)
+            most = self._room(listed=True) + line + 4
+            # Less a few tokens for the line that says it was cut, and one
+            # line for each text it quotes that can be read on, up to as
+            # many as are listed one by one.
+            sourced = sum(q.source is not None for q in p.quotes)
+            reserve = 20 + _CURSOR_LINE_TOKENS * min(sourced, _CURSOR_LINES_KEPT)
+            # Neither way of listing leaves more than the list its share
+            # holds, and below this no cut is made.
+            cuttable = most - line - 4 - reserve >= _MIN_CUT_TOKENS
+            if not cuttable and estimate_tokens(f"## {p.heading}") > most:
+                continue
             text = p.render()
             whole = estimate_tokens(text)
-            # The most room the piece could have: what is left now with the
-            # list as short as it may be made, and the room of the piece's
-            # own line, which giving it takes away (four tokens for what
-            # rounding can save). A piece past it is not tried: trying
-            # measures the whole list again, for each of thousands of
-            # incoming handoffs once the budget is spent.
-            most = self._room(listed=True) + self._line_tokens(i) + 4
             if (
                 whole <= most
                 and (p.max_tokens is None or whole <= p.max_tokens)
                 and self._fits({i: text})
             ):
                 continue
-            # Less a few tokens for the line that says it was cut, and one
-            # line for each text it quotes that can be read on, up to as
-            # many as are listed one by one.
-            sourced = sum(q.source is not None for q in p.quotes)
-            reserve = 20 + _CURSOR_LINE_TOKENS * min(sourced, _CURSOR_LINES_KEPT)
+            if not cuttable:
+                continue
             # A piece is given with every line of the list named one by one
             # if it can be; lines stand for others only when even the
             # smallest cut of it does not fit otherwise (a send-back of
