@@ -963,6 +963,23 @@ async def record_turn(
     await session.flush()
 
 
+async def _hold_open(session: AsyncSession, org_id: uuid.UUID, session_id: uuid.UUID) -> None:
+    """Lock an open session before writing what a person keeps on it.
+
+    A close locks the session and then deletes those rows
+    (:func:`_forget_turns`). Written before the session was locked, a seen
+    mark and a close waited for each other: 100 calls cancelled in 60 rounds
+    of two marks and an idle sweep launched together. A mute written while
+    the session closed stayed on the closed session."""
+    if not await _lock_in_order(
+        session,
+        AgentSession.id == session_id,
+        AgentSession.org_id == org_id,
+        AgentSession.closed_at.is_(None),
+    ):
+        raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
+
+
 async def mark_seen(
     session: AsyncSession,
     *,
@@ -982,17 +999,7 @@ async def mark_seen(
     if not (await caller_svc.current(session)).is_person:
         raise ForbiddenError(MessageCode.AGENT_PERSON_ONLY)
     await require_role(session, org_id, actor_id, Role.member)
-    found = (
-        await session.execute(
-            select(AgentSession.id).where(
-                AgentSession.id == session_id,
-                AgentSession.org_id == org_id,
-                AgentSession.closed_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if found is None:
-        raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
+    await _hold_open(session, org_id, session_id)
     at = _now()
     await session.execute(
         pg_insert(AgentSessionSeen)
@@ -1026,17 +1033,7 @@ async def set_muted(
     session tells the caller nothing while it waits; the page still shows
     it, and the silence ends when the session closes."""
     await _person_act(session, org_id, actor_id)
-    found = (
-        await session.execute(
-            select(AgentSession.id).where(
-                AgentSession.id == session_id,
-                AgentSession.org_id == org_id,
-                AgentSession.closed_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if found is None:
-        raise NotFoundError(MessageCode.SESSION_NOT_FOUND)
+    await _hold_open(session, org_id, session_id)
     if muted:
         await session.execute(
             pg_insert(AgentSessionMute)

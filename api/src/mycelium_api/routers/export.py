@@ -20,22 +20,12 @@ from typing import Annotated, Any
 from urllib.parse import unquote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from PIL import ImageFile
 from pydantic import BaseModel, Field
 from weasyprint import HTML, URLFetcher  # type: ignore[import-untyped]
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.filenames import slugify_filename
 from mycelium_api.step_keys import StepKeyRoute
-
-# WeasyPrint sets Pillow's LOAD_TRUNCATED_IMAGES for the whole process when
-# it is imported (measured with 68.1, 2026-12-23), and the upload walk asks
-# Pillow, with its defaults, what it draws (ADR-0111, point 3): set back,
-# the walk decides as measured, and an image WeasyPrint cannot read whole is
-# left out of the PDF with an error logged instead of drawn cut. The images
-# an export draws are attachments the walk stored, which it read whole.
-# ``storable._require_default_pillow`` fails every upload if this goes.
-ImageFile.LOAD_TRUNCATED_IMAGES = False
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/export", tags=["export"])
 
