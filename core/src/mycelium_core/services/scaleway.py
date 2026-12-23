@@ -26,6 +26,15 @@ from mycelium_core.services.llm_resolver import get_org_llm_provider
 # roster intersection must use the short form. Stale entries here simply
 # never surface (they're intersected with the live list).
 #
+# Every id here has a price in ``provider_prices``: with the platform's key
+# the workspace is charged what the call cost, so a model whose price nobody
+# knows is not offered. ``tests/test_provider_prices.py`` compares the two.
+# Left out on 23 December 2026 for that reason:
+#   * gemma-3-27b-it and glm-5.2 -- no longer in Scaleway's price list of
+#     7 December 2026. glm-5.3, which replaced glm-5.2 there, is priced and
+#     joins the roster once it has been tried.
+#   * mistral-large-3-675b-instruct-2512 -- never served, never priced.
+#
 # Deliberately NOT listed (measured/vetted exclusions, 2026-07-02):
 #   * qwen3.5-397b-a17b -- reasoning flagship: fills ``reasoning`` and hits
 #     finish_reason=length/timeout before emitting content on default params.
@@ -39,17 +48,9 @@ CURATED_SCALEWAY_MODELS: tuple[str, ...] = (
     "mistral-small-3.2-24b-instruct-2506",  # cheapest/fastest; weakest in the human blind rank
     "gpt-oss-120b",  # human-blind favourite BUT the bench's only factual hallucination
     "qwen3-235b-a22b-instruct-2507",  # large general, long context; follows source language
-    "gemma-3-27b-it",  # vision (text+image); ignores language instructions
     "llama-3.3-70b-instruct",  # general chat; bench: 1 shape fail + 1 fabricated addition
-    "glm-5.2",  # clean atoms; verbose (reasoning billed as completion, ~4-6x tokens)
     "gemma-4-26b-a4b-it",  # clean atoms; verbose (~6x tokens), follows source language
     "qwen3.6-35b-a3b",  # clean atoms; most verbose (~10x tokens), slowest
-    # Forward-looking (Angelo, 2026-07-02): on the supported-models docs page
-    # but NOT yet served -- /v1/models omits it and a direct call returns
-    # 422 MODEL NOT FOUND. The live intersection hides it until Scaleway
-    # serves it, then it surfaces in the picker automatically. NOT benched
-    # yet: run it through the distillation bench before choosing it.
-    "mistral-large-3-675b-instruct-2512",
 )
 
 

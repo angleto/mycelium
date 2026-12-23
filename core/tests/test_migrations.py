@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -131,16 +132,50 @@ def test_reference_data_seeds_survive_the_chain() -> None:
     try:
         with engine.connect() as conn:
             settings = conn.execute(sa.text("SELECT count(*) FROM system_settings")).scalar_one()
-            cards = conn.execute(
-                sa.text("SELECT count(*) FROM default_rate_card WHERE is_active")
-            ).scalar_one()
-            fallbacks = set(
-                conn.execute(sa.text("SELECT model_id FROM default_rate_card")).scalars()
-            )
+            cards = {
+                row.model_id: row.is_active
+                for row in conn.execute(
+                    sa.text("SELECT model_id, is_active FROM default_rate_card")
+                )
+            }
         assert settings == 1, "the SdI environment singleton must exist, exactly once"
-        assert cards >= 7, "the fleet fallback rate cards must be seeded"
-        # The two the resolver falls back to by name when an org has no
-        # card of its own; named explicitly so a partial seed is caught.
-        assert {"gpt-4o-mini", "claude-3-5-haiku-latest"} <= fallbacks
+        # Named explicitly so a partial seed is caught; 0128 switches off the
+        # cards of the two models that are gone.
+        seeded = {
+            "mistral-small-3.2-24b-instruct-2506": True,
+            "gpt-oss-120b": True,
+            "qwen3-235b-a22b-instruct-2507": True,
+            "llama-3.3-70b-instruct": True,
+            "gpt-4o-mini": True,
+            "gemma-3-27b-it": False,
+            "claude-3-5-haiku-latest": False,
+        }
+        assert {m: cards.get(m) for m in seeded} == seeded
+    finally:
+        engine.dispose()
+
+
+def test_0128_keeps_what_a_hand_written_provider_cost_charged(own_migrated_database: str) -> None:
+    """A card whose provider cost somebody wrote goes on charging cost times
+    markup, as a price of its own; a seeded card is left to the price list."""
+    cfg = _alembic_cfg()
+    engine = sa.create_engine(own_migrated_database, future=True)
+    prices = sa.text(
+        "SELECT credits_per_input, credits_per_output FROM default_rate_card WHERE model_id = :m"
+    )
+    try:
+        command.downgrade(cfg, "0119")
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text(
+                    "INSERT INTO default_rate_card (model_id, provider, "
+                    "provider_cost_per_input, provider_cost_per_output, markup) "
+                    "VALUES ('by-hand', 'x', 0.000002, NULL, 3)"
+                )
+            )
+        command.upgrade(cfg, "0128")
+        with engine.connect() as conn:
+            assert tuple(conn.execute(prices, {"m": "by-hand"}).one()) == (Decimal("0.000006"), 0)
+            assert tuple(conn.execute(prices, {"m": "gpt-oss-120b"}).one()) == (0, 0)
     finally:
         engine.dispose()

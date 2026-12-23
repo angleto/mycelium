@@ -37,7 +37,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.membership import Role
 from mycelium_core.models.org_embedder_provider import EmbedderProviderKind, OrgEmbedderProvider
-from mycelium_core.services import audit
+from mycelium_core.services import audit, provider_probe
 from mycelium_core.services.rbac import require_role
 
 # Default Scaleway embedding model (SHORT id, as ``/v1/models`` lists).
@@ -126,8 +126,8 @@ async def _probe_embedder_key(
 ) -> None:
     """Fail-closed: embed a tiny text with the candidate hosted embedder
     and require it to emit exactly the fleet hosted dim, so a key/model
-    that can't fill ``embedding_hosted`` is never stored active. Any
-    failure raises ``DomainError(PROVIDER_KEY_INVALID)``."""
+    that can't fill ``embedding_hosted`` is never stored active. Every
+    failure raises; ``provider_probe`` says which."""
     try:
         if kind == EmbedderProviderKind.scaleway:
             embedder = _build_scaleway_embedder(key=key, model=model, base_url=base_url)
@@ -137,7 +137,7 @@ async def _probe_embedder_key(
     except DomainError:
         raise
     except Exception as exc:
-        raise DomainError(MessageCode.PROVIDER_KEY_INVALID) from exc
+        raise provider_probe.refusal(exc, model=model or _DEFAULT_SCALEWAY_EMBED_MODEL) from exc
 
 
 async def set_org_embedder_provider(

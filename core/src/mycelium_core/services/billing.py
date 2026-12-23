@@ -21,6 +21,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.ai_providers import LLMResult
 from mycelium_core.concurrency import optimistic_update
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
@@ -31,19 +32,20 @@ from mycelium_core.models.billing import (
     DefaultRateCard,
     LedgerEntryKind,
     RateCard,
+    RateUnit,
     StorageKind,
     StorageRate,
     UsageRecord,
     Wallet,
 )
 from mycelium_core.models.membership import Role
-from mycelium_core.services import audit
+from mycelium_core.services import audit, provider_prices
 from mycelium_core.services.economics import EconomicGrant, require_owner, system_grant
 from mycelium_core.services.rbac import require_role
 
 # A resolved rate is either the org's own override (RateCard) or the
 # fleet-wide default (DefaultRateCard, task 62676443). They share the
-# cost columns _compute_credits reads, so the metering core treats them
+# price columns _compute_credits reads, so the metering core treats them
 # interchangeably.
 RateLike = RateCard | DefaultRateCard
 
@@ -53,8 +55,6 @@ _RATE_UPDATABLE = frozenset(
         "unit",
         "credits_per_input",
         "credits_per_output",
-        "provider_cost_per_input",
-        "provider_cost_per_output",
         "markup",
         "is_active",
         "tier",
@@ -242,6 +242,29 @@ async def _active_rate_card(session: AsyncSession, model_id: str | None) -> Rate
     ).scalar_one_or_none()
 
 
+def _provider_cost(
+    call: LLMResult | None,
+    *,
+    model_id: str | None,
+    units_in: Decimal,
+    units_out: Decimal,
+    rate: RateLike | None,
+) -> provider_prices.ProviderCost | None:
+    """What the provider charges: read from the call itself, or, for a debit
+    stated in bare units, from the provider its rate card names."""
+    if call is None:
+        if model_id is None or rate is None or rate.unit is not RateUnit.token:
+            return None
+        call = LLMResult(
+            text="",
+            tokens_in=int(units_in),
+            tokens_out=int(units_out),
+            model_id=model_id,
+            provider_id=rate.provider,
+        )
+    return provider_prices.cost_of(call, at=datetime.datetime.now(tz=datetime.UTC))
+
+
 def _compute_credits(
     *,
     basis: CostBasis,
@@ -249,32 +272,48 @@ def _compute_credits(
     units_out: Decimal,
     rate: RateLike | None,
     byok_factor: Decimal,
+    cost: provider_prices.ProviderCost | None = None,
 ) -> Decimal:
+    """``units_in`` is everything that entered, cache included: a price of our
+    own and the BYOK fee are per token, whatever the provider made of it.
+
+    One credit is one unit of the currency of the provider's list, as it has
+    been since the first cards were seeded (euros for Scaleway, dollars for
+    the others, side by side). An unknown cost on our key charges nothing: the
+    model has already answered, and the row says the cost is unknown."""
     if basis is CostBasis.byok:
         return (byok_factor * (units_in + units_out)).quantize(Decimal("0.0001"))
-    if rate is None:
-        raise DomainError(MessageCode.RATE_CARD_NOT_FOUND, model_id="?")
-    if basis is CostBasis.our_key and rate.provider_cost_per_input is not None:
-        raw = units_in * rate.provider_cost_per_input + units_out * (
-            rate.provider_cost_per_output or Decimal(0)
-        )
-        return (raw * rate.markup).quantize(Decimal("0.0001"))
-    raw = units_in * rate.credits_per_input + units_out * rate.credits_per_output
-    return raw.quantize(Decimal("0.0001"))
+    if rate is not None and (
+        basis is CostBasis.local or rate.credits_per_input or rate.credits_per_output
+    ):
+        raw = units_in * rate.credits_per_input + units_out * rate.credits_per_output
+        return raw.quantize(Decimal("0.0001"))
+    if cost is None:
+        return Decimal(0)
+    markup = rate.markup if rate is not None else Decimal(1)
+    return (cost.amount * markup).quantize(Decimal("0.0001"))
+
+
+def _is_billable(basis: CostBasis, rate: RateLike | None, call: LLMResult | None) -> bool:
+    """A model call on a hosted key is always recorded, priced or not; any
+    other operation needs a rate card."""
+    return basis is CostBasis.byok or rate is not None or _is_hosted_call(basis, call)
+
+
+def _is_hosted_call(basis: CostBasis, call: LLMResult | None) -> bool:
+    return call is not None and basis is not CostBasis.local
 
 
 async def ensure_affordable(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
-    model_id: str | None,
+    call: LLMResult,
     basis: CostBasis,
-    units_in: Decimal,
-    units_out: Decimal,
 ) -> None:
     """Refuse with ``INSUFFICIENT_CREDITS`` BEFORE a provider is called, on an
-    estimate, when the wallet could not pay for it. A free call (no rate card
-    on a non-BYOK basis, as in :func:`meter_if_billable`) always passes.
+    estimate (``call``, with no text), when the wallet could not pay for it.
+    A free call (as in :func:`meter_if_billable`) always passes.
 
     :func:`meter` only refuses AFTER the provider has answered, which is right
     for a person waiting on the answer and wrong for an unattended loop: there
@@ -282,16 +321,20 @@ async def ensure_affordable(
     again. This check is advisory -- the atomic debit in :func:`meter` stays
     the authority, so an estimate below the real cost can still end in a
     refusal after the call, once."""
-    rate = await _active_rate_card(session, model_id)
-    if basis is not CostBasis.byok and rate is None:
+    rate = await _active_rate_card(session, call.model_id)
+    if not _is_billable(basis, rate, call):
         return
     cfg = await get_billing_config(session, org_id)
+    units_in, units_out = Decimal(call.prompt_tokens), Decimal(call.tokens_out)
     needed = _compute_credits(
         basis=basis,
         units_in=units_in,
         units_out=units_out,
         rate=rate,
         byok_factor=cfg.byok_fee_factor,
+        cost=_provider_cost(
+            call, model_id=call.model_id, units_in=units_in, units_out=units_out, rate=rate
+        ),
     )
     await ensure_credits(session, org_id=org_id, needed=needed)
 
@@ -307,6 +350,7 @@ async def meter_if_billable(
     units_in: Decimal = Decimal(0),
     units_out: Decimal = Decimal(0),
     basis: CostBasis = CostBasis.local,
+    call: LLMResult | None = None,
 ) -> UsageRecord | None:
     """Like ``meter`` but a missing rate card means the operation is
     FREE (no charge, no ledger row) instead of an error. Used for
@@ -314,7 +358,8 @@ async def meter_if_billable(
     out of the box, yet is still metered if an org configures an
     embedding rate card. Paid LLM generation must keep using
     ``meter`` (strictly gated)."""
-    if basis is not CostBasis.byok and (await _active_rate_card(session, model_id) is None):
+    model_id = call.model_id if call is not None else model_id
+    if not _is_billable(basis, await _active_rate_card(session, model_id), call):
         return None
     return await meter(
         session,
@@ -326,6 +371,7 @@ async def meter_if_billable(
         units_in=units_in,
         units_out=units_out,
         basis=basis,
+        call=call,
     )
 
 
@@ -340,10 +386,17 @@ async def meter(
     units_in: Decimal = Decimal(0),
     units_out: Decimal = Decimal(0),
     basis: CostBasis = CostBasis.local,
+    call: LLMResult | None = None,
 ) -> UsageRecord:
     """Idempotent metered debit. Re-running the same ``operation_id``
     returns the prior record without charging again. The wallet row is
-    locked FOR UPDATE so concurrent meters cannot overdraw."""
+    locked FOR UPDATE so concurrent meters cannot overdraw.
+
+    A model call passes ``call``, which says the model and every kind of
+    token; ``model_id`` and the units are for the other operations."""
+    if call is not None:
+        model_id = call.model_id
+        units_in, units_out = Decimal(call.prompt_tokens), Decimal(call.tokens_out)
     existing = (
         await session.execute(
             select(UsageRecord).where(
@@ -355,8 +408,15 @@ async def meter(
         return existing
 
     rate = await _active_rate_card(session, model_id)
-    if basis is not CostBasis.byok and rate is None:
+    if not _is_billable(basis, rate, call):
         raise DomainError(MessageCode.RATE_CARD_NOT_FOUND, model_id=model_id or "?")
+    cost = (
+        None
+        if basis is CostBasis.local
+        else _provider_cost(
+            call, model_id=model_id, units_in=units_in, units_out=units_out, rate=rate
+        )
+    )
     cfg = await get_billing_config(session, org_id)
     credits = _compute_credits(
         basis=basis,
@@ -364,6 +424,7 @@ async def meter(
         units_out=units_out,
         rate=rate,
         byok_factor=cfg.byok_fee_factor,
+        cost=cost,
     )
 
     await get_wallet(session, org_id)
@@ -391,8 +452,16 @@ async def meter(
                 model_id=model_id,
                 op=op,
                 basis=basis,
-                units_in=units_in,
+                units_in=units_in if call is None else Decimal(call.tokens_in),
                 units_out=units_out,
+                cache_read_tokens=call.cache_read_tokens if call else None,
+                cache_write_tokens=call.cache_write_tokens if call else None,
+                cache_write_1h_tokens=call.cache_write_1h_tokens if call else None,
+                reasoning_tokens=call.reasoning_tokens if call else None,
+                provider=call.provider_id if call else None,
+                provider_cost=cost.amount if cost else None,
+                provider_cost_currency=cost.currency if cost else None,
+                provider_price_source=cost.source if cost else None,
                 credits=credits,
                 created_by=actor_id,
                 actor_kind=actor_kind,

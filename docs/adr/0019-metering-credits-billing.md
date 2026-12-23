@@ -1,6 +1,8 @@
 # ADR-0019 Metering, credits wallet, rate cards, enforcement
 
-Status: accepted. Reuses the bitvision_phoenix billing pattern
+Status: accepted; amended by
+[ADR-0131](0131-what-a-provider-charges-is-data-and-may-be-unknown.md) (the
+provider's cost is no longer on the rate card). Reuses the bitvision_phoenix billing pattern
 (see [references.md](../references.md)). Ties to ADR-0012 (LLM/Embedder
 abstraction), ADR-0006 (secret envelope), ADR-0018 (S3 storage).
 
