@@ -99,3 +99,22 @@ async def test_an_avatar_comes_back_as_it_was_sent(fmt: str) -> None:
         assert sent.status_code == 200, sent.text
         got = await c.get("/auth/me/avatar", headers=h)
         assert _sha(got.content) == _sha(data)
+
+
+@pytest.mark.parametrize("fmt", ["jpeg", "png"])
+async def test_an_issuer_logo_comes_back_as_it_was_sent(fmt: str) -> None:
+    """Observed failing with one byte appended where the service writes the
+    logo: no other test compared a logo's bytes."""
+    mime, data = IMAGE_UPLOADS[fmt]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h, _, _ = await _signup(c)
+        owner = {**h, "X-Workspace-Role": "owner"}
+        made = await c.post(
+            "/issuer-profiles", headers=owner, json={"label": "Me", "legal_name": "Me SRL"}
+        )
+        logo = f"/issuer-profiles/{made.json()['id']}/logo"
+        sent = await c.post(logo, headers=owner, files={"file": (f"logo.{fmt}", data, mime)})
+        assert sent.status_code == 200, sent.text
+        got = await c.get(logo, headers=owner)
+        assert got.status_code == 200, got.text
+        assert _sha(got.content) == _sha(data)
