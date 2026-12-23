@@ -85,7 +85,6 @@ from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.models.note import Note
 from mycelium_core.services import idempotency
-from mycelium_core.storable import StorableStream, storable_stream
 from mycelium_mcp import server as mcp_server
 from mycelium_mcp.server import add_comment
 
@@ -418,16 +417,14 @@ class _WatchedStore(FakeAttachmentStore):
         self.started = asyncio.Event()
 
     async def stream_put(
-        self, key: str, content_type: str, chunks: StorableStream, *, max_bytes: int
+        self, key: str, content_type: str, chunks: AsyncIterator[bytes], *, max_bytes: int
     ) -> int:
         async def watched() -> AsyncIterator[bytes]:
             async for chunk in chunks:
                 self.started.set()
                 yield chunk
 
-        # The stores take only a stream made by ``storable_stream``.
-        again = await storable_stream(watched(), max_image_bytes=max_bytes, max_pixels=1)
-        return int(await super().stream_put(key, content_type, again, max_bytes=max_bytes))
+        return int(await super().stream_put(key, content_type, watched(), max_bytes=max_bytes))
 
 
 async def test_a_repeat_while_the_first_upload_streams_is_refused_at_once() -> None:

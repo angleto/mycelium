@@ -30,11 +30,6 @@ dev = [
     "python-igraph>=0.11",
     "leidenalg>=0.10",
     "pytest-xdist>=3.6",
-    # An EXIF reader that shares no code with Pillow, so the tests of
-    # ``mycelium_core.storable`` check the stored bytes with a parser other
-    # than the one that wrote them. Pinned exactly: a test oracle whose
-    # parsing changes under it would move what the tests assert.
-    "exifread==3.5.1",
 ]
 
 [tool.ruff]
@@ -169,20 +164,4 @@ filterwarnings = [
     # its own (`grep -r create_memory_object_stream` finds none outside the
     # dependency), so today the blast radius is exactly mcp's.
     "ignore:Unclosed <MemoryObject:ResourceWarning:anyio.streams.memory",
-    # Pillow's warnings that an EXIF block is cut short or points past its
-    # end, or that an entry holds more values than its tag has. The walk in
-    # `mycelium_core.storable` asks Pillow what orientation it applies to an
-    # upload, and Pillow warns and goes on reading on such a block (a
-    # directory counting more entries than the block holds, an orientation of
-    # two values: `jpeg-exif-directory-count-past-segment` and `*-count-2` in
-    # ADR-0111). Raised as an error, the warning would stop Pillow where a
-    # deployment's Pillow goes on, so the walk would decide otherwise under
-    # test than in production.
-    #
-    # WHAT THIS STOPS CATCHING: those messages from Pillow's TIFF reader,
-    # from anywhere. The reader is reached only through image uploads and
-    # their tests, and the inventory test holds the walk's decisions to what
-    # the readers draw outside pytest, so a decision these warnings changed
-    # would fail there.
-    "ignore:(Possibly c|C)orrupt EXIF data|Truncated File Read|Metadata Warning:UserWarning:PIL.TiffImagePlugin",
 ]

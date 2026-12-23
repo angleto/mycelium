@@ -11,9 +11,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 
-import _image_fixtures as fx
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
+from _upload_samples import IMAGE_UPLOADS
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -28,7 +28,6 @@ from mycelium_core.config import Settings, get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.migrate_attachments import migrate_attachments
 from mycelium_core.models.attachment import Attachment
-from mycelium_core.storable import NotStorable, make_storable
 
 # The migrator is a deploy-side cross-tenant ops CLI: in production it
 # runs with the owner role (BYPASSRLS), exactly like Alembic migrations
@@ -85,12 +84,8 @@ def test_override_wins_over_config() -> None:
 
 async def test_fake_store_put_get_delete_round_trip() -> None:
     store = FakeAttachmentStore()
-    await store.put("k1", make_storable(b"hello-bytes", max_pixels=1), "text/plain")
+    await store.put("k1", b"hello-bytes", "text/plain")
     assert await store.get("k1") == b"hello-bytes"
-    # The store's contract: bytes that did not go through make_storable
-    # are refused, as the real store refuses them.
-    with pytest.raises(NotStorable):
-        await store.put("k2", b"hello-bytes", "text/plain")  # type: ignore[arg-type]
     await store.delete("k1")
     with pytest.raises(KeyError):
         await store.get("k1")
@@ -248,73 +243,21 @@ async def _seed_attachment(data: bytes) -> _Seed:
         return _Seed(att_id, org_id, user_id, note_id)
 
 
-_PIXELS = 50_000_000
-
-
-async def test_migrator_cleans_a_legacy_photo_and_leaves_what_it_cannot_clean(
-    _owner_engine: None,
-    _s3_via_fake: FakeAttachmentStore,
-) -> None:
-    """A row stored before images lost their metadata is cleaned on its way
-    to the object store, and its size follows; a legacy HEIC, which cannot
-    be cleaned, stays in the database and does not stall the batches
-    (batch_size=1 would loop on it forever if the query restarted from the
-    first row still in the database)."""
-    from mycelium_core.migrate_attachments import _migrate_org
-
-    photo = fx.jpeg_with_everything(orientation=1)
-    heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic" + b"\x00" * 64
-    seed = await _seed_attachment(heic)
-    try:
-        async with tenant_session(str(seed.org_id), str(seed.user_id)) as s:
-            photo_id = (
-                await s.execute(
-                    text(
-                        "INSERT INTO attachments (org_id, note_id, filename, mime_type, "
-                        "size_bytes, data, uploaded_by) VALUES (:o, :n, 'IMG.jpg', "
-                        "'image/jpeg', :sz, :d, :u) RETURNING id"
-                    ),
-                    {
-                        "o": seed.org_id,
-                        "n": seed.note_id,
-                        "sz": len(photo),
-                        "d": photo,
-                        "u": seed.user_id,
-                    },
-                )
-            ).scalar_one()
-        moved = await _migrate_org(
-            seed.org_id, seed.user_id, _s3_via_fake, batch_size=1, max_pixels=_PIXELS
-        )
-        # At least the photo: the owner's connection reads past the row
-        # policies, so other tests' leftovers may be moved with it.
-        assert moved >= 1
-        stored = await _s3_via_fake.get(str(photo_id))
-        assert fx.SENTINEL in photo and fx.SENTINEL not in stored
-        assert stored == make_storable(photo, max_pixels=_PIXELS)
-        async with tenant_session(str(seed.org_id), str(seed.user_id)) as s:
-            rows = {
-                r.id: r
-                for r in (
-                    await s.execute(select(Attachment).where(Attachment.note_id == seed.note_id))
-                ).scalars()
-            }
-        assert rows[photo_id].size_bytes == len(stored)
-        assert rows[photo_id].data is None
-        assert rows[seed.att_id].data == heic and rows[seed.att_id].storage_key is None
-    finally:
-        await _cleanup_seed(seed)
-
-
 async def test_migrator_noop_when_pg() -> None:
     # Default settings => pg => nothing to move, returns 0.
     moved = await migrate_attachments(settings=get_settings())
     assert moved == 0
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [b"\x00\x01\x02 legacy attachment body \xff", *(d for _, d in IMAGE_UPLOADS.values())],
+    ids=["bytes", *IMAGE_UPLOADS],
+)
 async def test_migrator_moves_bytes_and_is_idempotent(
     _owner_engine: None,
     _s3_via_fake: FakeAttachmentStore,
+    payload: bytes,
 ) -> None:
     """The real per-workspace migration unit (``_migrate_org`` -- the
     exact body the public ``migrate_attachments`` runs for every org).
@@ -322,12 +265,9 @@ async def test_migrator_moves_bytes_and_is_idempotent(
     tenants' rows are left untouched (no collateral mutation)."""
     from mycelium_core.migrate_attachments import _migrate_org
 
-    payload = b"\x00\x01\x02 legacy attachment body \xff"
     seed = await _seed_attachment(payload)
     try:
-        moved = await _migrate_org(
-            seed.org_id, seed.user_id, _s3_via_fake, batch_size=50, max_pixels=_PIXELS
-        )
+        moved = await _migrate_org(seed.org_id, seed.user_id, _s3_via_fake, batch_size=50)
         assert moved >= 1
 
         # Bytes are in the object store under the attachment id key.
@@ -341,9 +281,7 @@ async def test_migrator_moves_bytes_and_is_idempotent(
             assert row.data is None
 
         # Idempotent: a second run over the same org finds nothing left.
-        again = await _migrate_org(
-            seed.org_id, seed.user_id, _s3_via_fake, batch_size=50, max_pixels=_PIXELS
-        )
+        again = await _migrate_org(seed.org_id, seed.user_id, _s3_via_fake, batch_size=50)
         assert again == 0
     finally:
         # Scoped self-cleanup: never leave an S3-only row in the shared
