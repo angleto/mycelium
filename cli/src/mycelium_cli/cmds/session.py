@@ -27,9 +27,12 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import shlex
 import shutil
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -467,7 +470,7 @@ def _mode_of(command: str) -> str | None:
     return next((m for m in _MODES if m in command.split()), None)
 
 
-def _hook_command() -> str:
+def hook_command() -> str:
     found = shutil.which(_MARK)
     if found:
         return found
@@ -481,14 +484,63 @@ def hooks_block(command: str, *, relay: bool = False) -> dict[str, list[dict[str
     return claude.hooks_config(command, relay=relay)
 
 
+def our_hooks(entries: Any) -> Iterator[dict[str, Any]]:
+    """The hook entries of ours under one event, whatever the host nests
+    them in: Claude Code, Codex and Gemini CLI group them under ``hooks``,
+    ``agy`` lists some of them bare."""
+    if isinstance(entries, list):
+        for e in entries:
+            yield from our_hooks(e)
+    elif isinstance(entries, dict):
+        if _MARK in str(entries.get("command", "")):
+            yield entries
+        yield from our_hooks(entries.get("hooks"))
+
+
+def hook_executable(command: str) -> str | None:
+    """The ``mycelium-hook`` a hook entry runs, as it is written there; None
+    when the entry runs it through something this cannot read."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    return next((w for w in words if Path(w).name == _MARK), None)
+
+
+def resolve_executable(executable: str) -> str | None:
+    """Where a shell would find it, or None when it is not there."""
+    return shutil.which(os.path.expandvars(os.path.expanduser(executable)))
+
+
+def _repoint(entries: Any, command: str) -> bool:
+    """Point the entries of ours that run a deleted executable at
+    ``command``. An upgrade that moves the CLI (another installer, a removed
+    virtualenv) leaves them so, and every event of every session then fails
+    without a line in the log, which only a hook that starts can write. An
+    entry that runs an executable that exists is left as it is, another
+    installation included: which one to use is the person's choice."""
+    if resolve_executable(command) is None:
+        return False
+    changed = False
+    for h in our_hooks(entries):
+        written = hook_executable(str(h["command"]))
+        if written is not None and resolve_executable(written) is None:
+            h["command"] = str(h["command"]).replace(written, command, 1)
+            changed = True
+    return changed
+
+
 def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = None) -> list[str]:
-    """Add the hook to every event that does not run it yet, and with
-    ``relay`` True or False turn the relay on or off where it runs already;
-    return the events changed. None leaves the relay as it is, so running
-    the command again never turns it off unasked. Hooks of the person's or
-    of another tool are left exactly as they are."""
+    """Add the hook to every event that does not run it yet, point the ones
+    whose executable is gone at ``command``, and with ``relay`` True or
+    False turn the relay on or off where it runs already; return the events
+    changed. None leaves the relay as it is, so running the command again
+    never turns it off unasked. Hooks of the person's or of another tool are
+    left exactly as they are."""
     hooks = settings.setdefault("hooks", {})
-    changed: list[str] = []
+    if not isinstance(hooks, dict):
+        raise CLIError("'hooks' is not a JSON object")
+    changed = [event for event, entries in hooks.items() if _repoint(entries, command)]
     for event, wanted in hooks_block(command, relay=bool(relay)).items():
         current = hooks.setdefault(event, [])
         for group in wanted:
@@ -522,6 +574,52 @@ def merge_hooks(settings: dict[str, Any], command: str, *, relay: bool | None = 
                 if event not in changed:
                     changed.append(event)
     return changed
+
+
+def merge_host_hooks(
+    document: dict[str, Any],
+    adapter: agent_host.AgentHostAdapter,
+    command: str,
+    *,
+    relay: bool | None = None,
+) -> list[str]:
+    """What ``install-hooks --apply`` does to a host's settings, in memory;
+    returns the events changed. The one rule for whether a host's hooks are
+    current: ``mycelium doctor`` runs it on a copy."""
+    if adapter.host_id == agent_host.HostId.CLAUDE_CODE.value:
+        return merge_hooks(document, command, relay=relay)
+    target = document.setdefault(adapter.hooks_key, {})
+    if not isinstance(target, dict):
+        raise CLIError(f"{adapter.hooks_key!r} is not a JSON object")
+    changed = [event for event, entries in target.items() if _repoint(entries, command)]
+    for event, entries in adapter.hooks_config(command, relay=bool(relay)).items():
+        current = target.setdefault(event, [])
+        if not any(our_hooks(current)):
+            current.extend(entries)
+            changed.append(event)
+    return changed
+
+
+def host_settings_path(adapter: agent_host.AgentHostAdapter) -> Path:
+    """The file the host reads its hooks from."""
+    paths = {
+        agent_host.HostId.CLAUDE_CODE.value: "~/.claude/settings.json",
+        agent_host.HostId.CODEX.value: "~/.codex/hooks.json",
+        agent_host.HostId.GEMINI_CLI.value: "~/.gemini/settings.json",
+        agent_host.HostId.AGY.value: "~/.gemini/config/hooks.json",
+    }
+    return Path(paths.get(adapter.host_id, "~/.claude/settings.json")).expanduser()
+
+
+def read_settings(path: Path) -> dict[str, Any]:
+    """A host's settings file, empty when there is none."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except (OSError, ValueError) as exc:
+        raise CLIError(f"{path} could not be read as JSON ({exc})") from exc
+    if not isinstance(document, dict):
+        raise CLIError(f"{path} does not hold a JSON object")
+    return document
 
 
 _TMUX_BINDING = 'bind-key S display-popup -E -w 90% -h 60% "mycelium sessions --pick"'
@@ -565,79 +663,31 @@ def install_hooks(
     whether a session needs you, and a tmux key to jump to the one that does.
 
     Without --apply it prints what to add and changes nothing. With it, the
-    hook is added to each event that does not run it yet, and every other
-    hook in the file is left as it is, so running it again is safe.
+    hook is added to each event that does not run it yet, one that runs a
+    deleted executable is pointed at this CLI's, and every other hook in the
+    file is left as it is, so running it again is safe.
 
-    Run it again after upgrading the CLI: a new release can read a new event."""
+    Run it again after upgrading the CLI: a new release can read a new event.
+    `mycelium doctor` says when it is due."""
     try:
         adapter = agent_host.get_host(host)
     except agent_host.UnknownHostError as exc:
         raise CLIError(str(exc)) from exc
-    command = _hook_command()
-    default_paths = {
-        agent_host.HostId.CLAUDE_CODE.value: Path("~/.claude/settings.json"),
-        agent_host.HostId.CODEX.value: Path("~/.codex/hooks.json"),
-        agent_host.HostId.GEMINI_CLI.value: Path("~/.gemini/settings.json"),
-        agent_host.HostId.AGY.value: Path("~/.gemini/config/hooks.json"),
-    }
-    path = (
-        settings_path or default_paths.get(adapter.host_id, Path("~/.claude/settings.json"))
-    ).expanduser()
-    if adapter.host_id != agent_host.HostId.CLAUDE_CODE.value:
-        snippet = adapter.hooks_config(command, relay=bool(relay))
-        if not apply:
-            out().print(f"Add to {path} for {adapter.display_name}:\n")
-            out().print_json(json.dumps({adapter.hooks_key: snippet}))
-            out().print(
-                f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
-            )
-            return
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        except json.JSONDecodeError as exc:
-            raise CLIError(f"{path} is not valid JSON ({exc}); nothing was changed.") from exc
-        if not isinstance(existing, dict):
-            raise CLIError(f"{path} does not hold a JSON object; nothing was changed.")
-        target = existing.setdefault(adapter.hooks_key, {})
-        if not isinstance(target, dict):
-            raise CLIError(
-                f"{adapter.hooks_key!r} in {path} is not a JSON object; nothing was changed."
-            )
-        changed_events: list[str] = []
-        for event_name, entries in snippet.items():
-            cur = target.setdefault(event_name, [])
-            if not any(_MARK in json.dumps(item) for item in cur):
-                cur.extend(entries)
-                changed_events.append(event_name)
-        if not changed_events:
-            out().print(f"The hooks are already in {path}; nothing changed.")
-        else:
-            if path.exists():
-                stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-                backup = path.with_name(f"{path.name}.bak-{stamp}")
-                shutil.copy2(path, backup)
-                out().print(f"Previous settings kept in {backup}")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-            out().print(
-                f"Wrote the Mycelium hook for {adapter.display_name} on "
-                f"{', '.join(changed_events)} in {path}."
-            )
-        return
+    command = hook_command()
+    path = settings_path.expanduser() if settings_path else host_settings_path(adapter)
     if not apply:
-        out().print(f"Add to {path} (or run again with --apply):\n")
-        out().print_json(json.dumps({"hooks": hooks_block(command, relay=bool(relay))}))
+        block = adapter.hooks_config(command, relay=bool(relay))
+        out().print(f"Add to {path} for {adapter.display_name} (or run again with --apply):\n")
+        out().print_json(json.dumps({adapter.hooks_key: block}))
         out().print(
             f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
         )
         return
     try:
-        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except json.JSONDecodeError as exc:
-        raise CLIError(f"{path} is not valid JSON ({exc}); nothing was changed.") from exc
-    if not isinstance(settings, dict):
-        raise CLIError(f"{path} does not hold a JSON object; nothing was changed.")
-    changed = merge_hooks(settings, command, relay=relay)
+        document = read_settings(path)
+        changed = merge_host_hooks(document, adapter, command, relay=relay)
+    except CLIError as exc:
+        raise CLIError(f"{exc}; nothing was changed in {path}.") from exc
     if not changed:
         out().print(f"The hooks are already in {path}; nothing changed.")
     else:
@@ -647,12 +697,15 @@ def install_hooks(
             shutil.copy2(path, backup)
             out().print(f"Previous settings kept in {backup}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-        out().print(f"Wrote the Mycelium hook on {', '.join(changed)} in {path}.")
+        path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         out().print(
-            "Sessions started from now on report themselves; running ones show up the first "
-            "time you run `mycelium sessions`."
+            f"Wrote the Mycelium hook for {adapter.display_name} on {', '.join(changed)} in {path}."
         )
+        if adapter.capabilities.live_registry:
+            out().print(
+                "Sessions started from now on report themselves; running ones show up the first "
+                "time you run `mycelium sessions`."
+            )
     out().print(f"\nFor a popup with every session, add to ~/.tmux.conf:\n\n  {_TMUX_BINDING}\n")
 
 

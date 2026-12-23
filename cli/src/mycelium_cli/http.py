@@ -33,6 +33,10 @@ class MfaRequired(CLIError):
     pass
 
 
+class Unreachable(CLIError):
+    """The server gave no answer at all, so nothing about it is known."""
+
+
 #: The header that names the working session a write is made as
 #: (docs/adr/0115), the REST form of the MCP ``worker_id`` argument.
 WORKER_HEADER = "X-Mycelium-Worker"
@@ -119,9 +123,9 @@ def _build_client(
 
 
 @contextmanager
-def anon_client(base_url: str) -> Iterator[httpx.Client]:
+def anon_client(base_url: str, *, timeout: float = 30.0) -> Iterator[httpx.Client]:
     """Used for /auth/login (no token yet)."""
-    client = _build_client(base_url)
+    client = _build_client(base_url, timeout=timeout)
     try:
         yield client
     finally:
@@ -213,6 +217,26 @@ def raise_for_response(resp: httpx.Response) -> None:
     # The server's message says why (an act reserved to a person, a scope,
     # a role) and where to go instead.
     raise CLIError(msg)
+
+
+def read_object(client: httpx.Client, path: str) -> dict[str, Any]:
+    """The JSON object ``path`` answers, or the CLIError that says why there
+    is none. The web app answers its page, with a 200, at any address that is
+    not the API's, so an answer that is no object is refused here."""
+    try:
+        resp = client.get(path)
+    except httpx.HTTPError as exc:
+        raise Unreachable(
+            f"{client.base_url} did not answer ({type(exc).__name__}: {exc})"
+        ) from exc
+    raise_for_response(resp)
+    body = _body(resp)
+    if not isinstance(body, dict):
+        raise CLIError(
+            f"{client.base_url} answers, but not as Mycelium's API",
+            hint="the profile's base_url is the API's address, which ends in /api",
+        )
+    return body
 
 
 def error_code(resp: httpx.Response) -> str | None:

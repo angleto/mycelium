@@ -24,6 +24,7 @@ from mycelium_cli.http import (
     authed_client,
     jwt_client,
     raise_for_response,
+    read_object,
 )
 from mycelium_cli.ui import emit_json, fail, info, json_mode, out, success, warn
 
@@ -261,22 +262,29 @@ def whoami(
 
 @app.command()
 def status(profile: str = typer.Option("default", "--profile")) -> None:
-    """Show whether this machine has a valid credential and can reach the API."""
+    """Show whether the API answers and accepts this machine's credential.
+
+    `mycelium doctor` checks the rest: hooks, relay, versions."""
     cfg = load_config()
     cred = load_credential(profile)
     prof = cfg.profiles.get(profile, Profile())
     if cred is None:
         fail(f"profile '{profile}' is not logged in.", hint="Run: mycelium auth login")
         raise typer.Exit(1)
-    ok = True
-    try:
-        with authed_client(prof.base_url, cred) as c:
-            resp = c.get("/buildinfo")
-            raise_for_response(resp)
-            buildinfo = resp.json()
-    except CLIError as exc:
-        ok = False
-        buildinfo = {"error": str(exc)}
+    reachable, refused = True, None
+    buildinfo: dict[str, Any] = {}
+    with authed_client(prof.base_url, cred) as c:
+        try:
+            buildinfo = read_object(c, "/buildinfo")
+        except CLIError as exc:
+            reachable, buildinfo = False, {"error": str(exc)}
+        else:
+            # /buildinfo is public: it answers a revoked token too.
+            try:
+                read_object(c, "/agent/self")
+            except CLIError as exc:
+                refused = str(exc)
+    ok = reachable and refused is None
     unlocked = terminal.current(profile)
     ends_at = unlocked[1].ends_at if unlocked else None
     payload = {
@@ -287,11 +295,15 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
         "email": cred.email,
         "acting_as": "person" if ends_at else "agent",
         "person_until": ends_at,
-        "reachable": ok,
+        "reachable": reachable,
+        "credential_accepted": ok if reachable else None,
+        "credential_error": refused,
         "server": buildinfo,
     }
     if json_mode():
         emit_json(payload)
+        if not ok:
+            raise typer.Exit(1)
         return
     acting = (
         f"you, in this shell, until {ends_at.astimezone():%H:%M}"
@@ -304,8 +316,12 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
         f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
         f"email: {cred.email}\n"
         f"acting as: {acting}\n"
-        f"reachable: {'[green]yes[/green]' if ok else '[red]no[/red]'}"
+        f"reachable: {'[green]yes[/green]' if reachable else '[red]no[/red]'}"
     )
+    if refused is not None:
+        fail(f"the server refuses the credential: {refused}", hint="Run: mycelium auth login")
+    elif not reachable:
+        fail(str(buildinfo["error"]))
     if not ok:
         raise typer.Exit(1)
 
