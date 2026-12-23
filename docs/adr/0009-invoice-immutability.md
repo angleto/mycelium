@@ -17,7 +17,8 @@ terminal states. Only `draft` is deletable. After emission the record
 is append-only and immutable; the only logical "removal" is a TD04
 credit note linked via `parent_invoice_id`. Explicit carve-out in FR-1:
 soft-delete does not apply to issued invoices and conserved documents.
-The progressive number per (Org, series, year) is allocated
+The progressive number per (Org, series, year), the year being that of
+the document's date since ADR-0132, is allocated
 concurrency-safe only at the draft -> transmitted transition and never
 reused; since ADR-0046 it is committed durably BEFORE the SdI dispatch
 (together with `ProgressivoInvio`/`NomeFile` and the frozen XML), so no

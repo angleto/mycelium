@@ -787,7 +787,9 @@ export function InvoicesRoute() {
   // from #(N+1). The backend rejects any value below the max already
   // emitted in Mycelium under the same key — that error is surfaced.
   async function saveStartingNumber() {
-    if (!sel || !dIssuer) return
+    // The year is the preview's: a draft's own is the year it was written in,
+    // and the number it gets comes from the year it is issued in.
+    if (!sel || !dIssuer || !preview) return
     setErr(null)
     setMsg(null)
     const n = Number(newNextN)
@@ -800,7 +802,7 @@ export function InvoicesRoute() {
       {
         params: {
           header: workspaceHeader(),
-          path: { profile_id: dIssuer, series: dSeries, year: sel.year },
+          path: { profile_id: dIssuer, series: dSeries, year: preview.year },
         },
         // last_number = N - 1 so the next allocated number is N.
         body: { last_number: n - 1 },
@@ -1405,7 +1407,11 @@ export function InvoicesRoute() {
               >
                 {t('invoices.open')}
               </button>{' '}
-              {i.series}/{i.year}/{i.number ?? '–'}{' '}
+              {/* A draft has no year yet: it takes the one it is issued in. */}
+              {i.series}/
+              {i.state === 'draft' && i.number == null
+                ? '–'
+                : `${i.year}/${i.number ?? '–'}`}{' '}
               {/* Why this one is unsent, when the reason is not the document.
                   A draft is unsent for many reasons; a shadow document was
                   held back on purpose while a payment connector runs in
@@ -1506,7 +1512,8 @@ export function InvoicesRoute() {
         <div className="modal__panel">
           <div className="modal__head">
             <strong>
-              {t('invoices.title')} {sel.series}/{sel.year}/{counter}
+              {t('invoices.title')} {sel.series}/{preview?.year ?? sel.year}/
+              {counter}
             </strong>
             <span className="modal__sp" />
             <button

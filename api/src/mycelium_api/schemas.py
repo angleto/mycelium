@@ -3174,6 +3174,9 @@ class IssuerProfileIn(BaseModel):
     # Free-text header block (the "intestazione") printed at the top of
     # the courtesy PDF; the logo image is uploaded separately.
     letterhead: str | None = Field(default=None, max_length=2000)
+    # IANA zone the issuer's documents take their date in (docs/adr/0132).
+    # Omitted or empty: Europe/Rome for an Italian issuer, UTC for any other.
+    timezone: str | None = Field(default=None, max_length=64)
     is_default: bool = False
 
 
@@ -3209,6 +3212,8 @@ class IssuerProfilePatchIn(BaseModel):
     letterhead: str | None = Field(default=None, max_length=2000)
     logo_kind: str | None = Field(default=None, max_length=16)
     logo_position: str | None = Field(default=None, max_length=8)
+    # Omitted leaves it; null or empty puts back the country's default.
+    timezone: str | None = Field(default=None, max_length=64)
     is_default: bool | None = None
 
 
@@ -3249,6 +3254,10 @@ class IssuerProfileOut(BaseModel):
     logo_position: str
     logo_qr_fields: str
     logo_qr_ecc: str
+    timezone: str
+    # The year a document issued now would be numbered in, in that zone: a
+    # client shows and edits this year's counter, and derives no year itself.
+    numbering_year: int
     is_default: bool
     conservation_adhesion: str
     version: int
@@ -3293,7 +3302,6 @@ class SdiMandateOut(BaseModel):
 class InvoiceCreateIn(BaseModel):
     client_tag_id: uuid.UUID
     issuer_profile_id: uuid.UUID | None = None
-    year: int | None = None
     # None -> the service defaults to the client's own sezionale (per-client
     # numbering). An explicit value pins a custom series.
     series: str | None = Field(default=None, max_length=20)
@@ -3398,6 +3406,9 @@ class InvoiceOut(BaseModel):
     document_type: DocumentType
     parent_invoice_id: uuid.UUID | None
     series: str
+    # The year of the sequence ``number`` belongs to. On a draft not issued yet
+    # it is only the year it was written in: the number and the year come from
+    # the date of issue, and the preview shows the ones it would take now.
     year: int
     number: int | None
     state: InvoiceState

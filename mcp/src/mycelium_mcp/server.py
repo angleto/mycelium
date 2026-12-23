@@ -9347,11 +9347,17 @@ async def set_issuer_profile(
     postal_code: str = "",
     city: str = "",
     sdi_code: str | None = None,
+    timezone: str | None = None,
 ) -> dict[str, Any]:
     """Create-or-update the default issuer profile, the invoice
     "intestazione" (admin). Idempotent on the org default: updates it if
     one exists, else creates it (and flags it default). ``sdi_code`` is
-    this issuer's own reception CodiceDestinatario (passive SdI cycle)."""
+    this issuer's own reception CodiceDestinatario (passive SdI cycle).
+
+    ``timezone`` is the IANA zone (e.g. "Europe/Rome") the issuer's
+    invoices take their date and numbering year in. Omitted: unchanged on
+    an existing profile, Europe/Rome on a new one of an Italian issuer
+    and UTC on any other. Documents already issued keep their date."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:write")
         current = await invoice_svc.get_default_issuer_profile(s, org_id=org, actor_id=user)
@@ -9368,6 +9374,7 @@ async def set_issuer_profile(
                 postal_code=postal_code,
                 city=city,
                 sdi_code=sdi_code,
+                timezone=timezone,
                 is_default=True,
             )
         else:
@@ -9382,6 +9389,8 @@ async def set_issuer_profile(
             }
             if sdi_code is not None:
                 values["sdi_code"] = sdi_code
+            if timezone is not None:
+                values["timezone"] = timezone
             p = await invoice_svc.update_issuer_profile(
                 s,
                 org_id=org,
@@ -9393,6 +9402,7 @@ async def set_issuer_profile(
             "id": str(p.id),
             "label": p.label,
             "legal_name": p.legal_name,
+            "timezone": p.timezone,
             "is_default": p.is_default,
             "version": p.version,
         }
@@ -9927,6 +9937,7 @@ async def list_issuer_profiles(token: str, org_id: str) -> list[dict[str, Any]]:
                 "label": p.label,
                 "legal_name": p.legal_name,
                 "vat_number": p.vat_number,
+                "timezone": p.timezone,
                 "is_default": p.is_default,
             }
             for p in rows

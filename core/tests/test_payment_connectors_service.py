@@ -18,6 +18,7 @@ lease cleared. That is the settled shape here, not an unsettled one.
 
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import os
 import uuid
@@ -2303,6 +2304,25 @@ def _charge_succeeded(*, event_id: str, customer: str, method: str) -> dict[str,
             }
         },
     }
+
+
+async def test_the_day_the_money_came_in_is_read_where_the_issuer_is() -> None:
+    """A payment settled at 00:30 on 1 January in Rome is due on 1 January
+    (docs/adr/0132). Seen failing with 31 December when the date was the UTC
+    one."""
+    org_id, user_id, issuer_id = await _org_and_issuer()
+    connector_id = await _connector(
+        org_id, user_id, issuer_id, invoice_mode="draft", default_payment_method_code="MP08"
+    )
+    payload = _invoice_paid(event_id="evt_newyear")
+    paid_at = datetime.datetime(2026, 12, 31, 23, 30, tzinfo=datetime.UTC)
+    payload["data"]["object"]["status_transitions"] = {"paid_at": int(paid_at.timestamp())}
+    _created, event_id = await _ingest(org_id, connector_id, payload)
+    assert event_id is not None
+    assert await _run(org_id, connector_id, event_id) == "done"
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        (doc,) = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
+        assert doc.payment_due_date == datetime.date(2027, 1, 1)
 
 
 async def test_the_observed_instrument_beats_the_configured_assumption() -> None:

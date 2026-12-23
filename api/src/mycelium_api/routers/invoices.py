@@ -61,6 +61,7 @@ from mycelium_core.models.sdi_mandate import SdiMandate
 from mycelium_core.services import invoice as svc
 from mycelium_core.services import sdi_mandate as msvc
 from mycelium_core.services.invoice_format import _line_total
+from mycelium_core.services.issuer_calendar import issuer_date, utc_now
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.sdi_inbound import parse_scarto_errors
 
@@ -177,6 +178,8 @@ def _ip_out(p: IssuerProfile) -> IssuerProfileOut:
         country=p.country,
         sdi_code=p.sdi_code,
         rea=p.rea,
+        timezone=p.timezone,
+        numbering_year=issuer_date(p, utc_now()).year,
         default_iban=p.default_iban,
         legal_reference=p.legal_reference,
         first_name=p.first_name,
@@ -252,6 +255,7 @@ async def create_issuer_profile(
         country=body.country,
         sdi_code=body.sdi_code,
         rea=body.rea,
+        timezone=body.timezone,
         default_iban=body.default_iban,
         legal_reference=body.legal_reference,
         first_name=body.first_name,
@@ -525,7 +529,6 @@ async def create_invoice(
         actor_id=ctx.user_id,
         client_tag_id=body.client_tag_id,
         issuer_profile_id=body.issuer_profile_id,
-        year=body.year,
         series=body.series,
         purpose=body.purpose,
     )

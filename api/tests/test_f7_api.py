@@ -120,7 +120,7 @@ async def test_f7_api_flow() -> None:
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026},
+                json={"client_tag_id": client["id"]},
             )
         ).json()
         assert inv["number"] is None  # not allocated until transmit
@@ -139,7 +139,6 @@ async def test_f7_api_flow() -> None:
                 headers=h,
                 json={
                     "client_tag_id": client["id"],
-                    "year": 2026,
                     "issuer_profile_id": prof1["id"],
                 },
             )
@@ -345,9 +344,7 @@ async def test_preview_carries_issuer_contacts_with_visibility() -> None:
                 },
             )
         ).json()
-        inv = (
-            await c.post("/invoices", headers=h, json={"client_tag_id": client["id"], "year": 2026})
-        ).json()
+        inv = (await c.post("/invoices", headers=h, json={"client_tag_id": client["id"]})).json()
         await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
@@ -440,7 +437,7 @@ async def test_persona_fisica_issuer_optional_legal_name() -> None:
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026, "issuer_profile_id": prof["id"]},
+                json={"client_tag_id": client["id"], "issuer_profile_id": prof["id"]},
             )
         ).json()
         added = await c.post(

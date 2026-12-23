@@ -3347,6 +3347,10 @@ export const it: Catalog = {
     showPec: 'Mostra PEC',
     defaultCondizioni: 'Condizioni pagamento (default)',
     defaultModalita: 'Modalità pagamento (default)',
+    timezone: 'Fuso orario delle fatture',
+    timezonePlaceholder: 'es. Europe/Rome',
+    timezoneHint:
+      'Data e anno di numerazione delle fatture seguono questo fuso (nome IANA). Vuoto: Europe/Rome per un emittente italiano, UTC per gli altri. Le fatture già emesse mantengono la loro data.',
     defaultTermsDays: 'Giorni termini (default)',
     counters: 'Contatori fattura',
     countersHint:

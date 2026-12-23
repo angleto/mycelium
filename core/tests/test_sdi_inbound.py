@@ -252,7 +252,7 @@ async def test_inbound_ingest_correlates_cross_org_and_marks_delivered(_coop: No
             ),
         )
         await mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id)
         await inv.add_line(
             s,
             org_id=org,
@@ -343,7 +343,7 @@ async def test_inbound_lost_ack_reconciles_by_nome_file(_coop: None) -> None:
             ),
         )
         await mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id)
         await inv.add_line(
             s,
             org_id=org,
@@ -419,7 +419,7 @@ async def _setup_transmitted_invoice(coop: None) -> str:
             ),
         )
         await mandate.grant_mandate(s, org_id=org, actor_id=user, issuer_profile_id=issuer.id)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id)
         await inv.add_line(
             s,
             org_id=org,

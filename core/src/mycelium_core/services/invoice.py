@@ -7,7 +7,9 @@ Legally load-bearing invariants, enforced here:
 - the progressive number per (issuer_profile, series, year) is
   allocated concurrency-safe (counter row, ``FOR UPDATE``) only at
   draft -> transmitted, in the same transaction, never reused; the
-  series defaults to the client's own sezionale (per-client numbering);
+  year is that of the document's own date, in the issuer's time zone
+  (docs/adr/0132), and the series defaults to the client's own
+  sezionale (per-client numbering);
 - the tenant identity is in the FatturaPA payload, not the channel
   (ADR-0011); ``ManualExportChannel`` invoices are out of AdE free
   conservation (ADR-0010), SdI-transited ones become covered.
@@ -87,6 +89,7 @@ from mycelium_core.services.invoice_format import (
 from mycelium_core.services.invoice_xsd import validate_fatturapa
 from mycelium_core.services.issuer_calendar import (
     Clock,
+    default_timezone,
     document_date,
     issuer_date,
     utc_now,
@@ -104,6 +107,7 @@ from mycelium_core.services.system_settings import (
     get_sdi_environment,
     get_sdi_intermediary_id_codice,
 )
+from mycelium_core.services.users import normalize_timezone
 from mycelium_core.tax_code import is_valid_tax_code, normalize_tax_code, tax_code_country
 from mycelium_core.vat import is_valid_vat_code, normalize_vat
 
@@ -127,6 +131,7 @@ _PROFILE_FIELDS = frozenset(
         "country",
         "sdi_code",
         "rea",
+        "timezone",
         "default_iban",
         "legal_reference",
         "first_name",
@@ -239,6 +244,7 @@ async def create_issuer_profile(
     country: str = "IT",
     sdi_code: str | None = None,
     rea: str | None = None,
+    timezone: str | None = None,
     default_iban: str | None = None,
     legal_reference: str | None = None,
     first_name: str | None = None,
@@ -306,6 +312,9 @@ async def create_issuer_profile(
         country=country,
         sdi_code=sdi_code,
         rea=rea,
+        # After ``normalize_vat``: a VAT number with a prefix decides the
+        # country, and the country decides the default.
+        timezone=normalize_timezone(timezone) or default_timezone(country_code),
         default_iban=default_iban,
         legal_reference=legal_reference,
         first_name=first_name,
@@ -404,6 +413,10 @@ async def update_issuer_profile(
             raise DomainError(
                 MessageCode.FISCAL_PROFILE_REQUIRED, detail=f"tax_code '{p.tax_code}'"
             )
+    # Set or left alone, never derived again: a change of country does not move
+    # a zone somebody may have chosen. Clearing it asks for the default.
+    if "timezone" in values:
+        p.timezone = normalize_timezone(p.timezone) or default_timezone(p.country_code)
     # Promoting to default demotes the rest; the default is moved away
     # only via set_default_issuer_profile (an org keeps exactly one).
     if is_default is True and not p.is_default:
@@ -1001,7 +1014,6 @@ async def create_draft(
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
     client_tag_id: uuid.UUID,
-    year: int | None = None,
     series: str | None = None,
     number_label: str | None = None,
     purpose: str | None = None,
@@ -1054,7 +1066,7 @@ async def create_draft(
         parent_invoice_id=parent_invoice_id,
         series=series,
         number_label=number_label,
-        year=year or issuer_date(issuer, clock()).year,
+        year=issuer_date(issuer, clock()).year,
         state=InvoiceState.draft,
         purpose=purpose,
     )
@@ -2030,14 +2042,14 @@ def _validate(
         raise DomainError(MessageCode.INVOICE_INVALID, detail="no lines")
 
 
-async def _allocate_number(
+async def _lock_counter(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     issuer_profile_id: uuid.UUID,
     series: str,
     year: int,
-) -> int:
+) -> InvoiceCounter:
     """Concurrency-safe: lock (or create) the per-(issuer,series,year)
     counter row FOR UPDATE; numbers are sequential and never reused. Keyed by
     the issuer profile (the cedente/prestatore), not the org: each VAT subject
@@ -2080,9 +2092,59 @@ async def _allocate_number(
                 .with_for_update()
             )
         ).scalar_one()
+    return counter
+
+
+async def _allocate_number(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    issuer_profile_id: uuid.UUID,
+    series: str,
+    year: int,
+) -> int:
+    """The next number of the sequence, under its lock (``_lock_counter``)."""
+    counter = await _lock_counter(
+        session, org_id=org_id, issuer_profile_id=issuer_profile_id, series=series, year=year
+    )
     counter.last_number += 1
     await session.flush()
     return counter.last_number
+
+
+async def _issue(
+    session: AsyncSession, *, org_id: uuid.UUID, inv: Invoice, issuer: IssuerProfile, clock: Clock
+) -> None:
+    """Give a document, once, its date, the year that date falls in, and its
+    number in the sequence of that year (docs/adr/0132).
+
+    The date comes first because it chooses the counter, and it is read again
+    once the counter is held. Without that, a wait for the lock that crosses
+    midnight on 31 December would spend a number of the year just ended on a
+    document dated in the new one, and two documents of one sequence could
+    carry dates in the opposite order to their numbers.
+
+    A document already numbered elsewhere (``number_label``) takes a date and
+    a year and no number: spending a position of the sequence on an identity
+    nobody emits would leave a hole in it."""
+    now = clock()
+    on = issuer_date(issuer, now)
+    if not inv.number_label:
+        while True:
+            year = on.year
+            await _lock_counter(
+                session, org_id=org_id, issuer_profile_id=issuer.id, series=inv.series, year=year
+            )
+            now = clock()
+            on = issuer_date(issuer, now)
+            if on.year == year:
+                break
+        inv.number = await _allocate_number(
+            session, org_id=org_id, issuer_profile_id=issuer.id, series=inv.series, year=year
+        )
+    inv.issued_at = now
+    inv.document_date = on
+    inv.year = on.year
 
 
 async def _allocate_transmission_seq(session: AsyncSession, *, intermediary_id: str) -> int:
@@ -2123,8 +2185,6 @@ async def _resolve_collegata(
     grant: EconomicGrant,
     org_id: uuid.UUID,
     inv: Invoice,
-    issuer: IssuerProfile,
-    clock: Clock,
 ) -> tuple[str, dt.date] | None:
     """For a TD04, the corrected invoice's FISCAL number + issue date for
     DatiFattureCollegate (not the internal UUID). None when no parent."""
@@ -2142,7 +2202,11 @@ async def _resolve_collegata(
         if (parent.number_label or parent.number is not None)
         else str(parent.series)
     )
-    return numero, document_date(parent, issuer, clock())
+    if parent.document_date is None:
+        # Never issued, so there is no document to cite. ``create_credit_note``
+        # refuses such a parent; inventing today's date here would file it.
+        raise ConflictError(MessageCode.CREDIT_NOTE_PARENT_INVALID)
+    return numero, parent.document_date
 
 
 def _payload_intermediary(
@@ -2415,21 +2479,10 @@ async def transmit(
         # already-allocated number and original date: FatturaPA treats a
         # scartato document as never issued, so the correction is re-sent
         # within 5 days under the SAME numero + data -- allocating a new
-        # number would leave a gap. A fresh draft (number/issued_at still
-        # None) allocates and stamps now.
-        # An identity from EITHER source counts. Without the label test this
-        # would mint a counter number for a document the provider already
-        # numbered, spending a sequence position on an identity nobody emits.
-        if inv.number is None and not inv.number_label:
-            inv.number = await _allocate_number(
-                session,
-                org_id=org_id,
-                issuer_profile_id=fiscal.id,
-                series=inv.series,
-                year=inv.year,
-            )
-        if inv.issued_at is None:
-            inv.issued_at = clock()
+        # number would leave a gap. A fresh draft takes both now.
+        if inv.document_date is None:
+            await _issue(session, org_id=org_id, inv=inv, issuer=fiscal, clock=clock)
+        assert inv.document_date is not None  # _issue set it  # noqa: S101
         # The SdI file-name progressivo is max 5 alphanumeric chars (Specifiche
         # SDI, Allegato B). It must also be unique per trasmittente across every
         # file ever sent, which the per-org/per-issuer invoice number is NOT
@@ -2466,16 +2519,14 @@ async def transmit(
         # Record the emitted file identity on the invoice (audit + retry reuse).
         inv.progressivo_invio = progressivo_str
         inv.nome_file = filename
-        collegata = await _resolve_collegata(
-            session, grant=grant, org_id=org_id, inv=inv, issuer=fiscal, clock=clock
-        )
+        collegata = await _resolve_collegata(session, grant=grant, org_id=org_id, inv=inv)
         xml = _build_xml(
             inv,
             fiscal,
             client,
             lines,
             progressivo_str,
-            document_date=document_date(inv, fiscal, inv.issued_at),
+            document_date=inv.document_date,
             collegata=collegata,
             intermediary=payload_intermediary,
             altri_dati=line_altri_dati,
@@ -2554,7 +2605,12 @@ async def transmit(
         entity="invoice",
         entity_id=inv.id,
         action="transmit",
-        diff={"number": f"{inv.series}-{number}", "channel": res.channel},
+        diff={
+            "number": f"{inv.series}-{number}",
+            "year": inv.year,
+            "date": inv.document_date.isoformat() if inv.document_date else None,
+            "channel": res.channel,
+        },
     )
     # ADR-0047: signed webhook. SAVEPOINT-wrapped in the service -- a fan-out
     # fault can never abort this fiscal write. Dedupe on the invoice so the
@@ -2673,12 +2729,12 @@ async def create_credit_note(
         org_id=org_id,
         actor_id=actor_id,
         client_tag_id=parent.client_tag_id,
-        year=parent.year,
         series=parent.series,
         # A credit note must be issued by the SAME cedente as the corrected
         # invoice: inherit the parent's issuer explicitly (not the current org
         # default, which may have changed) so the document is fiscally coherent
-        # and shares the parent's (issuer, series, year) numbering sequence.
+        # and shares the parent's (issuer, series) numbering. Not its year: a
+        # note is numbered in the year of its own date.
         issuer_profile_id=parent.issuer_profile_id,
         purpose=purpose,
         document_type=DocumentType.TD04,
@@ -3343,7 +3399,7 @@ class InvoicePreview:
 async def _would_be_number(
     session: AsyncSession, *, issuer_profile_id: uuid.UUID, series: str, year: int
 ) -> int:
-    """The number this draft would get at transmit, WITHOUT allocating
+    """The number this draft would get if transmitted now, WITHOUT allocating
     (no counter mutation, no lock): last_number + 1, or 1 if none yet.
     Keyed per issuer like the real allocation. For display only; the
     authoritative allocation stays in transmit."""
@@ -3375,7 +3431,10 @@ async def _gather_preview(
     ).scalar_one_or_none()
     lines = await load_lines(session, grant=grant, org_id=org_id, invoice_id=inv.id)
     on = document_date(inv, issuer, clock())
-    year = inv.year
+    # A draft is numbered in the year of the date it is issued on, so what the
+    # person is shown is the number and the year of today, not of the day the
+    # draft was written.
+    year = on.year if inv.document_date is None else inv.year
     totals = _compute_totals(lines, issuer)
     iban, src = _effective_iban(inv, client, issuer)
     if inv.number_label:
@@ -3477,9 +3536,7 @@ async def build_xml_preview(
         p.totals.stamp_duty,
         p.totals.total,
     )
-    collegata = await _resolve_collegata(
-        session, grant=grant, org_id=org_id, inv=inv, issuer=p.issuer, clock=clock
-    )
+    collegata = await _resolve_collegata(session, grant=grant, org_id=org_id, inv=inv)
     xml = _build_xml(
         inv,
         p.issuer,

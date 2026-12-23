@@ -56,6 +56,14 @@ async def test_mcp_invoicing() -> None:
         postal_code="00100",
         city="Roma",
     )
+    # The zone the dates of its invoices are read in: Italy's by default,
+    # written when named, left alone when not (docs/adr/0132).
+    profile = {"token": token, "org_id": org, "legal_name": "Acme", "vat_number": "09876543210"}
+    address = {"address": "Via X 1", "postal_code": "00100", "city": "Roma"}
+    assert (await set_issuer_profile(**profile, **address))["timezone"] == "Europe/Rome"
+    moved = await set_issuer_profile(**profile, **address, timezone="Europe/Lisbon")
+    assert moved["timezone"] == "Europe/Lisbon"
+    assert (await set_issuer_profile(**profile, **address))["timezone"] == "Europe/Lisbon"
     d = await create_invoice(token=token, org_id=org, client_tag_id=str(client_id))
     added = await add_invoice_line(
         token=token,

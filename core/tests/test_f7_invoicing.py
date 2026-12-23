@@ -81,9 +81,7 @@ async def test_numbering_is_concurrency_safe_and_allocated_at_transmit() -> None
         client_id = await _setup(s, org, user)
         ids: list[uuid.UUID] = []
         for _ in range(5):
-            d = await inv.create_draft(
-                s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026
-            )
+            d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
             await inv.add_line(
                 s,
                 org_id=org,
@@ -158,13 +156,9 @@ async def test_series_defaults_to_per_client_sezionale() -> None:
                 legal_name="Beta Group", country_code="IT", vat_number="09876543210"
             ),
         )
-        d1 = await inv.create_draft(
-            s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026
-        )
-        d2 = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=other.id, year=2026)
-        d1b = await inv.create_draft(
-            s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026
-        )
+        d1 = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
+        d2 = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=other.id)
+        d1b = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
     assert d1.series == "CLIENTSP"  # derived from "Client SpA", no longer "A"
     assert d2.series == "BETAGROU"  # distinct client -> distinct sezionale
     assert d1b.series == "CLIENTSP"  # stable: same client reuses its series
@@ -198,9 +192,7 @@ async def test_manual_export_filename_progressivo_is_max_5_alnum() -> None:
         org, user = await _org()
         async with tenant_session(str(org), str(user)) as s:
             client_id = await _setup(s, org, user)
-            d = await inv.create_draft(
-                s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026
-            )
+            d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
             await inv.add_line(
                 s,
                 org_id=org,
@@ -235,7 +227,7 @@ async def test_immutable_after_emission_and_xml_is_valid() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -305,7 +297,7 @@ async def test_td04_credit_note_links_parent() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -359,7 +351,7 @@ async def test_credit_note_refused_on_draft_or_scarto_parent(_sdicoop: None) -> 
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -433,7 +425,7 @@ async def test_sdicoop_assigns_identificativo_and_receipt_correlation(
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -485,7 +477,7 @@ async def test_scarto_reopen_resends_under_same_number_and_date(_sdicoop: None) 
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -600,7 +592,7 @@ async def test_notification_signed_xml_is_retrievable(_sdicoop: None) -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -662,7 +654,7 @@ async def test_sdicoop_preview_names_the_channel_as_trasmittente_only(
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)  # cedente VAT 01234567890
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -720,7 +712,7 @@ async def test_self_transmission_uses_the_cedente_as_trasmittente(
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)  # cedente VAT 01234567890 == channel id
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -775,7 +767,7 @@ async def test_validation_and_isolation() -> None:
                 sdi_code="0000000",
             ),
         )
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id)
         await inv.add_line(
             s,
             org_id=org,
@@ -808,7 +800,7 @@ async def test_mark_paid_allowed_post_emission() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,
@@ -946,7 +938,7 @@ async def test_the_xml_preview_refuses_a_document_transmit_would_refuse() -> Non
         ).scalar_one()
         cp.postal_code = "202129"
         await s.flush()
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,

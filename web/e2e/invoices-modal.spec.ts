@@ -76,7 +76,7 @@ async function seedInvoice(): Promise<void> {
   const inv = await (
     await ctx.post('/invoices', {
       headers,
-      data: { client_tag_id: client.id, year: 2026, series: 'A' },
+      data: { client_tag_id: client.id, series: 'A' },
     })
   ).json()
   await ctx.post(`/invoices/${inv.id}/lines`, {
