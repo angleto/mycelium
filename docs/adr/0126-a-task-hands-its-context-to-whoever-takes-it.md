@@ -173,7 +173,8 @@ things close it:
   first not named (`list_comments` from a keyset cursor, `task_checks`,
   `task_handoffs_list`); then every section one line per kind; then one
   line per section, the call that has all of it, counting what it stands
-  for; then one line for everything, the call of the first section in the
+  for; then two lines, the cursor of the cut text the order serves first and
+  one for all the rest; then one line for everything, the call of the first section in the
   order they are served, counting every line. That last line is a section
   name, a reason, a count and a call of fixed form (a title in it is cut to
   40 characters), so its cost does not follow the rows. Which step the list
@@ -202,6 +203,12 @@ so never less than the wire's bytes); the declared size is checked where an
 answer is rendered, not proved. A comment whose line stands for it is
 reached through a page of `list_comments`, not a cursor into its own text:
 from there `read_text` goes on as from any comment.
+The two lines are there for a small budget: at 500 tokens a checker's
+context kept the cursor of the handoff it was cut from only on a task with no
+checklist item and no answered step, whose line is some twenty tokens longer;
+the list was then 294 tokens against a half of 250 and went to its one line.
+With both it is kept from 500 up. A second cut text is counted in the rest,
+and the call of its section has it whole.
 The one line for everything names the call of one section: the others are
 named only by a budget that holds one line a section. At the default budget
 the list never gets there (one line a section at its longest is measured by

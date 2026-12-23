@@ -429,6 +429,41 @@ async def test_a_checker_gets_the_handoff_of_the_round_and_reads_it_on() -> None
     _reads_on(small, done, text_window.TextKind.handoff)
 
 
+@pytest.mark.parametrize("budget", [500, 600])
+@pytest.mark.parametrize(("items", "steps"), [(1, 0), (0, 1), (1, 1), (40, 40)])
+async def test_a_small_context_keeps_the_cursor_of_the_handoff_beside_items_and_steps(
+    items: int, steps: int, budget: int
+) -> None:
+    """The cursor the test above reads on by is there too when the task has
+    checklist items and answered steps, whose calls make the list longer. On
+    98b81856 it was dropped with either at 500 tokens, and with both at 600."""
+    o = await _org()
+    r = await _worked(o, description="what to do " * 900)
+    long = "\n".join(f"{DONE} {n}" for n in range(300))
+    as_owner(
+        update(NotePart)
+        .where(NotePart.id == r.handoff.part_id)
+        .values(
+            body=handoff_form.compose(
+                handoff_form.HandoffIn.model_validate(handoff_body(long[:3500]))
+            )
+        )
+    )
+    for i in range(steps):
+        await _claim(o, r.task, r.checker, f"s{i}", {"id": "x"})
+    async with o.session(AGENT, worker=r.checker) as s:
+        for i in range(items):
+            await checklist_svc.add_item(
+                s, org_id=o.org, actor_id=o.user, task_id=r.task, text=f"item {i}"
+            )
+    small = await _compose(o, r.task, r.checker, budget=budget)
+    assert small.tokens <= budget
+    async with o.session(AGENT, worker=r.checker) as s:
+        found = await handoff_svc.latest(s, org_id=o.org, task_id=r.task)
+    assert found is not None
+    _reads_on(small, handoff_svc.texts(found.sections)["done"], text_window.TextKind.handoff)
+
+
 async def test_a_handoff_of_the_round_in_work_needs_no_notes() -> None:
     """Released half way, not sent back: nothing failed."""
     o = await _org()

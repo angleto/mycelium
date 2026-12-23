@@ -1394,11 +1394,28 @@ class _Assembly:
             )
         ]
 
+    def _for_all_but_a_cut(self, raw: list[_Entry]) -> list[_Entry] | None:
+        """The cursor of the cut text the order serves first, and one line for
+        all the rest; None with no cut text, or with nothing else.
+
+        Without this step a checker's context of 500 tokens kept the cursor of
+        the handoff it is there to read only on a task with no item and no
+        step: their line is some twenty tokens longer than the one of a task
+        with neither, and the list then went from 294 tokens, against a share
+        of 250, to its one line for all (task 0fa73a5c)."""
+        cuts = [e for e in raw if e.omission.cursor is not None]
+        first = min(cuts, key=lambda e: _SERVED.index(e.omission.section), default=None)
+        rest = [e for e in raw if e is not first]
+        if first is None or not rest:
+            return None
+        return sorted([first, *self._for_all(rest)], key=lambda e: _ORDER[e.omission.section])
+
     def _fit(self, raw: list[_Entry], room: int) -> list[_Entry]:
         """The longest list that fits ``room`` tokens, shortened a step at a
         time: whole; the section with most lines keeps its first ones and one
         line per kind stands for the rest, then the next section; one line a
-        section, from the section with most lines; one line for all
+        section, from the section with most lines; one cursor and one line for
+        the rest (:meth:`_for_all_but_a_cut`); one line for all
         (:meth:`_for_all`). The last is returned whether or not it fits:
         what the list can cost at most, whatever the rows, is its cost, and
         :meth:`_room` keeps that much of the budget for it."""
@@ -1451,7 +1468,8 @@ class _Assembly:
             index = self._for_section(index, section, counts[section])
             if self._cost(index) <= room:
                 return index
-        return self._for_all(raw)
+        beside = self._for_all_but_a_cut(raw)
+        return beside if beside and self._cost(beside) <= room else self._for_all(raw)
 
     def _body(self) -> str:
         return "\n\n".join([self._intro, *(self._given[i] for i in self._in_order())])
