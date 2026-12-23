@@ -40,12 +40,15 @@ from mycelium_core.llm_openai import OpenAILLM
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.membership import Role
 from mycelium_core.models.org_llm_provider import LLMProviderKind, OrgLLMProvider
-from mycelium_core.services import audit, billing
+from mycelium_core.services import audit, billing, provider_probe
+from mycelium_core.services.provider_endpoint import endpoint, require_key_with_address
 from mycelium_core.services.rbac import require_role
 
 # Safety-net model ids if a hosted provider is configured without a model.
-_DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
-_DEFAULT_ANTHROPIC_MODEL = "claude-3-5-haiku-latest"
+# ``tests/test_fallback_models_are_served.py`` compares them with what the
+# providers announced as leaving.
+_DEFAULT_OPENAI_MODEL = "gpt-6-luna"
+_DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5"
 # Scaleway serverless default (SHORT id, as ``/v1/models`` lists and the
 # inference endpoint accepts; verified against the real API 2026-06-04).
 # Only the safety net when an org selects scaleway without naming a model.
@@ -122,25 +125,39 @@ async def resolve_provider(
         return get_llm(), CostBasis.local
     settings = get_settings()
     kind = LLMProviderKind(choice.provider)
-    key = own_key or getattr(settings, _PLATFORM_KEY[kind])
+    platform_key = getattr(settings, _PLATFORM_KEY[kind])
     model = cast(str, choice.model)
+    # Which provider the platform's key belongs to is said by the setting it is
+    # stored in, whatever gateway the operator reaches it through; a call on it
+    # is charged on that provider's list. On the workspace's own key the
+    # address decides, because nobody here knows what is behind it.
+    priced_as = None if own_key else kind.value
     provider: LLMProvider
     if kind == LLMProviderKind.anthropic:
         provider = AnthropicLLM(
-            api_key=key,
+            api_key=own_key or platform_key,
             model=model,
             base_url=settings.anthropic_base_url,
             version=settings.anthropic_version,
+            provider_id=priced_as,
         )
     else:
         # Scaleway Generative APIs are OpenAI-compatible: OpenAILLM with a
-        # Scaleway base_url (per-row override or the global default).
+        # Scaleway base_url.
         default_url = (
             settings.scaleway_base_url
             if kind == LLMProviderKind.scaleway
             else settings.openai_base_url
         )
-        provider = OpenAILLM(api_key=key, model=model, base_url=cfg.base_url or default_url)
+        at = endpoint(
+            own_key=own_key,
+            own_address=cfg.base_url,
+            platform_key=platform_key,
+            platform_address=default_url,
+        )
+        provider = OpenAILLM(
+            api_key=at.key, model=model, base_url=at.base_url, provider_id=priced_as
+        )
     return provider, choice.basis
 
 
@@ -149,9 +166,10 @@ class MeteredLLM:
     SEAM (task a66ba043), so no call site can forget to charge. After the
     wrapped call it records usage via ``billing.meter_if_billable`` with
     the real token counts from ``LLMResult`` and the per-org ``basis``: a
-    missing rate card on a non-BYOK basis means FREE (no row), never an
-    error, so unconfigured/local orgs keep working; ``our_key`` charges
-    provider_cost x markup and ``byok`` charges the byok factor. Idempotent
+    call on a hosted key always leaves a row, with an unknown cost where
+    nobody knows the price; a local one without a rate card is free and leaves
+    none. ``our_key`` charges the provider's cost x markup, or our own price,
+    and ``byok`` the byok factor. Idempotent
     by ``operation_id`` (re-running the same op never double-charges)."""
 
     def __init__(
@@ -191,10 +209,14 @@ class MeteredLLM:
         await billing.ensure_affordable(
             self._session,
             org_id=self._org_id,
-            model_id=self.model_id,
+            call=LLMResult(
+                text="",
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                model_id=self.model_id or "",
+                provider_id=getattr(self._inner, "provider_id", None),
+            ),
             basis=self._basis,
-            units_in=Decimal(tokens_in),
-            units_out=Decimal(tokens_out),
         )
 
     async def complete(
@@ -209,9 +231,7 @@ class MeteredLLM:
             actor_id=self._actor_id,
             operation_id=self._operation_id,
             op=self._op,
-            model_id=result.model_id,
-            units_in=Decimal(result.tokens_in),
-            units_out=Decimal(result.tokens_out),
+            call=result,
             basis=self._basis,
         )
         if rec is not None:
@@ -248,15 +268,16 @@ async def _probe_provider_key(
 ) -> None:
     """Fail-closed key validation: build the candidate hosted provider and
     issue a minimal (1-token) completion so a non-working key/model is
-    never persisted as active. Any failure (auth, network, bad model)
-    raises ``DomainError(PROVIDER_KEY_INVALID)``. ``local`` is never probed.
+    never persisted as active. Every failure raises; ``provider_probe`` says
+    whether it was the key, the model or neither. ``local`` is never probed.
     """
     settings = get_settings()
+    model = model or _DEFAULT_MODEL[kind]
     try:
         if kind == LLMProviderKind.anthropic:
             probe: LLMProvider = AnthropicLLM(
                 api_key=key,
-                model=model or _DEFAULT_ANTHROPIC_MODEL,
+                model=model,
                 base_url=settings.anthropic_base_url,
                 version=settings.anthropic_version,
                 max_tokens=1,
@@ -264,21 +285,22 @@ async def _probe_provider_key(
         elif kind == LLMProviderKind.scaleway:
             probe = OpenAILLM(
                 api_key=key,
-                model=model or _DEFAULT_SCALEWAY_MODEL,
+                model=model,
                 base_url=base_url or settings.scaleway_base_url,
                 max_tokens=1,
             )
         else:  # openai (OpenAI-compatible)
             probe = OpenAILLM(
                 api_key=key,
-                model=model or _DEFAULT_OPENAI_MODEL,
+                model=model,
                 base_url=base_url or settings.openai_base_url,
-                max_tokens=1,
+                # Its models reason inside this limit, so one token leaves no
+                # room for an answer. A ceiling, not what the probe spends.
+                max_tokens=512,
             )
         await probe.complete(system=None, messages=[("user", "ping")])
     except Exception as exc:
-        # Any failure (auth, network, bad model) means the key is rejected.
-        raise DomainError(MessageCode.PROVIDER_KEY_INVALID) from exc
+        raise provider_probe.refusal(exc, model=model) from exc
 
 
 async def set_org_llm_provider(
@@ -295,7 +317,8 @@ async def set_org_llm_provider(
     """Admin: select the org's provider. ``api_key`` semantics on update:
     ``None`` leaves the stored key untouched, ``""`` clears it (back to
     our-key/local), a value (re)encrypts and stores it (BYOK). ``base_url``
-    overrides the provider's global endpoint for this org (NULL = default).
+    is an address of the workspace's own and comes with its key
+    (``provider_endpoint``); NULL is the provider's.
 
     ``validate_key``: when a NEW ``api_key`` is supplied for a hosted
     provider, fail-closed probe it (1-token call) before persisting, so a
@@ -308,10 +331,21 @@ async def set_org_llm_provider(
     except ValueError as exc:
         raise DomainError(MessageCode.DOMAIN_ERROR) from exc
 
+    existing = await get_org_llm_provider(session, org_id)
+    require_key_with_address(
+        address=base_url,
+        api_key=api_key,
+        stored_address=existing.base_url if existing else None,
+        has_stored_key=bool(existing and existing.api_key_ciphertext),
+    )
+    keeps_key = api_key is None and existing is not None and existing.api_key_ciphertext
+    if kind != LLMProviderKind.local and not api_key and not keeps_key:
+        chosen = model or _DEFAULT_MODEL[kind]
+        if not await billing.has_price(session, provider=kind.value, model_id=chosen):
+            raise DomainError(MessageCode.PROVIDER_MODEL_NOT_PRICED, model=chosen)
     if validate_key and api_key and kind != LLMProviderKind.local:
         await _probe_provider_key(kind, key=api_key, model=model, base_url=base_url)
 
-    existing = await get_org_llm_provider(session, org_id)
     if existing is None:
         row = OrgLLMProvider(
             org_id=org_id,

@@ -65,7 +65,7 @@ class SingleShotStrategy:
             kind=AdjudicationStepKind.turn,
             payload={
                 "text": result.text,
-                "tokens_in": result.tokens_in,
+                "tokens_in": result.prompt_tokens,
                 "tokens_out": result.tokens_out,
                 "model_id": result.model_id,
             },
@@ -75,7 +75,7 @@ class SingleShotStrategy:
             decision={"answer": result.text},
             confidence=0.5,
             meta={
-                "tokens_in": result.tokens_in,
+                "tokens_in": result.prompt_tokens,
                 "tokens_out": result.tokens_out,
                 "model_id": result.model_id,
             },

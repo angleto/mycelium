@@ -21128,10 +21128,6 @@ export interface components {
              * @default 0
              */
             credits_per_output?: number | string;
-            /** Provider Cost Per Input */
-            provider_cost_per_input?: number | string | null;
-            /** Provider Cost Per Output */
-            provider_cost_per_output?: number | string | null;
             /**
              * Markup
              * @default 1

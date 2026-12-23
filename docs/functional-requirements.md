@@ -376,8 +376,8 @@ See [ADR-0013](adr/0013-planning-advisory-layer.md).
 
 Credit-based billing (reuse the bitvision pattern). Per-org wallet +
 append-only idempotent ledger + atomic check-and-debit (no overdraft
-under concurrency). Per-model rate card (credits/token in-out,
-provider, markup, is_active, tier). Cost bases: local = rate card; our
+under concurrency). Per-model rate card (our credits/token in-out, or a
+markup on the provider cost; is_active, tier). Cost bases: local = rate card; our
 key = provider cost x markup; BYOK = no token cost, a configurable
 platform fee (e.g. 0.0001 x unit), the user key encrypted (ADR-0006).
 Metering: a `usage_record` per operation + a debit on the ledger.
@@ -390,7 +390,9 @@ with an i18n code; read, GDPR export and retrieval of
 fiscal/conserved documents stay available. Admin (role) tops up
 credits, edits rate cards/percentages/storage rates; audited actions. A
 payment gateway is out of v1 (v1 = manual admin grant). See
-[ADR-0019](adr/0019-metering-credits-billing.md).
+[ADR-0019](adr/0019-metering-credits-billing.md) and, for what a provider
+charges and when it is unknown,
+[ADR-0131](adr/0131-what-a-provider-charges-is-data-and-may-be-unknown.md).
 
 ## FR-16 Voice notes and conversational capture (ADR-0020)
 

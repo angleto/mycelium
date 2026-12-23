@@ -784,7 +784,7 @@ async def _drive(
             operation_id=f"agentrun:{run.id}:{run.steps}",
             op="agent_step",
             model_id=_model_id(executor),
-            units_in=Decimal(result.tokens_in),
+            units_in=Decimal(result.prompt_tokens),
             units_out=Decimal(result.tokens_out),
             basis=CostBasis.local,
         )

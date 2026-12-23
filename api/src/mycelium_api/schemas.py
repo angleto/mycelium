@@ -2318,8 +2318,6 @@ class RateCardUpsertIn(BaseModel):
     unit: RateUnit = RateUnit.token
     credits_per_input: Decimal = Decimal(0)
     credits_per_output: Decimal = Decimal(0)
-    provider_cost_per_input: Decimal | None = None
-    provider_cost_per_output: Decimal | None = None
     markup: Decimal = Decimal(1)
     is_active: bool = True
     tier: str | None = None
