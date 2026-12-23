@@ -726,7 +726,7 @@ async def _context_of_take(
 
 
 def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
-    host, model, missing = workers_svc.worker_host_meta(w, agent_session)
+    host = workers_svc.worker_host_meta(w, agent_session)
     return WorkerOut(
         id=w.id,
         label=w.label,
@@ -734,10 +734,11 @@ def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
         last_seen_at=w.last_seen_at,
         closed_at=w.closed_at,
         session_id=w.session_id,
-        host=host,
-        model=model,
+        host=host.key,
+        host_name=host.name,
+        model=host.model,
         provider=w.provider,
-        missing_capabilities=missing,
+        missing_capabilities=host.missing,
     )
 
 

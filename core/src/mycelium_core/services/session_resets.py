@@ -37,6 +37,7 @@ import hashlib
 import hmac
 import secrets
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -46,7 +47,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import AgentSession, ResetArm, SessionAgent, SessionStart
+from mycelium_core.models.agent_session import (
+    AgentSession,
+    HostCapability,
+    ResetArm,
+    SessionReporter,
+    SessionStart,
+)
 from mycelium_core.models.agent_session_exchange import AgentSessionExchange
 from mycelium_core.models.agent_session_reset import (
     MAX_PROJECT_CHARS,
@@ -246,7 +253,10 @@ async def open_session(
     *,
     org_id: uuid.UUID,
     actor_id: uuid.UUID,
-    agent: SessionAgent,
+    agent: str,
+    agent_name: str | None = None,
+    capabilities: Iterable[HostCapability] | None = None,
+    reported_by: SessionReporter = SessionReporter.HOOKS,
     host_ref: str,
     project: str | None = None,
     machine: str | None = None,
@@ -262,7 +272,9 @@ async def open_session(
     """``agent_sessions.open_session``, with the experiment's arm drawn for a
     new session in a project its opener authorized, and, with ``succeeds``
     and ``succeeds_prompt``, the session as the successor of one a reset
-    ended.
+    ended. A session the orchestrator reports draws no arm: the rule acts at
+    the end of a turn through the host's hooks, which are silent in it
+    (docs/adr/0121, amendment of 2026-12-22).
 
     A successor is accepted only for a session this credential opened, whose
     last reset was decided at the end of the turn ``succeeds_prompt``, that
@@ -299,7 +311,10 @@ async def open_session(
         ).first()
         reset = await _reset_of(session, succeeds) if previous is not None else None
         if (
-            previous is None
+            # The successor is restarted by its host's hooks, in arm B. The
+            # orchestrator's session has neither (docs/adr/0121).
+            reported_by is not SessionReporter.HOOKS
+            or previous is None
             or taken is not None
             or reset is None
             or reset.prompt_id != succeeds_prompt
@@ -315,7 +330,7 @@ async def open_session(
             asked_by="rule",
         )
         new_arm = ResetArm.RESTART
-    elif project:
+    elif project and reported_by is SessionReporter.HOOKS:
         authorized = (
             await session.execute(
                 select(SessionResetProject.id).where(
@@ -332,6 +347,9 @@ async def open_session(
         org_id=org_id,
         actor_id=actor_id,
         agent=agent,
+        agent_name=agent_name,
+        capabilities=capabilities,
+        reported_by=reported_by,
         host_ref=host_ref,
         project=project,
         machine=machine,

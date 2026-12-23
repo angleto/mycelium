@@ -25,6 +25,7 @@ from mycelium_api.routers import (
     agent_runs,
     agent_self,
     agent_tokens,
+    agents,
     ai_assistants,
     attachments,
     auth,
@@ -465,6 +466,7 @@ def create_app() -> FastAPI:
     app.include_router(kg.router)
     app.include_router(connections.router)
     app.include_router(sessions.router)
+    app.include_router(agents.router)
     app.include_router(today.router)
     app.include_router(decisions.router)
     app.include_router(attachments.router)

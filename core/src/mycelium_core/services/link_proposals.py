@@ -21,6 +21,17 @@ The rules this module enforces, each a sentence of the ADR:
 * a proposer has at most ``OPEN_PER_NOTE`` open proposals on a note, so a
   noisy one cannot bury the queue while its precision is measured;
 * the score orders the queue and is never returned with a proposal.
+
+What a built-in proposer shows as its evidence is not stored with the
+proposal when it is a note's text. An unlinked mention keeps the part it
+read (``evidence_ref``, ``note_part:<id>``) and nothing of the part's words;
+:func:`queue` reads the passage around the target's title from that part
+each time it is shown. A copy would outlive the part: merge a note into
+another, the proposal is between the host and the target, both stay, and
+the erasure of the merged note took the part and left the quote, readable
+by every member (fifth check of task ef7d062d, docs/adr/0106). Read from
+the part, the quote goes when the part goes, by any path. What an outside
+proposer sends as evidence is its own call's text and is kept as sent.
 """
 
 from __future__ import annotations
@@ -43,12 +54,19 @@ from mycelium_core.models.link_proposal import (
 )
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_link import NoteNoteLink
+from mycelium_core.models.note_part import NotePart
 from mycelium_core.services import eval_stats, link_ends
 from mycelium_core.services import note_links as note_links_svc
+from mycelium_core.services.md_anchor import render_text
 from mycelium_core.services.note_effective import effective_note_clause
 
 #: Open proposals one proposer may hold on one note (as source or target).
 OPEN_PER_NOTE = 3
+#: The built-in proposer of unlinked mentions (``link_proposers``).
+UNLINKED_MENTION = "builtin:unlinked_mention"
+#: Characters of the citing text shown on each side of a mentioned title.
+QUOTE_CONTEXT = 80
+_PART_REF = "note_part:"
 #: An undecided proposal older than this expires, and is recorded as expired.
 TTL_DAYS = 30
 
@@ -221,17 +239,85 @@ async def queue(
             or_(LinkProposal.source_note_id == note_id, LinkProposal.target_note_id == note_id)
         )
     rows = (await session.execute(q)).scalars().all()
+    mentions = await _mention_evidence(session, [r for r in rows if r.proposer == UNLINKED_MENTION])
     return [
         QueueItem(
             proposal_id=r.id,
             proposer=r.proposer,
             source_note_id=r.source_note_id,
             target_note_id=r.target_note_id,
-            evidence=dict(r.evidence or {}),
+            evidence=mentions.get(r.id, dict(r.evidence or {})),
             created_at=r.created_at,
         )
         for r in rows
     ]
+
+
+def quote_around(rendered: str, title: str) -> str:
+    """The passage of ``rendered`` around the first ``title`` in it, or
+    nothing when the title is not there."""
+    idx = rendered.casefold().find(title.casefold())
+    if idx < 0 or not title:
+        return ""
+    lo = max(0, idx - QUOTE_CONTEXT)
+    hi = min(len(rendered), idx + len(title) + QUOTE_CONTEXT)
+    return rendered[lo:hi].strip()
+
+
+def part_ref(part_id: uuid.UUID) -> str:
+    """The ``evidence_ref`` of a proposal read in one part."""
+    return f"{_PART_REF}{part_id}"
+
+
+def _part_of(ref: str | None) -> uuid.UUID | None:
+    if not ref or not ref.startswith(_PART_REF):
+        return None
+    try:
+        return uuid.UUID(ref[len(_PART_REF) :])
+    except ValueError:
+        return None
+
+
+async def _mention_evidence(
+    session: AsyncSession, rows: list[LinkProposal]
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """The evidence of these unlinked mentions as it reads now: the
+    target's title, and the passage around it in the part the proposer read,
+    while that part is still the source's. A part that went, or moved to
+    another note, or no longer holds the title, quotes nothing."""
+    if not rows:
+        return {}
+    part_ids = {p for p in (_part_of(r.evidence_ref) for r in rows) if p is not None}
+    parts = {
+        pid: (note_id, body)
+        for pid, note_id, body in (
+            await session.execute(
+                select(NotePart.id, NotePart.note_id, NotePart.body).where(
+                    NotePart.id.in_(part_ids)
+                )
+            )
+        ).all()
+    }
+    titles: dict[uuid.UUID, str | None] = {
+        nid: title
+        for nid, title in (
+            await session.execute(
+                select(Note.id, Note.title).where(Note.id.in_({r.target_note_id for r in rows}))
+            )
+        ).all()
+    }
+    out: dict[uuid.UUID, dict[str, Any]] = {}
+    for r in rows:
+        title = titles.get(r.target_note_id) or ""
+        pid = _part_of(r.evidence_ref)
+        part = parts.get(pid) if pid is not None else None
+        quote = (
+            quote_around(render_text(part[1] or ""), title)
+            if part is not None and part[0] == r.source_note_id
+            else ""
+        )
+        out[r.id] = {"title": title, "quote": quote}
+    return out
 
 
 async def record_shown(

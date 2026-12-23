@@ -12,6 +12,15 @@ layer), migration `0016` (`notes.project_id` dropped, the junction is
 the only truth), `core/tests/test_f6b_notes.py` (share/un-share by
 project tag).
 
+Note (2026-12-22): the (org, project) isolation of ADR-0007 that this
+record uses as current was never built, and ADR-0007 is superseded by
+[ADR-0101](0101-a-workspace-can-be-marked-personal.md). The reading
+boundary is the workspace: a project files and filters work, and every
+member of the workspace, guests included, reads it. Where the text
+below calls a projectless note the "personal" perimeter, it means a
+note filed in no project, which every member reads. The text below is
+kept as decided.
+
 ## Context
 
 ADR-0003 made client and project *kinds of tag* and moved their

@@ -16,7 +16,7 @@ project is a memory's origin, and the filter also admits every memory whose
 reach is the workspace. Amends
 [ADR-0050](0050-structural-tag-cardinality.md) (a blob's perimeter) and
 [ADR-0056](0056-index-scope-opt-out-from-automatic-indexing.md) (task blobs at
-the NULL perimeter). Relates to: [ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md)
+the NULL perimeter). Relates to: [ADR-0101](0101-a-workspace-can-be-marked-personal.md)
 (a project is not a reading boundary), [ADR-0003](0003-tag-unified-typed-satellite-profiles.md)
 (one project per task and note).
 

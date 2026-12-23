@@ -572,7 +572,11 @@ async def _holders(
     lines = []
     for h in found:
         where = h.session
-        host = ", ".join(x for x in (where.agent, where.machine or "") if x) if where else ""
+        host = (
+            ", ".join(x for x in (where.agent_name or where.agent, where.machine or "") if x)
+            if where
+            else ""
+        )
         lines.append(
             say(
                 MessageCode.STARTUP_HOLDER_STALE if h.task.stale else MessageCode.STARTUP_HOLDER,

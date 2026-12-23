@@ -43,7 +43,7 @@ any server by the extension.
 
 | Kept until the browser closes | Kept until you disconnect |
 |---|---|
-| cached lists and lookups, unsent capture drafts | the credential, the workspace and focus you selected, the titles of what you recently opened |
+| cached lists and lookups, unsent capture drafts | the credential, the workspace and focus you selected, the identifiers of what you recently opened and of the item you pinned (their titles are asked of your deployment each time they are shown, and are not stored) |
 
 The credential is a token minted by your Mycelium deployment when you approve
 a connection there. It is limited to a fixed list of permissions, shown to

@@ -4,7 +4,7 @@ One immutable row per ``(org, day)``: the structural symbiosis metrics
 the nightly worker tick computes, kept as a time-series so the dashboard
 can draw a 30-day sparkline. The live ``GET /garden/health`` endpoint
 computes current values directly; this table is the history. RLS-scoped
-by ``org_id`` (ADR-0007).
+by ``org_id`` (ADR-0002).
 
 ``metrics`` is the full metric set as JSON (``{key: {value, floor,
 reason}}``) so adding a sensor never needs a schema migration.

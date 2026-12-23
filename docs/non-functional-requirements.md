@@ -20,12 +20,14 @@
   auth mails also bounded per address and failed password logins slowed per
   address, never locked (`services/auth_throttle`, ADR-0128);
   append-only audit log of sensitive actions (invoice send, email
-  send, workflow change, SdI channel change, cross-project memory
-  access).
+  send, workflow change, SdI channel change). Reading memory across
+  projects is not one: the workspace is the reading boundary
+  (ADR-0101), and a project only files and filters what its members
+  read.
 
 ## Privacy and GDPR
 
-- Per (org, project) isolation; explicit provenance and propagation of
+- Isolation per workspace (ADR-0101); explicit provenance and propagation of
   erasure to embedding, summary, object storage and consolidated
   blobs; no cross-subject merge.
 - Local embedding: the email body does not leave the perimeter.
@@ -35,9 +37,9 @@
 ## Multi-tenant isolation
 
 Mandatory RLS on every org-scoped entity. Memory partitioned by
-`org_id` with a mandatory (org, project) predicate in every query.
-Explicit test: an unfiltered search must never return data from
-another tenant or another project.
+`org_id`, with the workspace as the boundary (ADR-0101); the project
+is a filter of the search and not a boundary (ADR-0123). Explicit
+test: an unfiltered search must never return data from another tenant.
 
 ## Performance and ARM node
 

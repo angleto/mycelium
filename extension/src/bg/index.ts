@@ -12,10 +12,10 @@ import { call, closeWorker } from './api'
 import { config } from './config'
 import { create, pageContext, screenshot, sourceLine } from './capture'
 import { findClients, findProjects, readScope, writeScope } from './scope'
-import { opened, query } from './find'
+import { opened, pinnedRow, query } from './find'
 import { sections } from './sections'
 import { appendPage, patch, setState, states } from './tasks'
-import { clearCaches, storage, type StoredConnection } from './storage'
+import { clearCaches, forgetStoredTitles, storage, type StoredConnection } from './storage'
 
 // --------------------------------------------------------------------------
 // Browser-level surfaces
@@ -270,9 +270,10 @@ const handlers: { [K in OperationName]: Handler<K> } = {
   },
 
   'panel/sections': async (_p, conn) => sections(conn),
-  'pin/get': async (_p, conn) => ok(await storage.pinned(conn.workspaceId)),
+  'pin/get': async (_p, conn) => ok(await pinnedRow(conn)),
   'pin/set': async ({ row }, conn) => {
-    await storage.setPinned(conn.workspaceId, row)
+    // The kind and the id are stored, never the title (storage.ts).
+    await storage.setPinned(conn.workspaceId, row && { kind: row.kind, id: row.id })
     return ok(row)
   },
 
@@ -291,7 +292,15 @@ const handlers: { [K in OperationName]: Handler<K> } = {
   },
 }
 
+/** What an earlier build stored with titles is rewritten each time the
+ *  worker starts, and no operation is answered before it is done: an
+ *  answer read from the store must not be able to read a title back. A
+ *  failure leaves the store as it was and the worker answering, since the
+ *  reads in find.ts take only the kind and the id of what they find. */
+const titlesForgotten = forgetStoredTitles().catch(() => undefined)
+
 async function dispatch(envelope: Envelope): Promise<Result<unknown>> {
+  await titlesForgotten
   const handler = handlers[envelope.op] as Handler<OperationName> | undefined
   if (!handler) {
     return {

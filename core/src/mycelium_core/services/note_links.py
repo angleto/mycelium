@@ -930,7 +930,7 @@ async def derive_task_from_note(
     """A new task falls out of the note as a fruit; the note stays
     alive. It inherits the note's project -- hence, through
     ``project_profile.client_tag_id``, the note's client. A projectless
-    note (the personal perimeter, docs/adr/0021) has no project to pass
+    note (filed in no project, docs/adr/0021) has no project to pass
     on, so the task falls back to the default General / Personal pair:
     a task must have a project, so the note's client cannot ride alone.
 

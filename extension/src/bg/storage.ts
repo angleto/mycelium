@@ -10,8 +10,15 @@
 //            caches, and an unsent draft.
 //
 // ATTRIBUTABLE marks a key that holds something about the person: their
-// workspace names, the titles of what they opened, their unsent work.
-// `clearForWorkspace` drops those and leaves the rest.
+// workspace names, what they opened, their unsent work. `clearForWorkspace`
+// drops those and leaves the rest.
+//
+// No key holds the TITLE of a task or a note. The list of recent items
+// and the pinned item keep a kind and an id, and the panel asks the API
+// for the title each time it shows them (find.ts): this store is on the
+// device, where no erasure reaches, and a title kept here outlived the
+// note it named once the note was erased for good (docs/adr/0106, point
+// 12). `forgetStoredTitles` rewrites what an earlier build stored.
 //
 // One exception, and it is deliberate: a token expiry does NOT clear an
 // unsent draft. An expiry is routine on a bad connection; it is not a
@@ -24,8 +31,8 @@
 // reads a live credential. Full-disk encryption is the control, and it is
 // the operating system's, not ours.
 
-import type { RecentItem } from '@shared'
-import type { Connection, EntityRow, LinkRequest, ScopeSel } from '../shared/protocol'
+import { toRecentRefs, type RecentRef } from '@shared'
+import type { Connection, LinkRequest, ScopeSel } from '../shared/protocol'
 
 const LOCAL = {
   /** Master switch. Absent means ON: a fresh install works, and turning
@@ -35,14 +42,14 @@ const LOCAL = {
   connPrefix: 'conn:',
   /** `scope:<workspaceId>` -> the focus selection. ATTRIBUTABLE. */
   scopePrefix: 'scope:',
-  /** `recents:<workspaceId>` -> EntityRow[]. Carries TITLES, so it is
-   *  attributable and is per workspace: one flat key would list
-   *  workspace A's titles while you are in B. */
+  /** `recents:<workspaceId>` -> RecentRef[], a kind and an id per row.
+   *  ATTRIBUTABLE, and per workspace: one flat key would list workspace
+   *  A's items while you are in B. */
   recentsPrefix: 'recents:',
   /** The workspace the panel is currently looking at. */
   activeWorkspace: 'activeWorkspace',
-  /** `pin:<workspaceId>` -> one task kept above the list. Carries a
-   *  TITLE, so it is attributable and per workspace. */
+  /** `pin:<workspaceId>` -> one RecentRef kept above the list.
+   *  ATTRIBUTABLE, and per workspace. */
   pinPrefix: 'pin:',
 } as const
 
@@ -130,22 +137,26 @@ export const storage = {
     await chrome.storage.local.set({ [LOCAL.scopePrefix + workspaceId]: focus })
   },
 
-  /** Stored in the SHARED shape, the same one the app's palette keeps,
-   *  so the rule about what a recents row is has one definition. The
-   *  panel derives its display fields from it. */
-  async pinned(workspaceId: string): Promise<EntityRow | null> {
-    return (await readLocal<EntityRow>(LOCAL.pinPrefix + workspaceId)) ?? null
+  /** Both read in the SHARED shape, the one the app's palette keeps, so
+   *  the rule about what a stored row is has one definition
+   *  (web/src/shared/recents.ts): whatever else a stored value carries is
+   *  not read back. */
+  async pinned(workspaceId: string): Promise<RecentRef | null> {
+    return toRecentRefs([await readLocal<unknown>(LOCAL.pinPrefix + workspaceId)])[0] ?? null
   },
-  async setPinned(workspaceId: string, row: EntityRow | null): Promise<void> {
-    if (row === null) await chrome.storage.local.remove(LOCAL.pinPrefix + workspaceId)
-    else await chrome.storage.local.set({ [LOCAL.pinPrefix + workspaceId]: row })
+  async setPinned(workspaceId: string, ref: RecentRef | null): Promise<void> {
+    const pinned = ref && toRecentRefs([ref])[0]
+    if (!pinned) await chrome.storage.local.remove(LOCAL.pinPrefix + workspaceId)
+    else await chrome.storage.local.set({ [LOCAL.pinPrefix + workspaceId]: pinned })
   },
 
-  async recents(workspaceId: string): Promise<RecentItem[]> {
-    return (await readLocal<RecentItem[]>(LOCAL.recentsPrefix + workspaceId)) ?? []
+  async recents(workspaceId: string): Promise<RecentRef[]> {
+    return toRecentRefs(await readLocal<unknown>(LOCAL.recentsPrefix + workspaceId))
   },
-  async setRecents(workspaceId: string, rows: RecentItem[]): Promise<void> {
-    await chrome.storage.local.set({ [LOCAL.recentsPrefix + workspaceId]: rows })
+  async setRecents(workspaceId: string, refs: RecentRef[]): Promise<void> {
+    const rows = toRecentRefs(refs)
+    if (rows.length) await chrome.storage.local.set({ [LOCAL.recentsPrefix + workspaceId]: rows })
+    else await chrome.storage.local.remove(LOCAL.recentsPrefix + workspaceId)
   },
 
   async getLink(): Promise<StoredLink | undefined> {
@@ -228,4 +239,29 @@ export async function clearEverything(): Promise<void> {
   )
   if (doomed.length) await chrome.storage.local.remove(doomed)
   await chrome.storage.session.clear()
+}
+
+/** Rewrite, in every workspace, the recents and the pin an earlier build
+ *  stored with the TITLE of what was opened, keeping a kind and an id.
+ *  Run each time the worker starts, before it answers anything (index.ts):
+ *  an update installs this build without asking, and a title left in the
+ *  store is on the device whatever the panel shows. One read of the
+ *  local area, and a write only for a key that held more than it keeps. */
+export async function forgetStoredTitles(): Promise<void> {
+  const local = await chrome.storage.local.get(null)
+  const rewrite: Record<string, unknown> = {}
+  const doomed: string[] = []
+  for (const [key, value] of Object.entries(local)) {
+    let kept: unknown
+    if (key.startsWith(LOCAL.recentsPrefix)) {
+      const refs = toRecentRefs(value)
+      kept = refs.length ? refs : undefined
+    } else if (key.startsWith(LOCAL.pinPrefix)) {
+      kept = toRecentRefs([value])[0]
+    } else continue
+    if (kept === undefined) doomed.push(key)
+    else if (JSON.stringify(kept) !== JSON.stringify(value)) rewrite[key] = kept
+  }
+  if (Object.keys(rewrite).length) await chrome.storage.local.set(rewrite)
+  if (doomed.length) await chrome.storage.local.remove(doomed)
 }

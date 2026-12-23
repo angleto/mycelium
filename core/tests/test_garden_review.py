@@ -28,6 +28,7 @@ import pytest
 from _fake_ai import FakeLLM
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import select
+from tests_helpers import written_by_a_model
 
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session, tenant_session
@@ -346,7 +347,7 @@ async def _proposed(s: object, org: uuid.UUID, user: uuid.UUID, *, model: str) -
         title="p",
         text="a proposed body",
     )
-    note.origin_model_id = model
+    await written_by_a_model(s, org_id=org, actor_id=user, note=note, model=model)  # type: ignore[arg-type]
     note.review_state = "proposed"
     await s.flush()  # type: ignore[attr-defined]
     return note.id

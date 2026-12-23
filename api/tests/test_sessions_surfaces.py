@@ -243,6 +243,7 @@ async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None
             headers=hooks,
             json={
                 "agent": "agy",
+                "capabilities": ["lifecycle_events", "context_injection", "usage_export"],
                 "host_ref": "agy-conv-1",
                 "project": "mycelium",
                 "machine": "mulo",
@@ -258,6 +259,7 @@ async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None
             headers=hooks,
             json={
                 "agent": "codex",
+                "capabilities": ["lifecycle_events", "context_injection", "usage_export"],
                 "host_ref": "codex-1",
                 "project": "humus",
                 "machine": "mulo",
@@ -271,6 +273,14 @@ async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None
             headers=hooks,
             json={
                 "agent": "claude_code",
+                "capabilities": [
+                    "live_registry",
+                    "lifecycle_events",
+                    "context_injection",
+                    "wake",
+                    "usage_export",
+                    "hub_session_id",
+                ],
                 "host_ref": "cc-relay-1",
                 "project": "mycelium",
                 "machine": "mulo",
@@ -280,13 +290,32 @@ async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None
         assert r_cc.status_code == 200, r_cc.text
         cc_opened = r_cc.json()
 
-        # Unknown host is refused rather than defaulted.
-        r_bad = await c.post(
+        # A service the server never heard of opens by declaring itself.
+        r_new = await c.post(
             "/sessions/open",
             headers=hooks,
-            json={"agent": "mystery_host", "host_ref": "x-1"},
+            json={
+                "agent": "mystery_host",
+                "agent_name": "Mystery <b>Host</b>",
+                "capabilities": ["resume", "messages_in_turn"],
+                "reported_by": "orchestrator",
+                "host_ref": "x-1",
+                "accepts_messages": True,
+            },
         )
-        assert r_bad.status_code == 422
+        assert r_new.status_code == 200, r_new.text
+        assert r_new.json()["session"]["agent_name"] == "Mystery <b>Host</b>"
+        w_new = await c.post(
+            "/tasks/workers",
+            headers=hooks,
+            json={"label": "new-worker", "join_key": r_new.json()["join_key"]},
+        )
+        assert w_new.json()["host_name"] == "Mystery <b>Host</b>"
+
+        # A malformed key or a capability outside the closed set is refused.
+        for bad in ({"agent": "Mystery Host"}, {"agent": "x", "capabilities": ["teleport"]}):
+            r_bad = await c.post("/sessions/open", headers=hooks, json={"host_ref": "x-2", **bad})
+            assert r_bad.status_code == 422
 
         # Join one worker to the agy session (inheriting model from session)
         # and one worker to the claude_code session with relay enabled.
@@ -317,7 +346,15 @@ async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None
         # REST GET /sessions exposes host, model, and missing capabilities per row.
         page = (await c.get("/sessions", headers=owner)).json()
         by_agent = {row["agent"]: row for row in page["sessions"]}
-        assert set(by_agent) == {"agy", "codex", "claude_code"}
+        assert set(by_agent) == {"agy", "codex", "claude_code", "mystery_host"}
+        assert by_agent["mystery_host"]["agent_name"] == "Mystery <b>Host</b>"
+        assert by_agent["mystery_host"]["missing_capabilities"] == [
+            "context_injection",
+            "wake",
+            "usage_export",
+            "hub_session_id",
+            "permission_prompts",
+        ]
         assert by_agent["agy"]["model"] == "gemini-4-neon-high"
         assert by_agent["agy"]["missing_capabilities"] == [
             "live_registry",
@@ -356,4 +393,8 @@ async def test_multi_harness_sessions_and_workers_surface_capabilities() -> None
     mcp_rows = (
         mcp_page["sessions"] if isinstance(mcp_page, dict) else json.loads(mcp_page)["sessions"]
     )
-    assert {r["agent"] for r in mcp_rows} == {"agy", "codex", "claude_code"}
+    assert {r["agent"] for r in mcp_rows} == {"agy", "codex", "claude_code", "mystery_host"}
+    new = next(r for r in mcp_rows if r["agent"] == "mystery_host")
+    assert new["agent_name"] == "Mystery <b>Host</b>"
+    assert "wake" in new["missing_capabilities"]
+    assert mcp_by_label["new-worker"]["host_name"] == "Mystery <b>Host</b>"

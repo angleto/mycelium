@@ -1,8 +1,9 @@
 """A workspace can be personal: its owner is its only member, and no
 account-wide credential reaches it.
 
-Personal and health data live in the person's own workspace, and the
-workspace is already the boundary every table's row-level security draws.
+A person may keep personal and health data in a workspace of their own,
+and the workspace is already the boundary every table's row-level security
+draws.
 What was missing is that "personal" was a habit rather than a property:
 nothing stopped a second member from being added to the workspace that
 held a person's health notes, and an ``account``-bound credential (the

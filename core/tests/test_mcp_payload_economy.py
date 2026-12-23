@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
-from tests_helpers import as_agent, stdio_agent
+from tests_helpers import as_agent, stdio_agent, written_by_a_model
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session
@@ -275,7 +275,9 @@ async def test_the_short_id_of_a_proposal_goes_back_to_the_review_tools() -> Non
             text="what a small model wrote",
         )
         n.review_state = "proposed"
-        n.origin_model_id = "small"
+        await written_by_a_model(
+            s, org_id=uuid.UUID(org_id), actor_id=user_id, note=n, model="small"
+        )
         await s.flush()
     async with _as_principal(org):
         pending = await execute_tool(name="garden_review_pending", arguments={})
@@ -423,6 +425,9 @@ _NOT_AN_ENTITY_ID = {
     "decision_id",
     "account_id",
     "annotation_id",
+    # A machine that starts agents and an order to start one (docs/adr/0121).
+    "machine_id",
+    "order_id",
     "assignee_id",
     "attachment_id",
     "blob_id",

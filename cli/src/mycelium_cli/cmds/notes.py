@@ -53,7 +53,7 @@ def _resolve_note(c: Any, partial: str) -> str:
 def _resolve_tag(c: Any, name_or_id: str) -> str:
     """Kind-blind resolution, for the surfaces where any kind is a legal
     answer: the list filter and ``note tag add/rm`` (attaching a project
-    tag there is a MOVE and detaching one is the un-share path, ADR-0050,
+    tag there is a MOVE and detaching one files the note in no project, ADR-0050,
     not mistakes to catch here)."""
     if len(name_or_id) >= 32:
         return name_or_id
@@ -143,8 +143,8 @@ def add(
     project: str | None = typer.Option(
         None,
         "--project",
-        help="Project tag name or UUID. Omitted = a projectless note "
-        "(the personal perimeter, ADR-0021).",
+        help="Project tag name or UUID. Omitted = a note filed in no project "
+        "(ADR-0021); a project files and filters, every workspace member reads the note.",
     ),
     tag: list[str] = typer.Option(
         [], "--tag", help="Generic tag name or UUID; pass multiple times."
@@ -183,8 +183,8 @@ def add(
             if project:
                 # The project rides WITH the create: the server derives
                 # the client from it (ADR-0050), so the note is never
-                # briefly visible under the default "Personal" perimeter
-                # and a rejected project leaves no note behind.
+                # briefly filed under the default "Personal" client with no
+                # project, and a rejected project leaves no note behind.
                 payload["project_id"] = _pick_tag(
                     rows, project, kinds=("project",), flag="--project"
                 )

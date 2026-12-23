@@ -2,8 +2,8 @@
 
 Capture is offline-first and unmetered; processing (STT/LLM/TTS) is
 metered. Raw audio is an S3 ref, never stored in the DB. A
-``conversation`` note is a thread of ``note_turns``; (org, project)
-scope is the hard isolation boundary (ADR-0007)."""
+``conversation`` note is a thread of ``note_turns``; the
+workspace is the isolation boundary (ADR-0101)."""
 
 from __future__ import annotations
 
