@@ -215,7 +215,8 @@ which carries none; the steps with no outcome were named by an empty call; an
 incoming message named `get_note`, which has the note handed over and not the
 message; and the notes a handoff was written on named `get_note`, which has
 them as they are now and never the memories. A line names every read its piece
-is made of: the state is `list_checklist`, `task_steps` and `get_task`; the
+is made of: the state is `get_task`, with `list_checklist` and `task_steps` when it has items and
+steps; the
 steps are `task_steps`, a read added for it (the calls made with a step key in
 the round, paged, each with whether its outcome is on record); an incoming
 handoff is `task_handoffs_list`, and `get_note` when its note was quoted (one

@@ -6519,7 +6519,7 @@ async def memory_delete_blob(token: str, org_id: str, blob_id: str) -> dict[str,
 
 
 @mcp.tool()
-async def memory_status(token: str, org_id: str) -> dict[str, Any]:
+async def memory_status(token: str, org_id: str) -> dict[str, bool]:
     """Whether semantic (vector) retrieval is available, or memory is
     running keyword-only because the optional embedding model is not
     installed. Member-level."""

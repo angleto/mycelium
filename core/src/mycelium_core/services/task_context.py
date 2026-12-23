@@ -1003,6 +1003,14 @@ async def _state(
             key=step_key_form(task.id, task.check_round),
         )
     )
+    # The reads of what the section has, and not of what the task has none of:
+    # with the three named for a task with neither items nor steps, a budget of
+    # 500 tokens spent the list on them and gave no cursor for the handoff.
+    # The form of a step's key is said by every write that takes one.
+    has = [call for call, rows in (("list_checklist", items), ("task_steps", applied)) if rows]
+    draft.calls[ContextSection.state] = ", ".join(
+        f"{call}(task_id='{task.id}')" for call in (*has, "get_task")
+    )
     draft.pieces.append(
         _Piece(
             ContextSection.state,

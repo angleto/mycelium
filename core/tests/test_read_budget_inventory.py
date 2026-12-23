@@ -1001,6 +1001,10 @@ def _size(answer: Any) -> int:
     return len(_wire(answer).text.encode())
 
 
+class _Stale(Exception):
+    """The rows a cursor goes on after are no longer the ones given."""
+
+
 class _Walk:
     """One read, page after page, to the end."""
 
@@ -1008,19 +1012,35 @@ class _Walk:
         self.name, self.arguments = name, arguments
         self.sizes: list[int] = []
         self.given: set[str | None] = set()
+        self.again = 0
 
     async def page(self, cursor: str | None = None) -> Any:
         assert cursor not in self.given, f"{self.name} does not end"
         self.given.add(cursor)
         arguments = self.arguments | ({"cursor": cursor} if cursor else {})
         out = await execute_tool(name=self.name, arguments=arguments)
-        assert not (isinstance(out, dict) and set(out) == {"error"}), (self.name, out)
+        if isinstance(out, dict) and set(out) == {"error"}:
+            if cursor and out["error"]["code"] == MessageCode.CONFLICT_STALE_VERSION:
+                raise _Stale
+            raise AssertionError((self.name, out))
         self.sizes.append(_size(out))
         assert self.sizes[-1] <= LIMIT, (self.name, cursor and "page", self.sizes[-1])
         return out
 
     async def whole(self) -> Any:
-        """The answer with every list of it read on to its end."""
+        """The answer with every list of it read on to its end. The one list
+        ordered by the time passed since each row moved (``sessions_list``)
+        may change its order between two pages, and then says so: read again
+        from the start, as its reader is told to."""
+        while True:
+            try:
+                return await self._whole()
+            except _Stale:
+                self.again += 1
+                assert self.name == "sessions_list" and self.again < 5, self.name
+                self.sizes, self.given = [], set()
+
+    async def _whole(self) -> Any:
         first = await self.page()
         if isinstance(first, dict) and set(first) == {"items", "next_cursor", "truncated", "total"}:
             total = first.pop("total")

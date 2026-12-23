@@ -602,7 +602,8 @@ async def test_every_read_tool_holds_a_workspace_of_long_texts_to_the_budget(
     print(f"walked {len(walked)} read tools; not reached: {sorted(skipped)}")
     assert _MUST_WALK <= walked, (sorted(_MUST_WALK - walked), skipped)
     assert not oversize, sorted(oversize.items())
-    seen = {(tool or "", where) for tool, where in uncursored_cuts}
+    # A page after the first names the same field under its ``items``.
+    seen = {(tool or "", where.removeprefix("items/")) for tool, where in uncursored_cuts}
     assert seen <= set(_NO_CURSOR_YET), sorted(seen - set(_NO_CURSOR_YET))
     assert set(_NO_CURSOR_YET) <= seen, sorted(set(_NO_CURSOR_YET) - seen)
 

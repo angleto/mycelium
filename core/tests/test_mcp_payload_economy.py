@@ -392,7 +392,8 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
     src = Path(server_mod.__file__).read_text()
     out: dict[str, set[str]] = {}
     for chunk in re.split(r"\n@mcp\.tool\(\)\n", src)[1:]:
-        m = re.match(r"(?:async )?def (\w+)\(([^)]*)\)", chunk, re.S)
+        # Not only right under the decorator: a tool may carry a second one.
+        m = re.match(r"(?:@.*?\n)?(?:async )?def (\w+)\(([^)]*)\)", chunk, re.S)
         if not m:
             continue
         tool, params = m.group(1), m.group(2)

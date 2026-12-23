@@ -488,7 +488,6 @@ def _fit_rows(result: Any) -> Any:
     room = READ_BUDGET_BYTES - beside - texts
     room = max(room, 0) + row_pages.ROWS_FLOOR_BYTES
     shares = text_window.shares([text_window.wire_size(r) for _, r in found], room)
-    out = row_pages.cut_to(result, {})
     out = result
     for (path, rows), share in zip(found, shares, strict=True):
         kept, said = rows.fitted(share)
