@@ -1,8 +1,8 @@
 """The models the resolver falls back to are models the providers serve.
 
 ``claude-3-5-haiku-latest`` stayed the fallback for ten months after its
-retirement because nothing compared the two. Observed failing on 062028bc
-(23 December 2026) for both ids below that the resolver then named.
+retirement because nothing compared the two. Observed failing, on 23 December
+2026, with the two fallback models of 062028bc put back in the resolver.
 
 What it does not cover: a retirement announced after the date of the
 reading. The lists are copied by hand from the two pages, so the date is
