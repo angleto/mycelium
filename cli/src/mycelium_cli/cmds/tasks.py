@@ -1902,11 +1902,13 @@ def _truncate(s: str, n: int) -> str:
 def _spent(spent: dict[str, Any], key: str) -> str:
     """What was spent, said as what is known of it: an agent that declared no
     cost did not spend zero."""
-    missing = spent.get(f"{key}_undeclared", 0)
-    if not missing:
-        return str(spent[key])
-    held = f"{missing} of {spent['possessions']} possessions declared none"
-    return f"unknown ({held})" if spent[key] is None else f"at least {spent[key]} ({held})"
+    amount, missing = spent[key], spent.get(f"{key}_undeclared", 0)
+    if missing:
+        said = "unknown" if amount is None else f"at least {amount}"
+        return f"{said} (possessions with no declared cost: {missing} of {spent['possessions']})"
+    if amount is None:
+        return "not declared yet (an agent holds the task)"
+    return str(amount)
 
 
 @app.command()

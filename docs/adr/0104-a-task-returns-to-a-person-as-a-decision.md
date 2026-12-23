@@ -316,15 +316,19 @@ many send-backs as that leaves before an escalation stops it.
 ## Limits
 
 - Tokens and credits are what the holders report (ADR-0103); seconds are
-  measured. An agent that reports nothing leaves the spend unknown, or
-  partial beside others that did, never zero (`escalations.Spend`, task
-  dbd0d3df). A limit is then answered `unknown`, which no surface shows as
-  kept; it is written in the task's history as `budget_unknown` and does not
-  return the task, because nothing says the limit was reached. A partial
-  spend that alone reaches the limit does. How often it happens is read by
-  `scripts/perf/unknown_budgets.sql`, until the cost is measured (task
+  measured. An agent whose possession ends with nothing reported leaves the
+  spend unknown, or partial beside others that did, never zero
+  (`escalations.Spend`, task dbd0d3df). The limit is then answered
+  `unknown`, which no surface shows as kept, and so it is while an agent
+  still holds the task, which reports as it ends. The task does not come
+  back for it, because nothing says the limit was reached; the sum reported
+  reaching it alone does return the task. The end of the possession, whatever
+  ended it, records `budget_unknown` in the activity log, read by week with
+  `scripts/perf/unknown_budgets.sql` until the cost is measured (task
   a52e1fdf). A person's possession spends no tokens and leaves nothing
-  unknown.
+  unknown: the database writes on the lease whether a model took it
+  (`task_leases.by_model`, migration 0129), since its worker's row can go
+  and a person can have one.
 - The overrun is zero against the budget a take or a renewal was granted
   under: a person lowering the budget does not shorten a possession already
   granted; its next renewal is refused.

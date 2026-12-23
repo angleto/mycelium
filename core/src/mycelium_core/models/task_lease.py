@@ -156,9 +156,13 @@ class TaskLease(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base)
     # its work, holding it in one is checking it; read as it was, so a state
     # flagged as a station later does not turn work into a check.
     in_station: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+    # Whether a model took it (migration 0129), written by the database from
+    # the caller. Kept rather than read off ``holder_worker_id``, which goes
+    # NULL with the worker's row and which a person may have too.
+    by_model: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
 
-    # What the holder says the possession cost it, reported on the move or
-    # the release that ends it (migration 0061): tokens, and credits where
+    # What the holder says the possession cost it, reported on the move that
+    # ends it (migration 0061): tokens, and credits where
     # its provider bills in them. NULL: not reported. The time is not here
     # because the server has it (``acquired_at`` to ``released_at``). Read
     # by the record of a verification and by the task's budget.

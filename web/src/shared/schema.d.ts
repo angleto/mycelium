@@ -14086,7 +14086,7 @@ export interface components {
             budget: components["schemas"]["TaskBudgetOut"];
             /** @description What its possessions cost: seconds measured, tokens and credits declared. */
             spent: components["schemas"]["TaskSpendOut"];
-            /** @description within, exceeded, or unknown: an agent did not declare its cost, so nothing says the limit was kept. */
+            /** @description within, exceeded, or unknown: an agent did not declare its cost or has not ended yet, so nothing says the limit was kept. */
             budget_check: components["schemas"]["BudgetCheckOut"];
         };
         /** EscapeRateOut */
@@ -19895,7 +19895,8 @@ export interface components {
         /**
          * PossessionCost
          * @description What the possession a move ends cost its holder, as the holder
-         *     reports it. The time it was held the server measures itself.
+         *     reports it. The time it was held the server measures itself. What is left
+         *     out is unknown, and so is whether the task kept a limit on it.
          */
         PossessionCost: {
             /**
@@ -19905,7 +19906,7 @@ export interface components {
             tokens?: number | null;
             /**
              * Credits
-             * @description Credits spent.
+             * @description Credits spent; 0 if none.
              */
             credits?: number | string | null;
         };
@@ -23288,12 +23289,12 @@ export interface components {
             seconds: number | null;
             /**
              * Possessions
-             * @description Times an agent held the task, one still held included.
+             * @description Times an agent held the task and ended.
              */
             possessions: number;
             /**
              * Tokens Undeclared
-             * @description Of those, how many declared no tokens. Above zero, the spend is `tokens` or more; equal to `possessions`, it is unknown. Never read it as zero.
+             * @description Of those, how many declared no tokens. Above zero, the task spent `tokens` or more, and an unknown amount where `tokens` is null. Never read it as zero.
              */
             tokens_undeclared: number;
             /**
@@ -23301,6 +23302,11 @@ export interface components {
              * @description The same, for `credits`.
              */
             credits_undeclared: number;
+            /**
+             * Held
+             * @description An agent holds the task now; what it spends is declared when it ends.
+             */
+            held: boolean;
         };
         /** TaskStateIn */
         TaskStateIn: {

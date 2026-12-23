@@ -144,12 +144,15 @@ class TaskSpendOut(TaskBudgetOut):
     of them did. Whoever may not read amounts gets null too; the counts below
     tell the two apart."""
 
-    possessions: int = Field(description="Times an agent held the task, one still held included.")
+    possessions: int = Field(description="Times an agent held the task and ended.")
     tokens_undeclared: int = Field(
-        description="Of those, how many declared no tokens. Above zero, the spend is `tokens` or "
-        "more; equal to `possessions`, it is unknown. Never read it as zero."
+        description="Of those, how many declared no tokens. Above zero, the task spent `tokens` "
+        "or more, and an unknown amount where `tokens` is null. Never read it as zero."
     )
     credits_undeclared: int = Field(description="The same, for `credits`.")
+    held: bool = Field(
+        description="An agent holds the task now; what it spends is declared when it ends."
+    )
 
 
 class BudgetCheckOut(BaseModel):
@@ -180,8 +183,8 @@ class EscalationStateOut(BaseModel):
         description="What its possessions cost: seconds measured, tokens and credits declared."
     )
     budget_check: BudgetCheckOut = Field(
-        description="within, exceeded, or unknown: an agent did not declare its cost, so nothing "
-        "says the limit was kept."
+        description="within, exceeded, or unknown: an agent did not declare its cost or has not "
+        "ended yet, so nothing says the limit was kept."
     )
 
 
@@ -219,6 +222,7 @@ async def escalations(ctx: OpCtx, p: TaskEscalationsIn) -> EscalationStateOut:
             credits=Economic.of(grant, st.spend.credits),
             seconds=st.spend.seconds,
             possessions=st.spend.possessions,
+            held=st.spend.held,
             tokens_undeclared=st.spend.tokens_undeclared,
             credits_undeclared=st.spend.credits_undeclared,
         ),

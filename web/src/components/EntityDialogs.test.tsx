@@ -91,6 +91,7 @@ const NO_ESCALATION = {
     credits: '0',
     seconds: 0,
     possessions: 0,
+    held: false,
     tokens_undeclared: 0,
     credits_undeclared: 0,
   },

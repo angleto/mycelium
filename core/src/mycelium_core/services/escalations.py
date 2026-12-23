@@ -503,17 +503,19 @@ async def after_check(
 @dataclass(frozen=True, slots=True)
 class Spend:
     """What the task's possessions cost. Seconds are measured by the server.
-    Tokens and credits are what the holders declared: None when an agent held
-    the task and none of them declared any, and otherwise the declared sum,
-    which is all of it only when ``*_undeclared``, the agents' possessions
-    that declared nothing, is zero. Zero is a cost: nobody but a person held
-    the task, or a holder declared zero."""
+    Tokens and credits are what the models declared as their possessions
+    ended: the sum, None when none declared any. It is the whole spend only
+    when nobody left it out (``*_undeclared``) and no model holds the task
+    now (``held``). Zero is a cost: a model declared it, or only people held
+    the task."""
 
     tokens: int | None
     credits: Decimal | None
     seconds: int
-    #: The agents' possessions, one still held included.
+    #: The models' possessions that ended, which ``*_undeclared`` counts among.
     possessions: int
+    #: Whether a model holds the task now: it declares its cost as it ends.
+    held: bool
     tokens_undeclared: int
     credits_undeclared: int
 
@@ -528,15 +530,16 @@ class BudgetCheck(enum.StrEnum):
 
 
 def check_limit[N: (int, Decimal)](
-    limit: N | None, spent: N | None, undeclared: int = 0
+    limit: N | None, spent: N | None, *, partial: bool = False
 ) -> BudgetCheck | None:
-    """None where there is no limit. A partial spend that reaches the limit
-    already exceeds it, whatever the rest was."""
+    """None where there is no limit. What is known is the least that was
+    spent, so once it reaches the limit the rest does not matter; a limit of
+    zero is reached by anything."""
     if limit is None:
         return None
-    if spent is not None and spent >= limit:
+    if (spent or 0) >= limit:
         return BudgetCheck.exceeded
-    return BudgetCheck.unknown if undeclared or spent is None else BudgetCheck.within
+    return BudgetCheck.unknown if partial else BudgetCheck.within
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,8 +553,12 @@ def check_budget(task: Task, spend: Spend) -> BudgetChecks:
     """Each limit of the task against what it spent: the one place the two
     are compared, for the escalation and for every surface."""
     return BudgetChecks(
-        tokens=check_limit(task.budget_tokens, spend.tokens, spend.tokens_undeclared),
-        credits=check_limit(task.budget_credits, spend.credits, spend.credits_undeclared),
+        tokens=check_limit(
+            task.budget_tokens, spend.tokens, partial=spend.held or spend.tokens_undeclared > 0
+        ),
+        credits=check_limit(
+            task.budget_credits, spend.credits, partial=spend.held or spend.credits_undeclared > 0
+        ),
         seconds=check_limit(task.budget_seconds, spend.seconds),
     )
 
@@ -605,31 +612,30 @@ async def spent(session: AsyncSession, *, task_id: uuid.UUID) -> Spend:
     holder that renewed forever never ended one, and was never counted),
     the sum rounded up to the whole second (:func:`_whole_seconds_up`).
 
-    A possession without a worker is a person's (``task_leases._admit``
-    refuses a model one) and spends no tokens: it declares nothing because
-    there is nothing to declare."""
-    by_agent = TaskLease.holder_worker_id.is_not(None)
-    tokens, credits, seconds, possessions, no_tokens, no_credits = (
+    A person's possession spends no tokens: it declares nothing because there
+    is nothing to declare."""
+    ended = and_(TaskLease.by_model, TaskLease.released_at.is_not(None))
+    tokens, credits, seconds, possessions, held, no_tokens, no_credits = (
         await session.execute(
             select(
                 func.sum(TaskLease.cost_tokens),
                 func.sum(TaskLease.cost_credits),
                 _held_seconds(),
-                func.count().filter(by_agent),
-                func.count().filter(by_agent, TaskLease.cost_tokens.is_(None)),
-                func.count().filter(by_agent, TaskLease.cost_credits.is_(None)),
+                func.count().filter(ended),
+                func.count().filter(TaskLease.by_model, TaskLease.released_at.is_(None)),
+                func.count().filter(ended, TaskLease.cost_tokens.is_(None)),
+                func.count().filter(ended, TaskLease.cost_credits.is_(None)),
             ).where(TaskLease.task_id == task_id)
         )
     ).one()
-    if tokens is None and not no_tokens:
-        tokens = 0
-    if credits is None and not no_credits:
-        credits = Decimal(0)
+    if not possessions and not held:
+        tokens, credits = tokens or 0, credits or Decimal(0)
     return Spend(
         tokens=None if tokens is None else int(tokens),
         credits=credits,
         seconds=_whole_seconds_up(seconds),
         possessions=possessions,
+        held=held > 0,
         tokens_undeclared=no_tokens,
         credits_undeclared=no_credits,
     )
@@ -770,19 +776,20 @@ def _exhausted(task: Task, spend: Spend, checks: BudgetChecks) -> dict[str, Any]
     return over or None
 
 
-async def _record_unknown(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    actor_id: uuid.UUID | None,
-    task_id: uuid.UUID,
-    spend: Spend,
-    checks: BudgetChecks,
+async def record_unknown_budget(
+    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID
 ) -> None:
-    """Write in the task's history that a limit could not be checked. No
-    amount goes in it: the log is not behind the grant that shows amounts
-    (docs/adr/0109). ``scripts/perf/unknown_budgets.sql`` counts these by
-    week."""
+    """Record on the task that a possession ended and left a limit that cannot
+    be checked. Called where a possession ends and nowhere else
+    (``task_leases._end_leases``), so there is at most one for each, however
+    it ended. No actor: the server observed it. No amount goes in it: the log
+    is not behind the grant that shows amounts (docs/adr/0109).
+    ``scripts/perf/unknown_budgets.sql`` counts these by week."""
+    task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
+    if task.budget_tokens is None and task.budget_credits is None:
+        return
+    spend = await spent(session, task_id=task_id)
+    checks = check_budget(task, spend)
     undeclared = {
         name: count
         for name, check, count in (
@@ -795,7 +802,7 @@ async def _record_unknown(
         await audit.log(
             session,
             org_id=org_id,
-            actor_id=actor_id,
+            actor_id=None,
             entity="task",
             entity_id=task_id,
             action="budget_unknown",
@@ -811,27 +818,17 @@ async def after_spend(
     task_id: uuid.UUID,
     on_behalf_of: uuid.UUID | None = None,
     ends_work: bool = False,
-    taking: bool = False,
 ) -> TaskEscalation | None:
     """Escalate when the task's spend has reached its budget, after a move
-    or a release ended a possession; where the spend is unknown, record that
-    the limit could not be checked and escalate nothing, because nothing says
-    it was reached. ``taking``: read again before a take, when no possession
-    has ended since the last record. A move that ends the work escalates
+    or a release ended a possession. An unknown spend escalates nothing:
+    nothing says the limit was reached. A move that ends the work escalates
     nothing: there is nothing left to spend on. The escalation names the
     worker of the call; ``on_behalf_of`` only for the sweep (``_raise``)."""
     task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
     if task.budget_tokens is None and task.budget_credits is None and task.budget_seconds is None:
         return None
     spend = await spent(session, task_id=task_id)
-    checks = check_budget(task, spend)
-    if not taking:
-        await _record_unknown(
-            session, org_id=org_id, actor_id=actor_id, task_id=task_id, spend=spend, checks=checks
-        )
-    if ends_work:
-        return None
-    over = _exhausted(task, spend, checks)
+    over = _exhausted(task, spend, check_budget(task, spend))
     if over is None:
         return None
     return await _raise(

@@ -157,16 +157,18 @@ export function TaskEscalation({
       b.credits != null ? t('escalation.credits', { n: b.credits }) : null,
       minutes(b.seconds),
     ])
-  // What an agent did not declare is unknown, never zero. An amount that is
-  // null with every possession declared is one this reader may not see.
+  // What an agent did not declare is unknown, never zero.
   const declared = (s: Spent, kind: 'tokens' | 'credits') => {
+    // Null to a reader who may not see amounts, whatever was declared.
+    if (!readsMoney) return null
     const n = s[kind]
-    const missing = s[`${kind}_undeclared`]
-    const of = { missing, possessions: s.possessions }
     const said = n != null ? t(`escalation.${kind}`, { n }) : null
-    if (missing === 0) return said
-    if (said) return t('escalation.atLeast', { amount: said, ...of })
-    return missing === s.possessions ? t(`escalation.${kind}Unknown`, of) : null
+    const missing = s[`${kind}_undeclared`]
+    if (missing === 0) return said ?? t(`escalation.${kind}Pending`)
+    const of = { missing, possessions: s.possessions }
+    return said
+      ? t('escalation.atLeast', { amount: said, ...of })
+      : t(`escalation.${kind}Unknown`, of)
   }
   const spent = (s: Spent) =>
     parts([
@@ -175,8 +177,10 @@ export function TaskEscalation({
       s.credits != null || st.budget.credits != null ? declared(s, 'credits') : null,
       minutes(s.seconds),
     ])
-  const unchecked =
-    st.budget_check.tokens === 'unknown' || st.budget_check.credits === 'unknown'
+  const unchecked = (['tokens', 'credits'] as const).filter(
+    (kind) => st.budget_check[kind] === 'unknown',
+  )
+  const undeclared = unchecked.some((kind) => st.spent[`${kind}_undeclared`] > 0)
 
   return (
     <section className="taskescalation">
@@ -199,9 +203,9 @@ export function TaskEscalation({
       <p data-testid="escalation-spend">
         {t('escalation.spent', { spent: spent(st.spent), budget: limits(st.budget) })}
       </p>
-      {unchecked && (
+      {unchecked.length > 0 && (
         <p className="hint" data-testid="escalation-unchecked">
-          {t('escalation.unchecked')}
+          {t(undeclared ? 'escalation.unchecked' : 'escalation.uncheckedYet')}
         </p>
       )}
       {readsMoney && (

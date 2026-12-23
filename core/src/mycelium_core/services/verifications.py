@@ -268,11 +268,12 @@ class CheckReport(BaseModel):
 
 class PossessionCost(BaseModel):
     """What the possession a move ends cost its holder, as the holder
-    reports it. The time it was held the server measures itself."""
+    reports it. The time it was held the server measures itself. What is left
+    out is unknown, and so is whether the task kept a limit on it."""
 
     tokens: int | None = Field(default=None, ge=0, description="Model tokens spent.")
     credits: Decimal | None = Field(
-        default=None, ge=0, max_digits=14, decimal_places=4, description="Credits spent."
+        default=None, ge=0, max_digits=14, decimal_places=4, description="Credits spent; 0 if none."
     )
 
 

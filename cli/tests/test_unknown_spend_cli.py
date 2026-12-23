@@ -21,9 +21,15 @@ _TASK = "33333333-3333-3333-3333-333333333333"
 @pytest.mark.parametrize(
     ("tokens", "undeclared", "check", "said"),
     [
-        (None, 2, "unknown", "tokens: unknown (2 of 2 possessions declared none) of 1000: unknown"),
-        (600, 1, "unknown", "tokens: at least 600 (1 of 2 possessions declared none) of 1000"),
-        (0, 0, "within", "tokens: 0 of 1000: within"),
+        (
+            None,
+            1,
+            "unknown",
+            "unknown (possessions with no declared cost: 1 of 1) of 1000: unknown",
+        ),
+        (600, 1, "unknown", "at least 600 (possessions with no declared cost: 1 of 1) of 1000"),
+        (None, 0, "unknown", "not declared yet (an agent holds the task) of 1000: unknown"),
+        (0, 0, "within", "0 of 1000: within"),
     ],
 )
 def test_the_spend_is_said_as_it_is_known(
@@ -40,9 +46,10 @@ def test_the_spend_is_said_as_it_is_known(
             "tokens": tokens,
             "credits": None,
             "seconds": 5,
-            "possessions": 2,
+            "possessions": 1,
+            "held": tokens is None and not undeclared,
             "tokens_undeclared": undeclared,
-            "credits_undeclared": 2,
+            "credits_undeclared": 1,
         },
     }
 
@@ -55,4 +62,4 @@ def test_the_spend_is_said_as_it_is_known(
     monkeypatch.setattr(tasks_cmd, "client", client)
     res = CliRunner().invoke(app, ["task", "escalation", _TASK], env={"COLUMNS": "200"})
     assert res.exit_code == 0, res.output
-    assert said in res.output
+    assert f"tokens: {said}" in res.output

@@ -63,11 +63,11 @@ async def test_rest_and_mcp_say_what_is_known_of_the_spend(
         mcp = await tools_tasks.TOOLS["task_escalations"](
             token="", org_id=owner["X-Workspace-Id"], task_id=tid
         )
-    assert rest["spent"]["tokens"] == tokens
-    assert rest["budget_check"] == {"tokens": check, "credits": None, "seconds": None}
+    # The person and their agent read the same.
     for answer in (rest, mcp):
         spent = answer["spent"]
-        assert spent["possessions"] == len(costs)
-        assert spent["tokens_undeclared"] == undeclared
-        if undeclared:
-            assert spent["tokens"] != 0
+        assert spent["tokens"] == tokens
+        assert (spent["possessions"], spent["tokens_undeclared"]) == (len(costs), undeclared)
+        assert spent["held"] is False
+        assert answer["budget_check"]["tokens"] == check
+        assert answer["budget_check"].get("credits") is None

@@ -171,15 +171,16 @@ function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   })
 }
 
-const declared = { possessions: 0, tokens_undeclared: 0, credits_undeclared: 0 }
+const declared = { possessions: 0, tokens_undeclared: 0, credits_undeclared: 0, held: false }
 const noLimit = { tokens: null, credits: null, seconds: null }
 
 describe('TaskEscalation', () => {
   it.each([
-    [null, 2, 'unknown', 'Spent: tokens unknown (not declared in 2 of 2 possessions) · 1 min.'],
-    [600, 1, 'unknown', 'Spent: at least 600 tokens (cost not declared in 1 of 2 possessions) · 1 min.'],
-    [0, 0, 'within', 'Spent: 0 tokens · 1 min.'],
-  ])('says a spend of %s with %i undeclared as it is known', async (tokens, missing, check, said) => {
+    [null, 1, 'unknown', 'Spent: tokens unknown (possessions with no declared cost: 1 of 2) · 1 min.', 'escalation.unchecked'],
+    [600, 1, 'unknown', 'Spent: at least 600 tokens (possessions with no declared cost: 1 of 2) · 1 min.', 'escalation.unchecked'],
+    [null, 0, 'unknown', 'Spent: tokens not declared yet · 1 min.', 'escalation.uncheckedYet'],
+    [0, 0, 'within', 'Spent: 0 tokens · 1 min.', null],
+  ])('says a spend of %s with %i undeclared as it is known', async (tokens, missing, check, said, warning) => {
     state = {
       task_id: 't-1',
       waiting: false,
@@ -194,6 +195,7 @@ describe('TaskEscalation', () => {
         possessions: 2,
         tokens_undeclared: missing,
         credits_undeclared: 2,
+        held: tokens === null && missing === 0,
       },
       budget_check: { tokens: check, credits: null, seconds: null },
     }
@@ -202,7 +204,7 @@ describe('TaskEscalation', () => {
     await flush()
     expect(host.querySelector('[data-testid="escalation-spend"]')?.textContent).toContain(said)
     const warned = host.querySelector('[data-testid="escalation-unchecked"]')
-    expect(warned !== null).toBe(check === 'unknown')
+    expect(warned?.textContent ?? null).toBe(warning === null ? null : i18n.t(warning))
   })
 
   it('shows why a waiting task came back, and the person it asks answers there', async () => {
