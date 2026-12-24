@@ -16,6 +16,7 @@ on its own without stopping discovery of the others.
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import importlib
 import importlib.metadata
@@ -99,6 +100,14 @@ class HostRegistryError(Exception):
     def __init__(self, message: str, command: str) -> None:
         super().__init__(f"{message} (from `{command}`)")
         self.command = command
+
+
+class HookStateError(Exception):
+    """What this machine last sent for a session is on file and cannot be
+    read, or is not a session's state. It is not an answer: the session was
+    opened here, and only what was said of it is unknown. So it is never the
+    None of a session no hook opened, which accepts no messages and belongs
+    to no experiment. The message names the file and quotes nothing of it."""
 
 
 class UnknownHostError(ValueError):
@@ -688,27 +697,33 @@ def _state_path(host_ref: str) -> Path:
 
 
 def load_state(host_ref: str) -> HookState | None:
+    """What this machine last sent for the session; None when it never
+    opened it, :class:`HookStateError` when the file does not say."""
+    path = _state_path(host_ref)
     try:
-        data = json.loads(_state_path(host_ref).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None
-    try:
-        return HookState(
-            host_ref=str(data["host_ref"]),
-            session_id=str(data["session_id"]),
-            sent=str(data.get("sent") or ""),
-            profile=data.get("profile"),
-            join_key=data.get("join_key"),
-            accepts_messages=bool(data.get("accepts_messages")),
-            reports_person_prompts=bool(data.get("reports_person_prompts")),
-            cwd=data.get("cwd"),
-            arm=data.get("arm") if data.get("arm") in ("A", "B") else None,
-            agent=str(data.get("agent") or HostId.CLAUDE_CODE.value),
-            model=data.get("model"),
-            last_prompt_hash=data.get("last_prompt_hash"),
-        )
-    except KeyError:
-        return None
+    except OSError as exc:
+        raise HookStateError(f"{path} could not be read ({exc.strerror})") from exc
+    except ValueError as exc:  # not UTF-8, or not JSON
+        raise HookStateError(f"{path} does not hold a session's state") from exc
+    if not isinstance(data, dict) or not {"host_ref", "session_id"} <= data.keys():
+        raise HookStateError(f"{path} does not hold a session's state")
+    return HookState(
+        host_ref=str(data["host_ref"]),
+        session_id=str(data["session_id"]),
+        sent=str(data.get("sent") or ""),
+        profile=data.get("profile"),
+        join_key=data.get("join_key"),
+        accepts_messages=bool(data.get("accepts_messages")),
+        reports_person_prompts=bool(data.get("reports_person_prompts")),
+        cwd=data.get("cwd"),
+        arm=data.get("arm") if data.get("arm") in ("A", "B") else None,
+        agent=str(data.get("agent") or HostId.CLAUDE_CODE.value),
+        model=data.get("model"),
+        last_prompt_hash=data.get("last_prompt_hash"),
+    )
 
 
 def save_state(state: HookState) -> None:
@@ -730,15 +745,27 @@ def drop_state(host_ref: str) -> None:
     _state_path(host_ref).unlink(missing_ok=True)
 
 
-def all_states() -> dict[str, HookState]:
-    out: dict[str, HookState] = {}
+def state_refs() -> list[str]:
+    """The sessions this machine has a state file for."""
     d = sessions_dir()
-    if not d.is_dir():
-        return out
-    for p in d.glob("*.json"):
-        st = load_state(p.stem)
-        if st is not None:
-            out[st.host_ref] = st
+    try:
+        files = os.listdir(d)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise HookStateError(f"{d} could not be read ({exc.strerror})") from exc
+    # One that begins with a dot is being written (:func:`save_state`).
+    return [f.removesuffix(".json") for f in files if f.endswith(".json") and f[0] != "."]
+
+
+def all_states() -> dict[str, HookState]:
+    """Every state this machine can read. One it cannot is left out here:
+    :func:`load_state` tells it to whoever asks for that session."""
+    out: dict[str, HookState] = {}
+    for ref in state_refs():
+        with contextlib.suppress(HookStateError):
+            if (st := load_state(ref)) is not None:
+                out[st.host_ref] = st
     return out
 
 

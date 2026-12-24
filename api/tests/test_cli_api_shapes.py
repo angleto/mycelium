@@ -25,6 +25,7 @@ CLI_SRC = pathlib.Path(__file__).resolve().parents[2] / "cli" / "src" / "myceliu
 
 #: The shape of the 200 answer of every path the CLI GETs directly.
 PINNED: dict[str, str] = {
+    "/agent/self": "object",
     "/annotations": "array",
     "/auth/me": "object",
     "/billing/model-configuration": "object",
@@ -38,6 +39,7 @@ PINNED: dict[str, str] = {
     "/mfa/status": "object",
     "/notifications": "array",
     "/projects": "array",
+    "/readyz": "object",
     "/schedule": "array",
     "/sessions": "object",
     "/sessions/start-context": "object",
@@ -61,7 +63,7 @@ PINNED: dict[str, str] = {
     "/workspaces": "array",
 }
 
-_GET = re.compile(r'c\.get\(\s*"(/[^"{]*)"')
+_GET = re.compile(r'(?:c\.get\(\s*|read_object\(\s*c,\s*)"(/[^"{]*)"')
 _AS_LIST = re.compile(
     r'(?:list_rows\(\s*c,\s*"(/[^"{]*)"|endpoint="(/[^"{]*)"|_complete\("(/[^"{]*)")'
 )

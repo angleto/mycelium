@@ -7,6 +7,7 @@ import socket
 from typing import Any
 
 import typer
+from rich.text import Text
 
 from mycelium_cli import terminal
 from mycelium_cli.cmds._common import client, get_json, login_jwt, login_session
@@ -21,11 +22,15 @@ from mycelium_cli.credentials import (
 )
 from mycelium_cli.http import (
     CLIError,
+    address,
+    anon_client,
     authed_client,
     jwt_client,
     raise_for_response,
+    read_object,
+    refuses_credential,
 )
-from mycelium_cli.ui import emit_json, fail, info, json_mode, out, success, warn
+from mycelium_cli.ui import emit_json, fail, info, json_mode, out, plain, success, warn
 
 app = typer.Typer(no_args_is_help=True, help="Authenticate this machine to a Mycelium workspace.")
 app.add_typer(mfa_app, name="mfa")
@@ -82,8 +87,13 @@ def login(
         raise CLIError("No workspaces available for this account.")
     selected = _pick_workspace(workspaces, workspace)
     info(
-        f"Binding profile '[bold]{profile}[/bold]' to workspace "
-        f"[cyan]{selected['name']}[/cyan] ({selected['id']})."
+        Text.assemble(
+            "Binding profile '",
+            plain(profile, "bold"),
+            "' to workspace ",
+            plain(selected["name"], "cyan"),
+            plain(f" ({selected['id']})."),
+        )
     )
 
     # Mint the agent token. Requires owner; we send X-Workspace-Role=owner
@@ -125,8 +135,8 @@ def login(
         ),
     )
 
-    success(f"Logged in as [bold]{me.get('email', email)}[/bold].")
-    info(f"Profile '{profile}' written to {credentials_path()} (mode 0600).")
+    success(Text.assemble("Logged in as ", plain(me.get("email", email), "bold"), "."))
+    info(plain(f"Profile '{profile}' written to {credentials_path()} (mode 0600)."))
 
 
 @app.command()
@@ -153,7 +163,7 @@ def logout(
         except CLIError as exc:
             warn(f"Server-side revoke failed ({exc}); removing local credential anyway.")
     delete_credential(profile)
-    success(f"Profile '{profile}' logged out.")
+    success(plain(f"Profile '{profile}' logged out."))
 
 
 @app.command()
@@ -193,7 +203,7 @@ def unlock(profile: str = typer.Option("default", "--profile")) -> None:
             email=email,
         ),
     )
-    success(f"This shell acts as {email} until {ends_at.astimezone():%H:%M}.")
+    success(plain(f"This shell acts as {email} until {ends_at.astimezone():%H:%M}."))
 
 
 @app.command()
@@ -261,37 +271,53 @@ def whoami(
 
 @app.command()
 def status(profile: str = typer.Option("default", "--profile")) -> None:
-    """Show whether this machine has a valid credential and can reach the API."""
+    """Show whether the API answers and accepts this machine's credential.
+
+    `mycelium doctor` checks the rest: hooks, relay, versions."""
     cfg = load_config()
     cred = load_credential(profile)
     prof = cfg.profiles.get(profile, Profile())
     if cred is None:
         fail(f"profile '{profile}' is not logged in.", hint="Run: mycelium auth login")
         raise typer.Exit(1)
-    ok = True
+    base_url: str | None = None
+    buildinfo: dict[str, Any] = {}
+    reachable = False
+    #: None while the server has not said: it did not answer, or it errs.
+    accepted: bool | None = None
+    error: CLIError | None = None
     try:
+        base_url = address(prof.base_url)
+        with anon_client(prof.base_url) as c:
+            buildinfo = read_object(c, "/buildinfo")
+        reachable = True
+        # /buildinfo is public, so it says nothing of the credential.
         with authed_client(prof.base_url, cred) as c:
-            resp = c.get("/buildinfo")
-            raise_for_response(resp)
-            buildinfo = resp.json()
+            read_object(c, "/agent/self")
+        accepted = True
     except CLIError as exc:
-        ok = False
-        buildinfo = {"error": str(exc)}
+        error = exc
+        if reachable and refuses_credential(exc):
+            accepted = False
     unlocked = terminal.current(profile)
     ends_at = unlocked[1].ends_at if unlocked else None
     payload = {
         "profile": profile,
-        "base_url": prof.base_url,
+        "base_url": base_url,
         "workspace_id": prof.workspace_id,
         "workspace_name": prof.workspace_name,
         "email": cred.email,
         "acting_as": "person" if ends_at else "agent",
         "person_until": ends_at,
-        "reachable": ok,
-        "server": buildinfo,
+        "reachable": reachable,
+        "credential_accepted": accepted,
+        "credential_error": str(error) if error and reachable else None,
+        "server": buildinfo if reachable else {"error": str(error)},
     }
     if json_mode():
         emit_json(payload)
+        if error is not None:
+            raise typer.Exit(1)
         return
     acting = (
         f"you, in this shell, until {ends_at.astimezone():%H:%M}"
@@ -299,15 +325,28 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
         else "the agent token (mycelium auth unlock to act as you here)"
     )
     info(
-        f"profile: [bold]{profile}[/bold]\n"
-        f"base_url: {prof.base_url}\n"
-        f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
-        f"email: {cred.email}\n"
-        f"acting as: {acting}\n"
-        f"reachable: {'[green]yes[/green]' if ok else '[red]no[/red]'}"
+        Text.assemble(
+            "profile: ",
+            plain(profile, "bold"),
+            plain(
+                f"\nbase_url: {base_url or 'not an address'}\n"
+                f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
+                f"email: {cred.email}\n"
+                f"acting as: {acting}\n"
+            ),
+            "reachable: ",
+            ("yes", "green") if reachable else ("no", "red"),
+        )
     )
-    if not ok:
-        raise typer.Exit(1)
+    if error is None:
+        return
+    if accepted is False:
+        fail(f"the credential is not accepted: {error}", hint="Run: mycelium auth login")
+    elif reachable:
+        fail(f"the credential could not be checked: {error}", hint=error.hint)
+    else:
+        fail(str(error), hint=error.hint)
+    raise typer.Exit(1)
 
 
 def _pick_workspace(workspaces: list[dict[str, Any]], hint: str | None) -> dict[str, Any]:

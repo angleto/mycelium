@@ -52,7 +52,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 
@@ -235,7 +235,7 @@ def _current_session(host_pid: int) -> str | None:
     when its hooks have not opened one."""
     try:
         ref = _pointer(host_pid).read_text(encoding="utf-8").strip()
-    except OSError:
+    except FileNotFoundError:
         return None
     state = agent_host.load_state(ref) if ref else None
     return state.session_id if state else None
@@ -287,15 +287,43 @@ class Relay:
         self.unsent = None
 
 
+def serving(host_pid: int) -> bool:
+    """Whether a relay serves the process, read from the lock it holds. The
+    question is a shared lock taken for an instant, which :func:`_claim`
+    tells from a relay's."""
+    try:
+        with _lock(host_pid).open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False  # a relay creates the file and removes it when it ends
+    except BlockingIOError:
+        return True
+    return False  # taken here: its relay was killed
+
+
+def _claim(lock: IO[str]) -> bool:
+    """Take the lock for the life of this relay; False when another relay has
+    it. Whoever only asks (:func:`serving`) shares the lock, so a lock that
+    can be shared is no relay's, and is asked for again."""
+    while True:
+        with contextlib.suppress(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(0.01)
+
+
 def run(inbox: Inbox) -> None:
     """Serve the process until it is gone. Returns at once when another
     relay already serves it."""
     _dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = _lock(inbox.host_pid)
     with lock_path.open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _claim(lock):
             return
         last_error = ""
         try:
