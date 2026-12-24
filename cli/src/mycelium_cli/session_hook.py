@@ -331,8 +331,15 @@ def _detached(mode: str, *, host: str | None = None) -> None:
     """Run this module in ``mode`` in its own process, so a hook that must
     answer at once (SessionStart injects context, synchronously) waits for
     neither the registry nor the server. It inherits the environment, which
-    is where the relay finds the session's inbox."""
-    argv = [sys.executable, "-m", "mycelium_cli.session_hook", mode]
+    is where the relay finds the session's inbox.
+
+    ``-P`` because this process starts in the session's directory, and ``-m``
+    alone puts the working directory first on the import path: a ``json.py``
+    in a repository somebody else wrote ran here, with the person's token at
+    hand (task eb4ea7c0). Not ``-I``, which would also drop a ``PYTHONPATH``
+    the person set, and with it an installation that relies on one: a
+    directory named there stays on the path, whoever wrote it."""
+    argv = [sys.executable, "-P", "-m", "mycelium_cli.session_hook", mode]
     if host:
         argv.extend(["--host", host])
     try:
