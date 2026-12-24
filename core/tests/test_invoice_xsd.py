@@ -82,7 +82,15 @@ def _valid_xml(intermediary: IntermediaryIdentity | None = None) -> str:
         vat_rate=Decimal(22),
         vat_nature=None,
     )
-    return _build_xml(invoice, issuer, client, [line], "202600001", intermediary=intermediary)
+    return _build_xml(
+        invoice,
+        issuer,
+        client,
+        [line],
+        "202600001",
+        intermediary=intermediary,
+        document_date=dt.date(2026, 3, 1),
+    )
 
 
 def test_valid_fatturapa_passes_xsd() -> None:
@@ -142,7 +150,9 @@ def test_fpa12_for_six_char_codice_validates() -> None:
         vat_rate=Decimal(0),
         vat_nature="N2.2",
     )
-    xml = _build_xml(invoice, issuer, client, [line], "202600001")
+    xml = _build_xml(
+        invoice, issuer, client, [line], "202600001", document_date=dt.date(2026, 3, 1)
+    )
     assert 'versione="FPA12"' in xml
     assert "<FormatoTrasmissione>FPA12</FormatoTrasmissione>" in xml
     assert "<CodiceDestinatario>VRGXZS</CodiceDestinatario>" in xml
@@ -203,7 +213,9 @@ def test_persona_fisica_emits_nome_cognome_not_denominazione() -> None:
         vat_rate=Decimal(0),
         vat_nature="N2.2",
     )
-    xml = _build_xml(invoice, issuer, client, [line], "202600001")
+    xml = _build_xml(
+        invoice, issuer, client, [line], "202600001", document_date=dt.date(2026, 3, 1)
+    )
     assert "<Nome>Mario</Nome><Cognome>Rossi</Cognome>" in xml.replace("\n", "").replace(" ", "")
     # The cedente block carries no Denominazione (the cessionario, a legal
     # entity, still does).
@@ -274,7 +286,9 @@ def test_country_prefixed_piva_emits_bare_idcodice_and_validates() -> None:
         vat_rate=Decimal(0),
         vat_nature="N2.2",
     )
-    xml = _build_xml(invoice, issuer, client, [line], "202600001")
+    xml = _build_xml(
+        invoice, issuer, client, [line], "202600001", document_date=dt.date(2026, 3, 1)
+    )
     assert "<IdCodice>01112223334</IdCodice>" in xml
     assert "<IdCodice>09876543210</IdCodice>" in xml
     assert "IT01112223334" not in xml
@@ -348,7 +362,9 @@ def _forfettario_xml(riferimento: str | None = None) -> str:
         vat_rate=Decimal(0),
         vat_nature="N2.2",
     )
-    return _build_xml(invoice, issuer, client, [line], "202600002")
+    return _build_xml(
+        invoice, issuer, client, [line], "202600002", document_date=dt.date(2026, 3, 1)
+    )
 
 
 def test_forfettario_emits_default_riferimento_normativo() -> None:
@@ -420,7 +436,9 @@ def test_persona_fisica_emits_nome_cognome() -> None:
         vat_rate=Decimal(22),
         vat_nature=None,
     )
-    xml = _build_xml(invoice, issuer, client, [line], "202600003")
+    xml = _build_xml(
+        invoice, issuer, client, [line], "202600003", document_date=dt.date(2026, 3, 1)
+    )
     assert validate_fatturapa(xml) == []
     # Both cedente and cessionario use Anagrafica/Nome+Cognome, not Denominazione.
     assert "<Nome>Giuseppe</Nome><Cognome>Verdi</Cognome>" in xml
@@ -477,7 +495,9 @@ def test_recipient_pec_goes_in_pecdestinatario() -> None:
         vat_rate=Decimal(22),
         vat_nature=None,
     )
-    xml = _build_xml(invoice, issuer, client, [line], "202600004")
+    xml = _build_xml(
+        invoice, issuer, client, [line], "202600004", document_date=dt.date(2026, 3, 1)
+    )
     assert validate_fatturapa(xml) == []
     assert "<CodiceDestinatario>0000000</CodiceDestinatario>" in xml
     # The recipient PEC is the routing address (PECDestinatario), not the
@@ -547,7 +567,9 @@ def _xml_with_issuer_contacts(
         vat_rate=Decimal(22),
         vat_nature=None,
     )
-    return _build_xml(invoice, issuer, client, [line], "202600001")
+    return _build_xml(
+        invoice, issuer, client, [line], "202600001", document_date=dt.date(2026, 3, 1)
+    )
 
 
 def test_fatturapa_phone_normalises_or_omits() -> None:
@@ -675,7 +697,9 @@ def _xml_with_civici(*, issuer_civic: str | None = None, client_civic: str | Non
         vat_rate=Decimal(22),
         vat_nature=None,
     )
-    return _build_xml(invoice, issuer, client, [line], "202600001")
+    return _build_xml(
+        invoice, issuer, client, [line], "202600001", document_date=dt.date(2026, 3, 1)
+    )
 
 
 def test_numero_civico_emitted_for_both_parties() -> None:
@@ -769,7 +793,15 @@ def _xml_for(
         payment_iban=None,
         payment_due_date=None,
     )
-    return _build_xml(invoice, issuer, client, lines, "202600001", altri_dati=altri_dati)
+    return _build_xml(
+        invoice,
+        issuer,
+        client,
+        lines,
+        "202600001",
+        altri_dati=altri_dati,
+        document_date=dt.date(2026, 3, 1),
+    )
 
 
 def _assert_prezzo_totale_matches_emitted_operands(xml: str) -> None:

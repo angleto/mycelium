@@ -279,6 +279,7 @@ class MessageCode(enum.StrEnum):
     IDEMPOTENCY_KEY_INVALID = "idempotency.key_invalid"
     IDEMPOTENCY_STEP_KEY_INVALID = "idempotency.step_key_invalid"
     IDEMPOTENCY_ROUND_CLOSED = "idempotency.round_closed"
+    IDEMPOTENCY_ANSWER_ERASED = "idempotency.answer_erased"
     IDEMPOTENCY_KEY_NOT_STEP = "idempotency.key_not_step"
     IDEMPOTENCY_STEP_KEY_NOT_TAKEN = "idempotency.step_key_not_taken"
     COMPOSE_RECIPIENT_INVALID = "invoice.compose_recipient_invalid"
@@ -423,6 +424,10 @@ class MessageCode(enum.StrEnum):
     TASK_CONTEXT_LEFT_NOTES_OVER_BUDGET = "task.context.left.notes_over_budget"
     TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND = "task.context.left.no_handoff_this_round"
     TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK = "task.context.left.handoff_of_no_task"
+    TASK_CONTEXT_LEFT_LISTED = "task.context.left.listed"
+    TASK_CONTEXT_LEFT_LISTED_SECTION = "task.context.left.listed_section"
+    TASK_CONTEXT_LEFT_LISTED_ALL = "task.context.left.listed_all"
+    TASK_CONTEXT_LEFT_BESIDE = "task.context.left.beside"
     STARTUP_INTRO = "startup.intro"
     STARTUP_NO_PROJECT = "startup.no_project"
     STARTUP_HELD = "startup.held"
@@ -494,6 +499,21 @@ class MessageCode(enum.StrEnum):
     SESSION_JOIN_KEY_UNKNOWN = "session.join_key_unknown"
     SESSION_MESSAGE_BODY = "session.message_body"
     SESSION_MESSAGES_NOT_ACCEPTED = "session.messages_not_accepted"
+    AGENT_MACHINE_NOT_FOUND = "agents.machine_not_found"
+    AGENT_MACHINE_SERVICE_TWICE = "agents.machine_service_twice"
+    AGENT_MACHINE_NOT_HEARD = "agents.machine_not_heard"
+    AGENT_MACHINE_STILL_HEARD = "agents.machine_still_heard"
+    AGENT_ORDER_NOT_FOUND = "agents.order_not_found"
+    AGENT_ORDER_PROJECT = "agents.order_project"
+    AGENT_ORDER_SERVICE = "agents.order_service"
+    AGENT_ORDER_MODEL = "agents.order_model"
+    AGENT_ORDER_MODE = "agents.order_mode"
+    AGENT_ORDER_EMPTY = "agents.order_empty"
+    AGENT_ORDER_TOO_LONG = "agents.order_too_long"
+    AGENT_ORDER_OVER = "agents.order_over"
+    AGENT_ORDER_NOT_TAKEN = "agents.order_not_taken"
+    AGENT_ORDER_REPORT_INVALID = "agents.order_report_invalid"
+    SESSION_MESSAGE_FAILURE_WORDS = "session.message_failure_words"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
     SESSION_RESET_PROJECT = "session.reset_project"
     SESSION_SUCCESSION_INVALID = "session.succession_invalid"
@@ -604,6 +624,11 @@ class MessageCode(enum.StrEnum):
     DOMAIN_ERROR = "domain.error"
     FIELD_NOT_NULLABLE = "field.not_nullable"
     PROVIDER_KEY_INVALID = "provider.key_invalid"
+    PROVIDER_MODEL_NOT_FOUND = "provider.model_not_found"
+    PROVIDER_CHECK_FAILED = "provider.check_failed"
+    PROVIDER_ADDRESS_NEEDS_KEY = "provider.address_needs_key"
+    PROVIDER_MODEL_NOT_PRICED = "provider.model_not_priced"
+    PROVIDER_MODEL_WRONG_SIZE = "provider.model_wrong_size"
     # Worker-generated reminder text (localised per recipient, see
     # services.notifications.scan_reminders). ``{when}`` is the due
     # date/datetime, ``{offset}`` the humanised lead time.
@@ -687,6 +712,10 @@ class MessageCode(enum.StrEnum):
     # locale (core/tests/test_act_labels.py).
     ACT_TASKS_DECIDE_WONTFIX = "act.tasks.decide.wontfix"
     ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX = "act.tasks.decide_and_close.wontfix"
+    ACT_AGENTS_ORDER_WRITE = "act.agents.order_write"
+    ACT_AGENTS_ORDER_WITHDRAW = "act.agents.order_withdraw"
+    ACT_AGENTS_MACHINE_STOP = "act.agents.machine_stop"
+    ACT_AGENTS_STOP_ALL = "act.agents.stop_all"
     ACT_SESSIONS_MUTE_TRUE = "act.sessions.mute.true"
     ACT_SESSIONS_MUTE_FALSE = "act.sessions.mute.false"
     ACT_SESSIONS_SET_ALERTS_ALL = "act.sessions.set_alerts.all"
@@ -722,6 +751,14 @@ class MessageCode(enum.StrEnum):
     ACT_ARG_ID = "act_arg.id"
     ACT_ARG_VERDICT = "act_arg.verdict"
     ACT_ARG_LINK_KIND = "act_arg.link_kind"
+    ACT_ARG_MACHINE_ID = "act_arg.machine_id"
+    ACT_ARG_PROJECT = "act_arg.project"
+    ACT_ARG_INSTRUCTION = "act_arg.instruction"
+    ACT_ARG_SERVICE = "act_arg.service"
+    ACT_ARG_MODEL = "act_arg.model"
+    ACT_ARG_MODE = "act_arg.mode"
+    ACT_ARG_WORKTREE = "act_arg.worktree"
+    ACT_ARG_ORDER_ID = "act_arg.order_id"
     ACT_ARG_SESSION_ID = "act_arg.session_id"
     ACT_ARG_MUTED = "act_arg.muted"
     ACT_ARG_LEVEL = "act_arg.level"
@@ -767,6 +804,12 @@ class MessageCode(enum.StrEnum):
     ACT_VALUE_TARGET_KIND_TASK = "act_value.target_kind.task"
     ACT_VALUE_VERDICT_ACCEPT = "act_value.verdict.accept"
     ACT_VALUE_VERDICT_DECLINE = "act_value.verdict.decline"
+    ACT_VALUE_MODE_READ_ONLY = "act_value.mode.read_only"
+    ACT_VALUE_MODE_ASK = "act_value.mode.ask"
+    ACT_VALUE_MODE_EDIT = "act_value.mode.edit"
+    ACT_VALUE_MODE_NEVER_ASK = "act_value.mode.never_ask"
+    ACT_VALUE_WORKTREE_TRUE = "act_value.worktree.true"
+    ACT_VALUE_WORKTREE_FALSE = "act_value.worktree.false"
     ACT_VALUE_MUTED_TRUE = "act_value.muted.true"
     ACT_VALUE_MUTED_FALSE = "act_value.muted.false"
     ACT_VALUE_LEVEL_ALL = "act_value.level.all"
@@ -1056,7 +1099,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TAG_STRUCTURAL_REQUIRED: (
             "The client and project tags cannot be detached: attach another "
             "project to move this item instead (only a note may drop its "
-            "project, which makes it personal again)"
+            "project, which files it in no project)"
         ),
         MessageCode.PROJECT_CLIENT_REQUIRED: (
             "Every project belongs to a client: provide client_tag_id"
@@ -1207,7 +1250,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             " {project_tags}. Pass one project, as project_id or as its tag, not two."
         ),
         MessageCode.MEMORY_CROSS_SUBJECT: (
-            "Consolidation cannot cross org/project (hard isolation)"
+            "Memories of different workspaces or projects cannot be consolidated together"
         ),
         MessageCode.MEMORY_REACH_REQUIRED: (
             "A memory on the {channel} channel states its reach: 'project' for a fact about"
@@ -1470,6 +1513,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.IDEMPOTENCY_STEP_KEY_INVALID: (
             "A key starting with 'task:' is a step key and must read "
             "task:<task id>:round:<round>:step:<step id>:call:<index>"
+        ),
+        MessageCode.IDEMPOTENCY_ANSWER_ERASED: (
+            "This call was applied once and what it wrote was erased since: it is not applied again"
         ),
         MessageCode.IDEMPOTENCY_ROUND_CLOSED: (
             "This step key names round {key_round} of the task, which is now in round "
@@ -2023,6 +2069,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_LEFT_NO_HANDOFF_THIS_ROUND: (
             "no handoff was written in the round you are checking; an earlier one, if any:"
         ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED: (
+            "more than the budget can list one by one; the call lists them, from the first "
+            "not given:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION: (
+            "left out or cut in this section, more than the budget lists line by line; the "
+            "call has all of them:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
+            "left out or cut across the sections, more than this budget names call by call; "
+            "the call of the first section:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
+            "{count} left out or cut, each listed in omitted with the call or the cursor "
+            "that has it."
+        ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
             "a part of the task's notes has the form of a handoff and is no task's: "
             "nothing on record says which one it was written for. Read it, and if it is "
@@ -2164,6 +2226,36 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.SESSION_MESSAGES_NOT_ACCEPTED: (
             "This session does not accept messages: its host runs no relay for it on its machine"
+        ),
+        MessageCode.AGENT_MACHINE_NOT_FOUND: "No machine of yours with this id",
+        MessageCode.AGENT_MACHINE_SERVICE_TWICE: "A machine declares each service once",
+        MessageCode.AGENT_MACHINE_NOT_HEARD: (
+            "The machine {machine} is not answering: start its orchestrator, then order again"
+        ),
+        MessageCode.AGENT_MACHINE_STILL_HEARD: (
+            "The machine {machine} is still answering: stop its orchestrator before removing it"
+        ),
+        MessageCode.AGENT_ORDER_NOT_FOUND: "No order of yours with this id",
+        MessageCode.AGENT_ORDER_PROJECT: "The machine {machine} does not work in this project",
+        MessageCode.AGENT_ORDER_SERVICE: "The machine {machine} does not offer this service",
+        MessageCode.AGENT_ORDER_MODEL: "{service} does not offer this model on that machine",
+        MessageCode.AGENT_ORDER_MODE: (
+            "{service} does not allow this permission mode on that machine"
+        ),
+        MessageCode.AGENT_ORDER_EMPTY: "An order needs a task, an instruction, or both",
+        MessageCode.AGENT_ORDER_TOO_LONG: "An instruction is at most {max} characters",
+        MessageCode.AGENT_ORDER_OVER: (
+            "The order is over: a started agent is stopped from its session"
+        ),
+        MessageCode.AGENT_ORDER_NOT_TAKEN: (
+            "The machine did not take this order, so it has nothing to report"
+        ),
+        MessageCode.AGENT_ORDER_REPORT_INVALID: (
+            "A started order names a session this machine drives; a refused or failed one "
+            "names a reason of its kind"
+        ),
+        MessageCode.SESSION_MESSAGE_FAILURE_WORDS: (
+            "An orchestrator says why with one of: service_failed, session_gone, still_running"
         ),
         MessageCode.SESSION_MESSAGE_NOT_FOUND: (
             "No message with this id for a session this credential opened"
@@ -2454,6 +2546,26 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.PROVIDER_KEY_INVALID: (
             "The provider API key could not be validated; check the key and model."
         ),
+        MessageCode.PROVIDER_MODEL_NOT_FOUND: (
+            "The provider has no model '{model}' at this address, or this key may not use it. "
+            "Choose another model; the key was not saved."
+        ),
+        MessageCode.PROVIDER_CHECK_FAILED: (
+            "The provider did not confirm the key: it could not be reached, or it answered with "
+            "an error that is about neither the key nor the model. Nothing was saved; try again."
+        ),
+        MessageCode.PROVIDER_MODEL_NOT_PRICED: (
+            "The platform's key cannot be used with '{model}': nobody has recorded what the "
+            "provider charges for it. Choose another model, or enter a key of your own."
+        ),
+        MessageCode.PROVIDER_MODEL_WRONG_SIZE: (
+            "'{model}' answers, but its embeddings have {size} dimensions and {expected} are "
+            "needed. Choose another model; the key was not saved."
+        ),
+        MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
+            "Enter the API key together with an address of your own: the key goes only "
+            "to the address it was given for."
+        ),
         MessageCode.REMINDER_TITLE: "Task due: {title}",
         MessageCode.REMINDER_DUE: "Due {when}",
         MessageCode.REMINDER_DUE_BEFORE: "Due {when} ({offset} before)",
@@ -2558,6 +2670,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX: (
             "Decide that the work will not be done, and close the tasks"
         ),
+        MessageCode.ACT_AGENTS_ORDER_WRITE: "Start an agent on one of your machines",
+        MessageCode.ACT_AGENTS_ORDER_WITHDRAW: "Take back an order to start an agent",
+        MessageCode.ACT_AGENTS_MACHINE_STOP: "Stop every session of one of your machines",
+        MessageCode.ACT_AGENTS_STOP_ALL: "Stop every session you opened, on every machine",
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silence a session: it stops alerting you",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: ("Lift a session's silence: it can alert you again"),
         MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: "Be alerted by every session that waits for you",
@@ -2595,6 +2711,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_ID: "Proposal",
         MessageCode.ACT_ARG_VERDICT: "Your answer",
         MessageCode.ACT_ARG_LINK_KIND: "Link",
+        MessageCode.ACT_ARG_MACHINE_ID: "Machine",
+        MessageCode.ACT_ARG_PROJECT: "Project",
+        MessageCode.ACT_ARG_INSTRUCTION: "Instruction",
+        MessageCode.ACT_ARG_SERVICE: "Service",
+        MessageCode.ACT_ARG_MODEL: "Model",
+        MessageCode.ACT_ARG_MODE: "Permissions",
+        MessageCode.ACT_ARG_WORKTREE: "Works in",
+        MessageCode.ACT_ARG_ORDER_ID: "Order",
         MessageCode.ACT_ARG_SESSION_ID: "Session",
         MessageCode.ACT_ARG_MUTED: "Its alerts",
         MessageCode.ACT_ARG_LEVEL: "Sessions that alert you",
@@ -2640,6 +2764,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_TARGET_KIND_TASK: "a task",
         MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accepted",
         MessageCode.ACT_VALUE_VERDICT_DECLINE: "declined",
+        MessageCode.ACT_VALUE_MODE_READ_ONLY: "it only reads",
+        MessageCode.ACT_VALUE_MODE_ASK: "it asks before acting",
+        MessageCode.ACT_VALUE_MODE_EDIT: "it edits files without asking",
+        MessageCode.ACT_VALUE_MODE_NEVER_ASK: "it does everything without asking",
+        MessageCode.ACT_VALUE_WORKTREE_TRUE: "a working copy of its own",
+        MessageCode.ACT_VALUE_WORKTREE_FALSE: "the project's own folder",
         MessageCode.ACT_VALUE_MUTED_TRUE: "silenced",
         MessageCode.ACT_VALUE_MUTED_FALSE: ("no longer silenced"),
         MessageCode.ACT_VALUE_LEVEL_ALL: "every one that waits for you",
@@ -3207,6 +3337,22 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "nel giro che stai verificando non è stata scritta una consegna; una precedente, se "
             "c'è:"
         ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED: (
+            "più di quanti il budget possa elencare uno per uno; la chiamata li elenca, dal "
+            "primo non dato:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_SECTION: (
+            "rimasti fuori o tagliati in questa sezione, più di quanti il budget elenchi riga "
+            "per riga; la chiamata li dà tutti:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
+            "rimasti fuori o tagliati nelle sezioni, più di quanti questo budget nomini "
+            "chiamata per chiamata; la chiamata della prima sezione:"
+        ),
+        MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
+            "{count} rimasti fuori o tagliati, ciascuno elencato in omitted con la chiamata o "
+            "il cursore che lo dà."
+        ),
         MessageCode.TASK_CONTEXT_LEFT_HANDOFF_OF_NO_TASK: (
             "una parte delle note del task ha la forma di una consegna e non è di nessun task: "
             "nulla di registrato dice per quale è stata scritta. Leggila, e se è di questo task "
@@ -3278,6 +3424,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.SOURCE_OUTLINE: "Indice",
         MessageCode.SOURCE_NO_TRANSCRIPT_YET: (
             "Ancora nessuna trascrizione: si aggiunge qui quando la fonte la ha"
+        ),
+        MessageCode.PROVIDER_MODEL_NOT_PRICED: (
+            "La chiave della piattaforma non si può usare con '{model}': nessuno ha registrato "
+            "quanto lo fa pagare il fornitore. Scegli un altro modello o inserisci una tua chiave."
+        ),
+        MessageCode.PROVIDER_MODEL_WRONG_SIZE: (
+            "'{model}' risponde, ma i suoi embedding hanno {size} dimensioni e ne servono "
+            "{expected}. Scegli un altro modello; la chiave non è stata salvata."
+        ),
+        MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
+            "Inserisci la chiave API insieme a un indirizzo tuo: la chiave va solo "
+            "all'indirizzo per cui è stata data."
         ),
         MessageCode.REMINDER_TITLE: "Attività in scadenza: {title}",
         MessageCode.REMINDER_DUE: "In scadenza {when}",
@@ -3400,6 +3558,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_TASKS_DECIDE_AND_CLOSE_WONTFIX: (
             "Decidere che il lavoro non sarà fatto, e chiudere i task"
         ),
+        MessageCode.ACT_AGENTS_ORDER_WRITE: "Avviare un agente su una tua macchina",
+        MessageCode.ACT_AGENTS_ORDER_WITHDRAW: "Ritirare un ordine di avviare un agente",
+        MessageCode.ACT_AGENTS_MACHINE_STOP: "Fermare tutte le sessioni di una tua macchina",
+        MessageCode.ACT_AGENTS_STOP_ALL: (
+            "Fermare tutte le sessioni che hai aperto, su ogni macchina"
+        ),
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silenziare una sessione: smette di avvisarti",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: (
             "Togliere il silenzio a una sessione: può di nuovo avvisarti"
@@ -3441,6 +3605,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_ARG_ID: "Proposta",
         MessageCode.ACT_ARG_VERDICT: "La tua risposta",
         MessageCode.ACT_ARG_LINK_KIND: "Collegamento",
+        MessageCode.ACT_ARG_MACHINE_ID: "Macchina",
+        MessageCode.ACT_ARG_PROJECT: "Progetto",
+        MessageCode.ACT_ARG_INSTRUCTION: "Istruzione",
+        MessageCode.ACT_ARG_SERVICE: "Servizio",
+        MessageCode.ACT_ARG_MODEL: "Modello",
+        MessageCode.ACT_ARG_MODE: "Permessi",
+        MessageCode.ACT_ARG_WORKTREE: "Lavora in",
+        MessageCode.ACT_ARG_ORDER_ID: "Ordine",
         MessageCode.ACT_ARG_SESSION_ID: "Sessione",
         MessageCode.ACT_ARG_MUTED: "I suoi avvisi",
         MessageCode.ACT_ARG_LEVEL: "Sessioni che ti avvisano",
@@ -3488,6 +3660,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_VALUE_TARGET_KIND_TASK: "un task",
         MessageCode.ACT_VALUE_VERDICT_ACCEPT: "accettata",
         MessageCode.ACT_VALUE_VERDICT_DECLINE: "rifiutata",
+        MessageCode.ACT_VALUE_MODE_READ_ONLY: "legge soltanto",
+        MessageCode.ACT_VALUE_MODE_ASK: "chiede prima di agire",
+        MessageCode.ACT_VALUE_MODE_EDIT: "modifica i file senza chiedere",
+        MessageCode.ACT_VALUE_MODE_NEVER_ASK: "fa tutto senza chiedere",
+        MessageCode.ACT_VALUE_WORKTREE_TRUE: "una copia di lavoro sua",
+        MessageCode.ACT_VALUE_WORKTREE_FALSE: "la cartella del progetto",
         MessageCode.ACT_VALUE_MUTED_TRUE: "silenziati",
         MessageCode.ACT_VALUE_MUTED_FALSE: ("non più silenziati"),
         MessageCode.ACT_VALUE_LEVEL_ALL: "tutte quelle che ti aspettano",
@@ -3569,6 +3747,37 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Non viene eseguito niente, e la proposta non si può più confermare."
         ),
         MessageCode.DECISION_REC_ACT: "Lo raccomanda l'agente che l'ha proposto.",
+        MessageCode.SESSION_MESSAGE_FAILURE_WORDS: (
+            "Un orchestratore dice il motivo con uno fra: "
+            "service_failed, session_gone, still_running"
+        ),
+        MessageCode.AGENT_MACHINE_NOT_FOUND: "Nessuna tua macchina con questo id",
+        MessageCode.AGENT_MACHINE_SERVICE_TWICE: (
+            "Una macchina dichiara ogni servizio una volta sola"
+        ),
+        MessageCode.AGENT_MACHINE_NOT_HEARD: (
+            "La macchina {machine} non risponde: avvia il suo orchestratore, poi ripeti l'ordine"
+        ),
+        MessageCode.AGENT_MACHINE_STILL_HEARD: (
+            "La macchina {machine} risponde ancora: ferma il suo orchestratore prima di rimuoverla"
+        ),
+        MessageCode.AGENT_ORDER_NOT_FOUND: "Nessun tuo ordine con questo id",
+        MessageCode.AGENT_ORDER_PROJECT: "La macchina {machine} non lavora in questo progetto",
+        MessageCode.AGENT_ORDER_SERVICE: "La macchina {machine} non offre questo servizio",
+        MessageCode.AGENT_ORDER_MODEL: "{service} non offre questo modello su quella macchina",
+        MessageCode.AGENT_ORDER_MODE: "{service} non ammette questi permessi su quella macchina",
+        MessageCode.AGENT_ORDER_EMPTY: "Un ordine richiede un task, un'istruzione o entrambi",
+        MessageCode.AGENT_ORDER_TOO_LONG: "Un'istruzione ha al massimo {max} caratteri",
+        MessageCode.AGENT_ORDER_OVER: (
+            "L'ordine è concluso: un agente avviato si ferma dalla sua sessione"
+        ),
+        MessageCode.AGENT_ORDER_NOT_TAKEN: (
+            "La macchina non ha preso questo ordine, quindi non ha nulla da riferire"
+        ),
+        MessageCode.AGENT_ORDER_REPORT_INVALID: (
+            "Un ordine avviato indica una sessione guidata da questa macchina; uno rifiutato "
+            "o fallito indica un motivo del suo tipo"
+        ),
         MessageCode.SESSION_WAITING_TITLE: "{name} ti aspetta",
         MessageCode.SESSION_WAITING_YOUR_TURN: "Ha finito e aspetta la tua prossima istruzione.",
         MessageCode.SESSION_WAITING_PERMISSION: (
@@ -3718,6 +3927,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Il collegamento di questa installazione è sospeso: per ora non si accetta niente."
         ),
         MessageCode.REPORT_INTAKE_PAIRING_INVALID: "Codice di accoppiamento errato o scaduto.",
+        MessageCode.PROVIDER_MODEL_NOT_FOUND: (
+            "Il fornitore non ha un modello '{model}' a questo indirizzo, o questa chiave non può "
+            "usarlo. Scegli un altro modello; la chiave non è stata salvata."
+        ),
+        MessageCode.PROVIDER_CHECK_FAILED: (
+            "Il fornitore non ha confermato la chiave: non era raggiungibile, o ha risposto con un "
+            "errore che non riguarda né la chiave né il modello. Non è stato salvato niente: "
+            "riprova."
+        ),
         MessageCode.REPORT_INTAKE_KEY_INVALID: (
             "La chiave pubblica non è una chiave Ed25519 valida."
         ),

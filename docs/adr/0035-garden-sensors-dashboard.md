@@ -114,7 +114,7 @@ sparkline.
 
 **Per-other-workspace anonymised benchmarks ("the median garden has
 X")?** No. Two reasons, either sufficient: cross-tenant data flow is a
-hard line (ADR-0007), and the "median garden" is a fiction — the
+hard line (ADR-0002), and the "median garden" is a fiction — the
 variance across users is the whole product, so a benchmark would
 mislead more than it informs. The dashboard compares a workspace only
 against its own history and its own floors.

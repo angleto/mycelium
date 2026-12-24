@@ -24,6 +24,24 @@ workspace. Each cell is how many times the right note was in the first 3:
 | first words of the title (169) | 35 | 120 | 118 |
 | searches agents had made (20) | 1 | 3 | 3 |
 
+Then the choice was attacked with two designs that keep no copy of the title,
+over the same notes with the production search, words and vectors together. The
+vectors are of multilingual-e5-small, a stand-in for bge-m3. Each cell: right
+note first / in the first 3 / mean reciprocal rank.
+
+| search | not indexed | own source | title read at query time | title and text matched together at query time |
+|---|---|---|---|---|
+| whole title (60) | 19 / 29 / 0.419 | 55 / 60 / 0.958 | 52 / 58 / 0.918 | 55 / 60 / 0.958 |
+| first words of the title (169) | 24 / 43 / 0.210 | 99 / 127 / 0.686 | 74 / 120 / 0.594 | 98 / 139 / 0.707 |
+| words of the title and of the body (123) | 45 / 61 / 0.453 | 68 / 94 / 0.659 | 46 / 62 / 0.459 | 99 / 109 / 0.855 |
+| words of the body only (60) | 47 / 53 / 0.839 | 47 / 53 / 0.839 | 47 / 53 / 0.839 | 47 / 53 / 0.839 |
+| searches agents had made (20) | 8 / 10 / 0.474 | 8 / 9 / 0.477 | 8 / 10 / 0.474 | 9 / 10 / 0.499 |
+| title paraphrased, no word shared (40) | 3 / 6 / 0.116 | 3 / 7 / 0.127 | 3 / 6 / 0.116 | 3 / 6 / 0.116 |
+
+The 20 searches of agents are too few to separate the designs, and the title and
+mixed searches are made from the notes, not taken from people. The vectors of
+bge-m3 are not measured.
+
 ## Decision
 
 1. **The title of a note is one source, with one blob.** Provenance
@@ -35,7 +53,9 @@ workspace. Each cell is how many times the right note was in the first 3:
    note at `index_scope='none'` has none. A hard delete erases it by provenance.
 3. **The index follows the note's row, under that row's lock.** The resync locks
    the note before it reads the title. A rename holds that lock already, and a
-   move, an erasure and a purge take it first.
+   move, an erasure and a purge take it first. So does a project that changes
+   client, which re-tags its notes in one statement: a title being indexed for
+   the first time has no blob yet for it to re-tag.
 4. **A hit resolves to the note and takes no row of its own.** The unified search
    keeps one row per note. When the title won it, the best part or annotation
    that also matched gives `part_id` and the snippet; when none did, `part_id`
@@ -47,9 +67,13 @@ workspace. Each cell is how many times the right note was in the first 3:
 
 - A note with a title and no text is found.
 - The vectors of the parts do not change, so the thresholds of ADR-0107 stand.
-- Words of the title and words of the body are in different blobs. A query that
-  mixes them matches neither blob on all its words; whether the note is still
-  found then depends on the other branches.
+- Words of the title and words of the body are in different blobs, so a query
+  that mixes them matches neither on all its words. It is found more often than
+  before, and less often than if the two were matched together (table above).
+  Letting the words of a query lie in different sources of one note is a change
+  to the word search, not to this index (task a3487473).
+- A facet attached to a note reaches the blob of its title at the next rename, as
+  it reaches a part's at the next edit.
 - `memory_search`, which is not grouped by note, can return a note's title and
   one of its parts as two rows. It cannot return the title more than once.
 
@@ -63,3 +87,9 @@ workspace. Each cell is how many times the right note was in the first 3:
   note's title on a merged part.
 - **The title on every part.** One title would then fill a list that is not
   grouped by note.
+- **The title read at query time, in no index.** No copy to keep, no migration.
+  It is worse on whole titles, first words and mixed searches, and a note with
+  no text is still not found.
+- **Title and text matched together at query time.** Best on mixed searches. No
+  index can serve it: on 5,070 notes it took from 417 ms to 1.3 s on common
+  words, against 1 to 72 ms for the present search (loaded machine).

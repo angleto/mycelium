@@ -13,7 +13,7 @@ proposals, the human decides).
 The table is a CACHE, not a log: a recompute DELETEs a node's rows and
 rewrites them. ``node_id`` is polymorphic (a note OR a task) so it carries
 no FK (mirrors ``classification_feedback``); ``node_kind`` disambiguates.
-RLS per-org (ADR-0007 / 0025 pattern).
+RLS per-org (ADR-0002 / 0025 pattern).
 """
 
 from __future__ import annotations

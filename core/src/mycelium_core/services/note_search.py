@@ -49,8 +49,7 @@ worker re-embeds NULL-vector blobs later, off the write path).
 Project scoping: a part blob inherits the note's project (via
 ``notes.project_tag_for_note``), matching the existing note-blob scoping
 (voice transcripts already landed project-scoped on the "note" channel).
-This preserves per-project search isolation -- it is NOT widened to the
-org-wide surface the task index uses.
+The project is a filter: a search that names none finds the note too.
 
 Index scope: a note at ``index_scope='none'`` is not indexed at all. The
 scope is read per part in the resync, before the content_hash
@@ -713,7 +712,7 @@ async def _reconcile_blob_set(
         existing.note_id = part.note_id
         existing.content_hash = content_hash_value
 
-    await _add_missing_blob_tags(
+    await add_missing_blob_tags(
         session,
         org_id=part.org_id,
         blob_ids=[by_index[c.index].blob_id for c in kept],
@@ -744,7 +743,7 @@ async def _refresh_pointers_note(
     re-point the whole set + re-scope every chunk's project, no re-embed.
 
     The structural tags move with the scalar (:func:`sync_note_blob_tags`):
-    a part merged out of a project into a personal note kept the project's
+    a part merged out of a project into a projectless note kept the project's
     tag and so stayed a member of it (ADR-0114), and one merged into a note
     of another project was refused by the database at commit, its scalar
     against its old tag (migration 0081). Observed failing before this by
@@ -811,7 +810,7 @@ async def rescope_note_blobs(
     a part blob is indexed with the note's tags, and a project filter admits
     a NULL-perimeter blob that carries the project's tag (ADR-0114), so a
     note taken out of its project, if it kept the tag, went back to the
-    personal perimeter and stayed a member of the project it had left
+    NULL perimeter and stayed a member of the project it had left
     (``test_f6b_notes.test_unsharing_a_note_keeps_its_client_and_rescopes``,
     observed failing on the ADR-0114 branch before this).
 
@@ -854,7 +853,7 @@ async def sync_note_blob_tags(
     """Bring the structural tags of each indexed note's blobs in line with
     the note's: a client or project tag the note no longer carries is
     removed, and the note's are added. Facets are left alone, as everywhere
-    (:func:`_add_missing_blob_tags`): the row does not say whether a facet
+    (:func:`add_missing_blob_tags`): the row does not say whether a facet
     was inherited or attached by hand. The same rule as
     ``task_search.sync_task_blob_tags`` for a task's blob (ADR-0114).
 
@@ -961,7 +960,7 @@ async def index_tag_ids(
     return out
 
 
-async def _add_missing_blob_tags(
+async def add_missing_blob_tags(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,

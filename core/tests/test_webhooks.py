@@ -97,7 +97,7 @@ async def _issuer_and_client(org: uuid.UUID, user: uuid.UUID) -> tuple[uuid.UUID
 
 async def _draft(org, user, client_id) -> uuid.UUID:
     async with tenant_session(str(org), str(user)) as s:
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,

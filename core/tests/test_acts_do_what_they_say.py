@@ -113,6 +113,10 @@ _ACTS = {
     "workflows.delete": "Delete a workflow",
     "workflows.set_default": "Make a workflow the default",
     "workflows.set_project": "Change a project's workflow",
+    "agents.order_write": "Start an agent on one of your machines",
+    "agents.order_withdraw": "Take back an order to start an agent",
+    "agents.machine_stop": "Stop every session of one of your machines",
+    "agents.stop_all": "Stop every session you opened, on every machine",
 }
 
 #: What each value of a closed argument reads as on the page. A link's kind
@@ -136,6 +140,12 @@ _VALUES = {
     "sessions.set_alerts.level.blocked": "only those that cannot go on without you",
     "sessions.set_alerts.level.none": "none",
     "time.entry.update.clear_note_id.true": "unlinked",
+    "agents.order_write.mode.read_only": "it only reads",
+    "agents.order_write.mode.ask": "it asks before acting",
+    "agents.order_write.mode.edit": "it edits files without asking",
+    "agents.order_write.mode.never_ask": "it does everything without asking",
+    "agents.order_write.worktree.true": "a working copy of its own",
+    "agents.order_write.worktree.false": "the project's own folder",
 }
 _ELSEWHERE = {
     "garden.link_proposals.accept.kind",
@@ -278,6 +288,18 @@ _IT = {
     "Silence a session: it stops alerting you": "Silenziare una sessione: smette di avvisarti",
     "Start": "Inizio",
     "The code names": "Il codice indica",
+    "Start an agent on one of your machines": "Avviare un agente su una tua macchina",
+    "Take back an order to start an agent": "Ritirare un ordine di avviare un agente",
+    "Stop every session of one of your machines": "Fermare tutte le sessioni di una tua macchina",
+    "Stop every session you opened, on every machine": (
+        "Fermare tutte le sessioni che hai aperto, su ogni macchina"
+    ),
+    "it only reads": "legge soltanto",
+    "it asks before acting": "chiede prima di agire",
+    "it edits files without asking": "modifica i file senza chiedere",
+    "it does everything without asking": "fa tutto senza chiedere",
+    "a working copy of its own": "una copia di lavoro sua",
+    "the project's own folder": "la cartella del progetto",
 }
 
 #: Acts, or arguments of one, whose words nothing here compares, with why.
@@ -816,6 +838,80 @@ async def _alerts(c: _Case, seed: uuid.UUID) -> None:
         await c.run(level=level)
         stored = c.one("SELECT level FROM session_alert_prefs WHERE user_id = :u", u=c.o.user)
         assert stored == level
+
+
+@_effect("agents.order_write")
+async def _order(c: _Case, task: uuid.UUID) -> None:
+    machine = c.make(lambda w: w.machine(), task)
+    for mode, worktree in (
+        ("read_only", True),
+        ("ask", False),
+        ("edit", True),
+        ("never_ask", True),
+    ):
+        row, _ = await c.run(
+            machine_id=str(machine),
+            project="website",
+            task_id=str(task),
+            instruction=f"Port the footer, {mode}",
+            service="claude_code",
+            model="alpha",
+            mode=mode,
+            worktree=worktree,
+        )
+        stored = c.one(
+            "SELECT state, task_id, project, service, model, worktree FROM agent_orders "
+            "WHERE machine_id = :m AND mode = :o AND instruction = :i",
+            m=machine,
+            o=mode,
+            i=f"Port the footer, {mode}",
+        )
+        assert tuple(stored) == ("queued", task, "website", "claude_code", "alpha", worktree)
+        c.after(row, "Start an agent on one of your machines", "workbench")
+
+
+@_effect("agents.order_withdraw")
+async def _withdraw(c: _Case, seed: uuid.UUID) -> None:
+    made = c.make("agent_orders", seed)
+    row, _ = await c.run(order_id=str(made))
+    assert c.one("SELECT state FROM agent_orders WHERE id = :i", i=made) == "withdrawn"
+    c.after(row, "Take back an order to start an agent", "website")
+
+
+async def _stopped(c: _Case, seed: uuid.UUID, **params: Any) -> list[str]:
+    """The machine's session, another of the person's, and what each was
+    asked: only a stop of everything reaches the second."""
+    here, there = c.make("agent_sessions", seed), c.make("agent_sessions", seed)
+    c.write("UPDATE agent_sessions SET reported_by = 'orchestrator' WHERE id = :i", i=here)
+    c.write("UPDATE agent_sessions SET accepts_messages = true WHERE id = :i", i=there)
+    if "machine_id" in params:
+        c.write(
+            "UPDATE agent_sessions s SET opened_by_token_id = m.token_id, machine = m.name "
+            "FROM agent_machines m WHERE m.id = :m AND s.id = :i",
+            m=uuid.UUID(params["machine_id"]),
+            i=here,
+        )
+    await c.run(**params)
+    return [
+        "here" if r[0] == here else "there"
+        for r in c.rows(
+            "SELECT session_id FROM agent_session_messages WHERE kind = 'close' "
+            "AND session_id IN (:a, :b)",
+            a=here,
+            b=there,
+        )
+    ]
+
+
+@_effect("agents.machine_stop")
+async def _stop_machine(c: _Case, seed: uuid.UUID) -> None:
+    machine = c.make("agent_machines", seed)
+    assert await _stopped(c, seed, machine_id=str(machine)) == ["here"]
+
+
+@_effect("agents.stop_all")
+async def _stop_all(c: _Case, seed: uuid.UUID) -> None:
+    assert sorted(await _stopped(c, seed)) == ["here", "there"]
 
 
 async def _suggest(c: _Case, task: uuid.UUID) -> uuid.UUID:

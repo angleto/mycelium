@@ -37,11 +37,73 @@ def decode_cursor(token: str) -> list[Any]:
     error, raised as ``ValueError`` for the caller to turn into its own."""
     try:
         out = json.loads(base64.urlsafe_b64decode(token.encode()))
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise ValueError("invalid cursor") from exc
     if not isinstance(out, list):
         raise ValueError("invalid cursor")
     return out
+
+
+def keyset(operation: str, cursor: str, *types: type) -> Any:
+    """The values of a cursor a list gave, each as the type of its column
+    (``int``, an instant with its offset, a ``uuid``). Anything else, a value
+    of another list, a truncated copy, words, is refused with
+    ``operation.invalid_argument``: decoded at each list by hand, the ones
+    written before this raised whatever the cast did, a ``ValueError`` or a
+    ``TypeError`` with no code for the caller to branch on."""
+    try:
+        raw = decode_cursor(cursor)
+        if len(raw) != len(types):
+            raise ValueError("another list's")
+        return tuple(_CASTS[t](v) for t, v in zip(types, raw, strict=True))
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+        raise invalid(operation, "cursor: not one this list issued") from exc
+
+
+def moment_and_id(operation: str, cursor: str | None) -> tuple[dt.datetime, uuid.UUID] | None:
+    """Where a list ordered by an instant and then an id resumes, the key of
+    most lists here; None from the start."""
+    if not cursor:
+        return None
+    at, last = keyset(operation, cursor, dt.datetime, uuid.UUID)
+    return at, last
+
+
+def _instant(raw: Any) -> dt.datetime:
+    at = dt.datetime.fromisoformat(raw)
+    if at.tzinfo is None:
+        raise ValueError("no offset")
+    # Past the first or the last year in UTC the database refuses it.
+    at.astimezone(dt.UTC)
+    return at
+
+
+def _whole(raw: Any) -> int:
+    if type(raw) is not int or not -(2**31) <= raw < 2**31:
+        raise ValueError("not a column's number")
+    return raw
+
+
+def _word(raw: Any) -> str:
+    # The database holds no NUL and no half of a surrogate pair.
+    if not isinstance(raw, str) or "\x00" in raw:
+        raise TypeError("not a word")
+    raw.encode()
+    return raw
+
+
+def _id(raw: Any) -> uuid.UUID:
+    if not isinstance(raw, str):
+        raise TypeError("not an id")
+    return uuid.UUID(raw)
+
+
+_CASTS: dict[type, Callable[[Any], Any]] = {
+    dt.datetime: _instant,
+    int: _whole,
+    str: _word,
+    uuid.UUID: _id,
+}
 
 
 def page(
@@ -77,4 +139,13 @@ def to_instant(raw: str, tz: dt.tzinfo) -> dt.datetime:
     return dt.datetime.combine(v, dt.time(0, 0), tzinfo=tz)
 
 
-__all__ = ["caller_tz", "decode_cursor", "encode_cursor", "invalid", "page", "to_instant"]
+__all__ = [
+    "caller_tz",
+    "decode_cursor",
+    "encode_cursor",
+    "invalid",
+    "keyset",
+    "moment_and_id",
+    "page",
+    "to_instant",
+]

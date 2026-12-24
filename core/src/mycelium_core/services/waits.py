@@ -237,23 +237,6 @@ async def read(
     pred, succ = aliased(Task), aliased(Task)
     pred_state, succ_state = aliased(WorkflowState), aliased(WorkflowState)
     holding = _holding(succ, succ_state, pred, pred_state, TaskDependency)
-    # The other dependencies of the same successor that hold it: the
-    # successor's own side is read again because the count is null without
-    # its row, not because it differs.
-    d2, p2, ps2 = aliased(TaskDependency), aliased(Task), aliased(WorkflowState)
-    others = (
-        select(func.count())
-        .select_from(d2)
-        .join(p2, p2.id == d2.predecessor_id)
-        .join(ps2, ps2.id == p2.state_id)
-        .where(
-            d2.successor_id == TaskDependency.successor_id,
-            d2.id != TaskDependency.id,
-            _holding(succ, succ_state, p2, ps2, d2),
-        )
-        .correlate(TaskDependency, succ, succ_state)
-        .scalar_subquery()
-    )
     made = _logged(org_id, "create", latest=False)
     back = _logged(org_id, "restore", latest=True)
     stmt = (
@@ -264,7 +247,6 @@ async def read(
             succ.title.label("succ_title"),
             succ_state.name.label("succ_state"),
             holding.label("holding"),
-            others.label("others"),
             made.c.actor.label("made_actor"),
             made.c.kind.label("made_kind"),
             made.c.subject.label("made_subject"),
@@ -300,6 +282,7 @@ async def read(
     if limit is not None and limit > 0:
         stmt = stmt.limit(limit)
     rows = (await session.execute(stmt)).all()
+    holds_on = await _holds_on(session, {r.TaskDependency.successor_id for r in rows})
     # No entry in the log: not known, and not said to be an agent.
     acts = [
         (
@@ -332,10 +315,40 @@ async def read(
                 set_at=d.created_at,
                 put_back=PutBack(by=put_by, by_agent=put_by_agent, at=put.at) if put else None,
                 holding=bool(r.holding),
-                other_holds=int(r.others),
+                other_holds=max(0, holds_on.get(d.successor_id, 0) - int(bool(r.holding))),
             )
         )
     return out
+
+
+async def _holds_on(session: AsyncSession, successors: set[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """How many dependencies hold each of ``successors`` back now; absent
+    when none does.
+
+    Counted once a successor and not in a subquery of each wait, as it was:
+    there 300 waits of one task counted 299 others each, 13.1 s of which the
+    rest of the read was 20 ms, and 1,000 did not end in nine minutes (task
+    0fa73a5c). Two statements may see two instants, so a caller takes the
+    count as of now, as it did, and never below zero."""
+    if not successors:
+        return {}
+    pred, succ = aliased(Task), aliased(Task)
+    pred_state, succ_state = aliased(WorkflowState), aliased(WorkflowState)
+    found = await session.execute(
+        select(TaskDependency.successor_id, func.count())
+        .join(pred, pred.id == TaskDependency.predecessor_id)
+        .join(pred_state, pred_state.id == pred.state_id)
+        .join(succ, succ.id == TaskDependency.successor_id)
+        .join(succ_state, succ_state.id == succ.state_id)
+        .where(
+            TaskDependency.successor_id.in_(
+                select(func.unnest(cast(list(successors), ARRAY(PG_UUID))))
+            ),
+            _holding(succ, succ_state, pred, pred_state, TaskDependency),
+        )
+        .group_by(TaskDependency.successor_id)
+    )
+    return {successor: count for successor, count in found.tuples()}
 
 
 async def holds(

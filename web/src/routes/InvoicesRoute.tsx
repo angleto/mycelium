@@ -75,6 +75,13 @@ const INV_VIEWS: readonly InvView[] = ['active', 'archived', 'trashed']
 type InvSection = 'invoices' | 'connectors'
 const INV_SECTIONS: readonly InvSection[] = ['invoices', 'connectors']
 
+// The due date to put in the field. On a draft whose date comes from the
+// payment terms there is none to put: what it would be is shown beside it.
+function chosenDue(inv: Invoice): string {
+  if (inv.state === 'draft' && inv.payment_due_date_from_terms) return ''
+  return inv.payment_due_date ?? ''
+}
+
 // The view persists, but never restores INTO the recycle bin: a reload
 // always lands on the active list (or archived, if that was chosen), so
 // you don't reopen the app stuck in the bin.
@@ -536,7 +543,11 @@ export function InvoicesRoute() {
   const [dCausale, setDCausale] = useState('')
   const [dNotes, setDNotes] = useState('')
   const [dIban, setDIban] = useState('')
+  // The due date a person chose, and whether the payment terms give it
+  // instead. The computed date is only ever shown (from the preview): put in
+  // this state it would come back to the server as a choice.
   const [dDue, setDDue] = useState('')
+  const [dDueFromTerms, setDDueFromTerms] = useState(true)
   // Per-document payment overrides (NULL = inherit from client/issuer).
   const [dCondizioni, setDCondizioni] = useState('')
   const [dModalita, setDModalita] = useState('')
@@ -677,7 +688,8 @@ export function InvoicesRoute() {
     setDCausale(inv.purpose ?? '')
     setDNotes(inv.notes ?? '')
     setDIban(inv.payment_iban ?? '')
-    setDDue(inv.payment_due_date ?? '')
+    setDDue(chosenDue(inv))
+    setDDueFromTerms(inv.payment_due_date_from_terms)
     setDCondizioni(inv.payment_conditions_code ?? '')
     setDModalita(inv.payment_method_code ?? '')
     setDTermsDays(
@@ -787,7 +799,9 @@ export function InvoicesRoute() {
   // from #(N+1). The backend rejects any value below the max already
   // emitted in Mycelium under the same key — that error is surfaced.
   async function saveStartingNumber() {
-    if (!sel || !dIssuer) return
+    // The year is the preview's: a draft's own is the year it was written in,
+    // and the number it gets comes from the year it is issued in.
+    if (!sel || !dIssuer || !preview) return
     setErr(null)
     setMsg(null)
     const n = Number(newNextN)
@@ -800,7 +814,7 @@ export function InvoicesRoute() {
       {
         params: {
           header: workspaceHeader(),
-          path: { profile_id: dIssuer, series: dSeries, year: sel.year },
+          path: { profile_id: dIssuer, series: dSeries, year: preview.year },
         },
         // last_number = N - 1 so the next allocated number is N.
         body: { last_number: n - 1 },
@@ -841,6 +855,41 @@ export function InvoicesRoute() {
     await openInvoice(data.id)
   }
 
+  // Where the due date on screen comes from, in words. The computed one is
+  // the server's, for the terms as they were saved: while the person is
+  // changing them there is none to show.
+  function dueHint(): string {
+    if (!sel) return ''
+    const saved =
+      sel.payment_terms_days != null ? String(sel.payment_terms_days) : ''
+    const date =
+      dTermsDays.trim() === saved ? preview?.computed_payment_due_date : undefined
+    if (!isDraft) {
+      if (!sel.payment_due_date) return t('invoices.due.none')
+      return t(dDueFromTerms ? 'invoices.due.fixed' : 'invoices.due.set')
+    }
+    if (!dDueFromTerms) {
+      // An invoice sent back to draft may have been issued with the days
+      // beside its date, and says so until either is changed.
+      const stated =
+        dTermsDays.trim() === saved && dDue === chosenDue(sel)
+          ? preview?.stated_terms_days
+          : null
+      const now = !dDue
+        ? t('invoices.due.none')
+        : stated != null
+          ? t('invoices.due.chosenWithDays', { days: stated })
+          : t('invoices.due.chosen')
+      return date ? `${now} ${t('invoices.due.otherwise', { date })}` : now
+    }
+    if (date === undefined) return t('invoices.due.afterSave')
+    if (date === null) return t('invoices.due.noTerms')
+    // A document sent back to draft keeps the date it was issued with.
+    return sel.payment_due_date
+      ? t('invoices.due.kept', { date })
+      : t('invoices.due.computed', { date })
+  }
+
   async function saveInvoice() {
     if (!sel) return
     setErr(null)
@@ -858,7 +907,12 @@ export function InvoicesRoute() {
         purpose: dCausale || null,
         notes: dNotes || null,
         payment_iban: dIban || null,
-        payment_due_date: dDue || null,
+        // Only when the person changed it, null being "from the terms": a
+        // save that leaves it alone says nothing about it.
+        ...(dDue !== chosenDue(sel) ||
+        dDueFromTerms !== sel.payment_due_date_from_terms
+          ? { payment_due_date: dDueFromTerms ? null : dDue || null }
+          : {}),
         payment_conditions_code: dCondizioni || null,
         payment_method_code: dModalita || null,
         payment_terms_days:
@@ -1405,7 +1459,11 @@ export function InvoicesRoute() {
               >
                 {t('invoices.open')}
               </button>{' '}
-              {i.series}/{i.year}/{i.number ?? '–'}{' '}
+              {/* A draft has no year yet: it takes the one it is issued in. */}
+              {i.series}/
+              {i.state === 'draft' && i.number == null
+                ? '–'
+                : `${i.year}/${i.number ?? '–'}`}{' '}
               {/* Why this one is unsent, when the reason is not the document.
                   A draft is unsent for many reasons; a shadow document was
                   held back on purpose while a payment connector runs in
@@ -1506,7 +1564,8 @@ export function InvoicesRoute() {
         <div className="modal__panel">
           <div className="modal__head">
             <strong>
-              {t('invoices.title')} {sel.series}/{sel.year}/{counter}
+              {t('invoices.title')} {sel.series}/{preview?.year ?? sel.year}/
+              {counter}
             </strong>
             <span className="modal__sp" />
             <button
@@ -2279,16 +2338,37 @@ export function InvoicesRoute() {
                 type="date"
                 value={dDue}
                 disabled={!isDraft}
-                onChange={(e) => dField(setDDue)(e.target.value)}
+                aria-describedby="invoice-due-hint"
+                onChange={(e) => {
+                  dField(setDDue)(e.target.value)
+                  setDDueFromTerms(e.target.value === '')
+                }}
               />
             </label>
           </div>
+          <p id="invoice-due-hint" className="muted">
+            {dueHint()}
+            {isDraft && !dDueFromTerms && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  className="btn--ghost"
+                  onClick={() => {
+                    dField(setDDue)('')
+                    setDDueFromTerms(true)
+                  }}
+                >
+                  {t('invoices.due.useTerms')}
+                </button>
+              </>
+            )}
+          </p>
           {/* Per-document overrides of payment metadata. The "empty"
               option shows the effective resolved value (invoice >
               client > issuer > TP02/MP05) so the user always sees what
               will actually be transmitted instead of a generic
-              "inherit" label. Terms-days auto-materializes due-date
-              when the latter is empty (computed server-side at save). */}
+              "inherit" label. */}
           {(() => {
             // Resolved defaults if the user leaves the override blank.
             const c = clients.find((x) => x.id === dClient)
@@ -2352,8 +2432,14 @@ export function InvoicesRoute() {
                 min={0}
                 max={365}
                 value={dTermsDays}
+                // A document that has its date inherits no terms any more:
+                // empty is none, and not what a profile says today.
                 placeholder={
-                  effTerms != null ? String(effTerms) : t('invoices.inherit')
+                  sel.document_date
+                    ? ''
+                    : effTerms != null
+                      ? String(effTerms)
+                      : t('invoices.inherit')
                 }
                 disabled={!isDraft}
                 onChange={(e) => dField(setDTermsDays)(e.target.value)}

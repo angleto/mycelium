@@ -5,7 +5,7 @@ proposal — and every automatic maturity promotion the worker performs
 (``action='auto'``) — is one immutable row. It is the materialised
 projection the (future) online-learning loop reads from, and the audit
 trail that makes ``garden_apply`` and the auto-promotion transparent and
-reversible. RLS-scoped by ``org_id`` (ADR-0007).
+reversible. RLS-scoped by ``org_id`` (ADR-0002).
 
 Note on ``action='auto'``: ADR-0037's table spec lists
 ``{accept, reject, override, ignore}``; ``auto`` is the distinct

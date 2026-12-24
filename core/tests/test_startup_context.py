@@ -326,9 +326,14 @@ async def test_it_stays_within_the_budget_and_counts_what_it_left_out() -> None:
     assert str(project) in said.ask
 
 
-async def test_a_context_that_cannot_be_cut_to_fit_is_named_and_the_next_given() -> None:
-    """A send-back is given whole or not at all (``task_context``), so past
-    the budget its task is left out rather than the budget passed."""
+async def test_a_long_send_back_is_cut_to_fit_and_the_next_task_given() -> None:
+    """A send-back is cut to the task's part of the budget, with the cursor
+    that reads it on (``task_context``), so its task is given within the
+    budget and the next one after it.
+
+    Until task 0fa73a5c a send-back was given whole or not at all, and past
+    the budget its task was left out: on 8bd5dbf4 the start gave the short
+    task only."""
     o = await _org()
     project = await _project(o)
     long = await _task(o, project, "long", importance=1, urgency=1)
@@ -348,8 +353,8 @@ async def test_a_context_that_cannot_be_cut_to_fit_is_named_and_the_next_given()
     got = await _start(o, project)
 
     assert got.tokens <= got.budget_tokens
-    assert got.task_ids == [short]
-    assert _left(got, StartSection.queue) == {StartLeftOut.budget: 1}
+    assert got.task_ids == [long, short]
+    assert "read_text(cursor='" in got.text
 
 
 async def test_many_decisions_and_holders_do_not_crowd_out_the_tasks() -> None:
@@ -560,6 +565,34 @@ async def test_a_session_that_holds_a_task_is_told_about_that_one() -> None:
     got = await _of_session(r, r.sid)
     assert got.task_ids == [r.task]
     assert _left(got, StartSection.queue) == {StartLeftOut.session_holds: 1}
+
+
+async def test_a_session_that_holds_many_tasks_is_told_within_the_budget() -> None:
+    """A session holding 120 tasks: one line a held task and one call a held
+    task left out grew with what it held, outside the budget. Now the lines
+    take a part of the budget, the rest are counted, and one call lists
+    them.
+
+    On 3af9f8be (its ``core/src``, this test) the start context was 5,967
+    tokens against a budget of 3,000."""
+    r = await _ready(authorize=False, arm=None)
+    ids = [r.task]
+    for i in range(119):
+        async with _person_session(r) as s:
+            task = await tasks_svc.create_task(
+                s, org_id=r.org, actor_id=r.user, title=f"held {i} " + "x" * 200
+            )
+        async with _agent(r.org, r.user, r.agent, r.worker) as s:
+            await leases_svc.acquire(
+                s, org_id=r.org, actor_id=r.user, task_id=task.id, worker_id=r.worker
+            )
+        ids.append(task.id)
+    got = await _of_session(r, r.sid)
+    assert got.tokens == estimate_tokens(got.text) <= got.budget_tokens, got.tokens
+    held = [o for o in got.omitted if o.section is StartSection.held]
+    assert len(held) == 1 and held[0].ask == "sessions_list()", held
+    named = sum(str(t) in got.text for t in ids)
+    assert named + sum(o.count for o in held) >= len(ids), (named, held)
 
 
 async def test_the_successor_of_a_reset_gets_the_composition_of_its_task() -> None:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from mycelium_mcp import read_budget
 from mycelium_mcp.op_context import op_ctx as _op_ctx
 from mycelium_mcp.op_tools import bind_tool
 from mycelium_mcp.server import mcp
@@ -33,6 +34,14 @@ def _suggestions(data: dict[str, Any]) -> Any:
     return data["suggestions"]
 
 
+def _by_cluster(data: dict[str, Any]) -> Any:
+    """The community of each node as rows, not as an object whose keys are
+    the nodes: one of 1,000 is past the read budget, and only a list can be
+    cut and read on (``row_pages``)."""
+    rows = sorted(data["clusters"].items(), key=lambda c: (c[1], c[0]))
+    return {**data, "clusters": [{"node_id": n, "cluster": c} for n, c in rows]}
+
+
 _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     # sensors
     ("garden_health", "garden.health", None),
@@ -40,7 +49,7 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     ("garden_health_events", "garden.health.events", _under("events")),
     ("list_events", "garden.events", _under("events")),
     # structure
-    ("garden_clusters", "garden.clusters", None),
+    ("garden_clusters", "garden.clusters", _by_cluster),
     ("graph_walk", "garden.walk.reading_set", None),
     ("suggest_note_links", "garden.link_suggestions", _suggestions),
     ("list_written_backlinks", "garden.references.backlinks", None),
@@ -58,8 +67,10 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     ("garden_review_reject_on_decision", "garden.review.reject_on_decision", None),
     ("note_restore_source", "garden.review.restore_source", None),
     ("garden_review_accept_ratio", "garden.review.accept_ratio", _under("models")),
-    ("garden_review_read", "garden.review.read", None),
-    ("garden_review_read_source", "garden.review.read_source", None),
+    # Windowed in the operation, within a budget of its own shared among the
+    # proposal, the original and the sources, each with its next_cursor.
+    ("garden_review_read", "garden.review.read", read_budget.Composed),
+    ("garden_review_read_source", "garden.review.read_source", read_budget.Composed),
     ("garden_review_for_source", "garden.review.for_source", _under("proposals")),
     ("garden_review_reopen", "garden.review.reopen", None),
     ("garden_review_check", "garden.review.check", None),

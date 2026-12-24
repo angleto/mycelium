@@ -16,6 +16,7 @@ TP02 (pagamento completo) + MP05 (bonifico), historically hardcoded in
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 from mycelium_core.errors import DomainError
@@ -140,9 +141,9 @@ def validate_terms_days(days: int | None) -> int | None:
 class ResolvedPayment:
     """The values that will actually land in the XML.
 
-    ``terms_days`` is None when no level set it; ``DataScadenzaPagamento``
-    is still computed elsewhere (it may come from an explicit
-    ``payment_due_date`` even when ``terms_days`` is unset)."""
+    ``terms_days`` are the days the document states: what was stored when it
+    was issued or, on a draft, ``terms_days_to_state``.
+    ``DataScadenzaPagamento`` is ``due_date``'s."""
 
     condizioni: str
     modalita: str
@@ -176,16 +177,119 @@ def resolve_payment(
         issuer.default_payment_method_code if issuer is not None else None,
         default=DEFAULT_MODALITA,
     )
-    terms_days: int | None = (
-        inv.payment_terms_days
-        if inv.payment_terms_days is not None
-        else (
-            client.default_payment_terms_days
-            if client is not None and client.default_payment_terms_days is not None
-            else (issuer.default_payment_terms_days if issuer is not None else None)
-        )
+    return ResolvedPayment(
+        condizioni=condizioni,
+        modalita=modalita,
+        terms_days=(
+            terms_days_to_state(inv, client, issuer)
+            if inv.document_date is None
+            else inv.stated_terms_days
+        ),
     )
-    return ResolvedPayment(condizioni=condizioni, modalita=modalita, terms_days=terms_days)
+
+
+def states_payment(inv: Invoice, due: dt.date | None) -> bool:
+    """Whether the document has a payment block at all: some of its payment
+    data is its own, or it has a due date. The defaults of its client and its
+    issuer alone do not open one."""
+    return bool(
+        inv.payment_iban
+        or due
+        or inv.payment_terms_days is not None
+        or inv.payment_conditions_code
+        or inv.payment_method_code
+    )
+
+
+def _inherited_terms_days(client: ClientProfile | None, issuer: IssuerProfile | None) -> int | None:
+    if client is not None and client.default_payment_terms_days is not None:
+        return client.default_payment_terms_days
+    return issuer.default_payment_terms_days if issuer is not None else None
+
+
+def effective_terms_days(
+    inv: Invoice, client: ClientProfile | None, issuer: IssuerProfile | None
+) -> int | None:
+    """The payment terms a computed due date is counted with, whether or not
+    the document states them: invoice > client > issuer.
+
+    A document that has its date inherits nothing any more. Its own column is
+    the record of what its terms were (``record_payment_terms``), and None
+    there is "none", not "inherit"."""
+    if inv.payment_terms_days is not None or inv.document_date is not None:
+        return inv.payment_terms_days
+    return _inherited_terms_days(client, issuer)
+
+
+def terms_days_to_state(
+    inv: Invoice, client: ClientProfile | None, issuer: IssuerProfile | None
+) -> int | None:
+    """The days the document states as it is now (docs/adr/0132 point 8).
+
+    Beside a due date set by hand, none: thirty days and a date sixty days
+    away are two answers to one question. ``payment_due_date_from_terms`` false
+    is not enough to say so: with no date (a payment connector's document)
+    nothing answers in place of the days, and they stay."""
+    if not inv.payment_due_date_from_terms and (
+        inv.payment_due_date is not None or not states_payment(inv, None)
+    ):
+        return None
+    return effective_terms_days(inv, client, issuer)
+
+
+def due_date_from_terms(
+    inv: Invoice,
+    client: ClientProfile | None,
+    issuer: IssuerProfile | None,
+    document_date: dt.date,
+) -> dt.date | None:
+    """The payment terms counted from the date of the document; None when
+    nobody set any."""
+    days = effective_terms_days(inv, client, issuer)
+    return None if days is None else document_date + dt.timedelta(days=days)
+
+
+def record_payment_terms(
+    inv: Invoice, client: ClientProfile | None, issuer: IssuerProfile | None
+) -> None:
+    """Give a document that has its date the terms it inherits today, unless
+    it has its own, and store what follows from them. Called when it is
+    issued, and when a person empties the terms of one sent back to draft.
+
+    From here nothing about its terms is read from the profiles, so that a
+    document sent again says the same whatever became of them. One without a
+    payment block has no terms to record: recording them would open it."""
+    if inv.payment_terms_days is None and (
+        inv.payment_due_date_from_terms or states_payment(inv, inv.payment_due_date)
+    ):
+        inv.payment_terms_days = _inherited_terms_days(client, issuer)
+    apply_recorded_terms(inv)
+
+
+def apply_recorded_terms(inv: Invoice) -> None:
+    """Store the due date and the days a document that has its date states,
+    from the terms recorded on it."""
+    assert inv.document_date is not None  # the callers' condition  # noqa: S101
+    if inv.payment_due_date_from_terms:
+        inv.payment_due_date = due_date_from_terms(inv, None, None, inv.document_date)
+    inv.stated_terms_days = terms_days_to_state(inv, None, None)
+
+
+def due_date(
+    inv: Invoice,
+    client: ClientProfile | None,
+    issuer: IssuerProfile | None,
+    document_date: dt.date,
+) -> dt.date | None:
+    """The due date the document carries (docs/adr/0132), for the XML, the PDF
+    and the preview alike. ``document_date`` is the date it carries or, on a
+    draft, would carry if it were issued now.
+
+    An issued document answers what is stored, whatever happened since to the
+    terms of its client or its issuer."""
+    if inv.payment_due_date_from_terms and inv.document_date is None:
+        return due_date_from_terms(inv, client, issuer, document_date)
+    return inv.payment_due_date
 
 
 __all__ = [
@@ -197,6 +301,7 @@ __all__ = [
     "ResolvedPayment",
     "modalita_for_stripe_method",
     "resolve_payment",
+    "states_payment",
     "validate_condizioni",
     "validate_modalita",
     "validate_terms_days",

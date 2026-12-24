@@ -24,7 +24,6 @@ from sqlalchemy import select, text
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.agent_session import SessionAgent
 from mycelium_core.models.agent_session_message import AgentSessionMessage, MessageState
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.user import User
@@ -36,7 +35,7 @@ from mycelium_core.services import session_messages as svc
 from mycelium_core.services.auth import signup
 from mycelium_core.services.memberships import add_member
 
-CC = SessionAgent.CLAUDE_CODE
+CC = "claude_code"
 
 
 def _email() -> str:

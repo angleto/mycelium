@@ -242,6 +242,17 @@ async def in_force(session: AsyncSession, *, task_id: uuid.UUID) -> TaskContract
     ).scalar_one_or_none()
 
 
+def texts(r: TaskContractRevision) -> dict[str, object]:
+    """The texts of a revision, under the names its reads answer them by: its
+    assertions, its sections, and the description a prose contract was read
+    from."""
+    return {
+        "assertions": list(r.assertions or []),
+        "sections": dict(r.sections or {}),
+        "description_snapshot": r.description_snapshot,
+    }
+
+
 async def attempt(
     session: AsyncSession, *, task_id: uuid.UUID, check_round: int
 ) -> TaskCommitment | None:

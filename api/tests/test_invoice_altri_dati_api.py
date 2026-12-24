@@ -66,9 +66,7 @@ async def test_altri_dati_http_surface() -> None:
                 },
             )
         ).json()
-        inv = (
-            await c.post("/invoices", headers=h, json={"client_tag_id": client["id"], "year": 2026})
-        ).json()
+        inv = (await c.post("/invoices", headers=h, json={"client_tag_id": client["id"]})).json()
 
         # Omitted -> empty. Nothing is emitted for the ordinary line.
         plain = await c.post(

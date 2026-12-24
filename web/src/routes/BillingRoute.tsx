@@ -28,8 +28,8 @@ export function BillingRoute() {
   // Rate-card upsert form (admin): price a model for our_key billing.
   const [rcModel, setRcModel] = useState('')
   const [rcProvider, setRcProvider] = useState('scaleway')
-  const [rcCostIn, setRcCostIn] = useState('')
-  const [rcCostOut, setRcCostOut] = useState('')
+  const [rcPriceIn, setRcPriceIn] = useState('')
+  const [rcPriceOut, setRcPriceOut] = useState('')
   const [rcMarkup, setRcMarkup] = useState('1')
   const isAdmin = role === 'owner' || role === 'admin'
 
@@ -128,8 +128,8 @@ export function BillingRoute() {
       body: {
         model_id: rcModel.trim(),
         provider: rcProvider.trim(),
-        provider_cost_per_input: rcCostIn.trim() || null,
-        provider_cost_per_output: rcCostOut.trim() || null,
+        credits_per_input: rcPriceIn.trim() || '0',
+        credits_per_output: rcPriceOut.trim() || '0',
         markup: rcMarkup.trim() || '1',
       },
     })
@@ -138,8 +138,8 @@ export function BillingRoute() {
       return
     }
     setRcModel('')
-    setRcCostIn('')
-    setRcCostOut('')
+    setRcPriceIn('')
+    setRcPriceOut('')
     setRcMarkup('1')
     await reload()
   }
@@ -249,17 +249,17 @@ export function BillingRoute() {
               type="number"
               step="any"
               min="0"
-              placeholder={t('billing.rateCostIn')}
-              value={rcCostIn}
-              onChange={(e) => setRcCostIn(e.target.value)}
+              placeholder={t('billing.ratePriceIn')}
+              value={rcPriceIn}
+              onChange={(e) => setRcPriceIn(e.target.value)}
             />
             <input
               type="number"
               step="any"
               min="0"
-              placeholder={t('billing.rateCostOut')}
-              value={rcCostOut}
-              onChange={(e) => setRcCostOut(e.target.value)}
+              placeholder={t('billing.ratePriceOut')}
+              value={rcPriceOut}
+              onChange={(e) => setRcPriceOut(e.target.value)}
             />
             <input
               type="number"

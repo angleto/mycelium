@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
+from _upload_samples import IMAGE_UPLOADS
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -248,9 +249,15 @@ async def test_migrator_noop_when_pg() -> None:
     assert moved == 0
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [b"\x00\x01\x02 legacy attachment body \xff", *(d for _, d in IMAGE_UPLOADS.values())],
+    ids=["bytes", *IMAGE_UPLOADS],
+)
 async def test_migrator_moves_bytes_and_is_idempotent(
     _owner_engine: None,
     _s3_via_fake: FakeAttachmentStore,
+    payload: bytes,
 ) -> None:
     """The real per-workspace migration unit (``_migrate_org`` -- the
     exact body the public ``migrate_attachments`` runs for every org).
@@ -258,7 +265,6 @@ async def test_migrator_moves_bytes_and_is_idempotent(
     tenants' rows are left untouched (no collateral mutation)."""
     from mycelium_core.migrate_attachments import _migrate_org
 
-    payload = b"\x00\x01\x02 legacy attachment body \xff"
     seed = await _seed_attachment(payload)
     try:
         moved = await _migrate_org(seed.org_id, seed.user_id, _s3_via_fake, batch_size=50)

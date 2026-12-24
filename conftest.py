@@ -22,6 +22,7 @@ os.environ.setdefault("MYCELIUM_ISSUER_KEY_PEPPER", "test-only-issuer-key-pepper
 # variables explicitly (api/tests/test_oauth_open_endpoints_gate.py).
 os.environ.setdefault("MYCELIUM_OAUTH_UNATTRIBUTED_ORIGINS_OK", "true")
 
+import logging
 import pathlib
 from collections.abc import AsyncIterator, Iterator
 
@@ -95,6 +96,17 @@ def _db_name(url: str) -> str:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "uncursored_cut: the test cuts a text with no cursor on purpose and reads the "
+        "warning itself (the uncursored_cuts fixture), so the gate does not fail it",
+    )
+    config.addinivalue_line(
+        "markers",
+        "over_budget: the test makes an MCP answer longer than the read budget on purpose "
+        "and reads the warning itself (the over_budget_answers fixture), so the gate does "
+        "not fail it",
+    )
     sync_url = os.environ.get("MYCELIUM_DATABASE_URL_SYNC")
     async_url = os.environ.get("MYCELIUM_DATABASE_URL")
     if not sync_url or not async_url:
@@ -382,3 +394,101 @@ def _empty_auth_throttle() -> Iterator[None]:
     with psycopg.connect(dsn, autocommit=True) as conn:
         conn.execute("DELETE FROM auth_throttle")
     yield
+
+
+class _Uncursored(logging.Handler):
+    """The warnings of the MCP read budget: a text cut with no cursor, as
+    ``(tool, where)`` pairs in ``cuts``, and a whole answer past the budget
+    and its envelope, as ``(tool, bytes)`` pairs in ``over``."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.cuts: list[tuple[str | None, str]] = []
+        self.over: list[tuple[str | None, int]] = []
+        self.composed: list[tuple[str | None, tuple[int, int]]] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        tool = getattr(record, "read_budget_tool", None)
+        self.cuts += [(tool, w) for w in getattr(record, "read_budget_uncursored", ())]
+        size = getattr(record, "read_budget_over", None)
+        if size is not None:
+            self.over.append((tool, size))
+        past = getattr(record, "read_budget_composed_over", None)
+        if past is not None:
+            self.composed.append((tool, past))
+
+
+@pytest.fixture
+def uncursored_cuts() -> Iterator[list[tuple[str | None, str]]]:
+    """What the read budget cut with no cursor during the test, for a test
+    marked ``uncursored_cut`` that cuts one on purpose."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield handler.cuts
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.fixture
+def over_budget_answers() -> Iterator[list[tuple[str | None, int]]]:
+    """The MCP answers longer than the read budget and its envelope during
+    the test, as ``(tool, bytes)``, for a test marked ``over_budget``."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield handler.over
+    finally:
+        logger.removeHandler(handler)
+
+
+@pytest.fixture(autouse=True)
+def _no_text_cut_without_a_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fails a test in which any MCP tool's answer cut a text it gave no
+    cursor for (``mycelium_mcp.read_budget.render`` logs each such cut,
+    naming the tool and where the text stood): what was cut is lost for that
+    read, which no real text may be. So every test that sends a long text
+    through a tool is also a check that the tool addresses that text for
+    ``read_text``, hand-written tools included, whatever the field is called.
+    A test that cuts one on purpose says so with the ``uncursored_cut``
+    marker and reads the cuts from the ``uncursored_cuts`` fixture.
+
+    It fails too a test in which an MCP answer, once spent, was still longer
+    than the read budget and its envelope (``render`` logs those as well):
+    no text cut could have made it so, so it carries a list bounded by a
+    count of rows, or by nothing, and every test that feeds a tool enough
+    rows checks that the tool pages by bytes. A test that does it on purpose
+    says so with the ``over_budget`` marker and reads the answers from the
+    ``over_budget_answers`` fixture.
+
+    And it fails, with no marker to say otherwise, a test in which a part an
+    answer composed within a budget of its own was longer on the wire than
+    the size it declares (``read_budget.Composed``): its composer spent past
+    its budget, and nothing downstream cuts a composed part."""
+    handler = _Uncursored()
+    logger = logging.getLogger("mycelium.mcp.read_budget")
+    logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        logger.removeHandler(handler)
+    if handler.cuts and request.node.get_closest_marker("uncursored_cut") is None:
+        pytest.fail(
+            "an MCP answer cut a text it gives no cursor for, so the rest is lost for that "
+            f"read: {handler.cuts}. Address the text for read_text (a read_budget.Long with a "
+            "kind and a ref, or a Mark on a bound tool) or shorten what the answer carries."
+        )
+    if handler.over and request.node.get_closest_marker("over_budget") is None:
+        pytest.fail(
+            "an MCP answer, once its texts were spent, was still longer than the read budget "
+            f"and its envelope: {handler.over}. Page the list it carries by the bytes of its "
+            "rows (mycelium_core.text_window.page) rather than by a count."
+        )
+    if handler.composed:
+        pytest.fail(
+            "an MCP answer carried a composed part longer than the size it declares, as "
+            f"(tool, (bytes, declared)): {handler.composed}. Its composer must charge everything "
+            "it writes against its budget."
+        )

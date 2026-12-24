@@ -108,16 +108,6 @@ class ProposalActionOut(BaseModel):
     done: bool
 
 
-def _after(op_id: str, cursor: str | None) -> tuple[datetime.datetime, uuid.UUID] | None:
-    if not cursor:
-        return None
-    try:
-        at_raw, id_raw = paging.decode_cursor(cursor)
-        return datetime.datetime.fromisoformat(at_raw), uuid.UUID(id_raw)
-    except (ValueError, TypeError) as exc:
-        raise paging.invalid(op_id, "cursor: not one this list issued") from exc
-
-
 def proposal_out(p: Any) -> ProposalOut:
     return ProposalOut(
         kind=p.kind,
@@ -160,7 +150,7 @@ async def proposals_list(ctx: OpCtx, p: ProposalListIn) -> ProposalPage:
         listing=p.listing,
         kinds=set(p.kinds) if p.kinds else None,
         limit=p.limit,
-        after=_after("garden.proposals.list", p.cursor),
+        after=paging.moment_and_id("garden.proposals.list", p.cursor),
     )
     return ProposalPage(
         items=[proposal_out(x) for x in items],
@@ -256,7 +246,7 @@ async def note_history(ctx: OpCtx, p: NoteHistoryIn) -> NoteHistoryPage:
         org_id=ctx.org_id,
         note_id=p.note_id,
         limit=p.limit,
-        after=_after("garden.note_history", p.cursor),
+        after=paging.moment_and_id("garden.note_history", p.cursor),
     )
     return NoteHistoryPage(
         items=[

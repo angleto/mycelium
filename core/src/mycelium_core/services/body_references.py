@@ -684,7 +684,12 @@ async def written_backlinks(
                 targeting,
                 effective_note_clause(entity=src_note),
             )
-            .order_by(src_note.updated_at.desc(), NotePart.ord, BodyReference.ordinal)
+            # To the id: sources one transaction wrote share the instant, and
+            # their order then changed between two pages of 300, which made
+            # every cursor stale (task 0fa73a5c).
+            .order_by(
+                src_note.updated_at.desc(), NotePart.ord, BodyReference.ordinal, BodyReference.id
+            )
         )
     ).all()
     task_rows = (
@@ -693,7 +698,7 @@ async def written_backlinks(
             .join(BodyReferenceSource, BodyReferenceSource.id == BodyReference.source_id)
             .join(Task, Task.id == BodyReferenceSource.task_id)
             .where(BodyReference.org_id == org_id, targeting, Task.deleted_at.is_(None))
-            .order_by(Task.updated_at.desc(), BodyReference.ordinal)
+            .order_by(Task.updated_at.desc(), BodyReference.ordinal, BodyReference.id)
         )
     ).all()
     typed_notes, typed_tasks = await _typed_partners(

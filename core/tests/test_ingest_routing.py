@@ -52,8 +52,8 @@ from mycelium_core.operations import notes as notes_ops
 from mycelium_core.operations.notes_views import NoteGetIn, NoteOut
 from mycelium_core.services import ingest_connectors as svc
 from mycelium_core.services import ingest_routing as routing
+from mycelium_core.services import note_erasure, taxonomy
 from mycelium_core.services import notes as notes_svc
-from mycelium_core.services import taxonomy
 from mycelium_core.services import trash as trash_svc
 from mycelium_core.services.auth import signup
 
@@ -704,7 +704,9 @@ async def test_a_deletion_locks_the_note_before_it_touches_the_notes_blobs(delet
     async def delete_it() -> None:
         async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
             if deleter == "erasure":
-                await notes_svc.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
+                await note_erasure.gdpr_erase_note(
+                    s, org_id=w.org, actor_id=w.user, note_id=note_id
+                )
             else:
                 await trash_svc.purge_rows(s, task_ids=[], note_ids=[note_id])
 

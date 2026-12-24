@@ -13,7 +13,7 @@ One row per ``(org, user)`` per snapshot: ``blob`` is the verbatim
 ``{feature_key: value}`` map at ``snapshot_at``. The worker writes one
 daily; ``POST /garden/learning/rollback`` reads the closest one before the
 cut, replays the feedback delta on top, and writes a fresh row.
-Append-only by use (never updated), RLS-scoped by ``org_id`` (ADR-0007);
+Append-only by use (never updated), RLS-scoped by ``org_id`` (ADR-0002);
 ``user_id`` cascades so erasing a user drops their checkpoints.
 """
 

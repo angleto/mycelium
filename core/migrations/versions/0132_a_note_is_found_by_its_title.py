@@ -12,7 +12,7 @@
 Downgrade erases the title blobs, then drops the table.
 
 Revision ID: 0132
-Revises: 0119
+Revises: 0131
 Create Date: 2026-12-24
 """
 
@@ -27,7 +27,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from mycelium_core.migration_rls import create_owner_session_policy
 
 revision: str = "0132"
-down_revision: str | None = "0119"
+down_revision: str | None = "0131"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

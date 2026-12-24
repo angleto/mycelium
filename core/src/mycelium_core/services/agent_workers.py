@@ -35,9 +35,9 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import dataclass
 
-from sqlalchemy import and_, func, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -45,11 +45,12 @@ from mycelium_core import db
 from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import (
+    UNKNOWN_SERVICE,
     AgentSession,
     HostCapability,
-    SessionAgent,
+    SessionReporter,
     hash_join_key,
-    missing_capabilities_for,
+    missing_capabilities,
 )
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.agent_worker import AgentWorker
@@ -523,8 +524,10 @@ async def list_workers(
     user_id: uuid.UUID | None = None,
     include_closed: bool = False,
     limit: int = 50,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> Sequence[AgentWorker]:
-    """Open workers, most recent first.
+    """Open workers, most recent first; ``after`` goes on past the one opened
+    then with that id.
 
     ``token_id`` narrows to the ones opened on one credential, which is
     the question a resumed session asks about itself. Left out, it
@@ -545,6 +548,14 @@ async def list_workers(
         stmt = stmt.where(AgentWorker.opened_by_user_id == user_id)
     if not include_closed:
         stmt = stmt.where(AgentWorker.closed_at.is_(None))
+    if after is not None:
+        opened, last = after
+        stmt = stmt.where(
+            or_(
+                AgentWorker.opened_at < opened,
+                and_(AgentWorker.opened_at == opened, AgentWorker.id > last),
+            )
+        )
     stmt = stmt.order_by(AgentWorker.opened_at.desc(), AgentWorker.id.asc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
 
@@ -564,27 +575,33 @@ async def sessions_for_workers(
     return {row.id: row for row in rows}
 
 
-def worker_host_meta(
-    worker: AgentWorker, agent_session: AgentSession | None
-) -> tuple[SessionAgent | Literal["unknown"], str | None, list[HostCapability]]:
-    """The host, model, and missing capabilities of one worker row.
+@dataclass(frozen=True, slots=True)
+class WorkerHost:
+    """What a worker's session says of the service it runs on."""
+
+    key: str
+    name: str | None
+    model: str | None
+    missing: list[HostCapability] | None
+
+
+def worker_host_meta(worker: AgentWorker, agent_session: AgentSession | None) -> WorkerHost:
+    """The service, model, and missing capabilities of one worker row.
 
     Shared by REST ``GET /tasks/workers`` and MCP ``workers_list`` so both
     surfaces derive the same host metadata from one rule."""
-    host: SessionAgent | Literal["unknown"]
     if agent_session is None:
-        host = "unknown"
-    else:
-        try:
-            host = SessionAgent(agent_session.agent)
-        except ValueError:
-            host = "unknown"
-    model = worker.model or (agent_session.model if agent_session is not None else None)
-    missing = missing_capabilities_for(
-        agent_session.agent if agent_session is not None else None,
-        accepts_messages=agent_session.accepts_messages if agent_session is not None else False,
+        return WorkerHost(key=UNKNOWN_SERVICE, name=None, model=worker.model, missing=None)
+    return WorkerHost(
+        key=agent_session.agent,
+        name=agent_session.agent_name,
+        model=worker.model or agent_session.model,
+        missing=missing_capabilities(
+            agent_session.capabilities,
+            reported_by=SessionReporter(agent_session.reported_by),
+            accepts_messages=agent_session.accepts_messages,
+        ),
     )
-    return host, model, missing
 
 
 async def close_worker(

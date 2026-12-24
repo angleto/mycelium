@@ -585,6 +585,33 @@ async def test_only_billable_time_counts_as_billable() -> None:
         ]
 
 
+async def test_a_cursor_is_refused_where_the_digest_is_read_whole() -> None:
+    """REST answers the digest whole, most recent activity first, and issues
+    no cursor; a cursor from a paged read is a key in another order (the
+    creation order MCP pages by), so it is refused rather than applied to
+    this one. On 9a3f49e5 it was accepted, 200."""
+    from mycelium_core.operations.paging import encode_cursor
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _owner(c)
+        now = await _now()
+        cursor = encode_cursor(
+            [
+                now.isoformat(),
+                now.isoformat(),
+                "00000000-0000-4000-8000-000000000001",
+                now.isoformat(),
+                "x",
+            ]
+        )
+        r = await c.get(
+            "/tasks/digest",
+            headers=h,
+            params={**_window(now - dt.timedelta(days=1), now), "cursor": cursor},
+        )
+        assert r.status_code == 422, r.text
+
+
 async def test_an_archived_task_is_kept_and_says_so() -> None:
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _owner(c)
@@ -600,8 +627,10 @@ async def test_an_archived_task_is_kept_and_says_so() -> None:
 
 
 async def test_terminal_state_order_and_reply_are_reported() -> None:
-    """The newest activity first; a finished task says it is finished; a
-    reply names the comment it answers."""
+    """The newest activity first, as REST answers the digest whole; a
+    finished task says it is finished; a reply names the comment it answers.
+    Only a paged read (MCP) orders by creation; on 9a3f49e5 REST did too,
+    and this read older before newer."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h = await _owner(c)
         cli, proj = await _client_and_project(c, h, "Order")
@@ -721,3 +750,43 @@ async def test_time_an_agent_logged_says_so() -> None:
             if e["kind"] == "time_entry"
         }
         assert got == {"human": False, "agent": True}
+
+
+async def test_rest_answers_every_task_whole_however_long_the_list() -> None:
+    """250 tasks titled in four-byte characters, about 1,165 bytes each on
+    the wire, and one of them with 250 comments: over REST, which the web
+    Diary reads whole, every task comes in the one answer with every event,
+    and there is no next page. The MCP tool pages the same operation by the
+    reader's budget (``OpCtx.page_bytes``); the web has none.
+
+    On 08cddf4f the page budget sat in the operation for every transport,
+    and the REST answer was the first page only: 12 tasks of 250, with
+    ``next_cursor`` set and nothing in the web that follows it."""
+    from mycelium_core.db import tenant_session
+    from mycelium_core.services import tasks as tasks_svc
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _owner(c)
+        me = (await c.get("/auth/me", headers=h)).json()
+        start = await _now()
+        titles: dict[str, str] = {}
+        async with tenant_session(h["X-Workspace-Id"], str(me["user_id"])) as s:
+            org, user = uuid.UUID(h["X-Workspace-Id"]), uuid.UUID(str(me["user_id"]))
+            for i in range(250):
+                title = f"{i} " + "\U0001f344" * 290
+                t = await tasks_svc.create_task(s, org_id=org, actor_id=user, title=title)
+                titles[str(t.id)] = title
+            busy = next(iter(titles))
+            for i in range(250):
+                await tasks_svc.add_comment(
+                    s, org_id=org, actor_id=user, task_id=uuid.UUID(busy), body=f"nota {i}"
+                )
+        d = await _digest(c, h, **_window(start, await _now() + dt.timedelta(seconds=1)))
+
+    assert {x["task_id"]: x["title"] for x in d["tasks"]} == titles
+    assert d.get("next_cursor") is None and not d.get("truncated")
+    (row,) = [x for x in d["tasks"] if x["task_id"] == busy]
+    comments = [e["text"] for e in row["events"] if e["kind"] == "comment"]
+    assert sorted(comments) == sorted(f"nota {i}" for i in range(250))
+    assert row["events_total"] == len(row["events"]) == 251
+    assert len(json.dumps(d, ensure_ascii=False).encode()) > 300_000, "the list is whole"

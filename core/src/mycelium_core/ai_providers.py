@@ -18,10 +18,43 @@ from typing import Protocol, runtime_checkable
 
 @dataclass(frozen=True)
 class LLMResult:
+    """An answer and what it consumed. The one place that says what each
+    count means; an adapter translates its provider's ``usage`` into it.
+
+    The prompt is split in kinds that do not overlap, because each is paid at
+    a price of its own: ``tokens_in`` is only what was paid as plain input.
+    ``prompt_tokens`` is their sum, for whoever wants the size of the prompt.
+    """
+
     text: str
     tokens_in: int
+    #: Everything generated, reasoning included.
     tokens_out: int
     model_id: str
+    #: Served from the provider's cache.
+    cache_read_tokens: int = 0
+    #: Written to the cache for the provider's default lifetime (Anthropic
+    #: five minutes, OpenAI thirty).
+    cache_write_tokens: int = 0
+    #: Written to the cache for one hour (Anthropic only).
+    cache_write_1h_tokens: int = 0
+    #: The part of ``tokens_out`` spent reasoning; ``None`` when the provider
+    #: does not say.
+    reasoning_tokens: int | None = None
+    #: Whose price list the call is charged on. ``None`` when the endpoint is
+    #: not one of the provider's own, so no list says what it cost.
+    provider_id: str | None = None
+    #: Where the provider says it ran the call, when residency has a price.
+    region: str | None = None
+
+    @property
+    def prompt_tokens(self) -> int:
+        return (
+            self.tokens_in
+            + self.cache_read_tokens
+            + self.cache_write_tokens
+            + self.cache_write_1h_tokens
+        )
 
 
 @dataclass(frozen=True)

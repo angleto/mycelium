@@ -206,3 +206,41 @@ async def test_the_route_wants_one_subject_and_a_known_role() -> None:
         assert (await _start(c, hooks, project="humus", role="chief")).status_code == 422
         # Somebody else's session, or none: not found, with nothing about it.
         assert (await _start(c, hooks, session_id=str(uuid.uuid4()))).status_code == 404
+
+
+async def test_the_start_says_the_scope_the_calls_it_names_need() -> None:
+    """The start context is given to whoever may list tasks, and its lines
+    name calls that ask for more: the scope each needs stands beside the
+    text, with the tools that ask for it, and only the ones the caller has
+    not. With ``list_tasks`` allowed and nothing said, the reader learned it
+    from the refusal of the call it was told to make (task 0fa73a5c)."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner = await _owner(c)
+        ids = await _site(c, owner)
+        for task_id in ids.values():
+            r = await c.get(f"/tasks/{task_id}", headers=owner)
+            r = await c.patch(
+                f"/tasks/{task_id}",
+                headers=owner,
+                json={
+                    "description": "what to do " * 4_000,
+                    "expected_version": r.json()["version"],
+                },
+            )
+            assert r.is_success, r.text
+        _, token = await _token(c, owner, "mcp")
+        me = (await c.get("/auth/me", headers=owner)).json()
+        got = {}
+        for scopes in (("tasks:read",), ("tasks:read", "search:read"), None):
+            scope = mcp_server._PRINCIPAL_SCOPE.set(scopes)  # type: ignore[arg-type]
+            try:
+                with _as_mcp(me, owner, token):
+                    got[scopes] = (await mcp_server.whoami(project="humus"))["start_context"]
+            finally:
+                mcp_server._PRINCIPAL_SCOPE.reset(scope)
+    named = {s: g.get("needs", {}) for s, g in got.items()}
+    assert named == {
+        ("tasks:read",): {"search:read": ["memory_search"]},
+        ("tasks:read", "search:read"): {},
+        None: {},
+    }

@@ -53,7 +53,7 @@ async def test_delete_comment_soft_deletes_from_list() -> None:
     task = await create_task(token=token, org_id=org, title="t")
     c = await add_comment(token=token, org_id=org, task_id=task["id"], body="to-delete")
 
-    before = await list_comments(token=token, org_id=org, task_id=task["id"])
+    before = (await list_comments(token=token, org_id=org, task_id=task["id"]))["items"]
     assert [row["id"] for row in before] == [c["id"]]
 
     out = await delete_comment(
@@ -61,7 +61,7 @@ async def test_delete_comment_soft_deletes_from_list() -> None:
     )
     assert out == {"id": c["id"], "version": c["version"] + 1, "deleted": True}
 
-    after = await list_comments(token=token, org_id=org, task_id=task["id"])
+    after = (await list_comments(token=token, org_id=org, task_id=task["id"]))["items"]
     assert c["id"] not in [row["id"] for row in after]
 
 
@@ -76,5 +76,5 @@ async def test_delete_comment_stale_version_conflicts() -> None:
             token=token, org_id=org, comment_id=c["id"], expected_version=c["version"] + 99
         )
 
-    still = await list_comments(token=token, org_id=org, task_id=task["id"])
+    still = (await list_comments(token=token, org_id=org, task_id=task["id"]))["items"]
     assert c["id"] in [row["id"] for row in still]

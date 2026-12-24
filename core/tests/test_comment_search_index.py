@@ -201,7 +201,7 @@ async def test_mcp_search_names_the_comment_that_found_the_task(_embedder: None)
     await stdio_agent(r.token, r.org_id)
     tid, cid = await _task_comment(r.org_id, r.user_id, "il fornitore conferma vulpendrax")
 
-    out = await search(token=r.token, org_id=str(r.org_id), q="vulpendrax")
+    out = await search(token=r.token, org_id=str(r.org_id), query="vulpendrax")
     rows = [h for h in out["hits"] if h.get("task_id") == str(tid)]
     assert len(rows) == 1, out
     assert rows[0]["comment_id"] == str(cid), out

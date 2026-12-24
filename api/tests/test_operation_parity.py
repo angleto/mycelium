@@ -28,6 +28,7 @@ from mycelium_core import operations as ops
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_mcp import tool_scopes
 from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_FIXED, TOOL_OPERATIONS
+from mycelium_mcp.row_pages import CURSOR_ARG
 from mycelium_mcp.step_key_arg import STEP_KEY_ARG
 from mycelium_mcp.worker_arg import WORKER_ARG
 
@@ -75,10 +76,15 @@ def _extras(name: str, op: ops.Operation) -> set[str]:
     (docs/adr/0115), unless the operation takes one of its own
     (``escalate_task``). The REST twin takes the same thing as a header.
     A write also takes the registry's ``idempotency_key``, an executor's step
-    key (task 3aa8edfe), which no REST twin takes yet."""
+    key (task 3aa8edfe), which no REST twin takes yet. A read whose answer can
+    hold a list takes the ``cursor`` its cut rows go on by (docs/adr/0064),
+    where the operation has none: REST answers the rows whole."""
     extra = _EXTRAS.get(name, set())
     if op.kind is ops.Kind.READ:
-        return extra
+        tool = _tools()[name]
+        return extra | (
+            {CURSOR_ARG} if getattr(tool.fn, "__rows_cursor__", None) == "added" else set()
+        )
     if STEP_KEY_ARG not in op.params.model_fields:
         extra = extra | {STEP_KEY_ARG}
     if WORKER_ARG in op.params.model_fields:
@@ -1098,6 +1104,10 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "propose_suggestion_instructions",
         "protect_note",
         "purge_comment",
+        # Not an operation: its scope follows the kind of text its cursor
+        # names, which an operation's static access cannot state, and it
+        # reads on in the MCP read budget, which the web does not have.
+        "read_text",
         "recompute_schedule",
         "record_task_artifact",
         "reject_email_draft",

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 import pytest
 from _fake_attachment_store import FakeAttachmentStore
+from _upload_samples import IMAGE_UPLOADS
 from sqlalchemy import select, text
 
 import mycelium_core.db as _db
@@ -88,7 +89,7 @@ class _Seed:
     p2: uuid.UUID
 
 
-async def _seed(store: FakeAttachmentStore) -> _Seed:
+async def _seed(store: FakeAttachmentStore, payload: bytes = _PAYLOAD) -> _Seed:
     async with admin_session() as s:
         r = await signup(
             s,
@@ -118,12 +119,12 @@ async def _seed(store: FakeAttachmentStore) -> _Seed:
             task_id=task.id,
             filename=_FILENAME,
             mime_type="application/octet-stream",
-            data=_PAYLOAD,
+            data=payload,
         )
         key = att.storage_key
     # The upload path is the reference implementation of "correct".
     assert key == f"org/{org}/client/{c1.id}/tasks/{task.id}/{att.id}/{_FILENAME}"
-    assert await store.get(key) == _PAYLOAD
+    assert await store.get(key) == payload
     return _Seed(
         org=org, user=user, task=task.id, att=att.id, key=key, c1=c1.id, c2=c2.id, p2=p2.id
     )
@@ -136,9 +137,14 @@ async def _stored_key(seed: _Seed) -> str | None:
         return row.storage_key
 
 
-async def test_flat_legacy_key_is_rekeyed(_store: FakeAttachmentStore) -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [_PAYLOAD, *(d for _, d in IMAGE_UPLOADS.values())],
+    ids=["bytes", *IMAGE_UPLOADS],
+)
+async def test_flat_legacy_key_is_rekeyed(_store: FakeAttachmentStore, payload: bytes) -> None:
     """The pre-hierarchy shape: storage_key is the bare attachment id."""
-    seed = await _seed(_store)
+    seed = await _seed(_store, payload)
     async with tenant_session(str(seed.org), str(seed.user)) as s:
         await s.execute(
             text("UPDATE attachments SET storage_key = :k WHERE id = :i"),
@@ -153,7 +159,7 @@ async def test_flat_legacy_key_is_rekeyed(_store: FakeAttachmentStore) -> None:
     # The client never changed, so the expected key is the one the
     # upload path had built.
     assert await _stored_key(seed) == seed.key
-    assert await _store.get(seed.key) == _PAYLOAD
+    assert await _store.get(seed.key) == payload
     assert str(seed.att) not in _store.objects
 
 

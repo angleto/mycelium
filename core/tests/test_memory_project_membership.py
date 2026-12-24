@@ -29,7 +29,7 @@ from collections.abc import Iterator
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
@@ -107,7 +107,14 @@ async def _note_blobs(org: uuid.UUID, user: uuid.UUID, note_id: uuid.UUID) -> se
         part_ids = [str(p.id) for p in await np.list_parts(s, org_id=org, note_id=note_id)]
         rows = await s.execute(
             select(BlobSource.blob_id).where(
-                BlobSource.source_kind == "note_part", BlobSource.source_id.in_(part_ids)
+                or_(
+                    and_(BlobSource.source_kind == "note_part", BlobSource.source_id.in_(part_ids)),
+                    # The title is a source of its own (docs/adr/0133).
+                    and_(
+                        BlobSource.source_kind == "note_title",
+                        BlobSource.source_id == str(note_id),
+                    ),
+                )
             )
         )
         return set(rows.scalars().all())

@@ -176,6 +176,29 @@ async def test_an_unknown_inner_key_is_named_with_the_tool_and_an_example() -> N
     assert "describe_tools(['count_tasks'])" in err["hint"]
 
 
+async def test_the_old_short_name_of_the_search_query_is_pointed_at_the_new_one() -> None:
+    """``search`` took ``q`` until 2026-12-23. A caller that still sends it is
+    refused like any unpublished key, and corrected in one step.
+
+    Observed failing on 062028bc, where ``q`` was the published name."""
+    res = await execute_tool(name="search", arguments={"q": "x", "limit": 5})
+    err = res["error"]
+    assert err["unknown"] == ["q"]
+    assert "did you mean 'query'" in err["detail"]
+    assert err["example"] == "execute_tool(name='search', arguments={'query': 'x', 'limit': 5})"
+
+
+async def test_the_search_tools_ask_for_the_query_and_nothing_else() -> None:
+    """The two tools a reader alternates between publish the same required set.
+
+    Observed failing on 062028bc: ``['q']`` for one, ``['operation_id',
+    'query']`` for the other, and 75 of 408 searches of agents refused for it
+    (Claude Code transcripts, 13 to 23 December 2026)."""
+    shown = await describe_tools(["search", "memory_search"])
+    required = {t["name"]: t["inputSchema"]["required"] for t in shown}
+    assert required == {"search": ["query"], "memory_search": ["query"]}
+
+
 async def test_a_tool_with_no_arguments_refuses_any() -> None:
     res = await execute_tool(name="memory_status", arguments={"verbose": True})
     err = res["error"]

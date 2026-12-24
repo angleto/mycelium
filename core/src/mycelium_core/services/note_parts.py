@@ -41,7 +41,7 @@ from mycelium_core.models.identity import Identity
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash, NotePartUIState
-from mycelium_core.services import audit, note_search, text_patch
+from mycelium_core.services import audit, note_derivation, note_lineage, note_search, text_patch
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.note_part_rows import (
     FromBin,
@@ -606,7 +606,11 @@ async def update_part(
         entity="note_part",
         entity_id=part_id,
         action="update",
-        diff={k: str(v) for k, v in values.items()},
+        # The names of the fields, not their values: the log is append-only,
+        # and a body written here was the one copy of a note's words that no
+        # erasure could find once the part was deleted for good
+        # (docs/adr/0106). The words are in the note's revision above.
+        diff={"note_id": str(part.note_id), "fields": sorted(values)},
     )
     return new_version
 
@@ -1300,11 +1304,11 @@ async def merge_notes(
     returns the target unchanged. A source in the trash that was not merged
     into this target is refused as any note in the trash is.
 
-    Both notes are locked first, in the order of their ids, and read once
-    held. Without it two merges of one source into two targets both went
-    through and split its text from its email, and a merge into a note that
-    another merge was emptying left the text in the trash (seen on
-    2026-12-21).
+    Both notes are locked first, with what their text came from, in the
+    order ``note_lineage.hold_lineage`` gives, and read once held. Without
+    it two merges of one source into two targets both went through and
+    split its text from its email, and a merge into a note that another
+    merge was emptying left the text in the trash (seen on 2026-12-21).
 
     Refuses self-merge and cross-org merges; both raise DOMAIN_ERROR.
     Single transaction (the caller's session.flush() commits the
@@ -1317,11 +1321,18 @@ async def merge_notes(
     if source_note_id == target_note_id:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
+    # Both notes, and every note their text came from, in the order every
+    # writer and the erasure hold them: the erasure of an origin of the
+    # source holds that origin and then waits for the source, so a merge that
+    # held the source first and then waited for the origin deadlocked with it
+    # (docs/adr/0106, services.note_lineage). The two notes the merge
+    # rewrites are held FOR NO KEY UPDATE, their origins FOR KEY SHARE.
+    await note_lineage.hold_lineage(
+        session, (), exclusive=[source_note_id, target_note_id], require=False
+    )
     await session.execute(
         select(Note)
         .where(Note.id.in_([source_note_id, target_note_id]), Note.org_id == org_id)
-        .order_by(Note.id)
-        .with_for_update(key_share=True, of=Note)
         .execution_options(populate_existing=True)
     )
     # Idempotency: a re-run against an already-merged (soft-deleted) source
@@ -1355,6 +1366,11 @@ async def merge_notes(
     source_parts = await list_parts(session, org_id=org_id, note_id=source_note_id)
     target_parts = await list_parts(session, org_id=org_id, note_id=target_note_id)
     next_ord = (target_parts[-1].ord + 1) if target_parts else 0
+    # Before the move: an erasure of the source, or of what it came from,
+    # names the target by this (docs/adr/0106).
+    await note_derivation.record_moved_parts(
+        session, org_id=org_id, from_note_id=source_note_id, into_note_id=target_note_id
+    )
     # Move each source part to the target: keep the body / lang, reset
     # ``ord`` to land at the tail, stamp ``merged_from_note_id``.
     for offset, sp in enumerate(source_parts):
@@ -1372,6 +1388,13 @@ async def merge_notes(
         # index to the target note (the resync refreshes note_id + project
         # without re-embedding when the body is unchanged).
         note_search.mark_note_part_dirty(session, sp.id)
+    # The UPDATE above bypasses the session, whose copies of the moved parts
+    # still say where they were: the revisions below would photograph them at
+    # their old place, and restoring the target's revision put two parts at
+    # one ``ord`` and failed at commit (seen by the erasure matrix of
+    # docs/adr/0106, 22 December 2026). Read again when next used.
+    for sp in source_parts:
+        session.expire(sp)
     # The moved parts' annotations now belong to the target note: their blobs
     # take its project and tags (docs/adr/0120). Lazy import, as for the
     # other indexes this module tells.

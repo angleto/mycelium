@@ -75,6 +75,7 @@ Surface = Literal["rest", "mcp"]
 #: registry; ``search_tools`` reads a bound tool's domain from here.
 DOMAINS: frozenset[str] = frozenset(
     {
+        "agents",
         "annotations",
         "attention",
         "billing",
@@ -97,6 +98,7 @@ DOMAINS: frozenset[str] = frozenset(
 #: operations; :func:`load_all` imports every one, which is what a parity
 #: check needs before it can say what is unbound.
 OPERATION_MODULES: tuple[str, ...] = (
+    "mycelium_core.operations.agents",
     "mycelium_core.operations.billing",
     "mycelium_core.operations.connections",
     "mycelium_core.operations.decisions",
@@ -133,7 +135,8 @@ class OpCtx:
     assistant bound, both of which the gate already lets through to every
     key. The gate decides whether the operation runs at all; ``scope`` is for
     an operation whose answer is assembled from several kinds of data, so it
-    can leave out the parts the caller may not read (see :meth:`may`)."""
+    can leave out the parts the caller may not read (see :meth:`may`).
+    ``page_bytes`` is how much of a list the caller's reader can take."""
 
     session: AsyncSession
     org_id: uuid.UUID
@@ -141,6 +144,11 @@ class OpCtx:
     project_id: uuid.UUID | None = None
     agent_token_id: uuid.UUID | None = None
     scope: frozenset[str] | None = None
+    #: The bytes a page of a list may take, for a transport whose reader has
+    #: a budget (MCP: ``text_window.READ_BUDGET_BYTES``); None for one that
+    #: reads an answer whole (REST, which the web renders in full). An
+    #: operation that lists passes it to ``text_window.page``.
+    page_bytes: int | None = None
 
     def may(self, key: str) -> bool:
         """Whether the caller holds scope ``key``. Default-deny for a key the

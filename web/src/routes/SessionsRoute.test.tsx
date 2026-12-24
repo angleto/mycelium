@@ -37,6 +37,9 @@ function row(id: string, over: Partial<Row>): Row {
     session_id: `00000000-0000-4000-8000-0000000000${id}`,
     worker_ids: [`00000000-0000-4000-8000-0000000001${id}`],
     agent: 'claude_code',
+    agent_name: 'Claude Code',
+    reported_by: 'hooks',
+    missing_capabilities: [],
     project: null,
     machine: 'lab',
     title: null,
@@ -443,6 +446,7 @@ describe('SessionsRoute multi-harness rows', () => {
       page([
         row('b1', {
           agent: 'agy',
+          agent_name: 'Antigravity (agy)',
           project: 'mycelium',
           model: 'gemini-4-neon-high',
           missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],
@@ -451,6 +455,7 @@ describe('SessionsRoute multi-harness rows', () => {
         }),
         row('b2', {
           agent: 'codex',
+          agent_name: 'Codex',
           project: 'humus',
           model: 'gpt-5-codex',
           missing_capabilities: ['live_registry', 'wake', 'hub_session_id'],

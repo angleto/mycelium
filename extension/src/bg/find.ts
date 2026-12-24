@@ -10,7 +10,11 @@
 //      Its semantic leg is time-boxed by the server and degrades to text
 //      matches, and when that happens the panel says so rather than
 //      presenting a thinner answer as the whole answer;
-//   3. RECENTS, when there is no query at all.
+//   3. RECENTS, when there is no query at all. The store keeps a kind and
+//      an id per row, never a title: each row's title is asked of the API
+//      when the list is shown, and a row it no longer answers for leaves
+//      the list and the store (web/src/shared/recents.ts). The pinned item
+//      is shown the same way.
 //
 // What this deliberately does NOT do is hold a copy of the workspace to
 // filter locally. The app's palette fetches every task AND every note
@@ -18,8 +22,16 @@
 // loaded them and is not affordable here, where the panel must paint in
 // the time it takes to press a key.
 
-import { RESOLVE_ID, lookupPath, searchClickBody, SEARCH_CLICK_PATH, withRecent } from '@shared'
-import type { LookupOut, RecentItem } from '@shared'
+import {
+  RESOLVE_ID,
+  lookupPath,
+  resolveRecent,
+  searchClickBody,
+  SEARCH_CLICK_PATH,
+  withRecent,
+  withoutRecents,
+} from '@shared'
+import type { LookupMatch, LookupOut, RecentRef } from '@shared'
 import { call } from './api'
 import { entityRoute } from './config'
 import { parseQuery } from '../shared/query'
@@ -65,17 +77,62 @@ export function hitsOf(answer: SearchAnswer): SearchHit[] {
   return Array.isArray(answer?.hits) ? answer.hits : []
 }
 
-/** A stored recents row carries only what the shared contract defines;
- *  the code is derived rather than stored, so a change to how a code is
- *  formed does not leave old rows showing the old shape. */
-function rowFromRecent(item: RecentItem): EntityRow {
+/** A row for an entity the lookup resolved: the code branch's answer, a
+ *  recent item, the pinned item. */
+function rowFromMatch(match: LookupMatch): EntityRow {
   return {
-    kind: item.kind,
-    id: item.id,
-    title: item.title,
-    code: code(item.id),
-    route: item.route,
+    kind: match.kind,
+    id: match.id,
+    title: match.title ?? code(match.id),
+    code: code(match.id),
+    route: entityRoute(match.kind, code(match.id)),
+    state: match.state_name,
+    isArchived: match.is_archived,
   }
+}
+
+/** The stored items as they may be shown now, in their order: each one's
+ *  title asked of the API, the ones it no longer answers for in ``gone``,
+ *  and the ones whose request failed in neither, hidden this time and
+ *  kept. At most RECENTS_MAX requests, issued together. */
+async function resolveRefs(
+  conn: StoredConnection,
+  refs: readonly RecentRef[],
+): Promise<{ rows: EntityRow[]; gone: RecentRef[] }> {
+  const answers = await Promise.all(
+    refs.map((ref) =>
+      call<LookupOut>(conn, lookupPath(ref.id, { ...RESOLVE_ID, kinds: [ref.kind] })),
+    ),
+  )
+  const rows: EntityRow[] = []
+  const gone: RecentRef[] = []
+  refs.forEach((ref, i) => {
+    const answer = answers[i]
+    const r = resolveRecent(ref, answer?.ok ? answer.data : null)
+    if (r.state === 'shown') rows.push(rowFromMatch(r.match))
+    else if (r.state === 'gone') gone.push(ref)
+  })
+  return { rows, gone }
+}
+
+async function recentRows(conn: StoredConnection): Promise<EntityRow[]> {
+  const { rows, gone } = await resolveRefs(conn, await storage.recents(conn.workspaceId))
+  if (gone.length) {
+    // Read again: an open may have been recorded while the lookups ran.
+    const now = await storage.recents(conn.workspaceId)
+    await storage.setRecents(conn.workspaceId, withoutRecents(now, gone))
+  }
+  return rows
+}
+
+/** The pinned item as it may be shown now, or null. Unpinned once the API
+ *  no longer answers for it; kept, and not shown, when the request failed. */
+export async function pinnedRow(conn: StoredConnection): Promise<EntityRow | null> {
+  const ref = await storage.pinned(conn.workspaceId)
+  if (!ref) return null
+  const { rows, gone } = await resolveRefs(conn, [ref])
+  if (gone.length) await storage.setPinned(conn.workspaceId, null)
+  return rows[0] ?? null
 }
 
 function rowFromHit(hit: SearchHit, rank: number): EntityRow | null {
@@ -152,8 +209,10 @@ export async function query(
   const parsed = parseQuery(q)
   const needle = parsed.text.trim()
   if (!needle && !parsed.tags.length && !parsed.scope) {
-    const recent = await storage.recents(conn.workspaceId)
-    return { ok: true, data: { rows: recent.map(rowFromRecent), rankedCount: 0, degraded: false } }
+    return {
+      ok: true,
+      data: { rows: await recentRows(conn), rankedCount: 0, degraded: false },
+    }
   }
 
   const rows: EntityRow[] = []
@@ -170,15 +229,7 @@ export async function query(
     )
     if (res.ok) {
       for (const match of res.data.matches) {
-        const row: EntityRow = {
-          kind: match.kind,
-          id: match.id,
-          title: match.title ?? code(match.id),
-          code: code(match.id),
-          route: entityRoute(match.kind, code(match.id)),
-          state: match.state_name,
-          isArchived: match.is_archived,
-        }
+        const row = rowFromMatch(match)
         if (!seen.has(row.route)) {
           seen.add(row.route)
           rows.push(row)
@@ -260,9 +311,8 @@ export async function opened(
   q: string,
   rankedCount: number,
 ): Promise<void> {
-  const item: RecentItem = { kind: row.kind, id: row.id, title: row.title, route: row.route }
   const before = await storage.recents(conn.workspaceId)
-  await storage.setRecents(conn.workspaceId, withRecent(before, item))
+  await storage.setRecents(conn.workspaceId, withRecent(before, { kind: row.kind, id: row.id }))
 
   if (row.rank === undefined) return
   void call(conn, SEARCH_CLICK_PATH, {

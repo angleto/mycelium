@@ -10,7 +10,7 @@ An ``AdjudicationStep`` is one event in that process with a polymorphic
 the audit log and the convergence detector; a strategy populates only
 the kinds it produces.
 
-Org-scoped + RLS like every tenant table (docs/adr/0002, 0007). The
+Org-scoped + RLS like every tenant table (docs/adr/0002, 0015). The
 adjudication carries ``VersionMixin`` for optimistic concurrency on
 status/outcome transitions; the step is append-only (no version).
 """

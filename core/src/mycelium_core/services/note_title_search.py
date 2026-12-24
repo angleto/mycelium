@@ -178,6 +178,13 @@ async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
             .where(NoteTitleIndexPointer.note_id == note_id)
             .values(content_hash=digest)
         )
+        # And with the facets the note got since, as an edit does for a part.
+        await note_search.add_missing_blob_tags(
+            session,
+            org_id=org_id,
+            blob_ids=[pointer.blob_id],
+            tag_ids=await note_search.index_tag_ids(session, org_id=org_id, note_id=note_id),
+        )
         return
 
     blob_id = uuid.uuid4()

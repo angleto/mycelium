@@ -10,6 +10,7 @@ external IMAP/SMTP boundary is a seam (tests pass a fake).
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
@@ -378,6 +379,14 @@ async def _resolve_connector(
     return connector_for(account, secret)
 
 
+def _message_id_sha256(message_id: str) -> bytes:
+    """What a tombstone keeps of a ``Message-ID``: the digest the erasure
+    computes in SQL, ``sha256(convert_to(btrim(message_id), 'UTF8'))``
+    (``services.note_erasure``). ``btrim`` with no argument strips spaces
+    only, so this does too."""
+    return hashlib.sha256(message_id.strip(" ").encode("utf-8")).digest()
+
+
 async def sync_account(
     session: AsyncSession,
     *,
@@ -415,9 +424,28 @@ async def sync_account(
         .scalars()
         .all()
     )
+    # A message whose note was erased is a tombstone that kept only the
+    # SHA-256 of its Message-ID (docs/adr/0106): listed again under another
+    # provider id (a reset UIDVALIDITY), it is recognised by that and stays
+    # out.
+    erased = set(
+        (
+            await session.execute(
+                select(EmailMessage.erased_message_id_sha256).where(
+                    EmailMessage.account_id == account_id,
+                    EmailMessage.erased_message_id_sha256.is_not(None),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     created = 0
     for m in fetched:
         if m.provider_message_id in known:
+            continue
+        if m.message_id and _message_id_sha256(m.message_id) in erased:
+            known.add(m.provider_message_id)
             continue
         session.add(
             EmailMessage(
@@ -548,10 +576,17 @@ async def ingest_account_to_memory(
                 .where(
                     EmailMessage.account_id == account_id,
                     EmailMessage.is_bulk.is_(False),
+                    EmailMessage.erased_at.is_(None),
                     not_ingested,
                 )
                 .order_by(EmailMessage.received_at.desc())
                 .limit(cap)
+                # Held until the blobs are written: an erasure of a note made
+                # from one of these messages turns it into a tombstone with an
+                # UPDATE, which waits for this, and then deletes the blob
+                # written here (services.note_erasure). An erasure that holds
+                # the row first leaves it out of this list once it commits.
+                .with_for_update(read=True)
             )
         )
         .scalars()
@@ -622,7 +657,7 @@ async def list_messages(
     account_id: uuid.UUID | None = None,
     linked: bool | None = None,
 ) -> list[EmailMessage]:
-    stmt = select(EmailMessage)
+    stmt = select(EmailMessage).where(EmailMessage.erased_at.is_(None))
     if account_id is not None:
         stmt = stmt.where(EmailMessage.account_id == account_id)
     if linked is True:
@@ -637,7 +672,13 @@ async def get_message(
     session: AsyncSession, *, org_id: uuid.UUID, message_id: uuid.UUID
 ) -> EmailMessage:
     m = (
-        await session.execute(select(EmailMessage).where(EmailMessage.id == message_id))
+        await session.execute(
+            select(EmailMessage).where(
+                EmailMessage.id == message_id,
+                # A tombstone (docs/adr/0106) is not a message any more.
+                EmailMessage.erased_at.is_(None),
+            )
+        )
     ).scalar_one_or_none()
     if m is None:
         raise NotFoundError(MessageCode.EMAIL_MESSAGE_NOT_FOUND)
@@ -690,12 +731,13 @@ async def _claim(
     that skips this.
     """
     column = EmailMessage.linked_note_id if model is Note else EmailMessage.linked_task_id
-    read = select(EmailMessage).where(EmailMessage.id == message_id)
+    # A tombstone (docs/adr/0106) is no message: it cannot become a
+    # note or a task again.
+    this = (EmailMessage.id == message_id, EmailMessage.erased_at.is_(None))
+    read = select(EmailMessage).where(*this)
     read = read.execution_options(populate_existing=True)
     while True:
-        target_id = (
-            await session.execute(select(column).where(EmailMessage.id == message_id))
-        ).scalar_one_or_none()
+        target_id = (await session.execute(select(column).where(*this))).scalar_one_or_none()
         if target_id is None:
             attempt = await session.begin_nested()
             message = (await session.execute(read.with_for_update())).scalar_one_or_none()
@@ -1077,6 +1119,7 @@ async def enqueue_pending_drafts(
                 .where(
                     EmailMessage.account_id == account_id,
                     EmailMessage.is_bulk.is_(False),
+                    EmailMessage.erased_at.is_(None),
                     not_jobbed,
                 )
                 .order_by(EmailMessage.received_at.desc())
@@ -1088,7 +1131,9 @@ async def enqueue_pending_drafts(
     )
     for mid in rows:
         session.add(
-            EmailResponderJob(org_id=org_id, user_id=user_id, message_id=mid, status="pending")
+            EmailResponderJob(
+                org_id=org_id, user_id=user_id, message_id=mid, status="pending", on_demand=False
+            )
         )
     await session.flush()
     return len(rows)
@@ -1113,7 +1158,9 @@ async def enqueue_draft(
     ).scalar_one_or_none()
     if existing is not None:
         return existing.id
-    job = EmailResponderJob(org_id=org_id, user_id=actor_id, message_id=msg.id, status="pending")
+    job = EmailResponderJob(
+        org_id=org_id, user_id=actor_id, message_id=msg.id, status="pending", on_demand=True
+    )
     session.add(job)
     await session.flush()
     return job.id

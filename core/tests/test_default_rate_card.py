@@ -42,8 +42,8 @@ def _model() -> str:
 async def _seed_default(
     model_id: str,
     *,
-    cost_in: str = "1",
-    cost_out: str = "2",
+    price_in: str = "1",
+    price_out: str = "2",
     markup: str = "1",
     provider: str = "scaleway",
 ) -> None:
@@ -53,8 +53,8 @@ async def _seed_default(
             DefaultRateCard(
                 model_id=model_id,
                 provider=provider,
-                provider_cost_per_input=Decimal(cost_in),
-                provider_cost_per_output=Decimal(cost_out),
+                credits_per_input=Decimal(price_in),
+                credits_per_output=Decimal(price_out),
                 markup=Decimal(markup),
             )
         )
@@ -64,7 +64,7 @@ async def _seed_default(
 async def test_our_key_bills_via_fleet_default_idempotent() -> None:
     org, user = await _org()
     model = _model()
-    await _seed_default(model, cost_in="1", cost_out="2", markup="1")
+    await _seed_default(model, price_in="1", price_out="2", markup="1")
     async with tenant_session(str(org), str(user)) as s:
         await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(100))
         r1 = await billing.meter_if_billable(
@@ -120,7 +120,7 @@ async def test_our_key_without_any_card_stays_free() -> None:
 async def test_per_org_override_beats_default() -> None:
     org, user = await _org()
     model = _model()
-    await _seed_default(model, cost_in="1", cost_out="1", markup="1")
+    await _seed_default(model, price_in="1", price_out="1", markup="1")
     async with tenant_session(str(org), str(user)) as s:
         await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(100))
         # Per-org override: more expensive than the default.
@@ -130,7 +130,7 @@ async def test_per_org_override_beats_default() -> None:
             actor_id=user,
             model_id=model,
             provider="scaleway",
-            values={"provider_cost_per_input": Decimal(5), "markup": Decimal(1)},
+            values={"credits_per_input": Decimal(5)},
         )
         rec = await billing.meter_if_billable(
             s,
@@ -151,7 +151,7 @@ async def test_two_orgs_inherit_same_fleet_default() -> None:
     a_org, a_user = await _org()
     b_org, b_user = await _org()
     model = _model()
-    await _seed_default(model, cost_in="1", cost_out="2", markup="1")
+    await _seed_default(model, price_in="1", price_out="2", markup="1")
     async with tenant_session(str(a_org), str(a_user)) as s:
         await billing.grant_credits(s, org_id=a_org, actor_id=a_user, amount=Decimal(100))
         ra = await billing.meter_if_billable(
@@ -185,7 +185,7 @@ async def test_two_orgs_inherit_same_fleet_default() -> None:
 async def test_byok_unaffected_by_default() -> None:
     org, user = await _org()
     model = _model()
-    await _seed_default(model, cost_in="999", cost_out="999", markup="1")
+    await _seed_default(model, price_in="999", price_out="999", markup="1")
     async with tenant_session(str(org), str(user)) as s:
         await billing.grant_credits(s, org_id=org, actor_id=user, amount=Decimal(10))
         rec = await billing.meter_if_billable(

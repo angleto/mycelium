@@ -45,8 +45,8 @@ write, the worker skips the stale row.
 Project scoping
 ---------------
 Task blobs are stored with ``project_id=NULL`` and live in the org-wide
-search surface. ``memory.retrieve`` keeps its per-project predicate for
-note blobs; the unified ``/search`` endpoint runs a separate retrieve
+search surface. ``memory.retrieve`` narrows note blobs to the project a
+caller names; the unified ``/search`` endpoint runs a separate retrieve
 with ``project_id=None`` for ``kind=task`` so task hits are not filtered
 out by an active project context. Project filtering on task search is
 exposed via the project tag id (faceted, not by column).
@@ -643,7 +643,7 @@ async def sync_task_blob_tags(
     door open to a person and to an assistant), the row does not record
     whether it was inherited or curated, and a resync that made the set equal
     the task's would delete by hand what was added by hand. That is the rule
-    the note indexer already follows (``note_search._add_missing_blob_tags``),
+    the note indexer already follows (``note_search.add_missing_blob_tags``),
     and its cost is the same: a facet detached from the task stays on the
     blob. The ``memory_channel`` tag is a facet and so is kept. Blobs not yet
     created have no pointer and are left to the creation path, which reads
@@ -826,7 +826,7 @@ class UnifiedHit:
     title: str | None
     snippet: str | None
     score: float
-    # Which boundary this hit was retrieved under: 'org' (whole workspace)
+    # Which filter this hit was retrieved under: 'org' (whole workspace)
     # or 'project' (the caller's project). The task branch is org-wide by
     # default even when project_id is set -- so an agent that passes
     # project_id can SEE that its task hits are NOT project-scoped, instead
@@ -947,7 +947,7 @@ async def search_unified_with_meta(
     stopping at its first page).
 
     Project scoping is split per kind and each hit carries a ``scope``
-    ('org' | 'project') saying which boundary it was retrieved under, so a
+    ('org' | 'project') saying which filter it was retrieved under, so a
     caller passing ``project_id`` is never misled about what was scoped.
     ``note`` / ``blob`` hits run against the caller's project when
     ``project_id`` is set (scope 'project'), across every perimeter when it

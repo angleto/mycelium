@@ -28,7 +28,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
-from tests_helpers import as_agent, stdio_agent
+from tests_helpers import as_agent, stdio_agent, written_by_a_model
 
 from mycelium_core import operations as ops
 from mycelium_core.db import admin_session
@@ -38,7 +38,7 @@ from mycelium_mcp.gateway import execute_tool
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import (
     _PRINCIPAL,
-    _TASK_DESCRIPTION_CHARS,
+    _TASK_DESCRIPTION_HEAD_BYTES,
     create_task,
     get_task,
     list_tasks,
@@ -94,19 +94,21 @@ async def _task_with_description(token: str, org_id: str, body: str) -> str:
 async def test_get_task_caps_a_long_description_and_says_so() -> None:
     """A cut that does not announce itself is worse than an absent field: the
     caller cannot tell a description that ends there from one that was cut,
-    and will act on the cut as if it were the whole. Same contract as
-    ``_blob``'s ``text_truncated`` / ``text_chars``.
+    and will act on the cut as if it were the whole. Since task 0fa73a5c the
+    head is the read budget's (``read_budget``), so it is counted in bytes
+    and carries the cursor that reads on.
 
     Observed failing on 2026-09-17 against the uncapped serializer (``get_task``
     passing ``snippet_chars=None``): ``assert 1700 == 1200``."""
     token, org_id, _uid = await _org()
-    body = "x" * (_TASK_DESCRIPTION_CHARS + 500)
+    body = "x" * (_TASK_DESCRIPTION_HEAD_BYTES + 500)
     tid = await _task_with_description(token, org_id, body)
 
     got = await get_task(token=token, org_id=org_id, task_id=tid)
-    assert len(got["description"]) == _TASK_DESCRIPTION_CHARS
+    assert len(got["description"]) == _TASK_DESCRIPTION_HEAD_BYTES
     assert got["description_truncated"] is True
-    assert got["description_chars"] == len(body)
+    assert got["description_bytes"] == len(body)
+    assert got["description_cursor"]
 
 
 async def test_a_short_description_is_not_marked_truncated() -> None:
@@ -118,15 +120,15 @@ async def test_a_short_description_is_not_marked_truncated() -> None:
     got = await get_task(token=token, org_id=org_id, task_id=tid)
     assert got["description"] == "short enough"
     assert "description_truncated" not in got
-    assert "description_chars" not in got
+    assert "description_bytes" not in got
 
 
 async def test_full_description_is_reachable_inline() -> None:
-    """The cap is a default, never data loss. The other way to the whole text
-    is ``get_text_block_capability``, which writes it to a file instead of
-    into the conversation."""
+    """The cap is a default, never data loss. The other ways to the whole text
+    are ``read_text`` from the cursor and ``get_text_block_capability``, which
+    writes it to a file instead of into the conversation."""
     token, org_id, _uid = await _org()
-    body = "y" * (_TASK_DESCRIPTION_CHARS + 500)
+    body = "y" * (_TASK_DESCRIPTION_HEAD_BYTES + 500)
     tid = await _task_with_description(token, org_id, body)
 
     got = await get_task(token=token, org_id=org_id, task_id=tid, full_description=True)
@@ -275,7 +277,9 @@ async def test_the_short_id_of_a_proposal_goes_back_to_the_review_tools() -> Non
             text="what a small model wrote",
         )
         n.review_state = "proposed"
-        n.origin_model_id = "small"
+        await written_by_a_model(
+            s, org_id=uuid.UUID(org_id), actor_id=user_id, note=n, model="small"
+        )
         await s.flush()
     async with _as_principal(org):
         pending = await execute_tool(name="garden_review_pending", arguments={})
@@ -328,7 +332,7 @@ async def test_the_token_free_read_accepts_the_short_id_it_was_pointed_at() -> N
             arguments={
                 "task_id": created["id"],
                 "expected_version": created["version"],
-                "description": "d" * (_TASK_DESCRIPTION_CHARS + 100),
+                "description": "d" * (_TASK_DESCRIPTION_HEAD_BYTES + 100),
             },
         )
         capability = await execute_tool(
@@ -366,7 +370,7 @@ async def test_the_search_meta_keeps_its_shape_when_nothing_matched() -> None:
     async with _as_principal(org):
         empty = await execute_tool(
             name="search",
-            arguments={"q": "zzzzzzzz-no-such-thing-zzzzzzzz", "operation_id": "econ-empty"},
+            arguments={"query": "zzzzzzzz-no-such-thing-zzzzzzzz", "operation_id": "econ-empty"},
         )
     assert empty["hits"] == []
     assert "model_id" in empty["meta"]
@@ -388,7 +392,8 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
     src = Path(server_mod.__file__).read_text()
     out: dict[str, set[str]] = {}
     for chunk in re.split(r"\n@mcp\.tool\(\)\n", src)[1:]:
-        m = re.match(r"(?:async )?def (\w+)\(([^)]*)\)", chunk, re.S)
+        # Not only right under the decorator: a tool may carry a second one.
+        m = re.match(r"(?:@.*?\n)?(?:async )?def (\w+)\(([^)]*)\)", chunk, re.S)
         if not m:
             continue
         tool, params = m.group(1), m.group(2)
@@ -423,6 +428,9 @@ _NOT_AN_ENTITY_ID = {
     "decision_id",
     "account_id",
     "annotation_id",
+    # A machine that starts agents and an order to start one (docs/adr/0121).
+    "machine_id",
+    "order_id",
     "assignee_id",
     "attachment_id",
     "blob_id",

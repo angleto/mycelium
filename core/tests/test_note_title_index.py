@@ -24,9 +24,11 @@ from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobT
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
+from mycelium_core.models.tag import TagKind
 from mycelium_core.services import (
     entity_revisions,
     memory,
+    note_erasure,
     note_parts,
     note_search,
     note_title_search,
@@ -107,6 +109,22 @@ async def _parts(ids: Ids, note_id: uuid.UUID) -> list[str]:
         return sorted(t or "" for t in rows.scalars())
 
 
+async def _title_tags(ids: Ids, note_id: uuid.UUID) -> set[uuid.UUID]:
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        return set(
+            (
+                await s.execute(
+                    select(MemoryBlobTag.tag_id)
+                    .join(
+                        NoteTitleIndexPointer,
+                        NoteTitleIndexPointer.blob_id == MemoryBlobTag.blob_id,
+                    )
+                    .where(NoteTitleIndexPointer.note_id == note_id)
+                )
+            ).scalars()
+        )
+
+
 async def _title_blobs(ids: Ids) -> int:
     """The title blobs of the workspace, with or without a pointer."""
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
@@ -124,6 +142,7 @@ async def _search(
 ) -> list[task_search.UnifiedHit]:
     args: dict[str, object] = {
         "project_id": None,
+        "tag_ids": [],
         "limit": 10,
         "include_archived": False,
         "include_deleted": False,
@@ -136,7 +155,6 @@ async def _search(
             actor_id=ids[1],
             query=query,
             kinds=list(kinds),
-            tag_ids=[],
             channel_keys=[],
             operation_id=uuid.uuid4().hex,
             **args,  # type: ignore[arg-type]
@@ -322,18 +340,22 @@ async def test_a_note_scoped_out_has_no_title_indexed() -> None:
         assert await _title_blobs(ids) == (0 if expected is None else 1)
 
 
-@pytest.mark.parametrize("path", ["erase", "purge", "retention", "project"])
+@pytest.mark.parametrize("path", ["erase", "erase_elsewhere", "purge", "retention", "project"])
 async def test_a_hard_delete_erases_the_title(path: str) -> None:
     ids = await _org()
     org, user = ids
     who = {"org_id": org, "actor_id": user}
     async with tenant_session(str(org), str(user)) as s:
         project = (await taxonomy.create_project(s, **who, name="A")).id
+        elsewhere = (await taxonomy.create_project(s, **who, name="B")).id
         nid = await _note(s, ids, _TITLE, "one", project_id=project)
     assert await _title_blobs(ids) == 1
-    async with tenant_session(str(org), str(user)) as s:
-        if path == "erase":
-            await nt.gdpr_erase_note(s, **who, note_id=nid)
+    # Only a person erases, from whatever project they are in.
+    told: tuple[uuid.UUID, ...] = ()
+    inside = str(elsewhere) if path == "erase_elsewhere" else None
+    async with tenant_session(str(org), str(user), inside, actor_kind="human_api") as s:
+        if path.startswith("erase"):
+            told = (await note_erasure.gdpr_erase_note(s, **who, note_id=nid)).memory_blob_ids
         elif path == "project":
             await taxonomy._purge_project_subgraph(s, project_tag_id=project)
         else:
@@ -351,6 +373,26 @@ async def test_a_hard_delete_erases_the_title(path: str) -> None:
         texts = (await s.execute(select(MemoryBlob.text))).scalars().all()
     assert _TITLE not in texts
     assert await _title_blobs(ids) == 0
+    if path.startswith("erase"):
+        assert len(told) == 2, "the erasure states the title's blob and the part's"
+
+
+async def test_a_rename_gives_the_title_the_facets_the_note_got_since() -> None:
+    """As an edit does for a part: a tag attached after the title was indexed
+    must not leave it out of a search by that tag for good."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "Before")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        tag = (await taxonomy.create_tag(s, **who, kind=TagKind.generic, name="birds")).id
+        await nt.attach_tag(s, **who, note_id=nid, tag_id=tag)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await nt.update_note(
+            s, **who, note_id=nid, expected_version=await _version(s, ids, nid), title=_TITLE
+        )
+    assert tag in await _title_tags(ids, nid)
+    assert [h.note_id for h in await _search(ids, _TITLE, tag_ids=[tag])] == [nid]
 
 
 async def test_the_sweep_indexes_the_titles_written_before_once() -> None:
@@ -553,3 +595,39 @@ async def test_a_patch_that_also_moves_the_note_does_not_deadlock_with_an_edit(
         to if move == "project" else None,
     )
     assert await _parts(ids, nid) == ["newbody"]
+
+
+async def test_a_project_changing_client_reaches_a_title_being_indexed() -> None:
+    """The sweep indexes an old note while its project moves to another client.
+    The move is set-based and finds no title blob to re-tag yet, so it has to
+    wait for the note, or the title stays under the client that was left."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        old, new = [
+            (
+                await taxonomy.create_client(
+                    s, **who, name=n, profile=taxonomy.ClientInput(legal_name=n)
+                )
+            ).id
+            for n in ("Old", "New")
+        ]
+        project = (await taxonomy.create_project(s, **who, name="A", client_tag_id=old)).id
+        nid = await _note(s, ids, _TITLE, "one", project_id=project)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await memory.erase_blobs_for_sources(s, sources=note_title_search.sources_of_notes([nid]))
+
+    async def move() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await taxonomy.reassign_project_client(
+                s, **who, project_tag_id=project, new_client_tag_id=new
+            )
+
+    async with tenant_session(str(ids[0]), str(ids[1]), actor_kind="system") as s:
+        assert (await note_title_search.run_backfill(s)).indexed == 1
+        moving = asyncio.create_task(move())
+        # Long enough for the move to commit, if nothing holds it.
+        await asyncio.wait({moving}, timeout=1.5)
+    await moving
+    tags = await _title_tags(ids, nid)
+    assert new in tags and old not in tags
