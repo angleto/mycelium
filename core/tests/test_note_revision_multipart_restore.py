@@ -33,6 +33,7 @@ from mycelium_core.embedder import set_embedder_override
 from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.note import NoteKind
 from mycelium_core.services import entity_revisions as revs
+from mycelium_core.services import note_erasure
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services.auth import signup
@@ -377,8 +378,8 @@ async def test_gdpr_erase_takes_the_revision_history_with_it(_embedder: None) ->
             "precondition: the body really is copied into the snapshots"
         )
 
-    async with tenant_session(str(org), str(user)) as s:
-        await notes_svc.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_id)
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note_id)
 
     async with tenant_session(str(org), str(user)) as s:
         left = (

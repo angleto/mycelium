@@ -50,7 +50,7 @@ import datetime as dt
 import uuid
 from collections.abc import Collection
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError
@@ -316,6 +316,7 @@ async def _deliver_one(
             title=f"Handoff: {predecessor.title}",
             body=message,
             dedupe_key=f"task_handoff:{ho.id}:{uid}",
+            subject_task_id=predecessor.id,
         )
     # Give the human context: link the artifact note to the successor
     # task as a typed artifact link (docs/adr/0029 P3: replaces the
@@ -378,28 +379,32 @@ async def incoming_for_context(
     if lock:
         stmt = stmt.with_for_update().execution_options(populate_existing=True)
     rows = list((await session.execute(stmt)).scalars().all())
-    out: list[tuple[TaskHandoff, Task, Note | None]] = []
-    for ho in rows:
-        pred = (
-            await session.execute(select(Task).where(Task.id == ho.predecessor_task_id))
-        ).scalar_one_or_none()
-        if pred is None:
-            continue
-        note: Note | None = None
-        if ho.artifact_note_id is not None:
-            # The artifact's title and BODY go straight into the recipient's
-            # prompt (``agent_runtime._build_context``), so it has to be an
-            # effective note: a trashed artifact is material the user threw
-            # away and an un-approved proposal is withheld by ADR-0043. The
-            # handoff message itself still reaches the agent -- only the
-            # artifact quotation drops (task 854f1c28).
-            note = (
-                await session.execute(
-                    select(Note).where(Note.id == ho.artifact_note_id, effective_note_clause())
-                )
-            ).scalar_one_or_none()
-        out.append((ho, pred, note))
-    return out
+    # Three reads whatever the number of handoffs: with two for each, 3,000 of
+    # them were 6,001 statements and 8.3 s, against 3 and 0.2 s on the same
+    # rows (task 0fa73a5c).
+    preds = {
+        t.id: t
+        for t in await session.scalars(
+            select(Task).where(Task.id.in_({ho.predecessor_task_id for ho in rows}))
+        )
+    }
+    # The artifact's title and BODY go straight into the recipient's prompt
+    # (``agent_runtime._build_context``), so it has to be an effective note: a
+    # trashed artifact is material the user threw away and an un-approved
+    # proposal is withheld by ADR-0043. The handoff message itself still
+    # reaches the agent -- only the artifact quotation drops (task 854f1c28).
+    artifacts = {ho.artifact_note_id for ho in rows if ho.artifact_note_id is not None}
+    notes = {
+        n.id: n
+        for n in await session.scalars(
+            select(Note).where(Note.id.in_(artifacts), effective_note_clause())
+        )
+    }
+    return [
+        (ho, pred, notes.get(ho.artifact_note_id) if ho.artifact_note_id is not None else None)
+        for ho in rows
+        if (pred := preds.get(ho.predecessor_task_id)) is not None
+    ]
 
 
 async def mark_incoming_consumed(
@@ -452,25 +457,35 @@ async def mark_incoming_consumed(
 
 
 async def list_handoffs(
-    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    limit: int | None = None,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[TaskHandoff]:
     """Incoming + outgoing handoffs touching ``task_id`` (member-level
-    read), newest first then ``str(id)`` (stable). RLS scopes to the
+    read), newest first then ``str(id)`` (stable): all of them, or ``limit``
+    past the one created then with the id ``after`` gives. RLS scopes to the
     org; a foreign task simply yields none (cross-org isolation)."""
-    return list(
-        (
-            await session.execute(
-                select(TaskHandoff)
-                .where(
-                    (TaskHandoff.predecessor_task_id == task_id)
-                    | (TaskHandoff.successor_task_id == task_id)
-                )
-                .order_by(TaskHandoff.created_at.desc(), TaskHandoff.id)
+    stmt = (
+        select(TaskHandoff)
+        .where(
+            (TaskHandoff.predecessor_task_id == task_id)
+            | (TaskHandoff.successor_task_id == task_id)
+        )
+        .order_by(TaskHandoff.created_at.desc(), TaskHandoff.id)
+        .limit(limit)
+    )
+    if after is not None:
+        created, last = after
+        stmt = stmt.where(
+            or_(
+                TaskHandoff.created_at < created,
+                and_(TaskHandoff.created_at == created, TaskHandoff.id > last),
             )
         )
-        .scalars()
-        .all()
-    )
+    return list((await session.execute(stmt)).scalars().all())
 
 
 async def handoffs_for_person(
@@ -639,6 +654,7 @@ async def offer_task(
             title=f"Task offered: {task.title}",
             body=f"'{task.title}' is open to claim.",
             dedupe_key=f"task_offer:{task.id}:{task.version}:{uid}",
+            subject_task_id=task.id,
         )
     await audit.log(
         session,
@@ -767,6 +783,7 @@ async def claim_task(
         title=f"Task claimed: {task.title}",
         body=f"'{task.title}' was claimed.",
         dedupe_key=f"task_claim:{task.id}:{actor_id}",
+        subject_task_id=task.id,
     )
     await audit.log(
         session,
@@ -808,6 +825,7 @@ async def decline_task(
         title=f"Task declined: {task.title}",
         body=f"'{task.title}' was declined by a member.",
         dedupe_key=f"task_decline:{task.id}:{actor_id}",
+        subject_task_id=task.id,
     )
     await audit.log(
         session,

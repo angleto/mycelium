@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import DomainError, ForbiddenError
+from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
@@ -212,6 +212,24 @@ async def about_task(
         Decision(row=r, task_ids=await _tasks_of(session, r.id), of_current_round=bool(current))
         for r, current in rows
     ]
+
+
+async def get(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, decision_id: uuid.UUID
+) -> PersonDecision:
+    """One decision, read as :func:`about_task` reads them: by a member of
+    the workspace. Its reason is never rewritten after it is recorded."""
+    await require_role(session, org_id, actor_id, Role.member)
+    row = (
+        await session.execute(
+            select(PersonDecision).where(
+                PersonDecision.id == decision_id, PersonDecision.org_id == org_id
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(MessageCode.DECISION_NOT_FOUND)
+    return row
 
 
 async def revoke(

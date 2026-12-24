@@ -8,6 +8,7 @@ import { PinButton } from './PinButton'
 import { notePins, PIN_MOVING_REQUESTS, pinKindsMovedBy, resetPinsForTest } from '../api/pins'
 import { api, workspaceHeader } from '../api/client'
 import { clearSession, setSession } from '../auth/session'
+import { pinnedScopeCases, type ScopeTag } from './pinnedScope.cases'
 import '../i18n'
 
 // What the pinned notes promise (migration 0033), against a double of the
@@ -33,13 +34,15 @@ const fetchMock = vi.hoisted(() => {
   return fn
 })
 
-type N = { id: string; title: string; is_archived: boolean }
+type N = { id: string; title: string; is_archived: boolean; tags?: ScopeTag[] }
 const NOTES: Record<string, N> = {
   a: { id: '00000000-0000-4000-8000-00000000000a', title: 'Aperta', is_archived: false },
   b: { id: '00000000-0000-4000-8000-00000000000b', title: 'Archiviata', is_archived: true },
 }
 
 let pins: string[] = []
+// Notes a test adds beside the two above (the breadth cases).
+let seeded: N[] = []
 let binned: string[] = []
 // The status each kind of request answers with; 200 unless a test says so.
 let failWrite: { status: number; body: unknown } | null = null
@@ -56,7 +59,7 @@ function row(n: N) {
     status: 'ready',
     protected: false,
     version: 1,
-    tags: [],
+    tags: n.tags ?? [],
     derived_task_ids: [],
     linked_task_count: 0,
     created_at: '2026-11-01T00:00:00Z',
@@ -79,7 +82,8 @@ function answer(): void {
     const url = new URL(req.url, 'http://t')
     const path = url.pathname.replace(/^\/api/, '')
     calls.push(`${req.method} ${path}${url.search}`)
-    const find = (id: string) => Object.values(NOTES).find((n) => n.id === id)!
+    const find = (id: string) =>
+      [...Object.values(NOTES), ...seeded].find((n) => n.id === id)!
     if (req.method === 'GET' && path === '/notes') {
       if (failRead) return failure(500, { code: 'internal', detail: 'down' })
       // The pinned list, or the recent one: every note, most recent first.
@@ -153,6 +157,7 @@ beforeEach(() => {
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-000000000001' })
   resetPinsForTest()
   pins = []
+  seeded = []
   binned = []
   failWrite = null
   failRead = false
@@ -357,5 +362,23 @@ describe('PinnedNotes', () => {
     ]) {
       expect(pinKindsMovedBy(other)).toEqual([])
     }
+  })
+})
+
+describe('PinnedNotes', () => {
+  pinnedScopeCases({
+    render: (fresh) => (
+      <PinnedNotes
+        notes={
+          fresh.map((f) => row({ ...f, is_archived: false })) as unknown as Parameters<
+            typeof PinnedNotes
+          >[0]['notes']
+        }
+      />
+    ),
+    seed: (items) => {
+      seeded = items.map((x) => ({ ...x, is_archived: false }))
+      pins = items.map((x) => x.id)
+    },
   })
 })

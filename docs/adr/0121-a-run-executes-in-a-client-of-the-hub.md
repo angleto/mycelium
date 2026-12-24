@@ -2,7 +2,8 @@
 
 Status: Accepted (2026-12-13, by Angelo in session; proposed the same day;
 task 87721310, project mycelium, branch execution-plane-adr). Amended
-2026-12-17 (task da64d473). Amends [ADR-0025](0025-work-orchestration-resource-scheduling.md)
+2026-12-17 (task da64d473) and 2026-12-22 (task b2d8e3c7, corrected on
+2026-12-23 by task 79a49280). Amends [ADR-0025](0025-work-orchestration-resource-scheduling.md)
 (scope point 3 and phase P3: a process of the hub as host of agent runs),
 [ADR-0063](0063-possession-is-not-state.md) (possession binds moves only;
 optimistic concurrency arbitrates field writes),
@@ -26,7 +27,10 @@ chosen and where its code lives, and retires the in-process runtime once an
 executor has replaced it. Its amendment of 2026-12-17 replaces dispatch
 approval with assignment to an agent identity, retires the runtime at once,
 says how P5 forwards a call and that a subscription session never passes
-through it, and says which engines the trial compares.
+through it, and says which engines the trial compares. Its amendment of
+2026-12-22 adds a third executor: an orchestrator on the person's machine,
+which starts agents, of any service that has a driver, on orders the person
+gives in Mycelium and carries their permission prompts back to the person.
 
 ## Context
 
@@ -105,6 +109,8 @@ own work (ADR-0102).
 
 Moving the runtime from one process of the hub to another does not satisfy
 this rule: the criterion is the client's position, not the process name.
+
+(Amended 2026-12-22: a third kind, the orchestrator on a person's machine.)
 
 An executor is either a session a person runs (a coding agent on their
 machine) or a hosted executor: a service we deploy, separate from the hub,
@@ -413,3 +419,383 @@ or complete four of its decisions.
   the cost above, and P2 already accounts a direct call's declared spend.
 - **Translate every call through a library.** Rejected: what it drops is
   exactly what forwarding keeps.
+
+## Amendment (2026-12-22, task b2d8e3c7): an orchestrator on the person's machine starts agents on orders from Mycelium
+
+Approved by Angelo on 2026-12-22, in session, on the analysis in Mycelium
+note 2cbc080e (answer "1"), with his requirement of the same day that the
+system "must be extensible to other services, not only claude and agy".
+Corrected on 2026-12-23 (task 79a49280, approved by Angelo the same day),
+before any of the orchestrator was written: what was wrong, and the
+measurements that showed it, are under "What the correction changed" below.
+
+**Context.** Angelo asked to start agents and instruct them from Mycelium
+without going to a terminal, through a service shipped with the CLI, and to
+see and control what happens from another terminal, the CLI and the web app.
+Decision 1 knows two executors: a session a person starts in a terminal,
+and a hosted service that runs on the workspace's keys. Neither fits. The
+first needs the terminal; the second does not reach the person's folders,
+tools and subscriptions, and waits for P2, P4, P5, P6, the contract and the
+trial. Task c0010da1 had already chosen how a session started by the hub is
+driven, and left the code to its first consumer. This is that consumer.
+
+Measured on 2026-12-22 on one Linux machine (Claude Code 2.1.355, agy
+1.6.2, the CLI installed there):
+
+| what was tried | what happened |
+|---|---|
+| `claude --bg` in a trusted folder | the session was on the sessions list, with its prompt and answer, and had a relay |
+| `claude -p` with JSON streams on stdin and stdout and `--permission-prompt-tool stdio`, asked for a write outside its folder | the permission request reached the starting process as a `can_use_tool` control request with the tool, its input and the reason; the refusal written back was applied and the file was not created |
+| two such processes killed | their rows stayed open on the sessions list, waiting for the person |
+| a killed one resumed by its id with `--resume` | it said what it had been asked and that the call had been refused |
+| a folder never trusted | `--bg` refused to start; `-p` started without asking |
+| `agy acp`, the `initialize` call | protocol version 1, with load, resume, fork, close and MCP over HTTP |
+| the starting process killed while a command ran | the agent did not end: 35 s later it was alive, and the command had completed |
+| the agent alone sent SIGTERM while a command ran | the agent and the command ended, and the command's file was never written |
+| a message written while a turn ran | the agent took it up in that turn, between two steps, and skipped the step it was told to skip; one result for both |
+| `claude agents --json` while a `-p` session was open | the session was listed |
+| `agy acp`, one turn, on an account out of quota | the quota notice came as the answer's text, and the turn ended as `end_turn`, the same as a success |
+
+**Decision.**
+
+1. **A third executor: the orchestrator.** `mycelium agent-orchestrator` is
+   a process on the person's machine, installed with the CLI, in the
+   foreground or as a service of the user. It is a client of the hub:
+   outbound HTTPS only, no database credential, no agent framework. The hub
+   decides and records; the orchestrator starts, drives and ends sessions.
+   It does not plan, and keeps no state of the work: tasks, leases,
+   handoffs, questions and checks stay where they are. It runs under one
+   CLI profile, so in one workspace, and a lock lets one run per profile.
+2. **A service is a driver behind one contract, and the hub holds no list
+   of services.** Every driver starts a session, sends a turn, stops the
+   session, and yields a closed set of events: session known, turn begun,
+   turn ended, permission asked, question asked, plan offered, request
+   withdrawn, message taken, background work opened or closed, usage,
+   service error of a known kind (signed out, usage limit with the time it
+   lifts, session lost), session ended with a cause. The error kinds are what
+   lets the page say why an agent is stuck. The
+   contract speaks of sessions, never of processes, so a service reached
+   through its API fits it as a local program does. What only some services
+   can do is a declared capability: resume a session, ask for a permission,
+   take a message during a turn, say when it took one, interrupt a turn and
+   keep the session. These join the closed capability type of ADR-0078, and
+   one that is missing is shown as missing, never imitated. Apart from them,
+   a driver declares whether its service may end a failed turn as a success.
+   That is a fact about the service, registered with it, and the page shows
+   it beside a turn that ended.
+   There are three ways to add a service, and none is a release of the hub:
+   - an agent that speaks the Agent Client Protocol: an entry in the local
+     file with its name and command, served by one generic driver;
+   - anything else: a package that publishes a driver in an entry-point
+     group, found by presence as the host adapters of ADR-0078 are, and
+     failing alone;
+   - a driver shipped with the CLI. Claude Code is one, through the
+     unmodified `claude` binary with JSON streams under the person's own
+     login. agy goes through the generic driver.
+
+   The machine registers the services it can run, each with its models,
+   permission modes and capabilities. The hub stores a service's key and
+   name as data, shows them and matches a session by the key, and never
+   branches on one. This replaces the closed `agent` type that ADR-0078
+   chose, and ADR-0079 section 6 with it: measured on 2.6 at 062028bc, a
+   new service today needs a change to an enum, a database constraint, a
+   capability table and two catalogues, and a release. An order for a
+   service its machine did not register is refused, so an unknown name
+   still fails.
+
+   Decision 3 keeps engine code out of this repository. A shipped driver
+   respects it: it speaks a published interface to a program the person
+   installed, and imports no engine. A driver that must import one is a
+   package elsewhere.
+3. **An order to start is a record, and in this phase only a person writes
+   one.** It names the machine, the project, a task or an instruction, the
+   service, the model, the permission mode, and whether to work in a
+   worktree of its own. Its states: queued, claimed, started, refused with
+   a reason, failed, withdrawn, expired, uncertain. It is claimed at most
+   once and never started again on its own. An order to a machine that is
+   not being heard is refused, and one nobody claims expires, so an agent
+   never starts at a time its person no longer expects. One claimed and
+   never reported is uncertain, as a message is in ADR-0079, and the person
+   decides. Two driven sessions never share a folder, whatever profile
+   drives them: an order without a worktree is refused while another holds
+   it. The order's record gives its instruction only to its author and to
+   the credential that claims it. Once the session starts, that text is its
+   first prompt, and is read as every last prompt is (ADR-0079, amendment
+   of 2026-12-08): redacted, on the session's row, by the workspace.
+4. **The machine sets a ceiling the hub cannot raise.** A local file maps
+   each allowed project to a folder and bounds services, permission mode
+   and number of sessions. An order outside it is refused with the reason.
+   Permission modes are one closed, ordered type of ours: read only, ask
+   before acting, edit without asking, never ask. A driver maps each to its
+   service's own and registers only those it can honour, so the ceiling
+   compares the same thing for every service. "Never ask" is off unless
+   the file turns it on. The file is read once at start and may not live
+   inside an allowed folder. Folder paths stay on the machine; the hub sees
+   project names. This list is the only gate on a folder, since `-p` asks
+   no trust question. A driver registers "read only"
+   only if it denies every write whatever the service's own settings say. A
+   planning mode is not that: measured, the agent wrote its plan's own file
+   in it unasked.
+   "Ask before acting" does not undo what the person already allows there:
+   such a call runs with no question, as in their terminal.
+5. **A permission prompt becomes a decision request** (ADR-0122) with the
+   session as its subject, written by the server from what the orchestrator
+   reports: the tool, its input and the reason. Two options, allow this
+   call and refuse it; words typed instead of an option are a refusal, and
+   go back to the agent. The server recommends refusing, because it cannot
+   judge the call and a refusal can be asked again. **Allow is offered only
+   on an input shown whole.** Where it was too long to store, or a secret
+   in it was redacted, only refusal is offered, and the page says why: a
+   model writes that input, and what the person confirms must be what runs.
+   The process waits. Silence never allows, and a request whose session
+   ended is withdrawn. Only a person's channel answers; the orchestrator
+   reads the answer with the credential that asked. A service that cannot
+   ask is started only in a mode where it need not, within the ceiling.
+
+   **A question and a plan are not permissions**, though Claude Code sends
+   all three down the same channel, and allow or refuse cannot answer them.
+   A question the agent asks its person becomes a decision request with the
+   options the agent wrote, and the answer goes back in the call's input. A
+   plan the agent offers is shown whole, and approving it lets the session
+   leave its planning mode: it is a change of permission mode, checked
+   against the ceiling of decision 4 like the mode of an order. A request
+   the agent takes back is withdrawn. One call can carry several questions,
+   some with more than one choice, while a record of ADR-0122 holds one
+   question and one answer: the task that builds this amends that record.
+6. **A message from the person is a turn of the person.** The record and
+   states are ADR-0079's; the orchestrator writes the text on the agent's
+   own input, not in the inbox where it reads as a peer's. During a turn it
+   is written at once if the service takes messages then, and otherwise
+   held until the turn ends; it is delivered when written, not before.
+   Delivered is not read: Claude Code takes a message only when the command
+   it is running ends. Where the service says when it took one, the page
+   shows that too. **To correct an agent at once, the person interrupts**:
+   the turn and its command end, the session stays, and the message opens
+   the next turn. (Elsewhere in this record an interrupt is a run that waits
+   for a person's answer; this is the person stopping a turn.) It is one gesture, on every interface, offered where the
+   service declares it.
+7. **One deliverer and one reporter per session.** The orchestrator opens
+   the session in the hub and reports it from the driver's events, for
+   every service alike. In a session it drives the hooks report nothing,
+   start no relay and draw no arm of the ADR-0119 experiment. The hub
+   records who reports a session, and a reconcile by a host's hooks never
+   closes one the orchestrator reports, because a host's list need not name
+   it. A driven session is idle when no turn runs, no background work is
+   open and no request of its agent waits: a background command outlives
+   its turn, and its end opens a turn nobody asked for. Nobody
+   types into it, so the idle signal ADR-0079 waits for before a `wake`
+   would never come. Its other condition stays: no wake while a decision
+   request of the session is open. A turn that ended says only that: work is
+   done when the task is handed over, never because an agent stopped.
+8. **Ends are explicit.** The person stops one session, every session of a
+   machine, or all of theirs. A stop for a machine that is not heard is
+   kept, shown as not carried out, and carried out at its first contact
+   before anything else.
+
+   Each local agent runs in a process group of its own. Ending it is SIGTERM
+   to the group, a bounded wait, then SIGKILL. The order matters: Claude Code
+   runs its commands in sessions of their own and ends them on SIGTERM, while
+   a SIGKILL of its group leaves the command running to its end. On Linux
+   each agent also runs in a scope of the user's service manager, and an end
+   finishes by stopping the scope, which holds whatever left the group.
+
+   **An orchestrator that dies takes its agents with it.** Closing an agent's
+   input does not end one that is working, so this is built:
+   - run as a service on Linux, each agent's scope is bound to that service
+     (`BindsTo`), and the service manager ends it with the orchestrator, a
+     kill included. A scope left unbound would have taken the agent out of
+     the service and lost this;
+   - run in the foreground on Linux, a guard process that holds a pipe from
+     the orchestrator stops the scope when the pipe closes;
+   - on macOS, and where no scope can be made, the guard ends the group as
+     above. A command can then survive a SIGKILL. The machine finds this out
+     at start and says so when it registers, never silently.
+
+   At its next start the orchestrator still ends whatever it finds alive,
+   for a guard that died too, before it resumes any session: otherwise two
+   agents would work in one conversation. It knows its own by pid, start time
+   and the machine's boot id, and ends only what its own profile recorded.
+   It then resumes by id where the service can, sends nothing, and marks a
+   turn that was cut as interrupted for the person to decide.
+
+   To update or stop in order, it first takes no more orders and waits, up to
+   a limit, until its sessions are idle in the sense of decision 7; what is
+   still working then is ended and its turn marked interrupted. That wait
+   comes before the service manager is asked to stop the service, which ends
+   the bound scopes at once.
+
+   Every end is reported, killed agents included. To go on in a terminal the
+   person stops the session and resumes it there by the id its row shows.
+9. **The credential is the CLI's until P4.** With it a process can claim an
+   order or register a machine, not write an order or answer a permission.
+   Each agent runs in a terminal session of its own with no controlling
+   terminal, so the CLI it runs acts as the agent even when the person's
+   shell is unlocked (ADR-0084). From an unlocked terminal the CLI writes
+   orders and messages: ADR-0079 rejected sending from the CLI because a
+   model reaches it, and the unlocked terminal, which came later, is the
+   person. A personal workspace is served by a profile signed in there with
+   a credential bound to it, as ADR-0101 decision 4 allows.
+10. **The work contract is the same.** An agent it starts opens a worker,
+    takes its task under a lease and hands it to the verification station;
+    another session closes it. A service on the person's own login or key
+    calls its provider directly and declares its spend through P2; one that
+    uses the workspace's keys calls through P5, and waits for it.
+
+**Phases.** This amendment authorises the first: a person starts, sees,
+instructs, answers and stops agents from the web app and the CLI. Taking
+work with no order per session needs P6 (task 0089eacf) and spend with a
+pause (task d900250c). Machines beyond the person's own, and agents that
+start agents, need P4 (task 8ef65960) and delegation (task 8a35f199).
+
+**Consequences.**
+
+- The gap ADR-0079 declares, answering a permission prompt away from the
+  terminal, closes for the sessions the orchestrator drives. It stays open
+  for a session a person starts in a terminal.
+- Mycelium can now cause execution on a person's machine from nothing,
+  where until now it could only write to a session already open.
+- A restart of the orchestrator costs the turns still running at the limit
+  of its wait. They are resumed by id and marked interrupted, never run
+  again on their own.
+- The hub gains what the corrected decisions need, because its inputs are
+  closed and refuse today what they do not name:
+  - the new capabilities, and an order to interrupt (2, 6);
+  - on a message, that the agent took it (6);
+  - on a session, open background work, the known error with the time it
+    lifts, and a plan among the things that hold it (2, 7);
+  - on a machine's registration, that a stop can leave a command alive (8),
+    and which services may end a failed turn as a success (2);
+  - requests that are questions or plans (5).
+
+  The task that builds the orchestrator adds each of these with the code
+  that reports it, except the last and the plan on a session, which belong
+  to the task that carries requests to the person.
+- `docs/executor-contract.md` gains the driver contract, with a suite every
+  driver runs: a fake service that implements it, refusals and deaths
+  included, then each real one behind a flag. The deaths include an end with
+  a command running, an agent that ignores SIGTERM and an orchestrator
+  killed; the events include a question, a plan and a turn nobody asked for.
+- A driver from a package runs with the person's rights, as any program
+  they install does. The hub never sends one or names one to install.
+
+**Alternatives rejected.**
+
+- **Background sessions of the host (`claude --bg`).** They outlive the
+  orchestrator and can be attached to. But the host's documentation has a
+  permission dialog answered only by attaching, a message still arrives as
+  a peer's, and it serves one service.
+- **The host's own remote control.** It serves one service, through its
+  vendor's applications, and knows nothing of tasks, leases or checks.
+- **The hub reaching into the machine** over SSH or a terminal
+  multiplexer. It needs open ports and the machine's credentials in the
+  hub.
+- **One adapter per service named in the hub.** What the hub does today for
+  the hosts it observes. Every service would be a migration and a release,
+  and nobody but this project could add one.
+- **Only services that speak the Agent Client Protocol.** One driver and no
+  contract of ours. But Claude Code speaks it only through an adapter built
+  on the agent SDK, which the provider ties to an API key (amendment of
+  2026-12-17, decision 5), and services behind an API do not speak it.
+- **The host's hooks as the reporter of a driven session.** They worked in
+  the measurement. But a service without hooks would need a second path,
+  no hook runs at a kill, and the reconcile that closes a dead session
+  later needs a host that lists its live ones.
+- **A process per session that outlives the orchestrator**, so an update
+  cuts no turn. It keeps an agent at work with nobody hearing it, which
+  decision 8 exists to prevent, and the wait before a stop covers an update.
+- **Starting a cut turn again on its own.** Only words to the model would
+  stand between that and an action done twice.
+- **An orchestrator that plans locally.** A second home for the state of
+  the work, which no other interface would see.
+- **Waiting for the hosted executor.** It answers another need, and would
+  turn use a subscription includes into metered spend.
+
+**Limits.**
+
+- **A stolen web session or a compromised hub can start agents** in the
+  allowed folders, within the ceiling. The ceiling bounds the damage and
+  does not prevent it.
+- **Processes of the same user** can read the CLI's token and claim an
+  order, or edit the local file before a restart: the boundary ADR-0079
+  already accepts.
+- **A child can read what its user can read**, the unlocked terminal's
+  session file included, unless its host denies it (ADR-0112). The denial
+  is configured for Claude Code only on the machines measured.
+- **The permission exchange on stdio was observed**, not found in the
+  documentation pages read. A test against the real binary, armed by a
+  flag, must notice when it changes.
+- **Terms of use.** The provider's page admits the unmodified binary under
+  a person's own subscription and forbids third parties to route requests
+  through subscription credentials. It says nothing explicit about
+  unattended use. Read it again before offering this to other people; the
+  terms for agy were not read.
+- **Without a scope, a child outside the agent's process group** survives a
+  stop that had to use SIGKILL. That is macOS, and a Linux machine or shell
+  with no service manager of the user.
+- **A service may report a failure as a finished turn**, as agy did when
+  out of quota. The generic driver cannot tell; the person reads the text.
+- **Not measured:** a turn of agy that does work, macOS, and many sessions
+  against a subscription's limits. The measurements were made once or a few
+  times each, on Linux, on Claude Code 2.1.355 and 2.1.357.
+
+**What the correction changed** (2026-12-23, task 79a49280). Measured on
+Claude Code 2.1.357, on Linux, started as decision 2 says:
+
+| what was tried | what happened | what was wrong here |
+|---|---|---|
+| SIGKILL to the agent's group, or to the agent alone, while a command ran | the command went on in a session of its own and wrote its file, under the person's usual settings too | the first table said both ended. The difference from the day before is not explained: the version, or how it was tried |
+| SIGTERM to the agent's group while a command ran | the agent and the command ended within 2 s, and the file was never written | nothing: decision 8 now rests on it |
+| the agent asked a question | it came as a `can_use_tool` request marked as needing the person, and the answer written in its input reached the agent | decision 5 had only allow and refuse |
+| a plan offered in planning mode | the same channel, with the whole plan; once allowed, the session had left the mode | the same, and a change of mode went unchecked |
+| a background command, and the turn ended | the command ended 14 s after the turn, and a second turn opened by itself | decision 7 called the session idle |
+| a message written during a foreground command | taken when the command ended, 20 s later; `--replay-user-messages` says when | "a message during a turn already redirects it" was the reason for rejecting an interrupt |
+| an `interrupt` control request during a command | the command ended, the session stayed and remembered | the same |
+| the orchestrator's stand-in killed, with a guard on a pipe | no agent and no command 3 s later | decision 8 accepted that agents outlive it |
+| an agent in a scope bound to a service, and the service killed | the same; in a scope not bound, a stand-in process survived | the consequence that the service manager ends them held only without a scope |
+| that service stopped in order, with a stand-in for the agent | the scope had ended before the service heard the signal | the wait for an update has to come first |
+
+Unchanged by it: outbound connections only, allow only on an input shown
+whole, a ceiling on every machine, one driven session per folder, drivers
+from packages, and the unmodified binary. Other tools drive the same binary
+through its vendor's SDK under a person's login. That shows it works, not
+that the terms admit it.
+
+**What the hub does now** (2026-12-22, task 9310046b): the records of
+decisions 3, 8 and 9, and the hub's half of decision 4. The orchestrator that
+calls them, the pages and the CLI commands are tasks of their own.
+
+- **A machine** is registered whole, at each start, by a credential and a
+  name: projects by name, seats, and per service its models, permission modes
+  and capabilities. The same name under another credential is another
+  machine, so no other token of the person is handed its orders. A name holds
+  no slash, of a machine, a project (a driven session's too) or a service, and a model at most one
+  (`provider/model`): a driver registers a short name for a longer id, which
+  cannot be told from a folder. A field nobody declared is refused.
+- **Why an order did not start, or a session did not end,** is a value of a
+  closed list. A program's own words name folders.
+- **Expired and uncertain are read off the clock**, not stored: no sweep has
+  to run for an order to stop being startable. A machine is heard for 60 s,
+  an order waits 5 minutes, and one taken is uncertain after 2; the measures
+  are beside the constants (`services/agent_orders.py`).
+- **An order is handed out once, a stop until its outcome is reported.** An
+  order lost on the way costs a retry by the person; a stop lost leaves an
+  agent running, and one carried out twice does nothing more.
+- **Withdrawing an order its machine has already taken** cannot recall it:
+  the session it becomes is asked to end as soon as it is reported.
+- **Stopping one machine and stopping everything are two operations.** With
+  one and an optional machine, a machine left out would stop everything.
+- **A stop is a `close` of ADR-0079.** For a session the orchestrator drives
+  it outlives the idle sweep and the deletion of messages, and is dropped
+  when the person takes the session to a terminal, handed out or not: it
+  would end the terminal. One the idle sweep closed is stopped too, for the
+  30 days its row's messages are kept, until a stop is carried out. A
+  session with neither relay nor orchestrator is listed as one nothing can
+  end.
+- **An instruction is deleted** with its order, 30 days after its session
+  closed, or after the order's last change if it had none. **Not covered:** an
+  order a model proposed also stays in the request its person confirmed,
+  which ADR-0122 neither rewrites nor deletes and only that person reads. The
+  proposal's row, which a model can read back, leaves the instruction out.
+- **Not covered:** a machine that signs in again is a new one, and a stop
+  waiting for the old one is never handed out. A machine its person removes
+  while it starts an order is answered not found, and ends that session.

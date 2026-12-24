@@ -10,7 +10,7 @@ proposals (nothing is auto-applied).
 ``node_id`` is polymorphic (a note OR a task) so it carries no FK (mirrors
 ``classification_feedback``); ``node_kind`` disambiguates. ``status`` walks
 ``pending -> done | error`` (a poison node is marked ``error`` with the
-message, never retried in a loop). RLS per-org (ADR-0007 / 0025 pattern).
+message, never retried in a loop). RLS per-org (ADR-0002 / 0025 pattern).
 """
 
 from __future__ import annotations

@@ -63,7 +63,7 @@ async function seedDraft(): Promise<Seeded> {
   const inv = await (
     await ctx.post('/invoices', {
       headers,
-      data: { client_tag_id: client.id, year: 2026, series: 'V' },
+      data: { client_tag_id: client.id, series: 'V' },
     })
   ).json()
   const description = `Riga ${tag}`

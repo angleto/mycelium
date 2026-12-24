@@ -21,8 +21,8 @@ const NO_PROJECTS: Project[] = []
 
 // docs/adr/0050: the structural pair is NOT a free-form facet. A task
 // carries exactly one client and one project; a note exactly one client
-// and AT MOST one project (the empty option is the un-share path, which
-// rescopes the note's blobs -- memory_blobs.project_id NULL, ADR-0021);
+// and AT MOST one project (the empty option files the note in no project,
+// which rescopes the note's blobs -- memory_blobs.project_id NULL, ADR-0021);
 // an email account's default bag is replayed through
 // ``resolve_structural`` at ingest, so both of its axes may stay empty.
 export type TagPickerStructural = {

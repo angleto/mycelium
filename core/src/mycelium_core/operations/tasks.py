@@ -20,23 +20,32 @@ the commitment each attempt at it makes (``services/contracts``, migration
 The handoff is what whoever leaves a task says to whoever takes it next
 (``services/work_handoff``, docs/adr/0125): written into the task's work
 note, and the last one read back.
+
+The steps are the calls an executor made with a step key in the task's
+current round (``services/idempotency``), with an outcome on record or not.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import uuid
+from collections.abc import Sequence
 from typing import Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from mycelium_core import text_window
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.contract import AssertionKind, ContractSection
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.models.dependency import TaskDependency
+from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import handoff_form
+from mycelium_core.services import idempotency as idempotency_svc
 from mycelium_core.services import task_pins as pins_svc
 from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import work_digest as digest_svc
 from mycelium_core.services import work_handoff as handoff_svc
 
@@ -168,6 +177,10 @@ class WorkDigestIn(BaseModel):
     project_tag_id: uuid.UUID | None = Field(
         default=None, description="Only the tasks of this project (its project tag)."
     )
+    cursor: str | None = Field(
+        default=None,
+        description="The next_cursor of the previous page, with the same window and scope.",
+    )
 
     @model_validator(mode="after")
     def _window(self) -> Self:
@@ -214,17 +227,36 @@ class TaskDigestOut(BaseModel):
     seconds: int
     billable_seconds: int
     events: list[DigestEventOut]
+    events_from: int = Field(
+        default=0,
+        description="Where in the task's events this page begins: past 0 the page "
+        "continues the task the previous page began, and leaves its description out.",
+    )
+    events_total: int = Field(
+        default=0,
+        description="The task's events in the window, over every page, each description "
+        "edit one: a page folds consecutive edits into one event with a count.",
+    )
 
 
 class WorkDigestOut(BaseModel):
     start_from: dt.datetime
     start_to: dt.datetime
+    as_of: dt.datetime = Field(
+        description="The instant the digest is read as of: set by the first page and "
+        "carried by the cursor, so every page reads the same digest. What was recorded "
+        "after it is on no page; read the digest again for it."
+    )
     client_tag_id: uuid.UUID | None = None
     project_tag_id: uuid.UUID | None = None
     withheld: list[str]
-    seconds: int
-    billable_seconds: int
+    seconds: int = Field(description="The whole window's, over every page.")
+    billable_seconds: int = Field(description="The whole window's, over every page.")
     tasks: list[TaskDigestOut]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as cursor for the next tasks; null on the last page."
+    )
+    truncated: bool = False
 
 
 @operation(
@@ -242,17 +274,44 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
     """What happened on the tasks of a client or project in a window: the
     material of a progress report, collected, not summarised.
 
-    Every task with something in ``[start_from, start_to)``, most recent
-    activity first, each with its events in order: created, state changes,
-    description edits (consecutive ones folded, ``count``), work-diary
-    comments in full, and the time entries started in the window with their
-    memo: every person's for the owner, the caller's own otherwise. Hours
-    count completed entries only; a running timer is listed with
-    ``running``. Tasks in the bin are left out, archived ones kept.
-    Without client or project, the whole workspace. Sections the
-    credential may not read (tasks, comments, time) are named in
-    ``withheld``. To write the report, compose from this and cite each task."""
+    Every task with something in ``[start_from, start_to)``, each with its
+    events: created, state changes, description edits (consecutive ones
+    folded, ``count``), work-diary comments in full, and the time entries
+    started in the window with their memo: every person's for the owner,
+    the caller's own otherwise. Hours count completed entries only; a
+    running timer is listed with ``running``. Tasks in the bin are left
+    out, archived ones kept. Without client or project, the whole
+    workspace. Sections the credential may not read (tasks, comments, time)
+    are named in ``withheld``. To write the report, compose from this and
+    cite each task.
+
+    Over REST, which the web reads whole, it is one page, every task with
+    all its events, most recent activity first, each task's events in the
+    order they happened; a cursor there is refused, since none is issued.
+
+    Over MCP the answer comes in pages of at most 24,000 bytes, as many
+    tasks as fit: pass ``next_cursor`` back as ``cursor`` for the next,
+    until it is null. The pages list the tasks in the order they were
+    created, each task's events in the order they were recorded, an order
+    no write moves. The first page fixes ``as_of`` and the cursor carries
+    it: every page reads the digest as of that instant, so every event
+    recorded by then is on exactly one page, whatever is written during the
+    walk, and what is recorded after it is on none. The hours are the whole
+    window's on every page. A task whose events do not fit one page goes on
+    over the next: ``events_total`` says how many it has, and the page that
+    continues it says ``events_from`` and leaves out the description it
+    already gave. A page folds the consecutive description edits it
+    carries, never across two pages. One event larger than a page is a page of its own, and
+    its texts are cut to fit: a text cut says ``<field>_truncated`` and its
+    whole ``<field>_bytes``, and read_text with its ``<field>_cursor`` reads
+    on."""
     readable = frozenset(s for s in digest_svc.Section if ctx.may(s.value))
+    paged = ctx.page_bytes is not None
+    if p.cursor and not paged:
+        # Read whole, the answer issues no cursor, and its order is not the
+        # one a cursor is a key in.
+        raise paging.invalid("tasks.work_digest", "cursor: only a paged read issues one")
+    after = _digest_after(p.cursor)
     d = await digest_svc.digest(
         ctx.session,
         org_id=ctx.org_id,
@@ -262,8 +321,108 @@ async def work_digest(ctx: OpCtx, p: WorkDigestIn) -> WorkDigestOut:
         client_tag_id=p.client_tag_id,
         project_tag_id=p.project_tag_id,
         readable=readable,
+        as_of=after.as_of if after else None,
+        paged=paged,
     )
-    return WorkDigestOut.model_validate(d, from_attributes=True)
+    units = _digest_units(d.tasks, after)
+    out = WorkDigestOut.model_validate(dataclasses.replace(d, tasks=[]), from_attributes=True)
+    beside = text_window.wire_size(out.model_dump(mode="json"))
+    if units and units[0][1] > 0:
+        # The page resumes inside a task: its head again, without what the
+        # page that began it gave.
+        beside += text_window.wire_size(_digest_head(units[0][0], resumed=True))
+    items, out.next_cursor, out.truncated = text_window.page(
+        units,
+        budget=ctx.page_bytes,
+        as_written=lambda u: _digest_unit(*u),
+        key=lambda u: [d.as_of, u[0].created_at, u[0].task_id, *u[0].events[u[1]].key],
+        beside=beside,
+    )
+    out.tasks = _digest_rows(items)
+    return out
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _DigestAfter:
+    """Where a page of the digest resumes: the instant the walk reads the
+    digest as of, the task the page before ended in, and the last of its
+    events that page gave, each by the key no later write changes."""
+
+    as_of: dt.datetime
+    task: tuple[dt.datetime, str]
+    event: tuple[dt.datetime, str]
+
+
+def _digest_after(cursor: str | None) -> _DigestAfter | None:
+    if not cursor:
+        return None
+    as_of, created, task_id, recorded, event_id = paging.keyset(
+        "tasks.work_digest", cursor, dt.datetime, dt.datetime, uuid.UUID, dt.datetime, str
+    )
+    return _DigestAfter(as_of, (created, str(task_id)), (recorded, event_id))
+
+
+def _digest_units(
+    tasks: list[digest_svc.TaskDigest], after: _DigestAfter | None
+) -> list[tuple[digest_svc.TaskDigest, int]]:
+    """The digest as the units it is paged by, each event of each task in
+    the digest's order, from after ``after``.
+
+    The unit is the event, not the task: a task with 250 comments in the
+    window was measured at 80,134 bytes as one row, past any page, and
+    what made it so long was its events' ids and times, which no text cut
+    shortens."""
+    units = [(t, i) for t in tasks for i in range(len(t.events))]
+    if after is None:
+        return units
+    return [
+        (t, i)
+        for t, i in units
+        if (k := (t.created_at, str(t.task_id))) > after.task
+        or (k == after.task and t.events[i].key > after.event)
+    ]
+
+
+def _digest_head(task: digest_svc.TaskDigest, *, resumed: bool) -> dict[str, object]:
+    """A task as a page writes it, without its events."""
+    head = TaskDigestOut.model_validate(
+        dataclasses.replace(task, events=[]), from_attributes=True
+    ).model_dump(mode="json")
+    if resumed:
+        head["description"] = None
+    return head
+
+
+def _digest_unit(task: digest_svc.TaskDigest, index: int) -> object:
+    """What one unit adds to a page: its event, and the task's head with
+    the first event."""
+    event = DigestEventOut.model_validate(task.events[index], from_attributes=True)
+    if index:
+        return event.model_dump(mode="json")
+    return [_digest_head(task, resumed=False), event.model_dump(mode="json")]
+
+
+def _digest_rows(units: list[tuple[digest_svc.TaskDigest, int]]) -> list[TaskDigestOut]:
+    """The units of a page back into tasks, each with the events this page
+    carries of it, description edits folded within the page: a fold never
+    spans two pages, so each edit is counted on the one that carries it."""
+    groups: list[tuple[digest_svc.TaskDigest, int, list[digest_svc.DigestEvent]]] = []
+    for task, index in units:
+        if groups and groups[-1][0].task_id == task.task_id:
+            groups[-1][2].append(task.events[index])
+        else:
+            groups.append((task, index, [task.events[index]]))
+    rows: list[TaskDigestOut] = []
+    for task, first, events in groups:
+        row = TaskDigestOut.model_validate(
+            dataclasses.replace(task, events=digest_svc.fold_description_edits(events)),
+            from_attributes=True,
+        )
+        row.events_from, row.events_total = first, len(task.events)
+        if first:
+            row.description = None
+        rows.append(row)
+    return rows
 
 
 class ContractTaskIn(BaseModel):
@@ -451,6 +610,152 @@ async def contract_history(ctx: OpCtx, p: ContractTaskIn) -> ContractHistoryOut:
     )
 
 
+class TaskStepsIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose steps are read.")
+    cursor: str | None = Field(default=None, description="The next_cursor of the previous page.")
+
+
+class TaskStepOut(BaseModel):
+    id: uuid.UUID
+    key: str = Field(description="The idempotency key the call was made with.")
+    step: str
+    call: int
+    operation: str = Field(description="The operation the key was claimed for.")
+    started_at: dt.datetime
+    answered: bool = Field(
+        description="Whether its outcome is on record. false: repeat the call with its key, "
+        "when it is yours, and it is applied once."
+    )
+    yours: bool = Field(
+        description="Whether the account you act for claimed it: another's key, repeated under "
+        "yours, would be applied a second time."
+    )
+
+
+class TaskStepsOut(BaseModel):
+    task_id: uuid.UUID
+    check_round: int = Field(description="The round they were made in: the task's current one.")
+    key_form: str = Field(description="How a step's key is written in this round.")
+    items: list[TaskStepOut]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as cursor for the next steps; null on the last page."
+    )
+    truncated: bool = False
+
+
+@operation(
+    "tasks.steps",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=TaskStepsIn,
+    result=TaskStepsOut,
+)
+async def steps(ctx: OpCtx, p: TaskStepsIn) -> TaskStepsOut:
+    """The calls made with a step key in the task's current round, oldest
+    first: which step each is, when it began, and whether its outcome is on
+    record. One without an outcome was started and nobody knows how it ended:
+    do it first, repeating the call with its key. What the context of a take
+    leaves out of its steps is here."""
+    task = await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    claims = await idempotency_svc.round_claims(
+        ctx.session, task_id=task.id, check_round=task.check_round
+    )
+    after = paging.moment_and_id("tasks.steps", p.cursor)
+    rows = [
+        TaskStepOut(
+            id=c.id,
+            key=key.raw,
+            step=key.step,
+            call=key.call,
+            operation=c.endpoint,
+            started_at=c.created_at,
+            answered=c.response_snapshot is not None,
+            yours=c.actor_id == ctx.actor_id,
+        )
+        for key, c in claims
+        if after is None or (c.created_at, c.id) > after
+    ]
+    out = TaskStepsOut(
+        task_id=task.id,
+        check_round=task.check_round,
+        key_form=idempotency_svc.step_key_form(task.id, task.check_round),
+        items=[],
+    )
+    out.items, out.next_cursor, out.truncated = text_window.page(
+        rows,
+        budget=ctx.page_bytes,
+        as_written=lambda r: r.model_dump(mode="json"),
+        key=lambda r: [r.started_at, r.id],
+        beside=text_window.wire_size(out.model_dump(mode="json")),
+    )
+    return out
+
+
+class TaskHoldsIn(BaseModel):
+    task_id: uuid.UUID = Field(description="The task whose waits are read.")
+    cursor: str | None = Field(default=None, description="The next_cursor of the previous page.")
+
+
+class TaskHoldOut(waits_svc.Why):
+    """One wait that keeps the task from starting now."""
+
+    dependency_id: uuid.UUID = Field(description="What ending the wait takes.")
+    predecessor_id: uuid.UUID = Field(description="The task waited for.")
+    predecessor_title: str
+    predecessor_state: str
+
+
+class TaskHoldsOut(BaseModel):
+    task_id: uuid.UUID
+    items: list[TaskHoldOut]
+    next_cursor: str | None = Field(
+        default=None, description="Pass back as cursor for the next waits; null on the last page."
+    )
+    truncated: bool = False
+
+
+@operation(
+    "tasks.holds",
+    domain=TASKS,
+    kind=Kind.READ,
+    access="tasks:read",
+    params=TaskHoldsIn,
+    result=TaskHoldsOut,
+)
+async def holds(ctx: OpCtx, p: TaskHoldsIn) -> TaskHoldsOut:
+    """What keeps a task from starting now, newest wait first: each task it
+    waits for, why, who set the wait and the ``dependency_id`` that ends it.
+    The ``held_back_by`` of a task, read on where an answer names too many to
+    say each whole."""
+    # It has the fields ``held_back_by`` has and no more, so that the scope a
+    # task is read with is enough: ``list_dependencies``, which the cut named
+    # before, asks for ``dependencies:read``, and a caller with ``tasks:read``
+    # alone lost the reason and the id of 300 waits it was shown whole until
+    # then. Rejected: opening ``list_dependencies`` to ``tasks:read``, which
+    # gives such a caller the whole graph of the workspace.
+    task = await tasks_svc.get_task(ctx.session, org_id=ctx.org_id, task_id=p.task_id)
+    rows = await waits_svc.read(
+        ctx.session,
+        org_id=ctx.org_id,
+        where=TaskDependency.successor_id == task.id,
+        holding_only=True,
+        after=paging.moment_and_id("tasks.holds", p.cursor),
+    )
+    out = TaskHoldsOut(task_id=task.id, items=[])
+    out.items, out.next_cursor, out.truncated = text_window.page(
+        [TaskHoldOut(dependency_id=w.id, **w.model_dump(include=_HOLD_FIELDS)) for w in rows],
+        budget=ctx.page_bytes,
+        as_written=lambda r: r.model_dump(mode="json"),
+        key=lambda r: [r.set_at, r.dependency_id],
+        beside=text_window.wire_size(out.model_dump(mode="json")),
+    )
+    return out
+
+
+_HOLD_FIELDS = set(TaskHoldOut.model_fields) - {"dependency_id"}
+
+
 class WorkHandoffTaskIn(BaseModel):
     task_id: uuid.UUID = Field(description="The task whose last handoff is read.")
 
@@ -494,6 +799,11 @@ class WorkHandoffOut(BaseModel):
     this_round: bool = Field(
         description="Written since the work last left a checking station or was reopened."
     )
+    memory_ids: list[uuid.UUID] = Field(
+        default_factory=list,
+        description="The memories it relies on, as its author named them; empty when none, or "
+        "not recorded.",
+    )
 
 
 class StrayHandoffOut(BaseModel):
@@ -515,17 +825,13 @@ class LastWorkHandoffOut(BaseModel):
     )
 
 
-def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
-    text = h.sections.text
-    outside = text[handoff_form.HandoffSection.outside]
+def _handoff_out(
+    h: handoff_svc.WorkHandoff, memory_ids: Sequence[uuid.UUID] = ()
+) -> WorkHandoffOut:
+    texts = handoff_svc.texts(h.sections)
     return WorkHandoffOut(
-        outside=list(h.sections.outside),
-        outside_text=outside,
-        reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if outside else None,
-        done=text[handoff_form.HandoffSection.done],
-        remaining=text[handoff_form.HandoffSection.remaining],
-        decided=text[handoff_form.HandoffSection.decided],
-        doubts=text[handoff_form.HandoffSection.doubts],
+        **texts,
+        reread_first=render(MessageCode.HANDOFF_REREAD_FIRST) if texts["outside_text"] else None,
         task_id=h.task_id,
         note_id=h.note_id,
         part_id=h.part_id,
@@ -534,6 +840,7 @@ def _handoff_out(h: handoff_svc.WorkHandoff) -> WorkHandoffOut:
         worker_id=h.worker_id,
         worker_label=h.worker_label,
         this_round=h.this_round,
+        memory_ids=list(memory_ids),
     )
 
 
@@ -559,8 +866,13 @@ async def handoff_get(ctx: OpCtx, p: WorkHandoffTaskIn) -> LastWorkHandoffOut:
     stray = await handoff_svc.of_no_task(
         ctx.session, org_id=ctx.org_id, task_id=p.task_id, since=found
     )
+    named = (
+        await handoff_svc.memories_named(ctx.session, part_id=found.part_id)
+        if found is not None
+        else []
+    )
     return LastWorkHandoffOut(
-        handoff=_handoff_out(found) if found is not None else None,
+        handoff=_handoff_out(found, named) if found is not None else None,
         of_no_task=None
         if stray is None
         else StrayHandoffOut(
@@ -601,4 +913,4 @@ async def handoff_write(ctx: OpCtx, p: WorkHandoffWriteIn) -> WorkHandoffOut:
         task_id=p.task_id,
         handoff=p,
     )
-    return _handoff_out(written)
+    return _handoff_out(written, p.memory_ids)

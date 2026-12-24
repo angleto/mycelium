@@ -31,7 +31,6 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
-    SessionAgent,
 )
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.user import User
@@ -42,7 +41,7 @@ from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_core.services.memberships import add_member
 
-CC = SessionAgent.CLAUDE_CODE
+CC = "claude_code"
 
 
 @pytest.fixture

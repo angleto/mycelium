@@ -5,7 +5,7 @@ which query, which entity (kind + id) was clicked, at which 1-based
 rank of the ranked result list, out of how many results were shown.
 ``is_probe`` marks synthetic golden-fixture probes (test corpus runs)
 so the recall sensor reads real queries only. RLS-scoped by ``org_id``
-(ADR-0007). The clicked entity is NOT an FK: the row is an event that
+(ADR-0002). The clicked entity is NOT an FK: the row is an event that
 must survive the entity's deletion (same stance as
 ``classification_feedback``).
 """

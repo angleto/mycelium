@@ -136,6 +136,10 @@ bind_route(router, "POST", "/contract", "tasks.contract_set", name="task_contrac
 bind_route(
     router, "GET", "/contract-history", "tasks.contract_history", name="task_contract_history"
 )
+# The calls made with a step key in the task's round. MCP: ``task_steps``.
+bind_route(router, "GET", "/steps", "tasks.steps", name="task_steps")
+# What keeps a task from starting now, whole. MCP: ``task_holds``.
+bind_route(router, "GET", "/holds", "tasks.holds", name="task_holds")
 # ``task_handoff_get``, ``task_handoff_write``: the work's handoff, not the
 # coordination handoffs of ``/{task_id}/handoffs``.
 bind_route(router, "GET", "/handoff", "tasks.handoff_get", name="task_handoff_get")
@@ -726,7 +730,7 @@ async def _context_of_take(
 
 
 def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
-    host, model, missing = workers_svc.worker_host_meta(w, agent_session)
+    host = workers_svc.worker_host_meta(w, agent_session)
     return WorkerOut(
         id=w.id,
         label=w.label,
@@ -734,10 +738,11 @@ def _worker_out(w: AgentWorker, agent_session: Any = None) -> WorkerOut:
         last_seen_at=w.last_seen_at,
         closed_at=w.closed_at,
         session_id=w.session_id,
-        host=host,
-        model=model,
+        host=host.key,
+        host_name=host.name,
+        model=host.model,
         provider=w.provider,
-        missing_capabilities=missing,
+        missing_capabilities=host.missing,
     )
 
 

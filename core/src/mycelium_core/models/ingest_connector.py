@@ -67,6 +67,9 @@ class IngestOutcome(enum.StrEnum):
     kept_local_edits = "kept_local_edits"
     #: The target was deleted in Mycelium: a re-delivery does not bring it back.
     target_deleted = "target_deleted"
+    #: The note was erased (docs/adr/0106). The reference's row stays, with
+    #: nothing of the note in it, so a re-delivery writes nothing.
+    erased = "erased"
 
 
 class RoutingState(enum.StrEnum):
@@ -219,8 +222,8 @@ class IngestConnector(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin,
     accepted_kinds: Mapped[list[str]] = mapped_column(
         ARRAY(String(16)), nullable=False, server_default=text("'{note}'::varchar[]")
     )
-    #: Where a delivery that names no project lands. NULL: the acting person's
-    #: personal perimeter (docs/adr/0021) for a note, "General" for a task.
+    #: Where a delivery that names no project lands. NULL: no project, under
+    #: the default client (docs/adr/0021), for a note; "General" for a task.
     default_project_tag_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("tags.id", ondelete="SET NULL"), nullable=True
     )
@@ -368,7 +371,7 @@ class IngestItem(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base
         ),
         CheckConstraint(
             "last_outcome IN ('created', 'updated', 'unchanged', 'kept_local_edits', "
-            "'target_deleted')",
+            "'target_deleted', 'erased')",
             name="ck_ingest_items_last_outcome",
         ),
         CheckConstraint("length(external_ref) >= 1", name="ck_ingest_items_external_ref_len"),

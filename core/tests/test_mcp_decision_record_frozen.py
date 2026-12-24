@@ -57,7 +57,7 @@ async def test_a_decision_record_is_frozen_over_mcp() -> None:
 
     flags = {
         c["id"]: c["can_change"]
-        for c in await list_comments(token=token, org_id=org, task_id=task["id"])
+        for c in (await list_comments(token=token, org_id=org, task_id=task["id"]))["items"]
     }
     assert flags == {decision["id"]: False, citing["id"]: True}
 

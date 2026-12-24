@@ -2,8 +2,8 @@
 
 Capture is offline-first and unmetered; processing (STT/LLM/TTS) is
 metered. Raw audio is an S3 ref, never stored in the DB. A
-``conversation`` note is a thread of ``note_turns``; (org, project)
-scope is the hard isolation boundary (ADR-0007)."""
+``conversation`` note is a thread of ``note_turns``; the
+workspace is the isolation boundary (ADR-0101)."""
 
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ class Note(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # Phase 6 final (task 1cd8bc0a): ``transcript`` left the Note
     # row in migration 0012. The canonical body now lives in
     # ``note_part`` rows ordered by ``ord``; read via
-    # ``services.notes.get_body`` / ``_bodies_by_note``.
+    # ``services.notes.get_body`` / ``bodies_by_note``.
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     audio_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
     audio_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)

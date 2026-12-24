@@ -4,13 +4,14 @@ httpx-only (no ``anthropic`` SDK dependency), same shape as
 :mod:`mycelium_core.llm_openai`. Anthropic differs from the OpenAI shape in
 two ways the adapter absorbs: ``system`` is a top-level field (not a
 message role) and ``max_tokens`` is required. Token counts come from the
-``usage`` block (``input_tokens`` / ``output_tokens``) so the metering
-seam charges real tokens.
+``usage`` block so the metering seam charges real tokens;
+``input_tokens`` there already leaves out what the cache served or stored.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -29,6 +30,7 @@ class AnthropicLLM:
         version: str = "2023-06-01",
         max_tokens: int = 1024,
         timeout: float = 60.0,
+        provider_id: str | None = None,
     ) -> None:
         self._api_key = api_key
         self._model = model
@@ -36,10 +38,21 @@ class AnthropicLLM:
         self._version = version
         self._max_tokens = max_tokens
         self._timeout = timeout
+        self._provider_id = provider_id
 
     @property
     def model_id(self) -> str:
         return self._model
+
+    @property
+    def provider_id(self) -> str | None:
+        """Whose price list a call is on: the one stated by whoever built the
+        client, else none behind a gateway of this API, which charges what it
+        likes."""
+        if self._provider_id:
+            return self._provider_id
+        official = urlsplit(self._base_url).hostname == "api.anthropic.com"
+        return "anthropic" if official else None
 
     async def complete(
         self, *, system: str | None, messages: Sequence[tuple[str, str]]
@@ -66,11 +79,17 @@ class AnthropicLLM:
             b.get("text") or "" for b in blocks if isinstance(b, dict) and b.get("type") == "text"
         )
         usage = data.get("usage") or {}
-        tokens_in = int(usage.get("input_tokens") or 0)
-        tokens_out = int(usage.get("output_tokens") or 0)
+        written = int(usage.get("cache_creation_input_tokens") or 0)
+        by_lifetime = usage.get("cache_creation") or {}
+        written_1h = int(by_lifetime.get("ephemeral_1h_input_tokens") or 0)
         return LLMResult(
             text=text.strip(),
-            tokens_in=tokens_in,
-            tokens_out=tokens_out,
+            tokens_in=int(usage.get("input_tokens") or 0),
+            tokens_out=int(usage.get("output_tokens") or 0),
             model_id=self._model,
+            cache_read_tokens=int(usage.get("cache_read_input_tokens") or 0),
+            cache_write_tokens=max(written - written_1h, 0),
+            cache_write_1h_tokens=written_1h,
+            provider_id=self.provider_id,
+            region=usage.get("inference_geo"),
         )

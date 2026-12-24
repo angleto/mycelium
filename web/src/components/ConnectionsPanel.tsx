@@ -15,13 +15,17 @@ import { WaitWhy } from './Waits'
 //
 // The same panel on a note and on a task. Every connection the item has,
 // from every mechanism (typed links, related tasks, subtasks, dependencies,
-// mentions written in a body), grouped by meaning and said as a sentence
-// with its direction: "Comes from X", "X comes from this". One Connect: pick
-// the relation in words, then the note or task; one Disconnect on every row
-// that can be removed. A mention changes when the text changes, and a
-// promotion cannot be undone here, so their rows have no Disconnect and say
-// why. The relations offered are the ones the server lists for this kind of
-// item and this caller's permissions, so nothing on the screen is refused.
+// mentions written in a body). Each row starts with its relation in words,
+// seen from this item: "Comes from X", "Gave rise to X". It stood in a heading
+// over each group, and a note with 171 connections had 106 rows under one
+// heading, none of which said what it was (task 269b5e10).
+//
+// A typed connection is a row, with its own Disconnect. A mention is a fact
+// about the text, so of an item already connected it is a mark on that row,
+// and of any other item one row, also when the two mention each other. One
+// Connect: pick the relation in words, then the note or task. The relations
+// offered are the ones the server lists for this kind of item and this
+// caller's permissions, so nothing on the screen is refused.
 
 type ItemKind = components['schemas']['ItemKind']
 type Connection = components['schemas']['ConnectionOut']
@@ -39,8 +43,54 @@ function choiceKey(c: Choice): string {
   return `${c.relation}:${c.direction}:${c.other_kind}`
 }
 
-function groupKey(c: Connection): string {
-  return `${c.relation}.${c.direction}`
+type MentionWay = 'out' | 'in' | 'both'
+
+type Rows = {
+  typed: { c: Connection; mention: MentionWay | null }[]
+  mentions: { c: Connection; way: MentionWay }[]
+}
+
+/** One row per typed connection, and one per item that only a mention
+ *  connects. The server's order is kept. */
+function toRows(items: Connection[]): Rows {
+  const itemKey = (c: Connection) => `${c.other_kind}:${c.other_id}`
+  const ways = new Map<string, MentionWay>()
+  for (const c of items) {
+    if (c.relation !== 'mentions') continue
+    const way = c.direction === 'in' ? 'in' : 'out'
+    const had = ways.get(itemKey(c))
+    ways.set(itemKey(c), had && had !== way ? 'both' : way)
+  }
+  const rows: Rows = { typed: [], mentions: [] }
+  const said = new Set<string>()
+  // Typed first: a mark goes on the item's first typed row, wherever its
+  // mention stood in the list.
+  for (const c of items) {
+    if (c.relation === 'mentions') continue
+    const k = itemKey(c)
+    rows.typed.push({ c, mention: said.has(k) ? null : (ways.get(k) ?? null) })
+    said.add(k)
+  }
+  for (const c of items) {
+    const k = itemKey(c)
+    const way = ways.get(k)
+    if (c.relation !== 'mentions' || !way || said.has(k)) continue
+    rows.mentions.push({ c, way })
+    said.add(k)
+  }
+  return rows
+}
+
+function OtherItem({ c }: { c: Connection }) {
+  const { t } = useTranslation()
+  return (
+    <span>
+      <span className="muted">{t(`itemConnections.kind.${c.other_kind}`)}</span>{' '}
+      <Link to={c.other_kind === 'note' ? `/notes/${c.other_id}` : `/tasks/${c.other_id}`}>
+        {c.other_title || t('itemConnections.untitled')}
+      </Link>
+    </span>
+  )
 }
 
 export function ConnectionsPanel({
@@ -135,18 +185,16 @@ export function ConnectionsPanel({
     }
   }, [choice, tasks.length])
 
-  const groups = useMemo(() => {
-    const out: { key: string; rows: Connection[] }[] = []
-    for (const c of items) {
-      const k = groupKey(c)
-      const g = out.find((x) => x.key === k)
-      if (g) g.rows.push(c)
-      else out.push({ key: k, rows: [c] })
-    }
-    return out
-  }, [items])
+  const rows = useMemo(() => toRows(items), [items])
 
-  const connected = useMemo(() => new Set(items.map((c) => c.other_id)), [items])
+  // Already connected by the relation being added, in either direction. A
+  // mention does not count: what a text names is the likeliest thing to
+  // connect, and any other relation can stand beside this one.
+  const taken = useMemo(
+    () =>
+      new Set(items.filter((c) => c.relation === choice?.relation).map((c) => c.other_id)),
+    [items, choice?.relation],
+  )
 
   async function connect(otherId: string) {
     if (!choice) return
@@ -200,27 +248,22 @@ export function ConnectionsPanel({
       {err && <p className="error">{err}</p>}
       {!loaded ? (
         <p className="hint">{t('common.loading')}</p>
-      ) : groups.length === 0 ? (
+      ) : items.length === 0 ? (
         <p className="hint">{t(`itemConnections.empty.${kind}`)}</p>
       ) : (
-        groups.map((g) => (
-          <div key={g.key} className="connections__group">
-            <h3 className="connections__grouphead">
-              {t(`itemConnections.group.${g.key}`)}
-            </h3>
-            <ul className="connections__list">
-              {g.rows.map((c) => (
+        <>
+          {rows.typed.length > 0 && (
+            <ul className="connections__list connections__group">
+              {rows.typed.map(({ c, mention }) => (
                 <li
                   key={c.handle}
                   className={`connections__row${c.wait ? ' connections__row--wait' : ''}`}
                 >
-                  <span className="chip">{t(`itemConnections.kind.${c.other_kind}`)}</span>
+                  <span className="connections__relation">
+                    {t(`itemConnections.relation.${kind}.${c.relation}.${c.direction}`)}
+                  </span>
                   <div className="connections__body">
-                    <Link
-                      to={c.other_kind === 'note' ? `/notes/${c.other_id}` : `/tasks/${c.other_id}`}
-                    >
-                      {c.other_title || t('itemConnections.untitled')}
-                    </Link>
+                    <OtherItem c={c} />
                     {c.wait && (
                       <span className="muted">
                         {t(`itemConnections.depType.${c.wait.type}`)}
@@ -232,14 +275,11 @@ export function ConnectionsPanel({
                       </span>
                     )}
                     {c.wait && <WaitWhy wait={c.wait} />}
+                    {mention && (
+                      <span className="hint">{t(`itemConnections.alsoMentioned.${mention}`)}</span>
+                    )}
                     {!c.wait && !c.removable && (
-                      <span className="hint">
-                        {t(
-                          c.relation === 'mentions'
-                            ? 'itemConnections.fixed.mentions'
-                            : 'itemConnections.fixed.promoted',
-                        )}
-                      </span>
+                      <span className="hint">{t('itemConnections.promotionFixed')}</span>
                     )}
                   </div>
                   {c.wait ? (
@@ -264,8 +304,26 @@ export function ConnectionsPanel({
                 </li>
               ))}
             </ul>
-          </div>
-        ))
+          )}
+          {rows.mentions.length > 0 && (
+            <div className="connections__group">
+              <h3 className="connections__grouphead">{t('itemConnections.mentionsTitle')}</h3>
+              <p className="hint">{t('itemConnections.mentionsHint')}</p>
+              <ul className="connections__list">
+                {rows.mentions.map(({ c, way }) => (
+                  <li key={c.handle} className="connections__row">
+                    <span className="connections__relation connections__relation--mention">
+                      {t(`itemConnections.relation.${kind}.mentions.${way}`)}
+                    </span>
+                    <div className="connections__body">
+                      <OtherItem c={c} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
       )}
 
       {kind === 'task' && putBack && (
@@ -327,14 +385,14 @@ export function ConnectionsPanel({
             <div className="connections__picker">
               {choice.other_kind === 'note' ? (
                 <NotePickList
-                  exclude={kind === 'note' ? [id, ...connected] : [...connected]}
+                  exclude={kind === 'note' ? [id, ...taken] : [...taken]}
                   value={null}
                   onPick={(otherId) => void connect(otherId)}
                   placeholder={t('itemConnections.pickNote')}
                 />
               ) : (
                 <TaskPickList
-                  tasks={tasks.filter((x) => x.id !== id && !connected.has(x.id))}
+                  tasks={tasks.filter((x) => x.id !== id && !taken.has(x.id))}
                   tags={tags}
                   states={wfStates}
                   value={picked}

@@ -16,7 +16,7 @@ Separation of concerns (ADR-0037 "Personal vs structural priors"): the
 workspace and owned by the materialisation worker; this **personal** layer
 is per-user and never written by that worker, so the two never conflict.
 
-RLS-scoped by ``org_id`` (ADR-0007). The PK is composite
+RLS-scoped by ``org_id`` (ADR-0002). The PK is composite
 ``(org_id, user_id, feature_key)``: one row per feature a user has ever
 given feedback on; absent = neutral (prior 0, factor 1).
 """

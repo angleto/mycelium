@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from zoneinfo import ZoneInfo
 
 from httpx import ASGITransport, AsyncClient
 
@@ -98,7 +99,7 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026, "series": "A"},
+                json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
         patched = await c.patch(
@@ -133,7 +134,7 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026, "series": "B"},
+                json={"client_tag_id": client["id"], "series": "B"},
             )
         ).json()
         # Add an IBAN so DatiPagamento is emitted at all.
@@ -163,9 +164,9 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
         assert "<GiorniTerminiPagamento>30</GiorniTerminiPagamento>" in xml2
 
 
-async def test_terms_days_auto_fills_payment_due_date() -> None:
-    """When terms-days is set and no explicit due-date, the draft service
-    materializes payment_due_date = today + days (so the preview shows it)."""
+async def test_a_due_date_is_computed_until_the_person_sets_one() -> None:
+    """Over REST: the terms give a date the preview shows and the invoice does
+    not store; a date set is kept; null gives the computed one back."""
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _owner(c)
@@ -175,28 +176,50 @@ async def test_terms_days_auto_fills_payment_due_date() -> None:
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026, "series": "A"},
+                json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
-        before = dt.datetime.now(dt.UTC).date()
-        patched = (
-            await c.patch(
-                f"/invoices/{inv['id']}",
-                headers=h,
-                json={"expected_version": inv["version"], "payment_terms_days": 7},
+        url = f"/invoices/{inv['id']}"
+
+        async def patch(**body: object) -> tuple[object, object]:
+            nonlocal inv
+            r = await c.patch(url, headers=h, json={"expected_version": inv["version"], **body})
+            assert r.status_code == 200, r.text
+            inv = r.json()
+            return inv["payment_due_date"], inv["payment_due_date_from_terms"]
+
+        async def previewed() -> tuple[object, object, object]:
+            p = (await c.get(f"{url}/preview", headers=h)).json()
+            return (
+                p["payment_due_date"],
+                p["payment_due_date_from_terms"],
+                p["computed_payment_due_date"],
             )
-        ).json()
-        after = dt.datetime.now(dt.UTC).date()
-        assert patched["payment_terms_days"] == 7
-        # CONTRACT: the auto-filled due date is (issued_at or now).date() in
-        # UTC + terms_days -- the UTC calendar date, like every other date the
-        # invoice service derives (issued_at, credit-note date, default year).
-        # ``dt.date.today()`` is the LOCAL date and made this test fail every
-        # night between 00:00 and 02:00 Europe/Rome (task b710ca8b). Bracket
-        # the service's clock read so the test is deterministic at any hour,
-        # including across a midnight-UTC crossing.
+
+        rome = ZoneInfo("Europe/Rome")
+        before = dt.datetime.now(rome).date()
+        assert await patch(payment_terms_days=7) == (None, True)
+        due, from_terms, computed = await previewed()
+        after = dt.datetime.now(rome).date()
+        # The due date counts from today where the ISSUER is (docs/adr/0132),
+        # which is neither the UTC date nor this machine's. Read on both sides
+        # of the call, so that a midnight falling between them is not a
+        # failure; the hours that tell the zones apart are held still in
+        # core/tests/test_invoice_issuer_dates.py.
         allowed = {(d + dt.timedelta(days=7)).isoformat() for d in (before, after)}
-        assert patched["payment_due_date"] in allowed
+        assert due in allowed
+        assert (from_terms, computed) == (True, due)
+
+        assert await patch(payment_due_date="2099-12-31") == ("2099-12-31", False)
+        assert await patch(notes="saved again", payment_terms_days=10) == ("2099-12-31", False)
+        assert (await previewed())[:2] == ("2099-12-31", False)
+        # Stated alone, without the days of the terms.
+        assert (await c.get(f"{url}/preview", headers=h)).json()["stated_terms_days"] is None
+        assert await patch(payment_due_date=None) == (None, True)
+        due, from_terms, _ = await previewed()
+        assert from_terms is True
+        assert due not in (None, "2099-12-31")
+        assert (await c.get(f"{url}/preview", headers=h)).json()["stated_terms_days"] == 10
 
 
 async def test_counter_override_rejects_value_below_max_emitted() -> None:
@@ -208,12 +231,13 @@ async def test_counter_override_rejects_value_below_max_emitted() -> None:
         h = await _owner(c)
         issuer = await _make_issuer(c, h)
         client = await _make_client(c, h)
+        year = issuer["numbering_year"]
         # Emit one invoice -> counter = 1.
         inv = (
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026, "series": "A"},
+                json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
         await c.post(
@@ -238,19 +262,19 @@ async def test_counter_override_rejects_value_below_max_emitted() -> None:
         assert tx.status_code == 200
         # Listing exposes the counter + max_emitted floor.
         rows = (await c.get(f"/issuer-profiles/{issuer['id']}/counters", headers=h)).json()
-        row = next(r for r in rows if r["series"] == "A" and r["year"] == 2026)
+        row = next(r for r in rows if r["series"] == "A" and r["year"] == year)
         assert row["last_number"] == 1
         assert row["max_emitted"] == 1
         # Trying to lower it below the floor -> 409.
         bad = await c.put(
-            f"/issuer-profiles/{issuer['id']}/counters/A/2026",
+            f"/issuer-profiles/{issuer['id']}/counters/A/{year}",
             headers=h,
             json={"last_number": 0},
         )
         assert bad.status_code == 409
         # Raising it is fine (e.g. continuing from an external sequence).
         good = await c.put(
-            f"/issuer-profiles/{issuer['id']}/counters/A/2026",
+            f"/issuer-profiles/{issuer['id']}/counters/A/{year}",
             headers=h,
             json={"last_number": 12},
         )
@@ -318,7 +342,7 @@ async def test_pdf_locale_en_xml_stays_italian() -> None:
             await c.post(
                 "/invoices",
                 headers=h,
-                json={"client_tag_id": client["id"], "year": 2026, "series": "A"},
+                json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
         await c.post(

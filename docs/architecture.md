@@ -51,7 +51,7 @@ Browser → web/ ─┤          ▲                                    ▲
   transport, `python -m mycelium_mcp.main` started by an MCP client, is a
   bridge to `/mcp/registry` over HTTP with an agent token, and holds no
   database credential (ADR-0117): every MCP call crosses the same server.
-- Enforcement of RBAC, the state machine, (org, project) isolation and
+- Enforcement of RBAC, the state machine, workspace isolation and
   optimistic concurrency is in the service layer: it is the single
   choke point crossed by GUI, REST and MCP.
 - Pluggable abstractions (`SdiChannel`, `ConservationProvider`,

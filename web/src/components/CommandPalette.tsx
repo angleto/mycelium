@@ -18,7 +18,7 @@ import {
   RESOLVE_ID,
   type LookupMatch,
 } from '../lib/prefixLookup'
-import { getRecents, pushRecent } from '../lib/recents'
+import { pushRecent, resolveRecents, type RecentRow } from '../lib/recents'
 import {
   rankPaletteRows,
   type PaletteKind,
@@ -103,6 +103,10 @@ export function CommandPalette() {
   const [sel, setSel] = useState(0)
   const [tasks, setTasks] = useState<{ id: string; title: string }[]>([])
   const [notes, setNotes] = useState<{ id: string; title: string }[]>([])
+  // The recent items as the API answered for them on this open: their
+  // titles are never stored (lib/recents.ts), so the section fills in
+  // when the lookups return.
+  const [recent, setRecent] = useState<RecentRow[]>([])
   // id matches are kept keyed by the prefix they were resolved for, so a
   // stale or non-prefix query simply stops contributing rows (gated in
   // the memo) without a synchronous clear inside an effect.
@@ -152,6 +156,7 @@ export function CommandPalette() {
     setSel(0)
     setIdLookup({ prefix: '', matches: [] })
     setServer({ q: '', total: 0, hits: [], more: false })
+    setRecent([])
   }
 
   // Load the title-search corpus once per open (async setState in the
@@ -172,6 +177,9 @@ export function CommandPalette() {
       setTasks((tk.data ?? []).map((x) => ({ id: x.id, title: x.title })))
       setNotes(nt.map((x) => ({ id: x.id, title: x.title ?? x.kind })))
     })()
+    void resolveRecents().then((rows) => {
+      if (active) setRecent(rows)
+    })
     requestAnimationFrame(() => inputRef.current?.focus())
     return () => {
       active = false
@@ -245,7 +253,7 @@ export function CommandPalette() {
   const rows = useMemo<PaletteRow[]>(() => {
     const needle = q.trim().toLowerCase()
     if (!needle) {
-      return getRecents().map((r) => ({
+      return recent.map((r) => ({
         key: `recent-${r.route}`,
         kind: r.kind,
         id: r.id,
@@ -281,7 +289,7 @@ export function CommandPalette() {
         ...notes.map((x) => ({ kind: 'note' as const, id: x.id, title: x.title })),
       ],
     })
-  }, [q, idLookup, server, tasks, notes, t])
+  }, [q, idLookup, server, tasks, notes, recent, t])
 
   if (!open) return null
 
@@ -305,7 +313,7 @@ export function CommandPalette() {
       })
     }
     setOpen(false)
-    pushRecent({ kind: r.kind, id: r.id, title: r.title, route: r.route })
+    pushRecent({ kind: r.kind, id: r.id })
     // A task or a note opens as every one does, over the page (ADR-0099);
     // anything else the palette finds is a page.
     const named = targetOfPath(r.route)

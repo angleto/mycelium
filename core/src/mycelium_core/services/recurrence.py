@@ -53,7 +53,7 @@ from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import identities as identities_svc
-from mycelium_core.services import outbound_events, tag_assignment
+from mycelium_core.services import note_derivation, outbound_events, tag_assignment
 from mycelium_core.services import workflow as wf_svc
 
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -266,6 +266,8 @@ async def maybe_spawn_next(
     )
     session.add(new_task)
     await session.flush()
+    # The text is the template's: so is what it was written from.
+    await note_derivation.copy_task_record(session, from_task_id=task.id, to_task_id=new_task.id)
 
     # Tags: the spawn keeps the template's focus/filter context, but it
     # is a NEW entity, so its client/project pair goes through the

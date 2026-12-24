@@ -57,8 +57,8 @@ read.
    reads, whichever round it is of, whether the lease it was written under
    was released or expired.
 6. **Outside the hub is read first.** The operation that reads a handoff and
-   the block a task's context carries (`work_handoff.context_block`) put that
-   section first, with the instruction to read each state again after
+   the fields a task's context quotes (`work_handoff.context_entries`) put
+   that section first, with the instruction to read each state again after
    checking that the command only reads.
 7. **Surfaces.** `tasks.handoff_get` and `tasks.handoff_write` on the
    operation registry (REST `/tasks/handoff`, MCP `task_handoff_get` and

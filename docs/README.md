@@ -41,7 +41,7 @@ the roadmap.
 - Single service layer in `core/`; `api/` (REST/WS) and `mcp/` are thin
   adapters with no business logic.
 - Multi-tenant with hard isolation: mandatory RLS, and for memory
-  per-(org, project) isolation, never relevance only.
+  isolation per workspace, enforced by the database, never relevance only.
 - Optimistic concurrency, no last-write-wins.
 - Propose the correct architectural solution, not the most convenient
   one; the correct choices already made must not be regressed (see the

@@ -125,6 +125,7 @@ def test_build_pdf_renders_with_civic_and_contacts() -> None:
         number="A-1",
         is_draft=False,
         logo=None,
+        document_date=dt.date(2026, 3, 1),
     )
     assert pdf[:4] == b"%PDF" and len(pdf) > 1000
 
@@ -141,6 +142,7 @@ def test_build_pdf_renders_with_all_contacts_hidden() -> None:
         number="A-1",
         is_draft=True,
         logo=None,
+        document_date=dt.date(2026, 3, 1),
     )
     assert pdf[:4] == b"%PDF"
 
@@ -264,11 +266,20 @@ def test_build_pdf_renders_altri_dati_blocks() -> None:
                 _adg(line_id, 1, "NB3"),
             ]
         },
+        document_date=dt.date(2026, 3, 1),
     )
     assert pdf[:4] == b"%PDF" and len(pdf) > 1000
     # The blocks add ink: the same document without them is smaller.
     plain = build_pdf(
-        inv, _issuer(), client, lines, totals, number="A-1", is_draft=False, logo=None
+        inv,
+        _issuer(),
+        client,
+        lines,
+        totals,
+        number="A-1",
+        is_draft=False,
+        logo=None,
+        document_date=dt.date(2026, 3, 1),
     )
     assert len(pdf) > len(plain)
 
@@ -284,7 +295,15 @@ def test_build_pdf_without_blocks_is_byte_identical() -> None:
     rl_config.invariant = 1
     try:
         base = build_pdf(
-            inv, _issuer(), client, lines, totals, number="A-1", is_draft=False, logo=None
+            inv,
+            _issuer(),
+            client,
+            lines,
+            totals,
+            number="A-1",
+            is_draft=False,
+            logo=None,
+            document_date=dt.date(2026, 3, 1),
         )
         variants = [
             build_pdf(
@@ -297,6 +316,7 @@ def test_build_pdf_without_blocks_is_byte_identical() -> None:
                 is_draft=False,
                 logo=None,
                 altri_dati=altri,
+                document_date=dt.date(2026, 3, 1),
             )
             for altri in (None, {}, {other: [_adg(other, 0, "INTENTO", testo="x")]})
         ]

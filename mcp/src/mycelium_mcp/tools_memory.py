@@ -27,7 +27,9 @@ def _drop_none(value: Any) -> Any:
 
 
 def _recall(rows: Any) -> Any:
-    return _drop_none(read_budget.memories(rows))
+    # Each row composed within the recall's own budget (``read_budget.memories``),
+    # so the answer's render charges it as it is rather than cutting it again.
+    return [read_budget.Composed(row) for row in _drop_none(read_budget.memories(rows))]
 
 
 TOOLS: dict[str, Any] = {

@@ -38,6 +38,7 @@ from mycelium_core.models.note import Note
 from mycelium_core.services import ingest_connectors as svc
 from mycelium_core.services import ingest_routing as routing
 from mycelium_core.services import kg as kg_svc
+from mycelium_core.services import note_erasure
 from mycelium_core.services import note_parts as note_parts_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import trash as trash_svc
@@ -162,7 +163,7 @@ async def test_a_note_erased_in_the_window_is_target_gone(monkeypatch: pytest.Mo
 
     async def erase() -> None:
         async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
-            await notes_svc.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
+            await note_erasure.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
 
     await _route_with_window(monkeypatch, w, res.item_id, erase)
     item = await _item(w, res.item_id)
@@ -360,7 +361,7 @@ async def test_an_erasure_that_dropped_the_blobs_does_not_deadlock_with_the_rout
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The erasure deletes the note's memory_blobs first and the note row
-    # last (notes.gdpr_erase_note). The router, holding the note, moves it,
+    # last (note_erasure.gdpr_erase_note). The router, holding the note, moves it,
     # and a move re-scopes the note's blobs (tag_assignment.set_structural ->
     # note_search.rescope_note_blobs, an UPDATE on memory_blobs). Blobs then
     # note against note then blobs: the erasure, which waits first, is the
@@ -391,7 +392,7 @@ async def test_an_erasure_that_dropped_the_blobs_does_not_deadlock_with_the_rout
 
     async def erase() -> None:
         async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
-            await notes_svc.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
+            await note_erasure.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=note_id)
 
     eraser = asyncio.create_task(erase())
     await asyncio.wait_for(blobs_gone.wait(), 20)
@@ -443,7 +444,7 @@ async def test_erasure_and_router_interleaved_twenty_times(
         async def erase(nid: uuid.UUID = note_id) -> None:
             await asyncio.sleep(rnd.uniform(0, 0.15))
             async with tenant_session(str(w.org), str(w.user), actor_kind="human_api") as s:
-                await notes_svc.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=nid)
+                await note_erasure.gdpr_erase_note(s, org_id=w.org, actor_id=w.user, note_id=nid)
                 await asyncio.sleep(rnd.uniform(0, 0.1))
 
         outcome: list[object] = list(

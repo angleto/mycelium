@@ -61,7 +61,13 @@ from mycelium_core.errors import (
 )
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.client_profile import ClientProfile
-from mycelium_core.models.invoice import DocumentType, Invoice, InvoiceState, PaymentStatus
+from mycelium_core.models.invoice import (
+    DocumentType,
+    Invoice,
+    InvoiceState,
+    IssuerProfile,
+    PaymentStatus,
+)
 from mycelium_core.models.payment_connector import (
     AUTOMATION_MODES,
     EMISSION_EVENTS,
@@ -80,6 +86,7 @@ from mycelium_core.models.tag import TagKind
 from mycelium_core.services import audit, taxonomy
 from mycelium_core.services import invoice as invoice_svc
 from mycelium_core.services.economics import require_owner, system_grant
+from mycelium_core.services.issuer_calendar import issuer_date
 from mycelium_core.services.payment_events import (
     CounterpartCheckIntent,
     CreditNoteIntent,
@@ -1650,7 +1657,8 @@ async def _process_emission(
         # The event states the amount collected and when. Without these the
         # block says "payable" where the money is already in.
         if intent.paid and intent.settled_at is not None:
-            draft_values["payment_due_date"] = intent.settled_at.date()
+            issuer = await session.get(IssuerProfile, connector.issuer_profile_id)
+            draft_values["payment_due_date"] = issuer_date(issuer, intent.settled_at)
     if draft_values:
         await invoice_svc.update_draft(
             session,
@@ -1883,6 +1891,9 @@ async def _process_credit_note(
         actor_id=connector.id,
         parent_invoice_id=parent_id,
         purpose=intent.reason or connector.default_purpose,
+        # As for its invoices: a refund goes back the way the money came, not
+        # by the issuer's IBAN and payment terms.
+        inherit_payment_defaults=False,
     )
     await _apply_partial(session, connector=connector, note=note, intent=intent, parent=parent)
 

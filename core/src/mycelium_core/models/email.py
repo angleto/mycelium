@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     PrimaryKeyConstraint,
     String,
     Text,
@@ -136,6 +137,19 @@ class EmailMessage(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         ForeignKey("notes.id", ondelete="SET NULL"),
         nullable=True,
     )
+    # Set when a note made from this message was erased (docs/adr/0106): the
+    # row stays as a tombstone with no content, so the next sync finds the
+    # provider's id already known and does not bring the message back, and
+    # no view offers it to be made into a note again.
+    erased_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # On a tombstone, the SHA-256 of the ``Message-ID`` header the erasure
+    # emptied: a sync that lists the same message under another provider id
+    # (an IMAP mailbox whose UIDVALIDITY was reset) recognises it by this and
+    # stores nothing. A hash, not the header: it names the message without
+    # keeping what the header held.
+    erased_message_id_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
 
 
 class EmailAccountDefaultTag(Base):
@@ -209,6 +223,17 @@ class EmailResponderJob(UUIDPKMixin, OrgScopedMixin, TimestampMixin, Base):
     )
     status: Mapped[str] = mapped_column(String(16), nullable=False, server_default="pending")
     draft_reply: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Asked for by ``user_id`` (``enqueue_draft``), not queued by the
+    # mailbox's sync. Only such a draft is the member's; a sync draft is the
+    # mailbox's whoever the sync ran as. No default: every insert says which.
+    on_demand: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # When the membership of ``user_id`` in the job's workspace ended, for an
+    # on-demand draft: from then it is deleted content, purged after the
+    # retention window (docs/adr/0106). NULL while they are a member, and
+    # always NULL for a sync draft.
+    membership_ended_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     origin_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     sent_id: Mapped[str | None] = mapped_column(String(998), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
