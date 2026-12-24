@@ -101,23 +101,8 @@ _SEMANTIC_RRF_WEIGHT = 0.2
 # conceptual query has a flat all-semantic profile so nothing is cut
 # (recall preserved). See RelativeFloorStage.
 _RELATIVE_FLOOR_RATIO = 0.4
-# Humus read-path (ADR-0034, task 06fbf2a7). Archived material that the
-# decomposition pipeline flagged (``notes.humus_flag``) re-enters the
-# focused walk as a PARALLEL source, late-fused with a SMALL boost and
-# hard-capped so it cannot crowd out live notes.
-#   * ``_HUMUS_RRF_BOOST`` (0.2): the branch weight (ADR: "a small
-#     boost"). On the same precision tier as the semantic/stem signals,
-#     NOT the exact tier (1.0): a humus atom gets a nudge above an
-#     equivalent live note, but never overrides an exact lexical match,
-#     and the fused scale stays low enough that the relative-floor
-#     pruning of live results is unaffected. (The ADR's illustrative
-#     "k=10 in RRF" assumed a standalone two-list fusion; this pipeline
-#     fuses every branch at one k=_RRF_K, so the boost is the weight.)
-#   * ``_HUMUS_FOCUSED_CAP`` (0.3): hard cap = 30% of the focused slots.
-_HUMUS_RRF_BOOST = 0.2
-_HUMUS_FOCUSED_CAP = 0.3
 # Fase 4 (task 561c6aca): the graph-proximity source is fused as an extra RRF
-# branch weighted like humus (a nudge on the low-precision tier, never an
+# branch on the low-precision tier, like the dense one (a nudge, never an
 # override of an exact lexical match), at the same ``_RRF_K``. Dark by default
 # (``settings.graph_stage_enabled``).
 _GRAPH_RRF_WEIGHT = 0.2
@@ -273,12 +258,13 @@ class Hit:
     # preview from blob.summary / blob.text head). ``None`` means
     # "no targeted snippet, fall back to whatever the caller renders".
     chunk_snippet: str | None = None
-    # Provenance marker (ADR-0034): "humus" when the hit was surfaced via
-    # the parallel humus source (archived material), else None. Drives
-    # the leaf icon + the "from archived material" footer in the SPA.
+    # Provenance marker (ADR-0034): "humus" when the source note is archived
+    # material decomposed into an atom, "graph" when only the graph walk
+    # reached it, else None. Drives the leaf icon + the "from archived
+    # material" footer in the SPA.
     provenance: str | None = None
     # Per-stage scores carried from the winning Candidate (lexical_exact /
-    # lexical_stem / semantic / semantic_hosted / humus / rrf / rerank): lets
+    # lexical_stem / semantic / semantic_hosted / rrf / rerank): lets
     # an MCP caller SEE why a hit ranked where it did, not just the final
     # score. Empty dict for callers that don't surface it.
     scores_by_stage: dict[str, float] = field(default_factory=dict)
@@ -1667,9 +1653,6 @@ async def retrieve_with_meta(
     embedder: Embedder | None = None,
     rerank: bool = False,
     rerank_budget_ms: int | None = None,
-    humus: bool | None = None,
-    humus_kinds: frozenset[str] | None = None,
-    exclude_humus_from_base: bool = False,
     graph: bool | None = None,
     graph_written_references: bool | None = None,
     probe: bool = False,
@@ -1685,18 +1668,6 @@ async def retrieve_with_meta(
     is never recorded in ``retrieval_trace`` (Fase 0, task 561c6aca), so
     eval sweeps cannot forge the search demand the graph aggregation
     reads. Everything else about the pipeline is identical.
-
-    Humus knobs (the empirical-gate levers, task 4836a6cc; all default to the
-    historical behaviour so an untouched caller is byte-identical):
-    ``humus`` None -> ``settings.humus_enabled`` (default True); an explicit
-    bool overrides per-call (like ``rerank``). ``humus_kinds`` restricts the
-    humus BRANCH to given ``humus_kind`` values (None = all) -- branch
-    attribution only, the atoms stay retrievable via the base branches. When
-    ``exclude_humus_from_base`` the humus-atom blobs are removed from EVERY
-    branch (Config C: atoms as if never written), used to prove a
-    consolidation query is answered by no raw blob; it implies the humus
-    branch off (the two knobs are mutually exclusive -- a branch over an
-    excluded set could only be empty).
 
     ``graph_written_references`` lets the graph walk read written references
     as edges for this call (None = ``settings.graph_written_references_
@@ -1716,7 +1687,7 @@ async def retrieve_with_meta(
     emb = embedder or get_embedder()
     # ``exact_only``: verbatim matching, nothing else. An entity-code lookup
     # (see ``lookup.looks_like_entity_code``) has no similarity question to
-    # ask, so the query is never embedded -- no dense branch, no humus, no
+    # ask, so the query is never embedded -- no dense branch, no
     # cross-encoder, and no embed cost metered for a query that could only
     # have returned its arbitrary nearest neighbours.
     qres = None if exact_only else await _safe_embed(emb, query, side=EmbedSide.query)
@@ -1765,14 +1736,13 @@ async def retrieve_with_meta(
     from mycelium_core.config import get_settings as _get_settings
     from mycelium_core.services.retrieval import RetrievalContext, RetrievalPipeline
     from mycelium_core.services.retrieval.stages import (
+        HUMUS_PROVENANCE,
         AccessCounterStage,
         CrossEncoderRerankerStage,
         DedupeBySourceStage,
         GraderMinStage,
         GraphGate,
         GraphProximityStage,
-        HumusCapStage,
-        HumusStage,
         LexicalFTSStage,
         LimitStage,
         OrderingStage,
@@ -1781,7 +1751,7 @@ async def retrieve_with_meta(
         RetrievalTraceStage,
         RRFFusionStage,
         SemanticDenseStage,
-        humus_note_blob_exclusion,
+        humus_blob_predicate,
         ineffective_source_blob_exclusion,
     )
 
@@ -1796,8 +1766,8 @@ async def retrieve_with_meta(
     if channel_id is not None:
         wanted.add(channel_id)
     # The effective-source gate, folded into every retrieval stage at once
-    # (the lexical/semantic stages fold ``tag_clauses`` into their WHERE, and
-    # the humus stage inherits this base context): ADR-0043 D2 withholds
+    # (the lexical/semantic stages fold ``tag_clauses`` into their WHERE):
+    # ADR-0043 D2 withholds
     # autonomously-generated, not-yet-approved notes (``review_state=
     # 'proposed'``), and task c5da112c withholds SOFT-DELETED sources -- a
     # trashed note/task must not keep surfacing through its index blobs
@@ -1809,12 +1779,6 @@ async def retrieve_with_meta(
     tag_clauses: tuple[ColumnElement[bool], ...] = (
         ineffective_source_blob_exclusion(org_id, include_deleted=include_deleted_sources),
     )
-    # Config C of the humus A/B (task 4836a6cc): remove humus-atom blobs from
-    # every branch (lexical/dense inherit tag_clauses, and the humus branch's
-    # own predicate AND-ed with this NOT IN yields empty), so the pipeline
-    # behaves as if the atoms were never written.
-    if exclude_humus_from_base:
-        tag_clauses = (*tag_clauses, humus_note_blob_exclusion(org_id))
     if wanted:
         tagged = (
             select(MemoryBlobTag.blob_id)
@@ -1857,17 +1821,6 @@ async def retrieve_with_meta(
     # stage is a no-op so the pipeline cost is bounded by RRF.
     settings = _get_settings()
     use_rerank = (rerank or settings.reranker_enabled) and not exact_only
-    # Humus branch on/off: an explicit ``humus=`` wins; else the workspace
-    # default (``settings.humus_enabled``, historically True). When off, both
-    # the humus source stage and its cap are dropped from the pipeline.
-    # ``exclude_humus_from_base`` forces the branch off: the branch predicate
-    # ANDs the base tag_clauses (which then contain the exclusion), so a
-    # branch over an excluded set could only run empty -- short-circuit it.
-    use_humus = settings.humus_enabled if humus is None else humus
-    if exclude_humus_from_base or exact_only:
-        # Humus is a dense branch; there is nothing for it to do without a
-        # query embedding.
-        use_humus = False
     # Fase 4 graph-proximity source on/off (task 561c6aca): an explicit
     # ``graph=`` wins, else the workspace default (dark). Its seeds are the
     # first pass's own hits, so it is mounted after fusion; byte-identical to
@@ -1893,13 +1846,6 @@ async def retrieve_with_meta(
     stages: list[_Stage] = [LexicalFTSStage(oversample=_OVERSAMPLE, exact_only=exact_only)]
     if not exact_only:
         stages.append(SemanticDenseStage(oversample=_OVERSAMPLE, min_similarity=sem_min_sim))
-    if use_humus:
-        # Parallel humus source (ADR-0034): archived material re-enters the
-        # focused walk, late-fused below with a fixed boost + small k, then
-        # hard-capped (HumusCapStage) so it never crowds out live notes.
-        stages.append(
-            HumusStage(oversample=_OVERSAMPLE, min_similarity=sem_min_sim, kinds=humus_kinds)
-        )
     stages.append(
         RRFFusionStage(
             k=_RRF_K,
@@ -1908,9 +1854,6 @@ async def retrieve_with_meta(
                 "lexical_stem": _LEXICAL_STEM_WEIGHT,
                 "semantic": _SEMANTIC_RRF_WEIGHT,
                 "semantic_hosted": _SEMANTIC_RRF_WEIGHT,
-                # Harmless when the humus branch is off (no candidate carries a
-                # ``humus`` stage score, so the weight applies to nothing).
-                "humus": _HUMUS_RRF_BOOST,
                 # Fase 4: the graph source folds its own rank into the fused
                 # score post-fusion (GraphProximityStage), so this entry is
                 # documentation parity rather than arithmetic. Harmless when
@@ -1969,11 +1912,6 @@ async def retrieve_with_meta(
             ),
         ]
     )
-    if use_humus:
-        # Hard cap on humus slots (ADR-0034): runs after ordering so the
-        # kept humus are the most relevant; freed slots fall to live
-        # candidates ranked just below, then LimitStage truncates.
-        stages.append(HumusCapStage(ratio=_HUMUS_FOCUSED_CAP, limit=limit))
     stages.extend(
         [
             LimitStage(k=limit),
@@ -2037,6 +1975,15 @@ async def retrieve_with_meta(
         .scalars()
         .all()
     }
+    # The marker is a fact of the note, so it is read from the note and not from
+    # the branch that found the blob: every atom served says it is one.
+    humus_ids = set(
+        (
+            await session.execute(
+                select(MemoryBlob.id).where(MemoryBlob.id.in_(blobs), humus_blob_predicate(org_id))
+            )
+        ).scalars()
+    )
     # Multi-chunk detection + targeted ts_headline (task d46833bb): a
     # source is "multi-chunk" when its BlobSource rows count > 1. For
     # those, run a single batched ts_headline over the WINNING chunk
@@ -2058,7 +2005,7 @@ async def retrieve_with_meta(
             rrf=c.score,
             chunk_index=c.chunk_index,
             chunk_snippet=snippets.get(c.blob_id),
-            provenance=c.provenance,
+            provenance=HUMUS_PROVENANCE if c.blob_id in humus_ids else c.provenance,
             scores_by_stage=dict(c.scores_by_stage),
         )
         for c in top
@@ -2084,16 +2031,13 @@ async def retrieve(
     created_by: uuid.UUID | None = None,
     embedder: Embedder | None = None,
     rerank: bool = False,
-    humus: bool | None = None,
-    humus_kinds: frozenset[str] | None = None,
-    exclude_humus_from_base: bool = False,
     probe: bool = False,
     include_deleted_sources: bool = False,
 ) -> list[Hit]:
     """Hybrid RRF retrieval -> the ranked hits. Thin wrapper over
     :func:`retrieve_with_meta` for the callers that don't need the recall
     diagnostics (the majority); the meta variant powers the MCP search
-    tools. See :func:`retrieve_with_meta` for the humus knobs."""
+    tools."""
     hits, _meta = await retrieve_with_meta(
         session,
         org_id=org_id,
@@ -2110,9 +2054,6 @@ async def retrieve(
         created_by=created_by,
         embedder=embedder,
         rerank=rerank,
-        humus=humus,
-        humus_kinds=humus_kinds,
-        exclude_humus_from_base=exclude_humus_from_base,
         probe=probe,
         include_deleted_sources=include_deleted_sources,
     )

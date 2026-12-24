@@ -6,7 +6,7 @@ lexically-distinct corpus) run through the REAL ``memory.retrieve``. This
 is the gate the design asks for:
 
 - recall@k / MRR must not drop below the committed baseline (a retrieval
-  or fusion regression -- e.g. the humus stage crowding out live notes --
+  or fusion regression -- e.g. a source fused with a boost crowding out live notes --
   moves these down and fails here);
 - the dense tier must be non-empty AND every blob must carry a real
   embedding (the WS-A ``model_id='none'`` keyword-only failure mode).
@@ -28,7 +28,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
-from mycelium_core.services import eval_offline
+from mycelium_core.services import eval_offline, memory
 from mycelium_core.services import notes as nt
 from mycelium_core.services.auth import signup
 from mycelium_core.services.eval_offline import GoldCase
@@ -200,3 +200,34 @@ async def test_run_eval_threads_rerank_score_floor(
     finally:
         set_reranker_override(None)
         get_settings.cache_clear()
+
+
+async def test_run_eval_project_perimeter(_embedder: None) -> None:
+    """The project_id bug + fix (adversarial review 2026-07-02, MAJOR):
+    ``_project_pred(None)`` means ``project_id IS NULL``, NOT "no filter". A
+    project-scoped corpus evaluated without passing the project measures
+    recall 0 artificially; passing ``project_id`` restores the perimeter.
+    This is the exact failure mode the real-corpus runner had in v1."""
+    async with admin_session() as s:
+        r = await signup(s, email=_email(), password="pw-strong-123", org_name="EVALPROJ")
+    org, user = r.org_id, r.user_id
+    proj = uuid.uuid4()
+    async with tenant_session(str(org), str(user)) as s:
+        blob = await memory.write_blob(
+            s,
+            org_id=org,
+            actor_id=user,
+            project_id=proj,  # project-scoped, like a real note-blob corpus
+            text_body="Kubernetes horizontal pod autoscaler scales replicas on CPU load",
+            operation_id="seed-proj",
+        )
+        case = GoldCase(query="kubernetes autoscaler replicas", expected=frozenset({blob.id}))
+        # Without project_id (the v1 bug): perimeter = blobs with NO project ->
+        # the case silently misses.
+        missed = await eval_offline.run_eval(s, org_id=org, actor_id=user, cases=[case], k=5)
+        assert missed.recall_at_k == 0.0
+        # With the project perimeter: the same case is found.
+        found = await eval_offline.run_eval(
+            s, org_id=org, actor_id=user, cases=[case], k=5, project_id=proj
+        )
+        assert found.recall_at_k == 1.0

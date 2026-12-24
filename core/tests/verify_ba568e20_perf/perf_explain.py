@@ -63,7 +63,6 @@ async def run(label: str, project: uuid.UUID, query: str) -> None:
                 query=query,
                 operation_id=f"perf-{uuid.uuid4().hex[:6]}",
                 limit=10,
-                humus=False,
             )
             raw = (await s.connection()).sync_connection.connection.driver_connection
             for stmt, params in captured:

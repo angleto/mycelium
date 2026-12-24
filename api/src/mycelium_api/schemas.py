@@ -2512,8 +2512,8 @@ class MemoryHitOut(BaseModel):
     # source is multi-chunk; ``None`` means the caller should fall back
     # to ``blob.summary`` / a head of ``blob.text``.
     chunk_snippet: str | None = None
-    # Provenance marker (ADR-0034): "humus" when surfaced via the parallel
-    # humus source (archived material decomposed into atoms), else None.
+    # Provenance marker (ADR-0034): "humus" when the source note is
+    # archived material decomposed into an atom, else None.
     # The SPA renders a leaf icon + "from archived material" affordance.
     provenance: str | None = None
 

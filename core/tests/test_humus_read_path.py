@@ -26,6 +26,8 @@ from sqlalchemy import select
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.models.note import Note, NoteKind
+from mycelium_core.models.note_part import NotePart
+from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.services import graph, memory
 from mycelium_core.services import note_links as nl
 from mycelium_core.services import notes as nt
@@ -59,36 +61,33 @@ async def _flag_humus(s, note_ids: list[uuid.UUID]) -> None:
         note.humus_flag = True
 
 
-async def test_humus_focused_walk_provenance_and_cap(_embedder: None) -> None:
-    """A query that matches one live note and four humus notes returns the
-    humus hits marked provenance='humus', hard-capped at floor(10*0.3)=3
-    slots, with the live note present and unmarked."""
+async def test_an_atom_ranks_as_any_other_note(_embedder: None) -> None:
+    """An atom earns its place by its own match, as every note does, and says
+    where it comes from.
+
+    Observed failing on 062028bc, the last revision with the parallel humus
+    source: the weaker atom came first there, because being first among the
+    atoms was worth as much as being first in the whole corpus, and only three
+    of the four atoms were served, the rest cut by the 30% slot cap."""
     org, user = await _org()
     query = "quarterly revenue forecast synthesis"
     async with tenant_session(str(org), str(user)) as s:
         live = await nt.create_note(
-            s,
-            org_id=org,
-            actor_id=user,
-            kind=NoteKind.text,
-            text="quarterly revenue forecast synthesis live working note",
+            s, org_id=org, actor_id=user, kind=NoteKind.text, text=f"{query} {query}"
         )
-        humus = [
+        atoms = [
             await nt.create_note(
                 s,
                 org_id=org,
                 actor_id=user,
                 kind=NoteKind.text,
-                text=f"quarterly revenue forecast synthesis distilled atom {i}",
+                text=f"{query} distilled atom {i} about embedding models and hosting",
             )
             for i in range(4)
         ]
-        live_id = live.id
-        humus_ids = [n.id for n in humus]
-    # Flag the four humus notes (the write half the read path consumes).
+        live_id, atom_ids = live.id, [n.id for n in atoms]
     async with tenant_session(str(org), str(user)) as s:
-        await _flag_humus(s, humus_ids)
-    # Retrieve: humus is a parallel, boosted, but capped source.
+        await _flag_humus(s, atom_ids)
     async with tenant_session(str(org), str(user)) as s:
         hits = await memory.retrieve(
             s,
@@ -99,14 +98,19 @@ async def test_humus_focused_walk_provenance_and_cap(_embedder: None) -> None:
             operation_id=f"op-{uuid.uuid4().hex}",
             limit=10,
         )
-    humus_hits = [h for h in hits if h.provenance == "humus"]
-    # Hard cap: four humus matched, at most floor(10*0.3)=3 surface.
-    assert len(humus_hits) == 3
-    # Provenance is only ever the humus marker or None.
-    assert {h.provenance for h in hits} <= {None, "humus"}
-    # The live note survived the cap and is NOT marked humus.
-    assert any(h.provenance is None for h in hits)
-    assert live_id is not None  # (id captured for clarity; identity via marker)
+        note_of = {
+            blob_id: note_id
+            for blob_id, note_id in (
+                await s.execute(
+                    select(NotePartIndexPointer.blob_id, NotePart.note_id).join(
+                        NotePart, NotePart.id == NotePartIndexPointer.part_id
+                    )
+                )
+            ).all()
+        }
+    assert note_of[hits[0].blob.id] == live_id
+    assert {note_of[h.blob.id] for h in hits if h.provenance == "humus"} == set(atom_ids)
+    assert [h.provenance for h in hits if note_of[h.blob.id] == live_id] == [None]
 
 
 async def test_free_wander_humus_bias_and_cap(_embedder: None) -> None:
