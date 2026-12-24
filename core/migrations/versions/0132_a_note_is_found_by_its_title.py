@@ -9,7 +9,8 @@
     because embedding inside a migration would hold its transaction for as
     long as the back-catalogue takes.
 
-Downgrade erases the title blobs, then drops the table.
+Downgrade erases the title blobs, then drops the table. A memory made from a
+title and from something else keeps the rest of its provenance and stays.
 
 Revision ID: 0132
 Revises: 0131
@@ -76,9 +77,13 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # The blobs go with their provenance: dropping the pointers alone would
-    # leave them retrievable and owned by nothing.
+    # leave them retrievable and owned by nothing. Only those that name no
+    # other source: a memory consolidated from a title names its note too.
     op.execute(
         "DELETE FROM memory_blobs b USING blob_sources s "
-        "WHERE s.blob_id = b.id AND s.org_id = b.org_id AND s.source_kind = 'note_title'"
+        "WHERE s.blob_id = b.id AND s.org_id = b.org_id AND s.source_kind = 'note_title' "
+        "AND NOT EXISTS (SELECT 1 FROM blob_sources o WHERE o.blob_id = b.id "
+        "AND o.org_id = b.org_id AND o.source_kind <> 'note_title')"
     )
+    op.execute("DELETE FROM blob_sources WHERE source_kind = 'note_title'")
     op.drop_table(_T)

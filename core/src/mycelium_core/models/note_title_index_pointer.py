@@ -33,6 +33,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.models.base import Base
 
+#: ``blob_sources.source_kind`` of the blob; the source is the note.
+NOTE_TITLE_SOURCE_KIND = "note_title"
+
 
 class NoteTitleIndexPointer(Base):
     __tablename__ = "note_title_index_pointer"

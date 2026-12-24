@@ -184,8 +184,7 @@ class NoteErasure:
 
 
 async def _lock(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> None:
-    for note_id in await note_lineage.in_lock_order(session, note_ids):
-        await session.execute(select(Note.id).where(Note.id == note_id).with_for_update())
+    await note_lineage.hold_in_order(session, note_ids)
 
 
 async def _messages_of(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:

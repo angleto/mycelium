@@ -54,7 +54,13 @@ async def _backfill_tier(
 ) -> int:
     """Embed a batch of rows whose tier vector is missing or stale, and UPDATE
     under the same predicate as a guard. ``stale`` is the eligibility predicate
-    and ``set_values(result)`` builds the UPDATE values."""
+    and ``set_values(result)`` builds the UPDATE values.
+
+    The guard is also the text that was embedded: a row rewritten meanwhile
+    and still without a vector (the hosted tier, after a rename) would keep
+    the old text's. And the UPDATE never waits on a row an index write holds,
+    which may want one this batch has written: both are left to the next
+    sweep."""
     rows = (
         await session.execute(
             select(MemoryBlob.id, MemoryBlob.org_id, MemoryBlob.text)
@@ -90,7 +96,7 @@ async def _backfill_tier(
         )
         return 0
     done = 0
-    for (blob_id, blob_org, _), result in zip(candidates, results, strict=False):
+    for (blob_id, blob_org, embedded), result in zip(candidates, results, strict=False):
         if not result.vector or len(result.vector) != expected_dim:
             logger.warning(
                 "%s backfill dim mismatch for blob_id=%s (got %d, expected %d)",
@@ -100,11 +106,15 @@ async def _backfill_tier(
                 expected_dim,
             )
             continue
-        upd = await session.execute(
-            update(MemoryBlob)
-            .where(MemoryBlob.id == blob_id, MemoryBlob.org_id == blob_org, stale)
-            .values(**set_values(result))
+        row = (MemoryBlob.id == blob_id, MemoryBlob.org_id == blob_org)
+        free = (
+            select(MemoryBlob.id)
+            .where(*row, stale, MemoryBlob.text == embedded)
+            .with_for_update(key_share=True, skip_locked=True)
         )
+        if (await session.execute(free)).first() is None:
+            continue
+        upd = await session.execute(update(MemoryBlob).where(*row).values(**set_values(result)))
         if (upd.rowcount or 0) > 0:  # type: ignore[attr-defined]
             done += 1
     return done

@@ -61,7 +61,7 @@ from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.memory_blob import BlobSource
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_derivation import GenerationSource, NoteDerivation
-from mycelium_core.models.note_part import NotePart, NotePartTrash
+from mycelium_core.models.note_part import NotePart
 from mycelium_core.services import note_lineage
 from mycelium_core.services import notes as notes_svc
 
@@ -219,7 +219,7 @@ class ReadSet:
 
     async def read_blobs(self, session: AsyncSession, blob_ids: Iterable[uuid.UUID]) -> None:
         """Memory blobs whose text entered the context: what each was written
-        from (a note, a part of a note, an email message; a task or a comment
+        from (a note, a part of a note, a note's title, an email message; a task or a comment
         a model wrote, and so what it was written from) entered with it.
         A provenance naming a row that no longer exists names nothing to hold."""
         ids = list(set(blob_ids))
@@ -230,33 +230,25 @@ class ReadSet:
                 select(BlobSource.source_kind, BlobSource.source_id).where(
                     BlobSource.blob_id.in_(ids),
                     BlobSource.source_kind.in_(
-                        ("note", "note_part", "email_message", "task", "comment")
+                        (*note_lineage.NOTE_SOURCE_KINDS, "email_message", "task", "comment")
                     ),
                 )
             )
         ).all()
         by_kind: dict[str, set[uuid.UUID]] = {
-            "note": set(),
-            "note_part": set(),
             "email_message": set(),
             "task": set(),
             "comment": set(),
         }
         for kind, raw in cited:
+            if kind in note_lineage.NOTE_SOURCE_KINDS:
+                continue
             try:
                 by_kind[kind].add(uuid.UUID(raw))
             except ValueError:
                 continue  # a provenance that is not an id names no row
         await self.read_outputs(session, task_ids=by_kind["task"], comment_ids=by_kind["comment"])
-        note_ids = set(by_kind["note"])
-        if by_kind["note_part"]:
-            parts = list(by_kind["note_part"])
-            for model in (NotePart, NotePartTrash):
-                note_ids.update(
-                    (await session.execute(select(model.note_id).where(model.id.in_(parts))))
-                    .scalars()
-                    .all()
-                )
+        note_ids = await note_lineage.notes_named_by(session, [(k, r) for k, r in cited])
         if note_ids:
             existing = (
                 (await session.execute(select(Note.id).where(Note.id.in_(list(note_ids)))))

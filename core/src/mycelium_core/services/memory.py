@@ -13,6 +13,7 @@ across workspaces or projects (``consolidate`` refuses it).
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import logging
 import uuid
@@ -56,7 +57,6 @@ from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
-from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
@@ -2294,10 +2294,21 @@ async def recompute_tier(
 ) -> dict[str, int]:
     """Deterministic tier from a decayed access score + importance.
     Never deletes: a rare blob is demoted to cold, still queryable
-    (ADR-0016 invariant)."""
+    (ADR-0016 invariant).
+
+    It never waits on a row: a blob an index write holds is left as it is and
+    not counted, and the next run sees it. A save rewrites more than one blob
+    (a note's title and its text), so waiting for one while holding another
+    deadlocked with it."""
     ref = now or dt.datetime.now(tz=dt.UTC)
     blobs = list(
-        (await session.execute(select(MemoryBlob).where(MemoryBlob.org_id == org_id)))
+        (
+            await session.execute(
+                select(MemoryBlob)
+                .where(MemoryBlob.org_id == org_id)
+                .with_for_update(key_share=True, skip_locked=True)
+            )
+        )
         .scalars()
         .all()
     )
@@ -2438,40 +2449,23 @@ async def _hold_what_members_cite(
         await session.execute(
             select(BlobSource.source_kind, BlobSource.source_id).where(
                 BlobSource.blob_id.in_(list(member_ids)),
-                BlobSource.source_kind.in_(("note", "note_part", "email_message")),
+                BlobSource.source_kind.in_((*note_lineage.NOTE_SOURCE_KINDS, "email_message")),
             )
         )
     ).all()
-    by_kind: dict[str, set[uuid.UUID]] = {"note": set(), "note_part": set(), "email_message": set()}
+    message_ids: set[uuid.UUID] = set()
     for kind, raw in cited:
-        try:
-            by_kind[kind].add(uuid.UUID(raw))
-        except ValueError:
-            continue  # a provenance that names no row holds nothing to wait for
-    note_ids = set(by_kind["note"])
-    if by_kind["note_part"]:
-        parts = list(by_kind["note_part"])
-        note_ids.update(
-            (await session.execute(select(NotePart.note_id).where(NotePart.id.in_(parts))))
-            .scalars()
-            .all()
-        )
-        note_ids.update(
-            (
-                await session.execute(
-                    select(NotePartTrash.note_id).where(NotePartTrash.id.in_(parts))
-                )
-            )
-            .scalars()
-            .all()
-        )
+        if kind == "email_message":
+            with contextlib.suppress(ValueError):  # names no row: nothing to wait for
+                message_ids.add(uuid.UUID(raw))
+    note_ids = await note_lineage.notes_named_by(session, [(k, r) for k, r in cited])
     if note_ids:
         # Their ancestors first, as every writer holds them (note_lineage).
         await note_lineage.hold_lineage(session, note_ids, require=False)
-    if by_kind["email_message"]:
+    if message_ids:
         await session.execute(
             select(EmailMessage.id)
-            .where(EmailMessage.id.in_(sorted(by_kind["email_message"], key=str)))
+            .where(EmailMessage.id.in_(sorted(message_ids, key=str)))
             .order_by(EmailMessage.id)
             .with_for_update(read=True)
         )

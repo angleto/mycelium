@@ -34,7 +34,7 @@ from mycelium_core.models.tag_scope import TagScope
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.sdi_code import is_valid_sdi_code, normalize_sdi_code
-from mycelium_core.services import audit, economics
+from mycelium_core.services import audit, economics, note_lineage
 from mycelium_core.services.date_format import validate_date_format
 from mycelium_core.services.rbac import require_role
 from mycelium_core.tax_code import is_valid_tax_code, normalize_tax_code, tax_code_country
@@ -1627,6 +1627,20 @@ async def _purge_attachment_blobs_for(
         await store.delete(key)
 
 
+async def _hold_notes_of_projects(session: AsyncSession, project_ids: Sequence[uuid.UUID]) -> None:
+    """Lock the notes of the projects a purge is about to delete, before
+    anything of theirs goes: the note before its blobs is the order of a
+    rename and of a move, and several notes in the order every writer holds
+    them. The purge reads which notes are the projects' after this, so one
+    moved elsewhere while this waited is not deleted."""
+    await note_lineage.hold_in_order(
+        session,
+        (
+            await session.execute(select(NoteTag.note_id).where(NoteTag.tag_id.in_(project_ids)))
+        ).scalars(),
+    )
+
+
 async def _purge_project_subgraph(
     session: AsyncSession,
     *,
@@ -1721,6 +1735,7 @@ async def purge_project(
         session, org_id=org_id, tag_id=tag_id, settings_key="default_project_tag_id"
     ):
         raise DomainError(MessageCode.TAG_DEFAULT_PROTECTED, kind="project")
+    await _hold_notes_of_projects(session, [tag_id])
     await _purge_project_subgraph(session, project_tag_id=tag_id)
     await session.execute(delete(Tag).where(Tag.id == tag_id))
     await session.flush()
@@ -1925,6 +1940,8 @@ async def purge_client(
         .scalars()
         .all()
     )
+    if project_ids:
+        await _hold_notes_of_projects(session, project_ids)
     for project_tag_id in project_ids:
         await _purge_project_subgraph(session, project_tag_id=project_tag_id)
     if project_ids:

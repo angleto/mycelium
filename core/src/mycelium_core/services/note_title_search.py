@@ -41,13 +41,17 @@ from mycelium_core.embed_dims import EMBED_DIM
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag
 from mycelium_core.models.note import Note
-from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
+from mycelium_core.models.note_title_index_pointer import (
+    NOTE_TITLE_SOURCE_KIND,
+    NoteTitleIndexPointer,
+)
+from mycelium_core.services import note_lineage
 from mycelium_core.services.chunker import Chunk
 from mycelium_core.services.fts_language import detect_fts_language
 
 logger = logging.getLogger(__name__)
 
-SOURCE_KIND = "note_title"
+SOURCE_KIND = NOTE_TITLE_SOURCE_KIND
 
 _DIRTY_KEY = "note_title_search_dirty"
 
@@ -104,9 +108,10 @@ async def flush_note_title_search_dirty(session: AsyncSession) -> None:
 
     try:
         async with index_maintenance_scope(session):
-            # In one order, so two transactions that touch the same notes
-            # lock their rows in the same order.
-            for note_id in sorted(dirty_ids):
+            # The transaction that wrote a title holds its note already. One
+            # whose write a savepoint took back does not: in the order every
+            # writer holds several notes.
+            for note_id in await note_lineage.in_lock_order(session, dirty_ids):
                 await _resync(session, note_id)
     except InvalidRequestError as exc:
         logger.warning(
@@ -171,6 +176,11 @@ async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
                 embedding=chunk.vector,
                 model_id=chunk.model_id,
                 dim=EMBED_DIM,
+                # The hosted vector is the old title's: the embedding sweep
+                # writes the new one where it finds none.
+                embedding_hosted=None,
+                model_id_hosted=None,
+                dim_hosted=None,
             )
         )
         await session.execute(

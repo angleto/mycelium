@@ -44,7 +44,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterable, Sequence
 
-from sqlalchemy import or_, select
+from sqlalchemy import any_, func, literal, or_, select
+from sqlalchemy import column as sql_column
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import NotFoundError
@@ -53,6 +56,11 @@ from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_derivation import GenerationSource, NoteDerivation
 from mycelium_core.models.note_part import NotePart, NotePartTrash
+from mycelium_core.models.note_title_index_pointer import NOTE_TITLE_SOURCE_KIND
+
+#: The kinds of provenance that name a note's text: the note, one of its
+#: parts, its title.
+NOTE_SOURCE_KINDS = ("note", "note_part", NOTE_TITLE_SOURCE_KIND)
 
 
 async def _holders(
@@ -160,20 +168,21 @@ async def ancestors(
     frontier = set(note_ids)
     while frontier:
         ids = sorted(frontier, key=str)
+        among = any_(literal(ids, ARRAY(PG_UUID(as_uuid=True))))
         for n in ids:
             direct[n] = set()
         rows = [
             *(
                 await session.execute(
                     select(NoteDerivation.derived_note_id, NoteDerivation.source_note_id).where(
-                        NoteDerivation.derived_note_id.in_(ids)
+                        NoteDerivation.derived_note_id == among
                     )
                 )
             ).tuples(),
             *(
                 await session.execute(
                     select(GenerationSource.host_note_id, GenerationSource.source_note_id).where(
-                        GenerationSource.host_note_id.in_(ids),
+                        GenerationSource.host_note_id == among,
                         GenerationSource.source_note_id.is_not(None),
                     )
                 )
@@ -206,6 +215,33 @@ async def in_lock_order(session: AsyncSession, note_ids: Iterable[uuid.UUID]) ->
     ids = set(note_ids)
     found = await ancestors(session, ids)
     return sorted(ids, key=lambda n: (len(found.get(n, ())), str(n)))
+
+
+async def hold_in_order(
+    session: AsyncSession, note_ids: Iterable[uuid.UUID], *, key_share: bool = False
+) -> None:
+    """Lock these notes outright until the commit, in the order every writer
+    holds them (:func:`in_lock_order`): what a transaction does before it
+    deletes several notes, or re-tags them. One statement, because a project
+    can hold thousands: PostgreSQL locks the rows of an ordered SELECT in its
+    order.
+
+    FOR UPDATE; ``key_share`` takes FOR NO KEY UPDATE instead, which lets a
+    part being written go on, since its foreign key locks the note's key."""
+    order = await in_lock_order(session, note_ids)
+    if not order:
+        return
+    ranked = (
+        func.unnest(literal(order, ARRAY(PG_UUID(as_uuid=True))))
+        .table_valued(sql_column("id", PG_UUID(as_uuid=True)), with_ordinality="rank", name="held")
+        .render_derived()
+    )
+    await session.execute(
+        select(Note.id)
+        .join(ranked, ranked.c.id == Note.id)
+        .order_by(ranked.c.rank)
+        .with_for_update(of=Note, key_share=key_share)
+    )
 
 
 async def hold_lineage(
@@ -245,30 +281,44 @@ async def hold_lineage(
         raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
 
 
+async def notes_named_by(
+    session: AsyncSession, sources: Iterable[tuple[str, str]]
+) -> set[uuid.UUID]:
+    """The notes whose text these provenances name (:data:`NOTE_SOURCE_KINDS`),
+    a part's being the note that holds it, live or in its part bin. The one
+    place that reads a provenance as a note: a reader that kept its own list of
+    kinds missed the titles when they became a source (docs/adr/0133).
+
+    A note named directly is not checked to exist. A provenance that is not an
+    id names no row."""
+    note_ids: set[uuid.UUID] = set()
+    part_ids: list[uuid.UUID] = []
+    for kind, raw in sources:
+        if kind not in NOTE_SOURCE_KINDS:
+            continue
+        try:
+            value = uuid.UUID(raw)
+        except ValueError:
+            continue
+        if kind == "note_part":
+            part_ids.append(value)
+        else:
+            note_ids.add(value)
+    note_ids.update((await _holders(session, part_ids)).values())
+    return note_ids
+
+
 async def cited_with_origins(
     session: AsyncSession, sources: Sequence[tuple[str, str]]
 ) -> list[tuple[str, str]]:
     """The provenance of a memory, with what its notes came from.
 
-    A memory citing a note, or a part of one, holds text of what that note's
+    A memory citing a note, a part of one or its title, holds text of what that note's
     text came from too: a distillation's source, the note a merged part left.
     Cited as well, so that the erasure of the origin of a distillation names
     the memory, and deletes it when nothing it cites is left."""
     out = list(dict.fromkeys(sources))
-    note_ids: set[uuid.UUID] = set()
-    part_ids: list[uuid.UUID] = []
-    for kind, raw in out:
-        if kind not in ("note", "note_part"):
-            continue
-        try:
-            value = uuid.UUID(raw)
-        except ValueError:
-            continue  # a provenance that is not an id names no row
-        if kind == "note":
-            note_ids.add(value)
-        else:
-            part_ids.append(value)
-    note_ids.update((await _holders(session, part_ids)).values())
+    note_ids = await notes_named_by(session, out)
     if not note_ids:
         return out
     existing = set(

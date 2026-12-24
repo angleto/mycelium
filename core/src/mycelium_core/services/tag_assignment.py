@@ -45,7 +45,7 @@ from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, routing_feedback, taxonomy
+from mycelium_core.services import audit, note_lineage, routing_feedback, taxonomy
 
 Entity = Literal["task", "note"]
 
@@ -573,16 +573,16 @@ async def rebind_project_client(
     note_carrier = aliased(NoteTag, name="carrier")
     # As ``set_structural`` does for one note: an index write that holds a note
     # (``note_title_search``) read its tags, and its blob is not there for the
-    # sync below to re-tag until it commits. In id order, the order that
-    # indexer takes several notes in. FOR NO KEY UPDATE: a part being written,
-    # whose foreign key locks the note's key, does not wait.
-    await session.execute(
-        select(Note.id)
-        .where(
-            Note.id.in_(select(note_carrier.note_id).where(note_carrier.tag_id == project_tag_id))
-        )
-        .order_by(Note.id)
-        .with_for_update(key_share=True)
+    # sync below to re-tag until it commits. In the order every writer holds
+    # several notes (a merge holds the two it joins).
+    await note_lineage.hold_in_order(
+        session,
+        (
+            await session.execute(
+                select(note_carrier.note_id).where(note_carrier.tag_id == project_tag_id)
+            )
+        ).scalars(),
+        key_share=True,
     )
     await session.execute(
         delete(NoteTag).where(

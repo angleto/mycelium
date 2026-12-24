@@ -124,12 +124,11 @@ async def purge_rows(
     note before its blobs is the order of a move, which re-scopes the blobs
     of a note it holds (the inbound router's move too), and the erasure of
     one note deadlocked with the router when it took the blobs first
-    (``note_erasure.gdpr_erase_note``). They are locked one at a time in
-    the order a writer holds the notes it read (``note_lineage``), not by
-    id: a writer holding an earlier one and waiting for a later one would
-    otherwise wait for this, which waits for it."""
-    for note_id in await note_lineage.in_lock_order(session, note_ids):
-        await session.execute(select(Note.id).where(Note.id == note_id).with_for_update(of=Note))
+    (``note_erasure.gdpr_erase_note``). They are locked in the order a
+    writer holds the notes it read (``note_lineage``), not by id: a writer
+    holding an earlier one and waiting for a later one would otherwise wait
+    for this, which waits for it."""
+    await note_lineage.hold_in_order(session, note_ids)
     if task_ids or note_ids:
         # S3-backed attachments need the bucket cleanup before the row
         # CASCADE drops their metadata (otherwise we orphan objects).

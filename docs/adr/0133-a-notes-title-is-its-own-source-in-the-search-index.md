@@ -55,12 +55,23 @@ bge-m3 are not measured.
    the note before it reads the title. A rename holds that lock already, and a
    move, an erasure and a purge take it first. So does a project that changes
    client, which re-tags its notes in one statement: a title being indexed for
-   the first time has no blob yet for it to re-tag.
-4. **A hit resolves to the note and takes no row of its own.** The unified search
+   the first time has no blob yet for it to re-tag. Whoever locks several notes
+   takes them in the order of `note_lineage.hold_in_order` (ADR-0106).
+4. **Only an index write waits for the row of a blob.** A save of a note now
+   writes two of its blobs, the title's and the text's, up to 2 s of embedding
+   apart. Whoever else wants both never waits for either: the access counter of
+   a search is written after its call has committed, skipping what is locked;
+   the tier decay and the embedding sweep skip it too and find it at the next
+   run. An access to a blob being written is not counted.
+5. **A title is the note's text wherever a provenance is read.** What a model
+   wrote after reading a title, and a memory made from one, name the note, as
+   for a part. One function answers which notes a provenance names
+   (`note_lineage.notes_named_by`), so a new kind is added in one place.
+6. **A hit resolves to the note and takes no row of its own.** The unified search
    keeps one row per note. When the title won it, the best part or annotation
    that also matched gives `part_id` and the snippet; when none did, `part_id`
    is null.
-5. **Titles written before this are indexed by the worker**, the fourth pass of
+7. **Titles written before this are indexed by the worker**, the fourth pass of
    the note-search backfill, one note per transaction.
 
 ## Consequences
@@ -72,6 +83,11 @@ bge-m3 are not measured.
   before, and less often than if the two were matched together (table above).
   Letting the words of a query lie in different sources of one note is a change
   to the word search, not to this index (task a3487473).
+- The count of a search's accesses is one short transaction more, on the
+  connection the call holds. A call that fails counts nothing, as before.
+- A rename clears the hosted vector of the title, which the embedding sweep
+  writes again. For the text of a part it still stays that of the old text, as
+  before this record.
 - A facet attached to a note reaches the blob of its title at the next rename, as
   it reaches a part's at the next edit.
 - `memory_search`, which is not grouped by note, can return a note's title and
