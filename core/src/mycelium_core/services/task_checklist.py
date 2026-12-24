@@ -210,6 +210,18 @@ async def _get_item(
     return item
 
 
+async def get_task_item(
+    session: AsyncSession, *, org_id: uuid.UUID, item_id: uuid.UUID
+) -> TaskChecklistItem:
+    """An item of a task's checklist, read as :func:`list_items` reads the
+    task's: the task must be readable. An item of a note is not found here."""
+    item = await _get_item(session, item_id=item_id)
+    if item.task_id is None:
+        raise NotFoundError(MessageCode.CHECKLIST_ITEM_NOT_FOUND)
+    await _validate_owner(session, org_id=org_id, task_id=item.task_id, note_id=None)
+    return item
+
+
 async def update_item(
     session: AsyncSession,
     *,

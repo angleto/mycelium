@@ -41,12 +41,16 @@ export function getCachedLookup(prefix: string, opts: LookupOpts = {}): LookupOu
   return cache.get(lookupCacheKey(prefix, opts))
 }
 
+/** ``refresh`` asks the API even when an answer is cached, and replaces
+ *  the entry with the new answer. For a caller that must not show from
+ *  memory what may no longer exist: the list of recent items, whose rows
+ *  outlive the entities they name (see lib/recents.ts). */
 export async function lookupPrefix(
   prefix: string,
-  opts: LookupOpts & { signal?: AbortSignal } = {},
+  opts: LookupOpts & { signal?: AbortSignal; refresh?: boolean } = {},
 ): Promise<LookupOut | null> {
   const key = lookupCacheKey(prefix, opts)
-  const hit = cache.get(key)
+  const hit = opts.refresh ? undefined : cache.get(key)
   if (hit) return hit
   const pending = inflight.get(key)
   if (pending) return pending

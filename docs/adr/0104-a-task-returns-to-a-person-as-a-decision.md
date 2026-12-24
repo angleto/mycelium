@@ -327,7 +327,7 @@ many send-backs as that leaves before an escalation stops it.
   `scripts/perf/unknown_budgets.sql` until the cost is measured (task
   a52e1fdf). A person's possession spends no tokens and leaves nothing
   unknown: the database writes on the lease whether a model took it
-  (`task_leases.by_model`, migration 0129), since its worker's row can go
+  (`task_leases.by_model`, migration 0134), since its worker's row can go
   and a person can have one.
 - The overrun is zero against the budget a take or a renewal was granted
   under: a person lowering the budget does not shorten a possession already

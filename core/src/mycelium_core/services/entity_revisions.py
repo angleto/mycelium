@@ -33,7 +33,7 @@ from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, NotFoundError
@@ -41,7 +41,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
-from mycelium_core.models.tag import Tag
+from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import caller
@@ -315,6 +315,7 @@ async def _tags_for_task(session: AsyncSession, *, task_id: uuid.UUID) -> list[d
             select(Tag.id, Tag.kind, Tag.name, Tag.color)
             .join(TaskTag, TaskTag.tag_id == Tag.id)
             .where(TaskTag.task_id == task_id)
+            .order_by(*TAG_DISPLAY_ORDER)
         )
     ).all()
     return [
@@ -334,6 +335,7 @@ async def _tags_for_note(session: AsyncSession, *, note_id: uuid.UUID) -> list[d
             select(Tag.id, Tag.kind, Tag.name, Tag.color)
             .join(NoteTag, NoteTag.tag_id == Tag.id)
             .where(NoteTag.note_id == note_id)
+            .order_by(*TAG_DISPLAY_ORDER)
         )
     ).all()
     return [
@@ -628,6 +630,11 @@ def visible_snapshot(
     return snap
 
 
+def timeline_key(r: EntityRevision) -> tuple[dt.datetime, uuid.UUID]:
+    """What :func:`list_revisions` orders a revision by."""
+    return (r.sealed_at or r.last_edit_at, r.id)
+
+
 async def list_revisions(
     session: AsyncSession,
     *,
@@ -635,14 +642,18 @@ async def list_revisions(
     entity_id: uuid.UUID,
     limit: int = 50,
     before: dt.datetime | None = None,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[EntityRevision]:
     """Page through the timeline, most recent first. ``before`` filters
     on ``COALESCE(sealed_at, last_edit_at)`` so the open revision is
-    visible at the head when present.
+    visible at the head when present. ``after`` goes on past the revision
+    with that instant and id (:func:`timeline_key`), which ``before`` alone
+    cannot when two share the instant.
     """
     if entity_kind not in _VALID_KINDS:
         raise DomainError(MessageCode.DOMAIN_ERROR)
-    capped = max(1, min(int(limit), 200))
+    # One past the longest page, for a caller that asks whether there is more.
+    capped = max(1, min(int(limit), 201))
     order_expr = func.coalesce(EntityRevision.sealed_at, EntityRevision.last_edit_at)
     stmt = (
         select(EntityRevision)
@@ -655,6 +666,8 @@ async def list_revisions(
     )
     if before is not None:
         stmt = stmt.where(order_expr < before)
+    if after is not None:
+        stmt = stmt.where(tuple_(order_expr, EntityRevision.id) < after)
     return list((await session.execute(stmt)).scalars().all())
 
 
@@ -997,6 +1010,9 @@ async def hard_delete_soft_deleted(
                       AND NOT EXISTS (
                         SELECT 1 FROM note_note_link l
                         WHERE l.parent_note_id = n.id AND l.kind = 'hypha_of'
+                      )
+                      AND NOT EXISTS (
+                        SELECT 1 FROM note_derivation d WHERE d.source_note_id = n.id
                       )
                     FOR UPDATE OF n
                     """

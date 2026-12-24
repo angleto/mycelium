@@ -5,9 +5,10 @@ each, a NOTE carries exactly one client and AT MOST one project, an
 entity's client IS its project's `project_profile.client_tag_id`, and
 `project_profile.client_tag_id` is NOT NULL
 ([ADR-0050](../adr/0050-structural-tag-cardinality.md)).
-The asymmetry on notes is deliberate: a projectless note is the personal
-retrieval perimeter (`memory_blobs.project_id` NULL, ADR-0021), not a
-note missing a field. `services/tag_assignment.py` is the only writer of
+The asymmetry on notes is deliberate: a projectless note is filed in no
+project (`memory_blobs.project_id` NULL, what the no-project search filter
+selects, ADR-0021), not a note missing a field. It is not private: every
+member of the workspace reads it ([ADR-0101](../adr/0101-a-workspace-can-be-marked-personal.md)). `services/tag_assignment.py` is the only writer of
 client/project junction rows; migration `0086` repaired the pre-existing
 drift and put the rule in the database (composite FKs plus five
 `DEFERRABLE INITIALLY DEFERRED` constraint triggers).
@@ -67,7 +68,8 @@ broken". Two ways through:
    `rolsuper` nor `rolbypassrls`, in which case Q0 rejects it as well.
    If a superuser is reachable, `ALTER ROLE mycelium BYPASSRLS` for the
    duration and REVOKE right after: leaving `BYPASSRLS` on the owner is
-   a standing hole in the tenant isolation of ADR-0007. If no superuser
+   a standing hole in the row-level tenant isolation of ADR-0002 and
+   ADR-0015. If no superuser
    is reachable at all, loop mode 2 over the org ids.
 
 2. Single tenant, as the owner, subject to RLS. `psql` executes
@@ -90,9 +92,9 @@ Reading the output, post-0086:
   tasks the rule is EXACTLY one, so metric `30` (project tag but NO
   client tag) is a violation now.
 - Metric `31` (client tag but NO project tag) on `note` rows is LEGAL
-  and expected on a healthy database: that is the personal perimeter.
+  and expected on a healthy database: that is a note filed in no project.
   Only `31` on `task` rows is a violation. Metric `1` ("BASELINE clean")
-  counts 1 client + 1 project, so a healthy tenant with personal notes
+  counts 1 client + 1 project, so a healthy tenant with projectless notes
   does NOT show 100% under it.
 - Metric `50` (an archived client/project tag still attached) is
   hygiene, not a violation: the invariant does not look at `tags.status`.

@@ -4,10 +4,12 @@ tags, docs/adr/0021 note perimeter).
 The invariant this module owns: a TASK carries exactly one tag of kind
 client and exactly one of kind project; a NOTE carries exactly one
 client and AT MOST one project (a projectless note is a first-class
-personal retrieval perimeter, ``memory_blobs.project_id`` NULL -- see
-core/tests/test_f6b_notes.py). Whenever an entity carries a project,
-its client IS that project's ``project_profile.client_tag_id``: the
-project is the truth, the client is derived from it.
+state, filed in no project, ``memory_blobs.project_id`` NULL -- see
+core/tests/test_f6b_notes.py; a project files and filters, it does not
+restrict who reads: every member of the workspace does, ADR-0101).
+Whenever an entity carries a project, its client IS that project's
+``project_profile.client_tag_id``: the project is the truth, the
+client is derived from it.
 
 This module is the ONLY place allowed to INSERT or DELETE a
 ``task_tags`` / ``note_tags`` row whose tag is of kind client or
@@ -229,7 +231,7 @@ async def resolve_structural(
 
     A task with no project gets the default one (no orphan tasks); a
     note keeps ``project_tag_id=None`` and falls back to the default
-    client, which is the personal perimeter, not a defect.
+    client: filed in no project, not a defect.
     """
     named = await read_named(
         session,
@@ -330,7 +332,8 @@ async def set_structural(
         await task_search.sync_task_blob_tags(session, task_ids=[entity_id])
     if entity == "note":
         # A project change moves the note's retrieval perimeter: re-scope
-        # its indexed blobs now so peers see it immediately (task
+        # its indexed blobs now so a search filtered on the project finds
+        # them immediately (task
         # 1d152747), and only once the final state is written -- reading
         # it between the DELETE and the INSERT would scope to nothing. A
         # client change alone moves no perimeter, but the blobs carry the
@@ -611,8 +614,9 @@ async def rebind_project_client(
 async def clear_project(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, note_id: uuid.UUID
 ) -> None:
-    """Un-share a note: drop its project, keep its client, send its
-    blobs back to the personal (NULL project) perimeter. Notes only:
+    """File a note in no project: drop its project, keep its client,
+    re-file its blobs under no project (``project_id`` NULL). Who reads
+    the note does not change. Notes only:
     a task without a project would be an orphan, which is why there is
     no task counterpart."""
     current = await _current_structural(session, entity="note", entity_id=note_id)

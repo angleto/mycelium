@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret
 from mycelium_core.services.llm_resolver import get_org_llm_provider
+from mycelium_core.services.provider_endpoint import endpoint
 
 # Curated Scaleway serverless chat models. SHORT ids, as returned by the
 # live ``/v1/models`` (verified against the real endpoint 2026-06-04; roster
@@ -25,6 +26,14 @@ from mycelium_core.services.llm_resolver import get_org_llm_provider
 # ``provider/model:quant`` form is NOT what ``/v1/models`` lists, so the
 # roster intersection must use the short form. Stale entries here simply
 # never surface (they're intersected with the live list).
+#
+# Every id here has a price in ``provider_prices``: with the platform's key
+# the workspace is charged what the call cost, so a model whose price nobody
+# knows is not offered. ``tests/test_provider_prices.py`` compares the two.
+# Left out on 23 December 2026 for that reason:
+#   * gemma-3-27b-it and glm-5.2 -- no longer in Scaleway's price list of
+#     7 December 2026, nor in the live ``/v1/models`` of 23 December.
+#   * mistral-large-3-675b-instruct-2512 -- never served, never priced.
 #
 # Deliberately NOT listed (measured/vetted exclusions, 2026-07-02):
 #   * qwen3.5-397b-a17b -- reasoning flagship: fills ``reasoning`` and hits
@@ -39,17 +48,13 @@ CURATED_SCALEWAY_MODELS: tuple[str, ...] = (
     "mistral-small-3.2-24b-instruct-2506",  # cheapest/fastest; weakest in the human blind rank
     "gpt-oss-120b",  # human-blind favourite BUT the bench's only factual hallucination
     "qwen3-235b-a22b-instruct-2507",  # large general, long context; follows source language
-    "gemma-3-27b-it",  # vision (text+image); ignores language instructions
     "llama-3.3-70b-instruct",  # general chat; bench: 1 shape fail + 1 fabricated addition
-    "glm-5.2",  # clean atoms; verbose (reasoning billed as completion, ~4-6x tokens)
+    # Took glm-5.2's place. Tried live on 23 December 2026, three short calls,
+    # not benched: right facts, in the note's language, none cut short; 75-94%
+    # of the completion is reasoning, billed as output.
+    "glm-5.3",
     "gemma-4-26b-a4b-it",  # clean atoms; verbose (~6x tokens), follows source language
     "qwen3.6-35b-a3b",  # clean atoms; most verbose (~10x tokens), slowest
-    # Forward-looking (Angelo, 2026-07-02): on the supported-models docs page
-    # but NOT yet served -- /v1/models omits it and a direct call returns
-    # 422 MODEL NOT FOUND. The live intersection hides it until Scaleway
-    # serves it, then it surfaces in the picker automatically. NOT benched
-    # yet: run it through the distillation bench before choosing it.
-    "mistral-large-3-675b-instruct-2512",
 )
 
 
@@ -76,33 +81,40 @@ async def available_models(session: AsyncSession, org_id: uuid.UUID) -> list[str
     """Curated roster for the picker, validated against the org's live
     Scaleway endpoint when a key is resolvable.
 
-    Key/endpoint come from the org's stored config (BYOK key + per-row
-    base_url) falling back to our settings. With no key resolvable (e.g.
+    Key and address come as a pair from ``provider_endpoint``. With no key resolvable (e.g.
     BYOK-first setup before the key is saved) we return the curated list
     unverified, so the admin can still pick a model and then save+probe.
     """
     cfg = await get_org_llm_provider(session, org_id)
     settings = get_settings()
     own_key = decrypt_secret(cfg.api_key_ciphertext) if cfg and cfg.api_key_ciphertext else None
-    api_key = own_key or settings.scaleway_api_key
-    base_url = (cfg.base_url if cfg else None) or settings.scaleway_base_url
-    if not api_key:
+    at = endpoint(
+        own_key=own_key,
+        own_address=cfg.base_url if cfg else None,
+        platform_key=settings.scaleway_api_key,
+        platform_address=settings.scaleway_base_url,
+    )
+    if not at.key:
         return list(CURATED_SCALEWAY_MODELS)
-    live = set(await list_live_models(api_key=api_key, base_url=base_url))
+    live = set(await list_live_models(api_key=at.key, base_url=at.base_url))
     return [m for m in CURATED_SCALEWAY_MODELS if m in live]
 
 
 async def available_embedding_models(session: AsyncSession, org_id: uuid.UUID) -> list[str]:
     """Curated embedding roster, validated against the org's live Scaleway
-    endpoint (key/base_url from ``org_embedder_provider``, else settings)."""
+    endpoint (``provider_endpoint``, from ``org_embedder_provider``)."""
     from mycelium_core.services.embedder_resolver import get_org_embedder_provider
 
     cfg = await get_org_embedder_provider(session, org_id)
     settings = get_settings()
     own_key = decrypt_secret(cfg.api_key_ciphertext) if cfg and cfg.api_key_ciphertext else None
-    api_key = own_key or settings.scaleway_api_key
-    base_url = (cfg.base_url if cfg else None) or settings.scaleway_base_url
-    if not api_key:
+    at = endpoint(
+        own_key=own_key,
+        own_address=cfg.base_url if cfg else None,
+        platform_key=settings.scaleway_api_key,
+        platform_address=settings.scaleway_base_url,
+    )
+    if not at.key:
         return list(CURATED_SCALEWAY_EMBED_MODELS)
-    live = set(await list_live_models(api_key=api_key, base_url=base_url))
+    live = set(await list_live_models(api_key=at.key, base_url=at.base_url))
     return [m for m in CURATED_SCALEWAY_EMBED_MODELS if m in live]

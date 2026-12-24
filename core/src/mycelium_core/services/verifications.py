@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import and_, case, func, null, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.membership import Role
@@ -586,6 +586,41 @@ async def mark_reopened(
             .execution_options(synchronize_session=False)
         )
     ).scalar_one_or_none()
+
+
+async def get(
+    session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, verification_id: uuid.UUID
+) -> Verification:
+    """One check, for a member: not found when it is not this workspace's
+    or its task is in the bin, as the task's own reads answer."""
+    await require_role(session, org_id, actor_id, Role.member)
+    row = (
+        await session.execute(
+            select(Verification)
+            .join(Task, Task.id == Verification.task_id)
+            .where(
+                Verification.id == verification_id,
+                Verification.org_id == org_id,
+                Task.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    return row
+
+
+def texts(v: Verification) -> dict[str, Any]:
+    """The texts of a check's report under the paths its reads quote them by
+    and ``read_text`` continues them, such as ``assertions/<i>/note`` and
+    ``attacks/<i>/note``, the index being the entry's place in the report."""
+    return {
+        "commands": list(v.commands or []),
+        "assertions": list(v.assertions or []),
+        "attacks": list(v.attacks or []),
+        "base_tests": list(v.base_tests or []),
+        "criteria": list(v.criteria or []),
+    }
 
 
 async def list_for_task(

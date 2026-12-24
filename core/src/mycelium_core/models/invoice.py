@@ -32,6 +32,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -133,6 +134,10 @@ class IssuerProfile(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     province: Mapped[str | None] = mapped_column(String(4), nullable=True)
     country: Mapped[str] = mapped_column(String(2), nullable=False, server_default="IT")
     rea: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    # IANA zone in which the issuer's documents take their calendar date
+    # (docs/adr/0132). The country's default is applied on write
+    # (``issuer_calendar.default_timezone``), so the row always names one.
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, server_default="Europe/Rome")
     # Fallback payment IBAN, used by an invoice when neither the invoice
     # nor the client carries one (IBAN precedence: invoice > client >
     # issuer). NULL until the issuer sets one.
@@ -256,6 +261,26 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         # Client-scoped newest-first lookup ("last invoice of client X") at
         # thousands scale (task 19b7e874).
         Index("ix_invoices_org_client", "org_id", "client_tag_id"),
+        # An issued document has a date, a draft never issued has none. Bare
+        # name: the naming convention prefixes it.
+        CheckConstraint(
+            "(issued_at IS NULL) = (document_date IS NULL)", name="document_date_when_issued"
+        ),
+        # A computed due date is stored only once the document is issued.
+        CheckConstraint(
+            "NOT payment_due_date_from_terms OR payment_due_date IS NULL"
+            " OR document_date IS NOT NULL",
+            name="due_date_from_terms_at_issue",
+        ),
+        CheckConstraint(
+            "stated_terms_days IS NULL OR document_date IS NOT NULL",
+            name="stated_terms_days_when_issued",
+        ),
+        CheckConstraint(
+            "(stated_payment_conditions_code IS NULL) = (stated_payment_method_code IS NULL)"
+            " AND (stated_payment_method_code IS NULL OR document_date IS NOT NULL)",
+            name="stated_payment_codes_when_issued",
+        ),
     )
 
     #: The emitted ``<Numero>`` verbatim, when the document's identity comes
@@ -291,6 +316,9 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         nullable=True,
     )
     series: Mapped[str] = mapped_column(String(20), nullable=False, server_default="A")
+    #: The year of the sequence the number belongs to, set with the number from
+    #: ``document_date``. On a draft not issued yet it is only the year it was
+    #: written in; the one it would take today is the preview's.
     year: Mapped[int] = mapped_column(Integer, nullable=False)
     number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     state: Mapped[InvoiceState] = mapped_column(
@@ -301,8 +329,24 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="EUR")
     purpose: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Empty on a draft never issued, the document would carry its client's or
+    #: its issuer's (``payment_methods.payment_iban``); once issued, it is none.
     payment_iban: Mapped[str | None] = mapped_column(String(34), nullable=True)
+    #: False on a document a payment connector writes: an issuer's IBAN on it
+    #: would state a card charge as a bank transfer.
+    inherits_payment_iban: Mapped[bool] = mapped_column(
+        nullable=False, default=True, server_default=text("true")
+    )
+    #: The due date the person (or a connector) set, or the one the payment
+    #: terms gave when the document was issued. Read it through
+    #: ``payment_methods.due_date``: on a draft whose date comes from the
+    #: terms it is empty, because that date is not known until the issue.
     payment_due_date: Mapped[datetime.date | None] = mapped_column(Date, nullable=True)
+    #: Whether the terms give the due date. False with no date is a document
+    #: that states none, which is what a payment connector may write.
+    payment_due_date_from_terms: Mapped[bool] = mapped_column(
+        nullable=False, default=True, server_default=text("true")
+    )
     # Per-document override of CondizioniPagamento / ModalitaPagamento /
     # GiorniTerminiPagamento. NULL = inherit from the client (then issuer,
     # then system default). Whitelisted to the SdI enums at the service
@@ -310,6 +354,17 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     payment_conditions_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     payment_method_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     payment_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The days a document that has its date states, stored with it; None is
+    #: "states none". ``payment_terms_days`` is then the record of its terms,
+    #: which a document with a due date set by hand has and does not state.
+    #: Read it through ``payment_methods.resolve_payment`` (docs/adr/0132).
+    stated_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The conditions and the method a document that has its date states, its
+    #: own or the ones it inherited that day; None is "has no payment block".
+    #: Apart from the two columns above because those alone open the block, and
+    #: say what the person set. Read them through ``resolve_payment``.
+    stated_payment_conditions_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    stated_payment_method_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, server_default="0")
     vat: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, server_default="0")
     # Virtual stamp duty (imposta di stamp_duty): EUR 2.00 on a forfettario
@@ -364,6 +419,10 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     issued_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    #: The calendar date of ``issued_at`` in the issuer's zone, stored when the
+    #: document is issued and never computed again (docs/adr/0132). Documents
+    #: issued before migration 0130 hold the UTC date they were filed with.
+    document_date: Mapped[datetime.date | None] = mapped_column(Date, nullable=True)
     # Denormalized buyer outcome (NE/DT). The full audit trail of every
     # notification lives in ``invoice_notifications``; these columns carry
     # the latest derived state for fast filtering. ``deemed_accepted`` is

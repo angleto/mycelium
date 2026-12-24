@@ -11,6 +11,7 @@ resolvable.
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -26,7 +27,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.llm_anthropic import AnthropicLLM
 from mycelium_core.llm_openai import OpenAILLM
 from mycelium_core.models.billing import CostBasis
-from mycelium_core.services import llm_resolver, scaleway
+from mycelium_core.services import billing, llm_resolver, scaleway
 from mycelium_core.services.auth import signup
 
 
@@ -316,3 +317,76 @@ async def test_available_models_intersects_curated_roster() -> None:
         models = await scaleway.available_models(s, org)
     # Only curated ∩ live, in curated order; the uncurated extra is dropped.
     assert models == ["gpt-oss-120b", "llama-3.3-70b-instruct"]
+
+
+async def _new_workspace() -> tuple[uuid.UUID, uuid.UUID]:
+    async with admin_session() as s:
+        a = await signup(s, email=_email(), password="pw-strong-123", org_name="LLM")
+    return a.org_id, a.user_id
+
+
+@pytest.mark.parametrize("stored_key", [None, "sk-own"])
+async def test_the_platform_key_is_not_offered_to_a_model_nobody_priced(
+    stored_key: str | None,
+) -> None:
+    """Such a call would be charged nothing. With a key of its own a workspace
+    pays the provider itself, so it may; giving that key up it may not."""
+    org, user = await _new_workspace()
+
+    async def put(model: str, api_key: str | None) -> None:
+        async with tenant_session(str(org), str(user)) as s:
+            await llm_resolver.set_org_llm_provider(
+                s,
+                org_id=org,
+                actor_id=user,
+                provider="openai",
+                model=model,
+                api_key=api_key,
+                validate_key=False,
+            )
+
+    if stored_key:
+        await put("gpt-99-nope", stored_key)
+        await put("gpt-99-nope", None)  # the stored key is kept
+    with pytest.raises(DomainError) as exc:
+        await put("gpt-99-nope", "" if stored_key else None)
+    assert exc.value.code is MessageCode.PROVIDER_MODEL_NOT_PRICED
+    await put("gpt-6-luna", "")
+
+
+async def test_a_card_of_our_own_prices_a_model_no_list_has() -> None:
+    org, user = await _new_workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        for values, priced in (
+            ({"markup": Decimal(2)}, False),
+            ({"credits_per_input": Decimal("0.001")}, True),
+            ({"credits_per_input": Decimal(0), "markup": Decimal(0)}, True),
+        ):
+            await billing.upsert_rate_card(
+                s, org_id=org, actor_id=user, model_id="nope", provider="openai", values=values
+            )
+            assert await billing.has_price(s, provider="openai", model_id="nope") is priced
+
+
+@pytest.mark.parametrize("provider", ["openai", "scaleway", "anthropic"])
+async def test_the_operators_gateway_does_not_make_a_call_free(
+    monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """The platform's key is charged on its provider's list whatever address
+    the operator reaches it through; a workspace's own key at an address of its
+    own is on nobody's list."""
+    gateway = "https://gateway.example/v1"
+    monkeypatch.setattr(
+        llm_resolver,
+        "get_settings",
+        lambda: _fake_settings(**{f"{provider}_api_key": "ours", f"{provider}_base_url": gateway}),
+    )
+    org, user = await _new_workspace()
+    async with tenant_session(str(org), str(user)) as s:
+        for key, expected in (("", provider), ("own", None)):
+            await llm_resolver.set_org_llm_provider(
+                s, org_id=org, actor_id=user, provider=provider, api_key=key, validate_key=False
+            )
+            client, _ = await llm_resolver.resolve_provider(s, org)
+            assert isinstance(client, OpenAILLM | AnthropicLLM)
+            assert client.provider_id == expected

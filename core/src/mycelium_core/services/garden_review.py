@@ -57,7 +57,7 @@ from mycelium_core.models.note_link import NoteNoteLink
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.proposal_check import CheckVerdict, ClaimStatus, ProposalCheck
 from mycelium_core.services import annotations as annotations_svc
-from mycelium_core.services import audit, event_bus, note_inert
+from mycelium_core.services import audit, event_bus, note_derivation, note_inert
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import trash as trash_svc
@@ -884,11 +884,13 @@ async def remove_declined(
     note = await _load_proposed(session, org_id=org_id, note_id=note_id)
     require_state(note.review_state, acts_on=(_DECLINED,), current_version=note.version)
     require_version(note.version, expected_version)
-    title = note.title
     await trash_svc.purge_rows(session, task_ids=[], note_ids=[note_id])
     # The ORM still holds the instance the purge deleted under it with a
     # Core DELETE; drop it so a later flush does not try to write it back.
     session.expunge(note)
+    # No title: it was written from the proposal's sources, and once the
+    # proposal is gone no erasure of a source can find this row by it
+    # (docs/adr/0106).
     await audit.log(
         session,
         org_id=org_id,
@@ -896,7 +898,6 @@ async def remove_declined(
         entity="note",
         entity_id=note_id,
         action="garden_review:remove",
-        diff={"title": title},
     )
     await session.flush()
     return note_id
@@ -1049,7 +1050,7 @@ async def read_node(
     budgets: list[int | None] = (
         [None] * len(wholes)
         if budget is None
-        else list(text_window.shares([len(w.encode("utf-8")) for w in wholes], budget))
+        else list(text_window.shares([text_window.wire_bytes(w) for w in wholes], budget))
     )
     cuts = [_cut(w, b) for w, b in zip(wholes, budgets, strict=True)]
     own_cut = cuts.pop(0)
@@ -1320,7 +1321,14 @@ async def revise_node(
                 created_by=identity,
             )
         )
-    await session.flush()
+    # Written from the same sources, and by a caller that read the original:
+    # the original is one of its sources too, so erasing it reaches this.
+    await note_derivation.record(
+        session,
+        org_id=org_id,
+        derived_note_id=revision.id,
+        source_note_ids=[*parents, original.id],
+    )
     if original.review_state == _PROPOSED:
         await decline_node(
             session,

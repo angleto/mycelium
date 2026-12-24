@@ -128,10 +128,12 @@ org-scoped entity. Memory is partitioned by `org_id`.
   ref, created_at)` append-only (trigger); idempotent on
   (org_id, operation_id)
 - `model_rate_cards(model_id PK, provider, credits_in_per_ktok,
-  credits_out_per_ktok, provider_cost_basis?, markup_pct, tier,
+  credits_out_per_ktok, markup_pct, tier,
   is_active)`
 - `storage_rates(scope[db|s3] PK, credits_per_gb_month)`
 - `usage_records(id, org_id, op, model_id?, tokens_in?, tokens_out?,
+  cache_read?, cache_write?, cache_write_1h?, reasoning?, provider?,
+  provider_cost?, currency?, price_source?, (cost NULL = unknown; units_in is the whole prompt)
   bytes?, period?, credits, created_at)`
 - `byok_accounts(id, org_id, user_id, provider, secret_ref,
   platform_fee_factor)` (encrypted key, ADR-0006)
@@ -148,9 +150,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
 - `note_tags(note_id, tag_id)` (one relation per kind, like
   `task_tags`; migration 0016 dropped `notes.project_id`, so the
   junction is the only truth). A note carries exactly one `client` row
-  and AT MOST one `project` row: no project = the personal retrieval
-  perimeter (`memory_blobs.project_id` NULL), a first-class state and
-  not a missing field. ADR-0050.
+  and AT MOST one `project` row: no project = the no-project search
+  filter (`memory_blobs.project_id` NULL), a first-class state and not
+  a missing field. It does not restrict who reads the note: every
+  member of the workspace does (ADR-0101). ADR-0050.
 - `note_turns(note_id, ord, role[user|llm], content)` (conversation
   kind)
 - `note_tasks(note_id, task_id)` (action item -> Task, the email->task
@@ -159,7 +162,7 @@ org-scoped entity. Memory is partitioned by `org_id`.
   retention (default: delete after confirmed transcription)
 - rate card / `usage_records`: first-class unit
   (token|audio_minutes|tts_chars|gb_month), refines ADR-0019
-- (org, project) isolation + provenance for cascading GDPR erasure
+- workspace isolation + provenance for cascading GDPR erasure
   (S3 audio + transcript + memory blob + generated tasks). See
   ADR-0020.
 
@@ -186,13 +189,16 @@ org-scoped entity. Memory is partitioned by `org_id`.
   importance, concept_id?)` (access_score = frequency + recency with
   decay; tiering driven by score+importance, ADR-0016; cold stays
   always queryable)
-  - `PARTITION BY org_id`; mandatory RLS; mandatory
-    (org_id, project_id) predicate in every query. `project_id` NULL is
-    the personal perimeter, not "unscoped": it is where a projectless
-    note indexes, and it is queried explicitly (ADR-0050)
-  - `memory_blob_tags` is deliberately NOT cardinality-constrained:
-    consolidation unions the member blobs' tags as provenance, and the
-    authoritative perimeter is the scalar `project_id` above (ADR-0050)
+  - `PARTITION BY org_id`; mandatory RLS on `org_id`: the
+    workspace is the reading boundary (ADR-0101). `project_id` is a
+    filter: a search that names no project reads the whole workspace, and
+    one that names a project also finds the blobs whose reach is the
+    workspace (ADR-0123). NULL means written in no project, where a
+    projectless note indexes, and can be asked for explicitly (ADR-0050)
+  - `memory_blob_tags` holds at most one project tag per blob, and it
+    agrees with `project_id` (enforced by the database, migration 0081);
+    the other tags are not limited, since consolidation unions those of
+    the blobs it merges as provenance (ADR-0050)
   - per-partition indexes: HNSW on `embedding`, GIN on `fts`, GIN/GiST
     trigram on `trgm`
 - `blob_sources(blob_id, source_kind, source_id, created_at)`
@@ -206,6 +212,26 @@ org-scoped entity. Memory is partitioned by `org_id`.
   paid_amount?, xml_ref, version)`
   - immutable after emission; the number is allocated concurrency-safe
     only at the draft -> transmitted transition
+  - `document_date` is the calendar date of `issued_at` in the issuer's zone
+    (`issuer_profiles.timezone`, an IANA name), written with it and never
+    recomputed; `year` is the year of that date, and on a draft not issued yet
+    only the year it was written in. ADR-0132, migration 0130.
+  - `payment_due_date_from_terms` says whether the payment terms give
+    `payment_due_date`; while they do, a draft not issued yet stores none and
+    the date is counted from `document_date` at the issue. ADR-0132, migration
+    0131.
+  - `payment_terms_days` is what was set on a draft, null meaning inherited;
+    once there is a `document_date` it is the record of the document's terms,
+    null meaning none. `stated_terms_days` are the days the XML and the PDF of
+    such a document carry: null beside a due date chosen by hand. ADR-0132.
+  - `stated_payment_conditions_code` and `stated_payment_method_code` are the
+    codes such a document carries, its own or those it inherited when it was
+    issued: null without a payment block. `payment_conditions_code` and
+    `payment_method_code` stay what was set on it, and an empty `payment_iban`
+    means none. ADR-0132, migration 0132.
+  - `inherits_payment_iban` says whether a draft with an empty `payment_iban`
+    takes its client's or its issuer's when it is issued: false on a document
+    a payment connector wrote. ADR-0132, migration 0133.
 - `invoice_lines(invoice_id, ..., natura?, esigibilita_iva?, ritenuta?,
   cassa?, bollo?)`
   - `quantity` / `unit_price` are `Numeric(_,4)` and the XML emits them

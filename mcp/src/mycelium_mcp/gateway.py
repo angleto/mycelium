@@ -93,7 +93,7 @@ _CALLING_GATEWAY = (
     "'memory_write', the whole catalogue) runs as execute_tool(name='<tool>', "
     "arguments={...}); a tool written with its arguments in a description or a result is a "
     "name and a signature, never a tool you can call directly. Find tools with search_tools, "
-    "their schemas with describe_tools, and the documentation with "
+    "their schemas with describe_tools, and docs with "
     "execute_tool(name='help', arguments={'topic': '<topic>'})."
 )
 
@@ -114,6 +114,7 @@ def _target_shape(outer: Mapping[str, Any]) -> Shape:
     return Shape(
         tool=tool.name,
         accepted=[p for p in tool.parameters.get("properties", {}) if p not in AUTH_PARAMS],
+        required=tool.parameters.get("required", ()),
         injected=AUTH_PARAMS,
     )
 
@@ -612,6 +613,9 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # Problem reports with Mycelium (docs/adr/0130): registry-bound, domain
     # from the declaration.
     ("reports", ()),
+    # Machines that start agents, orders and stops (docs/adr/0121):
+    # registry-bound, domain from the declaration.
+    ("agents", ()),
     # Navigation/relations must come next: link/relation/resolve tools
     # also contain "note"/"task" in their names, so they would otherwise
     # be swallowed by the notes/tasks rules below.
@@ -1048,6 +1052,7 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
         Shape(
             tool=name,
             accepted=[p for p in props if p not in AUTH_PARAMS],
+            required=(tool.parameters or {}).get("required", ()),
             injected=auth if bound else (),
             tolerated=() if bound else auth,
         ),

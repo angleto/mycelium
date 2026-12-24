@@ -5,11 +5,13 @@ import { MemoryRouter } from 'react-router-dom'
 import { ConnectionsPanel } from './ConnectionsPanel'
 import { clearSession, setSession } from '../auth/session'
 import i18n from '../i18n'
+import type { components } from '../shared'
 
 // What the connections panel promises (ADR-0077), against a double of the
-// API: every connection grouped by meaning with its direction in words; a
-// row that can be removed has Disconnect, a mention and a promotion say why
-// they cannot; Connect offers only the relations the server lists, and sends
+// API: every row says its relation, with its direction in words; an item is
+// one row per typed connection, and a mention of it is a mark there; a row
+// that can be removed has Disconnect, a promotion says why it cannot, and
+// the mentions say it once for all of them; Connect offers only the relations the server lists, and sends
 // the relation, the direction and the other item; a dependency also sends
 // its type and wait, and a dependency that still holds the task back says so.
 
@@ -85,19 +87,27 @@ const CHOICES = [
   { relation: 'depends_on', direction: 'out', other_kind: 'task' },
 ]
 
+const task = (n: number, title: string) => ({
+  id: id(n),
+  title,
+  state_id: null,
+  tags: [],
+  is_archived: false,
+})
+let listed: object[] = ITEMS
+let taskRows: object[] = []
+
 beforeEach(async () => {
+  listed = ITEMS
+  taskRows = [task(9, 'Deploy')]
   await i18n.changeLanguage('it')
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-0000000000aa' })
   writes.length = 0
   fetchMock.mockImplementation(async (input: unknown) => {
     const req = input as Request
     const path = new URL(req.url, 'http://t').pathname.replace(/^\/api/, '')
-    if (req.method === 'GET' && path === '/connections') return json({ items: ITEMS, choices: CHOICES })
-    if (req.method === 'GET' && path === '/tasks') {
-      return json([
-        { id: id(9), title: 'Deploy', state_id: null, tags: [], is_archived: false },
-      ])
-    }
+    if (req.method === 'GET' && path === '/connections') return json({ items: listed, choices: CHOICES })
+    if (req.method === 'GET' && path === '/tasks') return json(taskRows)
     if (req.method === 'GET') return json([])
     writes.push({ path, body: (await req.json()) as Record<string, unknown> })
     return json({ done: true })
@@ -113,8 +123,52 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 4; i++) await act(async () => new Promise((r) => setTimeout(r, 0)))
 }
 
+/** The relation each row says, in the order of the rows. */
+function relations(host: HTMLElement): (string | null)[] {
+  return [...host.querySelectorAll('.connections__row')].map(
+    (r) => r.querySelector('.connections__relation')?.textContent ?? null,
+  )
+}
+
+/** Every relation a page can be sent, by the kind of item it is about. Keyed
+ *  by the API's own type, so a relation added there does not compile until
+ *  its words are listed here. A mention both ways is the panel's own merge. */
+type Relation = components['schemas']['Relation']
+const SAID: Record<Relation, { note: string[]; task: string[] }> = {
+  related: { note: ['none'], task: ['none'] },
+  works_on: { note: ['in'], task: ['out'] },
+  derives_from: { note: ['out', 'in'], task: ['out'] },
+  promoted_to: { note: ['out'], task: ['in'] },
+  result_of: { note: ['out'], task: ['in'] },
+  supersedes: { note: ['out', 'in'], task: [] },
+  contradicts: { note: ['out', 'in'], task: [] },
+  subtask_of: { note: [], task: ['out', 'in'] },
+  depends_on: { note: [], task: ['out', 'in'] },
+  mentions: { note: ['out', 'in', 'both'], task: ['out', 'in', 'both'] },
+}
+
 describe('ConnectionsPanel', () => {
-  it('groups by meaning, says the direction, and offers Disconnect only where it works', async () => {
+  // Observed failing on 062028bc, before the relation moved onto the row:
+  // no row had one, and the items named twice were two rows each.
+  it('shows an item once per typed connection, with its mention as a mark', async () => {
+    const row = (relation: string, direction: string, n: number, title: string) => ({
+      handle: `${relation}:${direction}:${n}`,
+      relation,
+      direction,
+      other_kind: 'task',
+      other_id: id(n),
+      other_title: title,
+      removable: relation !== 'mentions',
+    })
+    listed = [
+      row('related', 'none', 20, 'Twice typed'),
+      row('subtask_of', 'out', 20, 'Twice typed'),
+      row('mentions', 'in', 21, 'Mutual'),
+      row('mentions', 'in', 22, 'One way'),
+      row('mentions', 'out', 20, 'Twice typed'),
+      row('mentions', 'out', 21, 'Mutual'),
+    ]
+    taskRows = [task(20, 'Twice typed'), task(21, 'Mutual'), task(22, 'One way')]
     const host = document.createElement('div')
     document.body.appendChild(host)
     const root: Root = createRoot(host)
@@ -126,11 +180,59 @@ describe('ConnectionsPanel', () => {
       ),
     )
     await settle()
-    const heads = [...host.querySelectorAll('.connections__grouphead')].map((h) => h.textContent)
-    expect(heads).toEqual([
-      i18n.t('itemConnections.group.subtask_of.out'),
-      i18n.t('itemConnections.group.depends_on.out'),
-      i18n.t('itemConnections.group.mentions.in'),
+    const said = (key: string) => i18n.t(`itemConnections.relation.task.${key}`)
+    expect(relations(host)).toEqual([
+      said('related.none'),
+      said('subtask_of.out'),
+      said('mentions.both'),
+      said('mentions.in'),
+    ])
+    const rows = [...host.querySelectorAll('.connections__row')].map((r) => r.textContent)
+    const mark = i18n.t('itemConnections.alsoMentioned.out')
+    expect(rows.map((r) => r?.includes(mark))).toEqual([true, false, false, false])
+
+    // What only a text names can still be connected; what this relation
+    // already connects cannot be picked again.
+    const select = host.querySelector<HTMLSelectElement>('.connections__add select')!
+    await act(async () => {
+      select.value = 'related:none:task'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await settle()
+    const offered = [...host.querySelectorAll('.taskpicklist__item')].map((o) => o.textContent)
+    expect(offered.some((o) => o?.includes('One way'))).toBe(true)
+    expect(offered.some((o) => o?.includes('Twice typed'))).toBe(false)
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it.each(['en', 'it'])('has words in %s for every relation the server can send', (lng) => {
+    const missing = Object.entries(SAID).flatMap(([relation, kinds]) =>
+      (['note', 'task'] as const).flatMap((kind) =>
+        kinds[kind]
+          .map((way) => `itemConnections.relation.${kind}.${relation}.${way}`)
+          .filter((key) => !i18n.exists(key, { lng, fallbackLng: [] })),
+      ),
+    )
+    expect(missing).toEqual([])
+  })
+
+  it('says the relation on every row, and offers Disconnect only where it works', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root: Root = createRoot(host)
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <ConnectionsPanel kind="task" id={ME} />
+        </MemoryRouter>,
+      ),
+    )
+    await settle()
+    expect(relations(host)).toEqual([
+      i18n.t('itemConnections.relation.task.subtask_of.out'),
+      i18n.t('itemConnections.relation.task.depends_on.out'),
+      i18n.t('itemConnections.relation.task.mentions.in'),
     ])
     expect(host.textContent).toContain(i18n.t('itemConnections.depType.FS'))
     expect(host.textContent).toContain(i18n.t('itemConnections.lag', { minutes: 30 }))
@@ -143,7 +245,7 @@ describe('ConnectionsPanel', () => {
     // A wait is ended by its own gesture, which names both tasks first.
     expect(disconnects).toHaveLength(1)
     expect(host.textContent).toContain('there is nothing to ship before')
-    expect(host.textContent).toContain(i18n.t('itemConnections.fixed.mentions'))
+    expect(host.textContent).toContain(i18n.t('itemConnections.mentionsHint'))
 
     await act(async () => disconnects[0].click())
     await settle()

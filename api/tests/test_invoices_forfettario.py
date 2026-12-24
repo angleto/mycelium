@@ -98,7 +98,7 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
                 headers=h,
                 # Pin series "A": this test asserts on the Numero (A1), it is not
                 # exercising the per-client sezionale default.
-                json={"client_tag_id": client["id"], "year": 2026, "series": "A"},
+                json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
         assert inv["purpose"] == _FORFETTARIO_CAUSALE
@@ -223,9 +223,7 @@ async def test_forfettario_bollo_below_threshold_is_zero() -> None:
                 },
             )
         ).json()
-        inv = (
-            await c.post("/invoices", headers=h, json={"client_tag_id": client["id"], "year": 2026})
-        ).json()
+        inv = (await c.post("/invoices", headers=h, json={"client_tag_id": client["id"]})).json()
         # 50.00 < 77.47 threshold -> no stamp_duty.
         await c.post(
             f"/invoices/{inv['id']}/lines",
@@ -284,9 +282,7 @@ async def test_iban_precedence_invoice_over_client_over_issuer() -> None:
                 },
             )
         ).json()
-        i1 = (
-            await c.post("/invoices", headers=h, json={"client_tag_id": c1["id"], "year": 2026})
-        ).json()
+        i1 = (await c.post("/invoices", headers=h, json={"client_tag_id": c1["id"]})).json()
         assert i1["payment_iban"] == "IT00ISSUER000000000000000000000"
         prev1 = (await c.get(f"/invoices/{i1['id']}/preview", headers=h)).json()
         assert prev1["iban_source"] == "issuer"
@@ -311,9 +307,7 @@ async def test_iban_precedence_invoice_over_client_over_issuer() -> None:
         listed = (await c.get("/clients", headers=h)).json()
         c2_full = next(x for x in listed if x["id"] == c2["id"])
         assert c2_full["payment_iban"] == "IT11CLIENT000000000000000000000"
-        i2 = (
-            await c.post("/invoices", headers=h, json={"client_tag_id": c2["id"], "year": 2026})
-        ).json()
+        i2 = (await c.post("/invoices", headers=h, json={"client_tag_id": c2["id"]})).json()
         assert i2["payment_iban"] == "IT11CLIENT000000000000000000000"
         prev2 = (await c.get(f"/invoices/{i2['id']}/preview", headers=h)).json()
         assert prev2["iban_source"] == "client"
@@ -370,9 +364,7 @@ async def test_ordinary_regime_rf01_is_untouched() -> None:
                 },
             )
         ).json()
-        inv = (
-            await c.post("/invoices", headers=h, json={"client_tag_id": client["id"], "year": 2026})
-        ).json()
+        inv = (await c.post("/invoices", headers=h, json={"client_tag_id": client["id"]})).json()
         # No forfettario purpose defaulted for an ordinary issuer.
         assert inv["purpose"] is None
         # No vat_rate passed -> ordinary default 22%, no Natura.

@@ -39,7 +39,7 @@ class OrgLLMProvider(TimestampMixin, VersionMixin, Base):
 
     org_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
     provider: Mapped[str] = mapped_column(String(20), nullable=False, server_default="local")
-    # Hosted model id (e.g. ``gpt-4o-mini``). NULL for ``local``, which
+    # Hosted model id (e.g. ``gpt-6-luna``). NULL for ``local``, which
     # has no model.
     model: Mapped[str | None] = mapped_column(String(160), nullable=True)
     # Fernet ciphertext of the org's OWN provider key (BYOK). NULL means

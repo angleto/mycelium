@@ -972,6 +972,10 @@ def _print_taken(lease: dict[str, Any], context: dict[str, Any] | None) -> None:
     success(f"task {short_id(lease['task_id'])} taken until {lease['expires_at'][:16]}")
     if context is not None:
         out().print(f"\n{context['text']}", markup=False, highlight=False)
+        # The text does not repeat what it left out: the list is beside it.
+        for left in context.get("omitted") or []:
+            how = left.get("ask") or f"read_text(cursor='{left['cursor']}')"
+            out().print(f"- {left['section']}: {left['reason']}: {how}", markup=False)
 
 
 @app.command()

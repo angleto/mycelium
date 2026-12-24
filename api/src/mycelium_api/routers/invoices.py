@@ -61,6 +61,7 @@ from mycelium_core.models.sdi_mandate import SdiMandate
 from mycelium_core.services import invoice as svc
 from mycelium_core.services import sdi_mandate as msvc
 from mycelium_core.services.invoice_format import _line_total
+from mycelium_core.services.issuer_calendar import issuer_date, utc_now
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.sdi_inbound import parse_scarto_errors
 
@@ -75,6 +76,7 @@ def _inv_out(i: Invoice) -> InvoiceOut:
         kind=i.kind,
         document_type=i.document_type,
         parent_invoice_id=i.parent_invoice_id,
+        document_date=i.document_date,
         series=i.series,
         year=i.year,
         number=i.number,
@@ -84,6 +86,7 @@ def _inv_out(i: Invoice) -> InvoiceOut:
         notes=i.notes,
         payment_iban=i.payment_iban,
         payment_due_date=i.payment_due_date,
+        payment_due_date_from_terms=i.payment_due_date_from_terms,
         payment_conditions_code=i.payment_conditions_code,
         payment_method_code=i.payment_method_code,
         payment_terms_days=i.payment_terms_days,
@@ -177,6 +180,8 @@ def _ip_out(p: IssuerProfile) -> IssuerProfileOut:
         country=p.country,
         sdi_code=p.sdi_code,
         rea=p.rea,
+        timezone=p.timezone,
+        numbering_year=issuer_date(p, utc_now()).year,
         default_iban=p.default_iban,
         legal_reference=p.legal_reference,
         first_name=p.first_name,
@@ -252,6 +257,7 @@ async def create_issuer_profile(
         country=body.country,
         sdi_code=body.sdi_code,
         rea=body.rea,
+        timezone=body.timezone,
         default_iban=body.default_iban,
         legal_reference=body.legal_reference,
         first_name=body.first_name,
@@ -525,7 +531,6 @@ async def create_invoice(
         actor_id=ctx.user_id,
         client_tag_id=body.client_tag_id,
         issuer_profile_id=body.issuer_profile_id,
-        year=body.year,
         series=body.series,
         purpose=body.purpose,
     )
@@ -879,8 +884,6 @@ async def get_preview(
     invoice_id: uuid.UUID,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> InvoicePreviewOut:
-    import datetime as _dt
-
     inv, p = await svc.get_preview(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, invoice_id=invoice_id
     )
@@ -930,10 +933,15 @@ async def get_preview(
     return InvoicePreviewOut(
         number=p.number,
         series=inv.series,
-        year=inv.year,
+        year=p.year,
         document_type=inv.document_type,
-        date=(inv.issued_at or _dt.datetime.now(tz=_dt.UTC)).date(),
-        payment_due_date=inv.payment_due_date,
+        date=p.document_date,
+        payment_due_date=p.payment_due_date,
+        payment_due_date_from_terms=inv.payment_due_date_from_terms,
+        computed_payment_due_date=p.computed_payment_due_date,
+        stated_terms_days=p.stated_terms_days,
+        stated_payment_conditions_code=p.stated_payment_conditions_code,
+        stated_payment_method_code=p.stated_payment_method_code,
         issuer=issuer,
         client=client,
         lines=[

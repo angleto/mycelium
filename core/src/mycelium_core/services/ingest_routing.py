@@ -675,7 +675,7 @@ async def route_one(job: Due) -> RoutingState | None:
     committed while the note was scored wins.
 
     **Lock order: the note, then the item, then the note's blobs.** It is
-    the erasure's and the purge's (``notes.gdpr_erase_note`` and
+    the erasure's and the purge's (``note_erasure.gdpr_erase_note`` and
     ``trash.purge_rows`` lock the note before they drop its blobs; the row
     delete then writes the item) and every move's (``tag_assignment`` locks
     the note and re-scopes its blobs; the feedback a move writes reads the

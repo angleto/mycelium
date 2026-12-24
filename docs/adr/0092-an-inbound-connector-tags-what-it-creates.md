@@ -7,6 +7,13 @@ Relates to: ADR-0086 (inbound connectors), ADR-0091 (the same connector over
 OAuth), ADR-0003 and ADR-0050 (project and client are structural, generic tags
 are not).
 
+Note (2026-12-22): where this record calls a note with no project
+personal, it means a note filed in no project. It is not private: the
+reading boundary is the workspace, and every member of the workspace,
+guests included, reads the note
+([ADR-0101](0101-a-workspace-can-be-marked-personal.md)). The text below
+is kept as decided.
+
 This record decides that a connector carries two lists of generic tags, one
 for every item it creates and one added when the delivery named no project,
 and that a delivery may name generic tags of its own. All of them are applied

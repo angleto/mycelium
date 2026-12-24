@@ -18,7 +18,7 @@ conserved documents (see FR-9 and ADR-0009).
 
 A single `tag` with `kind`. `client` and `project` have typed satellite
 profiles (constraints, validation, FK), not free JSONB: needed both for
-invoicing (legal data) and for per-project memory isolation. A single
+invoicing (legal data) and for the project a memory is written in. A single
 task-tag association. RBAC and org-scope on all tags.
 
 ## FR-3 Dependencies and workflow graph
@@ -117,10 +117,12 @@ single GUI/REST/MCP choke point).
 
 ## FR-8 Hierarchical memory and retrieval
 
-- Hard isolation per (org, project): `memory_blobs` partitioned by org,
-  mandatory (org, project) predicate, mandatory RLS. Default = current
-  project; cross-project only with explicit, audited authorization. No
-  retrieval/summarization/consolidation crosses projects or tenants.
+- Isolation per workspace, by mandatory RLS: every member reads the memory
+  of every project (ADR-0101, which supersedes the per-project boundary of
+  ADR-0007). The project is a filter, never a rank (ADR-0123): a search that
+  names one returns its memories and those whose reach is the workspace, and a
+  search that names none reads every project. No
+  retrieval/summarization/consolidation crosses workspaces.
 - Explicit `blob_sources` provenance (N:1). Consolidation only within
   the same (org, project, thread/account), never cross-subject;
   tombstone, not silent delete.
@@ -161,7 +163,8 @@ single GUI/REST/MCP choke point).
   HNSW. `hnsw.iterative_scan = relaxed_order` tuned.
 - RRF: K oversampled per branch (around 100), RRF fusion with k around
   60, deterministic tiebreak (single rank, then received_at, then id),
-  final N; fusion within (org, project).
+  final N; fusion within the workspace and the project the search names, if
+  any.
 - Pluggable Embedder/LLM (bitvision_phoenix pattern: Protocol +
   DB-driven factory + neutral DTOs + env settings + model registry).
   Mycelium adds `EmbedderProvider`. Default a small multilingual CPU/ARM
@@ -222,6 +225,18 @@ single GUI/REST/MCP choke point).
   into the counters; a retry re-sends the same file under the same name
   (SdI dedupes by file name) and the inbound reconcile correlates by
   `NomeFile`.
+- Dates: `Data`, the numbering year, the computed due date and the PDF are the
+  calendar date in the issuer's time zone on the day of issue, stored then and
+  not recomputed (ADR-0132). A December draft issued in January is numbered in
+  the new year.
+- Due date: unless a person writes one, it is the payment terms counted from
+  the day of issue, and a draft shows what it would be today, said to be
+  computed. A person can write any date while the invoice is a draft (web,
+  REST, MCP); it is never moved, and clearing it gives the computed one back.
+  The XML, the PDF and the preview state a computed date with the days of the
+  terms, and a chosen one without them. A document sent again states what it
+  stated the first time, unless the person changed its date or its terms
+  (ADR-0132).
 - History search; mark paid (manual reconciliation in v1); TD04 credit
   note.
 - Implemented (F7b, config-gated on `MYCELIUM_SDI_CHANNEL=sdicoop`): official
@@ -301,11 +316,10 @@ single GUI/REST/MCP choke point).
 ## FR-10 MCP server (co-equal)
 
 Exposes the domain as MCP tools, **the same service layer, RBAC,
-(org, project) isolation** as REST. Auth as a user in an Org + project
+workspace isolation** as REST. Auth as a user in an Org + project
 (scoped token), an idempotency key on the creates (`create_task`,
 `create_note`, `add_comment`, `memory_write`) claimed in the service and
-shared with REST and the CLI, optimistic conflicts = 409. stdio transport (local Claude) and HTTP/SSE (remote). Per-project
-memory isolation matters especially here.
+shared with REST and the CLI, optimistic conflicts = 409. stdio transport (local Claude) and HTTP/SSE (remote).
 
 ## FR-11 Multi-user, auth, RBAC, concurrency
 
@@ -347,10 +361,11 @@ with ADR-0004). Three archetypes:
   first) of the tasks/items with `monetary_cost` that maximizes value
   within the amount, with an explanation.
 
-Verifiable determinism (same input, same output). Isolation: operates
-on the tasks accessible to the user within an org (even multi-project);
-not a memory-isolation violation (ADR-0007), which governs RAG/email
-content. See [ADR-0013](adr/0013-planning-advisory-layer.md).
+Verifiable determinism (same input, same output). Scope: operates on
+the tasks accessible to the user within an org, across its projects:
+the workspace is the reading boundary and a project only files and
+filters the work ([ADR-0101](adr/0101-a-workspace-can-be-marked-personal.md)).
+See [ADR-0013](adr/0013-planning-advisory-layer.md).
 
 ## FR-14 Personal domain and budget
 
@@ -373,8 +388,8 @@ content. See [ADR-0013](adr/0013-planning-advisory-layer.md).
 
 Credit-based billing (reuse the bitvision pattern). Per-org wallet +
 append-only idempotent ledger + atomic check-and-debit (no overdraft
-under concurrency). Per-model rate card (credits/token in-out,
-provider, markup, is_active, tier). Cost bases: local = rate card; our
+under concurrency). Per-model rate card (our credits/token in-out, or a
+markup on the provider cost; is_active, tier). Cost bases: local = rate card; our
 key = provider cost x markup; BYOK = no token cost, a configurable
 platform fee (e.g. 0.0001 x unit), the user key encrypted (ADR-0006).
 Metering: a `usage_record` per operation + a debit on the ledger.
@@ -387,7 +402,9 @@ with an i18n code; read, GDPR export and retrieval of
 fiscal/conserved documents stay available. Admin (role) tops up
 credits, edits rate cards/percentages/storage rates; audited actions. A
 payment gateway is out of v1 (v1 = manual admin grant). See
-[ADR-0019](adr/0019-metering-credits-billing.md).
+[ADR-0019](adr/0019-metering-credits-billing.md) and, for what a provider
+charges and when it is unknown,
+[ADR-0131](adr/0131-what-a-provider-charges-is-data-and-may-be-unknown.md).
 
 ## FR-16 Voice notes and conversational capture (ADR-0020)
 
@@ -398,14 +415,14 @@ the DB; capture is NOT a cost operation (works offline and at zero
 credits, so you do not lose the idea while running). `Note` entity
 (kind voice|text|conversation): transcript, S3 audio_ref, optional LLM
 outputs (title/summary/action item -> Task reusing the email->task
-flow), tags, (org, project) scope, provenance for GDPR erasure.
+flow), tags, one project, provenance for GDPR erasure.
 Pluggable `TranscriptionProvider` (ADR-0012 pattern): default local
 multilingual STT (Whisper/faster-whisper, CPU/ARM, replaceable with
 GPU/large/API); external STT only with per-Org opt-in + audit (audio
 is personal data). Conversation/brainstorming mode (text or voice):
 user/LLM turns (provider ADR-0012, metered ADR-0019), saved as Notes
-and summarized into memory (ADR-0016) within the (org, project)
-isolation. Metering: STT per audio minute, TTS per characters/seconds;
+and summarized into memory (ADR-0016) in the project of the note,
+inside its workspace. Metering: STT per audio minute, TTS per characters/seconds;
 the rate-card unit is first-class
 (token|audio-min|tts-char|GB-month), refines ADR-0019. Configurable
 audio retention, default delete after confirmed transcription (GDPR

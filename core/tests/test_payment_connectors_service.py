@@ -18,6 +18,7 @@ lease cleared. That is the settled shape here, not an unsettled one.
 
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import os
 import uuid
@@ -2305,6 +2306,25 @@ def _charge_succeeded(*, event_id: str, customer: str, method: str) -> dict[str,
     }
 
 
+async def test_the_day_the_money_came_in_is_read_where_the_issuer_is() -> None:
+    """A payment settled at 00:30 on 1 January in Rome is due on 1 January
+    (docs/adr/0132). Seen failing with 31 December when the date was the UTC
+    one."""
+    org_id, user_id, issuer_id = await _org_and_issuer()
+    connector_id = await _connector(
+        org_id, user_id, issuer_id, invoice_mode="draft", default_payment_method_code="MP08"
+    )
+    payload = _invoice_paid(event_id="evt_newyear")
+    paid_at = datetime.datetime(2026, 12, 31, 23, 30, tzinfo=datetime.UTC)
+    payload["data"]["object"]["status_transitions"] = {"paid_at": int(paid_at.timestamp())}
+    _created, event_id = await _ingest(org_id, connector_id, payload)
+    assert event_id is not None
+    assert await _run(org_id, connector_id, event_id) == "done"
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        (doc,) = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
+        assert doc.payment_due_date == datetime.date(2027, 1, 1)
+
+
 async def test_the_observed_instrument_beats_the_configured_assumption() -> None:
     """The connector's code is the switch and the fallback, not the last word.
     An operator who declared card and whose customer pays by SEPA direct debit
@@ -2964,3 +2984,35 @@ async def test_recompose_refuses_a_draft_a_person_edited() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         kept = await inv_svc.get_invoice(s, org_id=org_id, actor_id=user_id, invoice_id=doc.id)
         assert kept.notes == "corrected by hand before promoting"
+
+
+@pytest.mark.parametrize("iban", [False, True])
+async def test_a_refund_note_inherits_no_payment_defaults(iban: bool) -> None:
+    """The credit note of a refund states no due date, IBAN or terms: nobody
+    gave it any, and the money went back the way it came. Seen failing on
+    64627585, with a due date and thirty days, and with the IBAN already on
+    029fec2c."""
+    org_id, user_id, issuer_id = await _org_and_issuer()
+    if iban:
+        issuer_id = await _issuer_with_iban(org_id, user_id)
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        await inv_svc.update_issuer_profile(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            profile_id=issuer_id,
+            values={"default_payment_terms_days": 30},
+        )
+    connector_id = await _connector(org_id, user_id, issuer_id)
+    await _emit_parent(org_id, connector_id)
+    _created, event_id = await _ingest(
+        org_id, connector_id, _refund(event_id="evt_ref", amount=12200)
+    )
+    assert event_id is not None
+    assert await _run(org_id, connector_id, event_id) == "done"
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        docs = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
+        (note,) = [d for d in docs if d.document_type is DocumentType.TD04]
+        assert (note.payment_due_date, note.payment_iban) == (None, None)
+        assert "<TipoDocumento>TD04<" in (note.xml or "")
+        assert "DatiPagamento" not in (note.xml or "")

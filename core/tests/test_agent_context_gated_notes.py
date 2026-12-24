@@ -24,6 +24,7 @@ from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.task_handoff import HandoffStatus, TaskHandoff
 from mycelium_core.services import agent_runtime as runtime
+from mycelium_core.services import note_derivation
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -84,7 +85,9 @@ async def test_linked_note_text_is_gated_in_the_agent_prompt() -> None:
             title="TrashedNote",
             text="binned body CHARLIE",
         )
-        blob = (await runtime._build_context(s, org_id=org, task=task))[0][1]
+        blob = (
+            await runtime._build_context(s, org_id=org, task=task, reads=note_derivation.ReadSet())
+        )[0][1]
         assert "ALPHA" in blob and "BRAVO" in blob and "CHARLIE" in blob
 
         await _propose(s, gated.id)
@@ -98,7 +101,9 @@ async def test_linked_note_text_is_gated_in_the_agent_prompt() -> None:
 
     async with tenant_session(str(org), str(user)) as s:
         task = await tasks_svc.get_task(s, org_id=org, task_id=task.id)
-        blob = (await runtime._build_context(s, org_id=org, task=task))[0][1]
+        blob = (
+            await runtime._build_context(s, org_id=org, task=task, reads=note_derivation.ReadSet())
+        )[0][1]
         assert "ALPHA" in blob  # the live note is untouched
         assert "BRAVO" not in blob and "ProposedNote" not in blob
         assert "CHARLIE" not in blob and "TrashedNote" not in blob
@@ -112,6 +117,8 @@ async def test_linked_note_text_is_gated_in_the_agent_prompt() -> None:
             run=None,  # type: ignore[arg-type]
             task=task,
             action=runtime._Action(tool="read_task_notes", args={}),
+            reads=note_derivation.ReadSet(),
+            model_id="m",
         )
         assert obs == "notes:1"
 
@@ -126,7 +133,9 @@ async def test_linked_note_text_is_gated_in_the_agent_prompt() -> None:
 
     async with tenant_session(str(org), str(user)) as s:
         task = await tasks_svc.get_task(s, org_id=org, task_id=task.id)
-        blob = (await runtime._build_context(s, org_id=org, task=task))[0][1]
+        blob = (
+            await runtime._build_context(s, org_id=org, task=task, reads=note_derivation.ReadSet())
+        )[0][1]
         assert "BRAVO" in blob and "CHARLIE" in blob
 
 
@@ -157,14 +166,18 @@ async def test_handoff_artifact_text_is_gated_but_the_message_survives() -> None
             )
         )
         await s.flush()
-        blob = (await runtime._build_context(s, org_id=org, task=succ))[0][1]
+        blob = (
+            await runtime._build_context(s, org_id=org, task=succ, reads=note_derivation.ReadSet())
+        )[0][1]
         assert "ECHO" in blob and "DELTA" in blob
 
         await _propose(s, art.id)
 
     async with tenant_session(str(org), str(user)) as s:
         succ = await tasks_svc.get_task(s, org_id=org, task_id=succ.id)
-        blob = (await runtime._build_context(s, org_id=org, task=succ))[0][1]
+        blob = (
+            await runtime._build_context(s, org_id=org, task=succ, reads=note_derivation.ReadSet())
+        )[0][1]
         assert "ECHO" in blob  # the message is the handoff, and it stays
         assert "DELTA" not in blob and "Artifact" not in blob
 

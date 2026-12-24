@@ -1,13 +1,14 @@
-"""Hierarchical memory service (docs/adr/0005, 0007, 0016, FR-8).
+"""Hierarchical memory service (docs/adr/0005, 0016, 0101, FR-8).
 
-Hard isolation: every query carries the mandatory (org_id, project_id)
-predicate on top of RLS + partitioning, never relevance. Retrieval is
+The workspace is the reading boundary: every query carries ``org_id`` on
+top of RLS + partitioning, never relevance (ADR-0101). A project is a
+filter a search may name, not a boundary (``_project_pred``, ADR-0123). Retrieval is
 deterministic hybrid RRF (semantic cosine + lexical tsvector),
 oversampled per branch, fused with k=60 and a stable tiebreak. Writing
 an embedding is a metered cost operation (ADR-0019). The cold tier is
 always queryable; the tier is a latency hint, never retention. GDPR
-erasure cascades by provenance. Consolidation never crosses
-org/project (ADR-0007).
+erasure cascades by provenance. Consolidation never merges
+across workspaces or projects (``consolidate`` refuses it).
 """
 
 from __future__ import annotations
@@ -51,14 +52,16 @@ from mycelium_core.errors import ConflictError, DomainError, NotFoundError, Unpr
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.comment_index_pointer import CommentIndexPointer
+from mycelium_core.models.email import EmailMessage
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
+from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, billing, idempotency, taxonomy
+from mycelium_core.services import audit, billing, idempotency, note_lineage, taxonomy
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import Chunker
 from mycelium_core.services.rbac import require_role
@@ -574,6 +577,7 @@ async def tags_by_blob(
         select(MemoryBlobTag.blob_id, Tag)
         .join(Tag, Tag.id == MemoryBlobTag.tag_id)
         .where(MemoryBlobTag.blob_id.in_(list(blob_ids)))
+        .order_by(*TAG_DISPLAY_ORDER)
     )
     for bid, tag in rows.all():
         out.setdefault(bid, []).append(tag)
@@ -1150,6 +1154,9 @@ async def write_memory(
         # memory it merged into when it deduplicated; what the first answer
         # said about the merge is not stored, so the replay does not repeat it.
         return WriteOutcome(blob=await get_blob(session, org_id=org_id, blob_id=claimed.created_id))
+    # A memory written from a note holds text of what that note came from:
+    # cited too, so the erasure of the origin finds it (docs/adr/0106).
+    sources = await note_lineage.cited_with_origins(session, sources)
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
     # the write came in through an agent token, so a blob's ``created_by`` is
@@ -1258,6 +1265,7 @@ async def write_memory(
                 reach=reach,
                 sources=sources,
                 text_body=piece.text,
+                origin_model_id=origin_model_id,
                 fts_lang=fts_lang,
                 result=result,
                 result_hosted=result_hosted,
@@ -1337,6 +1345,7 @@ async def _merge_if_duplicate(
     reach: Reach,
     sources: Sequence[tuple[str, str]],
     text_body: str,
+    origin_model_id: str | None,
     fts_lang: str,
     result: EmbedResult,
     result_hosted: EmbedResult | None,
@@ -1383,6 +1392,12 @@ async def _merge_if_duplicate(
             elsewhere.append(found)
             continue
         survivor.text = text_body
+        # Who wrote the text that is there now: the erasure of a note deletes
+        # a memory a model derived and not one a person wrote. One that names
+        # no model stays so: a model repeating a person's memory does not
+        # make it the model's.
+        if survivor.origin_model_id is not None:
+            survivor.origin_model_id = origin_model_id
         survivor.fts_language = fts_lang
         survivor.embedding = result.vector
         survivor.model_id = result.model_id
@@ -1595,6 +1610,8 @@ async def merge_duplicate(
                 basis=CostBasis.local,
             )
         survivor.text = text_body
+        # The caller does not say who wrote the text it merges into.
+        survivor.origin_model_id = None
         survivor.fts_language = detect_fts_language(text_body)
         survivor.embedding = result.vector if result is not None else None
         survivor.model_id = result.model_id if result is not None else _NO_EMBED_MODEL
@@ -2161,11 +2178,27 @@ async def erase_blobs_for_sources(
     *,
     sources: Sequence[tuple[str, str]],
 ) -> int:
+    """:func:`erase_citations`, for a caller that only counts the blobs
+    deleted."""
+    deleted, _ = await erase_citations(session, sources=sources)
+    return len(deleted)
+
+
+async def erase_citations(
+    session: AsyncSession,
+    *,
+    sources: Sequence[tuple[str, str]],
+    deletable: ColumnElement[bool] | None = None,
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """Bulk provenance erase: drop the ``blob_sources`` rows for every
     ``(source_kind, source_id)`` pair, then delete any blob left with no
-    provenance at all. Returns the number of blobs deleted.
+    provenance at all, of those ``deletable`` admits when it is given.
+    Returns the blobs deleted, and those that lost a citation and stay. One
+    that stays with no provenance is reached by no later call: every path
+    that deletes by provenance looks it up by a source it cites.
 
-    The shared primitive behind :func:`gdpr_erase` AND the SOVEREIGN
+    The shared primitive behind :func:`gdpr_erase`, the erasure of a note
+    (``note_erasure``, docs/adr/0106) AND the SOVEREIGN
     hard-delete path (``trash.empty_trash``, task c5da112c). Rationale:
     the index blobs are cleaned by ORM/mapper listeners on the ORM
     paths, but a bulk ``DELETE`` bypasses them -- without this call a
@@ -2182,7 +2215,7 @@ async def erase_blobs_for_sources(
     large trash purge cannot exceed the driver's bind-parameter cap."""
     pairs = sorted({(k, s) for k, s in sources})
     if not pairs:
-        return 0
+        return [], []
     affected: set[uuid.UUID] = set()
     for i in range(0, len(pairs), _ERASE_CHUNK):
         chunk = pairs[i : i + _ERASE_CHUNK]
@@ -2192,9 +2225,9 @@ async def erase_blobs_for_sources(
         )
         await session.execute(delete(BlobSource).where(pair_cond))
     if not affected:
-        return 0
+        return [], []
     await session.flush()
-    deleted = 0
+    deleted: set[uuid.UUID] = set()
     affected_ids = sorted(affected, key=str)
     for i in range(0, len(affected_ids), _ERASE_CHUNK):
         chunk_ids = affected_ids[i : i + _ERASE_CHUNK]
@@ -2206,6 +2239,7 @@ async def erase_blobs_for_sources(
                         ~select(BlobSource.blob_id)
                         .where(BlobSource.blob_id == MemoryBlob.id)
                         .exists(),
+                        *(() if deletable is None else (deletable,)),
                     )
                 )
             )
@@ -2214,9 +2248,9 @@ async def erase_blobs_for_sources(
         )
         if orphaned:
             await session.execute(delete(MemoryBlob).where(MemoryBlob.id.in_(orphaned)))
-            deleted += len(orphaned)
+            deleted.update(orphaned)
     await session.flush()
-    return deleted
+    return sorted(deleted, key=str), sorted(affected - deleted, key=str)
 
 
 async def gdpr_erase(
@@ -2288,7 +2322,7 @@ async def consolidate(
 ) -> MemoryBlob:
     """Deterministically merge same-(org, project) blobs into one
     concept, preserving every source's provenance. Never crosses
-    org/project (ADR-0007). LLM summarization is an optional later
+    org/project: blobs of different projects are refused. LLM summarization is an optional later
     refinement; v1 concatenates deterministically."""
     await require_role(session, org_id, actor_id, Role.member)
     members = list(
@@ -2317,6 +2351,7 @@ async def consolidate(
         raise DomainError(MessageCode.MEMORY_CROSS_SUBJECT)
     cluster_id = uuid.uuid4()
     merged_text = "\n\n".join(sorted((m.text or "") for m in members))
+    await _hold_what_members_cite(session, member_ids=[m.id for m in members])
     consolidated = await write_blob(
         session,
         org_id=org_id,
@@ -2332,15 +2367,17 @@ async def consolidate(
     await session.execute(
         update(MemoryBlob).where(MemoryBlob.id.in_(member_ids)).values(cluster_id=cluster_id)
     )
-    # Preserve provenance: copy every member source onto the concept.
+    # Preserve provenance: copy every member source onto the concept, with
+    # what the notes they cite came from (a member written before its notes'
+    # origins were cited, docs/adr/0106).
     src_rows = (
         await session.execute(
             select(BlobSource.source_kind, BlobSource.source_id)
             .where(BlobSource.blob_id.in_(member_ids))
             .distinct()
         )
-    ).all()
-    for kind, sid in src_rows:
+    ).tuples()
+    for kind, sid in await note_lineage.cited_with_origins(session, sorted(src_rows)):
         session.add(
             BlobSource(
                 blob_id=consolidated.id,
@@ -2373,6 +2410,72 @@ async def consolidate(
         diff={"members": str(len(members))},
     )
     return consolidated
+
+
+async def _hold_what_members_cite(
+    session: AsyncSession, *, member_ids: Sequence[uuid.UUID]
+) -> None:
+    """Before a concept is written from its members' text: hold the notes
+    and the email messages the members cite, then check the members are all
+    still there.
+
+    The erasure of a note (docs/adr/0106) locks the notes it erases, and
+    turns the messages they were made from into tombstones, before it looks
+    for the blobs citing them. So either this holds first, and the erasure
+    waits for the commit and finds the concept by the provenance it copies
+    from its members; or the erasure holds first, and once it commits a
+    member it deleted is missing here, and nothing is written from its text.
+    Without it, the erasure deleted the members while the concept was being
+    embedded, and the concept was written with their text and, the members
+    gone, with no provenance to find it by."""
+    cited = (
+        await session.execute(
+            select(BlobSource.source_kind, BlobSource.source_id).where(
+                BlobSource.blob_id.in_(list(member_ids)),
+                BlobSource.source_kind.in_(("note", "note_part", "email_message")),
+            )
+        )
+    ).all()
+    by_kind: dict[str, set[uuid.UUID]] = {"note": set(), "note_part": set(), "email_message": set()}
+    for kind, raw in cited:
+        try:
+            by_kind[kind].add(uuid.UUID(raw))
+        except ValueError:
+            continue  # a provenance that names no row holds nothing to wait for
+    note_ids = set(by_kind["note"])
+    if by_kind["note_part"]:
+        parts = list(by_kind["note_part"])
+        note_ids.update(
+            (await session.execute(select(NotePart.note_id).where(NotePart.id.in_(parts))))
+            .scalars()
+            .all()
+        )
+        note_ids.update(
+            (
+                await session.execute(
+                    select(NotePartTrash.note_id).where(NotePartTrash.id.in_(parts))
+                )
+            )
+            .scalars()
+            .all()
+        )
+    if note_ids:
+        # Their ancestors first, as every writer holds them (note_lineage).
+        await note_lineage.hold_lineage(session, note_ids, require=False)
+    if by_kind["email_message"]:
+        await session.execute(
+            select(EmailMessage.id)
+            .where(EmailMessage.id.in_(sorted(by_kind["email_message"], key=str)))
+            .order_by(EmailMessage.id)
+            .with_for_update(read=True)
+        )
+    still = (
+        await session.execute(
+            select(func.count()).select_from(MemoryBlob).where(MemoryBlob.id.in_(list(member_ids)))
+        )
+    ).scalar_one()
+    if still != len(set(member_ids)):
+        raise NotFoundError(MessageCode.MEMORY_NOT_FOUND)
 
 
 async def get_blob(

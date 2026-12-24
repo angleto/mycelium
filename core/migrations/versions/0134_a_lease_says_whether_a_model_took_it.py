@@ -15,8 +15,8 @@ token, or named a worker (a model with neither was refused since task
 b871a510). A person who took a task under a worker is counted as a model by
 this, which leaves a spend unknown and never makes one up.
 
-Revision ID: 0129
-Revises: 0119
+Revision ID: 0134
+Revises: 0133
 Create Date: 2026-12-23
 """
 
@@ -27,8 +27,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0129"
-down_revision: str | None = "0119"
+revision: str = "0134"
+down_revision: str | None = "0133"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

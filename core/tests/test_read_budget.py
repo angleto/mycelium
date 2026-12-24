@@ -15,17 +15,21 @@ The contract pinned here:
   join to the body exactly;
 - a cursor read after the text changed is ``concurrency.stale_version`` with
   the current version, never a splice of two revisions;
-- every READ operation bound as an MCP tool that returns free text is
-  windowed, says why its text is short, or names the task that will bound
-  it, so a new one cannot ship unbounded the way the note reads did.
+- every mark a tool bound to an operation puts on its answer names a field
+  that answer has. That no tool ships a text unbounded, or cut without a
+  way to read on, is no longer an inventory of field names: the render cuts
+  every string of every answer, and a text cut with no cursor fails the
+  test that sent it (``test_task_read_budget.py`` and the root conftest).
 
 Observed against the sources of 98f5fe4e (2026-11-27), with the window tests
 left out since their module did not exist: four of the five MCP tests
 failed. ``get_note`` on a 147 kB single-part note answered 150,593 bytes and
 ``list_note_parts`` 150,261, a 92 kB proposal came back whole from
 ``garden_review_read`` at 90,254, and a part had no ``next_cursor`` to
-continue from. The fifth, the registry walk, passed there too: it is a fence
-for the next operation, not a measure of this one.
+continue from. The fifth, a walk of the registry for free-text fields by
+name, passed there too, and missed a handoff and an escalation of 521 kB and
+129 kB because their fields have other names (2026-12-22): it was retired
+for the render's own record of what it cut.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder
+from tests_helpers import written_by_a_model
 
 from mycelium_core import operations as ops
 from mycelium_core import text_window
@@ -95,7 +100,7 @@ def test_windows_fit_the_budget_end_at_lines_and_join_exactly(text: str) -> None
     pieces, start = [], 0
     while True:
         w = text_window.window(text, start=start, budget=BUDGET)
-        assert w.bytes <= BUDGET
+        assert w.wire_bytes <= BUDGET
         assert w.total_bytes == len(text.encode("utf-8"))
         if w.next_start is not None and "\n" in w.text:
             assert w.text.endswith("\n"), "a window holding a line end cuts after it"
@@ -157,8 +162,11 @@ async def _note(org: uuid.UUID, user: uuid.UUID, body: str, **fields: Any) -> uu
         note = await nt.create_note(
             s, org_id=org, actor_id=user, kind=NoteKind.text, title="Ricettario", text=body
         )
+        model = fields.pop("origin_model_id", None)
         for k, v in fields.items():
             setattr(note, k, v)
+        if model is not None:
+            await written_by_a_model(s, org_id=org, actor_id=user, note=note, model=model)
         await s.flush()
         return note.id
 
@@ -305,11 +313,8 @@ async def test_a_long_proposal_is_cut_and_read_on_through_the_review_tools() -> 
 
 
 # --------------------------------------------------------------------------
-# Every free-text read is accounted for
+# The reports, and the marks
 # --------------------------------------------------------------------------
-
-#: Field names that carry free text a person or a model wrote.
-_FREE_TEXT = {"body", "transcript", "text", "description", "summary", "content"}
 
 
 def _report(body: str, messages: list[str]) -> dict[str, Any]:
@@ -348,9 +353,9 @@ def test_a_report_is_read_whole_through_offsets(body: str, messages: list[str]) 
 
 
 def test_every_tool_that_returns_a_report_is_windowed() -> None:
-    """The guard below sees read operations only, and reading a report marks
-    it as read, so the report tools are pinned here: past the budget, each
-    says where to go on, and the two that read take it back."""
+    """Reading a report marks it as read, so the report tools are pinned
+    here: past the budget, each says where to go on, and the two that read
+    take it back."""
     import inspect
 
     from mycelium_mcp import tools_reports
@@ -362,63 +367,53 @@ def test_every_tool_that_returns_a_report_is_windowed() -> None:
         assert "offset" in inspect.signature(tools_reports.TOOLS[name]).parameters
 
 
-#: Each MCP-bound READ operation whose result has an unbounded free-text
-#: field, with what bounds it on this surface. A new one fails the test
-#: below until it is windowed or its text is shown to be short.
-_ACCOUNTED: dict[str, str] = {
-    "notes.get": "windowed: read_budget.note, continued by get_note_part",
-    "notes.parts.list": "windowed: read_budget.parts, continued by get_note_part",
-    "notes.list": "windowed: read_budget.note_rows on the transcripts",
-    "garden.review.read": "windowed: text_window.shares, continued by read_source",
-    "garden.review.read_source": "windowed: one window of READ_BUDGET_BYTES",
-    "memory.recall": "windowed: read_budget.memories over the recalled texts",
-    # Open, not bounded: every task's whole description and every comment.
-    # Tracked as task 0fa73a5c with the hand-written task tools (get_task's
-    # full_description, task_pull's brief), which this registry walk cannot see.
-    "tasks.work_digest": "open: task 0fa73a5c",
-    "reports.mine": "windowed: read_budget.reports, each read whole by report_read",
-    # A comment's body is a capped preview; a confirmation's summary and
-    # description are listed to persons only, so never on this surface.
-    "attention.today": "short: COMMENT_PREVIEW; confirmations only to persons",
-}
-
-
-def _free_text_fields(tp: Any, seen: frozenset[type] = frozenset()) -> set[str]:
+def _str_paths(
+    tp: Any, prefix: tuple[str, ...] = (), seen: frozenset[type] = frozenset()
+) -> set[tuple[str, ...]]:
+    """The path of every string field of ``tp``, ``*`` for the elements of
+    a list and each key of an object whose keys are a closed set (a
+    contract's sections), which is how a ``Mark`` names one. Every string,
+    whatever it is called: which of them are long is the render's to find,
+    not a list of names here."""
+    import enum
     import types
     import typing
 
     from pydantic import BaseModel
 
     origin = typing.get_origin(tp)
+    if origin is dict:
+        key, value = typing.get_args(tp)
+        if value is str and isinstance(key, type) and issubclass(key, enum.Enum):
+            return {(*prefix, str(k.value)) for k in key}
     if origin is not None:
-        return set().union(*(_free_text_fields(a, seen) for a in typing.get_args(tp)))
+        step = ("*",) if origin in (list, tuple, set, frozenset) else ()
+        return set().union(*(_str_paths(a, prefix + step, seen) for a in typing.get_args(tp)))
     if not (isinstance(tp, type) and issubclass(tp, BaseModel)) or tp in seen:
         return set()
-    out: set[str] = set()
+    out: set[tuple[str, ...]] = set()
     for name, field in tp.model_fields.items():
         ann = field.annotation
         union = typing.get_origin(ann) in (typing.Union, types.UnionType)
-        is_str = ann is str or (union and str in typing.get_args(ann))
-        capped = any(getattr(m, "max_length", None) for m in field.metadata)
-        if is_str and name in _FREE_TEXT and not capped:
-            out.add(name)
-        else:
-            out |= _free_text_fields(ann, seen | {tp})
+        if ann is str or (union and str in typing.get_args(ann)):
+            out.add((*prefix, name))
+        out |= _str_paths(ann, (*prefix, name), seen | {tp})
     return out
 
 
-def test_every_free_text_read_on_mcp_is_windowed_or_says_why_not() -> None:
+def test_every_mark_names_a_field_the_answer_has() -> None:
+    """A mark whose path the operation's answer does not have budgets
+    nothing, and reads as if it did. What a mark is for, a cursor on a long
+    text, is checked by behaviour: every answer is cut by the render, and a
+    text cut with no cursor fails the test that sent it (the
+    ``_no_text_cut_without_a_cursor`` fixture of the root conftest)."""
     import mycelium_mcp.server  # noqa: F401  (binds every tool)
-    from mycelium_mcp.op_tools import TOOL_OPERATIONS
+    from mycelium_mcp.op_tools import TOOL_OPERATIONS, TOOL_TEXTS
 
-    unaccounted = sorted(
-        op_id
-        for op_id in set(TOOL_OPERATIONS.values())
-        if ops.get(op_id).kind is ops.Kind.READ
-        and _free_text_fields(ops.get(op_id).result)
-        and op_id not in _ACCOUNTED
+    stale = sorted(
+        (tool, m.path)
+        for tool, op_id in TOOL_OPERATIONS.items()
+        for m in TOOL_TEXTS[tool]
+        if m.path not in _str_paths(ops.get(op_id).result)
     )
-    assert not unaccounted, (
-        f"{unaccounted} return free text over MCP with nothing bounding it: window it "
-        "(mycelium_mcp.read_budget) or record here why it is short"
-    )
+    assert not stale, f"{stale} mark a path the operation's answer does not have"

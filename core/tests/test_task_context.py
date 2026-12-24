@@ -1,9 +1,11 @@
 """The context of a task, composed in one place (docs/adr/0126).
 
-What a take hands a worker: the last send-back first and whole, the step
+What a take hands a worker: the last send-back first, the step
 whose outcome nobody knows named with its key, the handoff of a failed round
 only with the notes it was written on, what finished predecessors say read
 once, and what the budget left out listed with the call that returns it.
+Nothing is given past the budget: a text cut to fit is listed with the
+cursor that reads it on (task 0fa73a5c).
 """
 
 from __future__ import annotations
@@ -26,6 +28,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 )
 from tests_helpers import handoff_body
 
+from mycelium_core import text_window
 from mycelium_core.errors import NotFoundError
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.memory_blob import Reach
@@ -188,21 +191,44 @@ def _why(context: TaskContext, section: ContextSection) -> list[LeftOut]:
 # ---------------------------------------------------------------------------
 
 
-async def test_the_send_back_comes_first_and_whole_past_the_budget() -> None:
-    """Observed failing on 2026-12-19 with ``always`` off the send-back: the
-    reason was left out for the budget."""
+def _reads_on(context: TaskContext, whole: str, kind: text_window.TextKind) -> int:
+    """Where the cursor ``context`` gives for ``whole`` resumes it, checked
+    against ``whole`` as it is: what a ``read_text`` of the cursor would do.
+    The text up to there is in the context."""
+    (cursor,) = [
+        o.cursor
+        for o in context.omitted
+        if o.cursor and text_window.address(o.cursor, length=2, operation="t")[0] == kind.value
+    ]
+    address = text_window.address(cursor, length=2, operation="t")
+    start = text_window.resume(cursor, whole, version=None, operation="t", address=address)
+    assert 0 < start < len(whole)
+    assert whole[:start].splitlines()[-1] in context.text
+    # Listed once, beside the text, and written into it as one text.
+    assert cursor not in context.text
+    assert f"read_text(cursor='{cursor}')" in context.one_text()
+    return start
+
+
+async def test_the_send_back_comes_first_and_reads_on_past_the_budget() -> None:
+    """The reason comes first and is cut to the budget, and its cursor reads
+    the rest of the checker's comment.
+
+    It was given whole past the budget until task 0fa73a5c, whose check
+    measured a take at 446,682 bytes; with that rule, on 8bd5dbf4, this
+    test's context was 5,902 tokens against its budget of 1,000."""
     o = await _org()
     long = "\n".join(f"{REASON} {n}" for n in range(200))
     r = await _sent_back(o, reason=long, description="what to do " * 400)
     reader = await o.worker("next")
-    got = await _compose(o, r.task, reader, budget=500)
+    got = await _compose(o, r.task, reader, budget=1000)
     assert got.sections[0] is ContextSection.send_back
-    assert got.tokens > got.budget_tokens == 500
-    assert f"{REASON} 0\n" in got.text and f"{REASON} 199" in got.text
+    assert got.tokens <= got.budget_tokens == 1000
+    # Framed, each line of the quote opens with the frame's bar.
+    assert f"{REASON} 0\n| {REASON} 1" in got.text
     assert "Your notes may be out of date." in got.text
     assert "implementation" in got.text
-    # Nothing that is not mandatory was added past the budget.
-    assert set(got.sections) == {ContextSection.send_back}
+    _reads_on(got, long, text_window.TextKind.comment)
     assert LeftOut.budget in _why(got, ContextSection.description)
 
 
@@ -315,7 +341,7 @@ async def test_a_handoff_of_no_task_is_said_to_whoever_takes_it() -> None:
     got = await _compose(o, task_id, await o.worker("next"))
     assert ContextSection.handoff not in got.sections
     assert _why(got, ContextSection.handoff) == [LeftOut.handoff_of_no_task]
-    assert f"get_note_part(part_id='{part_id}')" in got.text
+    assert f"get_note_part(part_id='{part_id}')" in got.one_text()
 
 
 async def test_the_memories_a_handoff_names_go_with_it() -> None:
@@ -355,7 +381,7 @@ async def test_a_failed_handoff_without_its_notes_is_left_out_and_said(case: Lef
     got = await _compose(o, r.task, await o.worker("next"))
     assert DONE not in got.text
     assert _why(got, ContextSection.handoff) == [case]
-    assert f"task_handoff_get(task_id='{r.task}')" in got.text
+    assert f"task_handoff_get(task_id='{r.task}')" in got.one_text()
     assert REASON in got.text
 
 
@@ -369,11 +395,17 @@ async def test_a_failed_handoff_and_its_notes_fit_together_or_not_at_all() -> No
     assert got.tokens <= 1500
 
 
-async def test_a_checker_always_gets_the_whole_handoff_of_the_round() -> None:
+async def test_a_checker_gets_the_handoff_of_the_round_and_reads_it_on() -> None:
+    """The round's last handoff is what is checked, whatever its length: it
+    comes before the rest, cut to the budget, and its cursor reads the field
+    on from where the cut left it.
+
+    It was given whole past the budget until task 0fa73a5c; with that rule,
+    on 8bd5dbf4, this test's context was 1,677 tokens against its budget of
+    500."""
     o = await _org()
     r = await _worked(o, description="what to do " * 900)
     long = "\n".join(f"{DONE} {n}" for n in range(300))
-    # The round's last handoff is what is checked, whatever its length.
     as_owner(
         update(NotePart)
         .where(NotePart.id == r.handoff.part_id)
@@ -388,8 +420,48 @@ async def test_a_checker_always_gets_the_whole_handoff_of_the_round() -> None:
     small = await _compose(o, r.task, r.checker, budget=500)
     for context in (got, small):
         assert f"{DONE} 0" in context.text
-        assert _why(context, ContextSection.handoff) == []
-    assert small.tokens > 500
+        assert context.tokens <= context.budget_tokens
+    assert ContextSection.handoff in small.sections
+    async with o.session(AGENT, worker=r.checker) as s:
+        found = await handoff_svc.latest(s, org_id=o.org, task_id=r.task)
+    assert found is not None
+    done = handoff_svc.texts(found.sections)["done"]
+    _reads_on(small, done, text_window.TextKind.handoff)
+
+
+@pytest.mark.parametrize("budget", [500, 600])
+@pytest.mark.parametrize(("items", "steps"), [(1, 0), (0, 1), (1, 1), (40, 40)])
+async def test_a_small_context_keeps_the_cursor_of_the_handoff_beside_items_and_steps(
+    items: int, steps: int, budget: int
+) -> None:
+    """The cursor the test above reads on by is there too when the task has
+    checklist items and answered steps, whose calls make the list longer. On
+    98b81856 it was dropped with either at 500 tokens, and with both at 600."""
+    o = await _org()
+    r = await _worked(o, description="what to do " * 900)
+    long = "\n".join(f"{DONE} {n}" for n in range(300))
+    as_owner(
+        update(NotePart)
+        .where(NotePart.id == r.handoff.part_id)
+        .values(
+            body=handoff_form.compose(
+                handoff_form.HandoffIn.model_validate(handoff_body(long[:3500]))
+            )
+        )
+    )
+    for i in range(steps):
+        await _claim(o, r.task, r.checker, f"s{i}", {"id": "x"})
+    async with o.session(AGENT, worker=r.checker) as s:
+        for i in range(items):
+            await checklist_svc.add_item(
+                s, org_id=o.org, actor_id=o.user, task_id=r.task, text=f"item {i}"
+            )
+    small = await _compose(o, r.task, r.checker, budget=budget)
+    assert small.tokens <= budget
+    async with o.session(AGENT, worker=r.checker) as s:
+        found = await handoff_svc.latest(s, org_id=o.org, task_id=r.task)
+    assert found is not None
+    _reads_on(small, handoff_svc.texts(found.sections)["done"], text_window.TextKind.handoff)
 
 
 async def test_a_handoff_of_the_round_in_work_needs_no_notes() -> None:
@@ -601,10 +673,22 @@ async def test_past_the_budget_it_lists_what_it_left_out_and_how_to_have_it() ->
     asks = {x.section: x for x in got.omitted}
     description = asks[ContextSection.description]
     assert description.reason is LeftOut.cut
-    assert description.ask == f"get_task(task_id='{task_id}', full_description=True)"
-    assert asks[ContextSection.parent].ask == f"get_task(task_id='{parent}', full_description=True)"
+    # A cut text with a cursor is listed with the call that reads it on.
+    assert description.cursor is not None and description.ask is None
+    assert text_window.address(description.cursor, length=2, operation="t") == (
+        "task",
+        str(task_id),
+    )
+    parent_left = asks[ContextSection.parent]
+    assert parent_left.how() in (
+        f"get_task(task_id='{parent}', full_description=True)",
+        f"read_text(cursor='{parent_left.cursor}')",
+    )
+    # The list is beside the text, which says so rather than repeat it, and
+    # each line is written into the one text the start of a session takes.
     for left in got.omitted:
-        assert left.ask in got.text
+        assert left.how() not in got.text
+        assert left.how() in got.one_text()
 
 
 @pytest.mark.parametrize("budget", [500, 700, 900, 1300, 2000, 4000, 8000])
@@ -615,7 +699,10 @@ async def test_only_the_mandatory_pieces_go_past_the_budget(budget: int) -> None
         o, "the schema is ready", description="what to do\n" * 2000, parent_task_id=parent
     )
     got = await _compose(o, task_id, budget=budget)
-    assert got.tokens == estimate_tokens(got.text) <= budget
+    # The text and its list together, written either way.
+    assert estimate_tokens(got.one_text()) <= got.tokens <= budget
+    listed = [o.model_dump(mode="json") for o in got.omitted]
+    assert estimate_tokens(got.text) + estimate_tokens(listed) <= got.tokens + 2
 
 
 async def test_what_changes_least_comes_first() -> None:

@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mycelium_core.models.agent_run import AgentRunStatus
-from mycelium_core.models.agent_session import HostCapability, SessionAgent
+from mycelium_core.models.agent_session import UNKNOWN_SERVICE, HostCapability
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.ai_assistant import AssistantRuntime
 from mycelium_core.models.billing import CostBasis, RateUnit, StorageKind
@@ -72,6 +72,7 @@ from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
 from mycelium_core.services.economics import Economic
+from mycelium_core.services.note_erasure import KeptKind
 from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 from mycelium_core.services.waits import Hold
@@ -1647,10 +1648,11 @@ class WorkerOut(BaseModel):
     last_seen_at: datetime.datetime | None
     closed_at: datetime.datetime | None
     session_id: uuid.UUID | None = None
-    host: SessionAgent | Literal["unknown"] = "unknown"
+    host: str = UNKNOWN_SERVICE
+    host_name: str | None = None
     model: str | None = None
     provider: str | None = None
-    missing_capabilities: list[HostCapability] = Field(default_factory=list)
+    missing_capabilities: list[HostCapability] | None = None
 
 
 class WorkerClosedOut(BaseModel):
@@ -2317,8 +2319,6 @@ class RateCardUpsertIn(BaseModel):
     unit: RateUnit = RateUnit.token
     credits_per_input: Decimal = Decimal(0)
     credits_per_output: Decimal = Decimal(0)
-    provider_cost_per_input: Decimal | None = None
-    provider_cost_per_output: Decimal | None = None
     markup: Decimal = Decimal(1)
     is_active: bool = True
     tier: str | None = None
@@ -2393,7 +2393,7 @@ class EmbedderProviderSetIn(BaseModel):
     api_key: str | None = None
 
 
-# --- F6: hierarchical memory (FR-8, docs/adr/0005, 0007, 0016) ---
+# --- F6: hierarchical memory (FR-8, docs/adr/0005, 0016, 0101) ---
 
 
 class MemoryWriteIn(BaseModel):
@@ -2586,9 +2586,9 @@ class NoteCreateIn(BaseModel):
     # precedence question, so it is refused instead of arbitrated.
     project_tag_id: uuid.UUID | None = None
     project_id: uuid.UUID | None = None
-    # A note is at-most-one-project: no project is a first-class
-    # personal perimeter (docs/adr/0021), and this is the only way to
-    # say WHICH client that perimeter belongs to -- omitted, the note
+    # A note is at-most-one-project: no project is a first-class state
+    # (docs/adr/0021), and this is the only way to say WHICH client a
+    # projectless note is filed under -- omitted, the note
     # lands on the workspace default client. A client that contradicts
     # the project is refused (TAG_CLIENT_PROJECT_MISMATCH).
     client_tag_id: uuid.UUID | None = None
@@ -2948,9 +2948,9 @@ class NotePatchIn(BaseModel):
     # Structural re-tagging, single-valued (docs/adr/0003). Same
     # model_fields_set semantics as ``task_id``: omitting the key
     # changes nothing. Stating ``project_tag_id`` is a MOVE (the client
-    # follows the project); an explicit null CLEARS the project -- the
-    # un-share path, which sends the note's blobs back to the personal
-    # perimeter (docs/adr/0021) and is legal only because a note is
+    # follows the project); an explicit null CLEARS the project -- it
+    # files the note in no project and re-files its blobs under no
+    # project (docs/adr/0021), and is legal only because a note is
     # at-most-one-project. ``client_tag_id`` re-points the client and is
     # refused when it contradicts the attached project; an explicit null
     # there is refused too (a note always has exactly one client).
@@ -3019,9 +3019,32 @@ class CommandIn(BaseModel):
     text: str = Field(min_length=1)
 
 
+class NoteEraseKeptOut(BaseModel):
+    kind: KeptKind
+    id: uuid.UUID
+
+
 class NoteEraseOut(BaseModel):
+    """What the erasure removed, by kind, and what it left (docs/adr/0106)."""
+
     audio_ref: str | None
     memory_blobs_deleted: int
+    #: The note named, then its distillations nobody touched.
+    note_ids: list[uuid.UUID]
+    part_ids: list[uuid.UUID]
+    memory_blob_ids: list[uuid.UUID]
+    attachment_ids: list[uuid.UUID]
+    kg_fact_ids: list[uuid.UUID]
+    #: Connector references the note came from, kept as tombstones so a
+    #: re-delivery does not bring it back.
+    ingest_item_ids: list[uuid.UUID]
+    #: Email messages a note was made from, kept as tombstones with no
+    #: content so the next sync does not store them again.
+    email_message_ids: list[uuid.UUID]
+    activity_rows_redacted: int
+    #: What is recorded as written from what went, and stays untouched: words
+    #: of the note may be in it. A memory here lost its citation of the note.
+    kept: list[NoteEraseKeptOut]
 
 
 class AttachmentOut(BaseModel):
@@ -3142,6 +3165,9 @@ class IssuerProfileIn(BaseModel):
     # Free-text header block (the "intestazione") printed at the top of
     # the courtesy PDF; the logo image is uploaded separately.
     letterhead: str | None = Field(default=None, max_length=2000)
+    # IANA zone the issuer's documents take their date in (docs/adr/0132).
+    # Omitted or empty: Europe/Rome for an Italian issuer, UTC for any other.
+    timezone: str | None = Field(default=None, max_length=64)
     is_default: bool = False
 
 
@@ -3177,6 +3203,8 @@ class IssuerProfilePatchIn(BaseModel):
     letterhead: str | None = Field(default=None, max_length=2000)
     logo_kind: str | None = Field(default=None, max_length=16)
     logo_position: str | None = Field(default=None, max_length=8)
+    # Omitted leaves it; null or empty puts back the country's default.
+    timezone: str | None = Field(default=None, max_length=64)
     is_default: bool | None = None
 
 
@@ -3217,6 +3245,10 @@ class IssuerProfileOut(BaseModel):
     logo_position: str
     logo_qr_fields: str
     logo_qr_ecc: str
+    timezone: str
+    # The year a document issued now would be numbered in, in that zone: a
+    # client shows and edits this year's counter, and derives no year itself.
+    numbering_year: int
     is_default: bool
     conservation_adhesion: str
     version: int
@@ -3261,7 +3293,6 @@ class SdiMandateOut(BaseModel):
 class InvoiceCreateIn(BaseModel):
     client_tag_id: uuid.UUID
     issuer_profile_id: uuid.UUID | None = None
-    year: int | None = None
     # None -> the service defaults to the client's own sezionale (per-client
     # numbering). An explicit value pins a custom series.
     series: str | None = Field(default=None, max_length=20)
@@ -3279,6 +3310,8 @@ class InvoicePatchIn(BaseModel):
     purpose: str | None = Field(default=None, max_length=200)
     notes: str | None = None
     payment_iban: str | None = Field(default=None, max_length=34)
+    # A date is the person's choice and is never moved; null hands the due date
+    # back to the payment terms, counted from the day of issue.
     payment_due_date: datetime.date | None = None
     # Per-document overrides of the client/issuer payment defaults
     # (FatturaPA TPxx / MPxx + net days). NULL = inherit (and the XML
@@ -3366,16 +3399,25 @@ class InvoiceOut(BaseModel):
     document_type: DocumentType
     parent_invoice_id: uuid.UUID | None
     series: str
+    # The year of the sequence ``number`` belongs to. On a draft not issued yet
+    # it is only the year it was written in: the number and the year come from
+    # the date of issue, and the preview shows the ones it would take now.
     year: int
     number: int | None
+    # Null until it is issued; kept if it comes back to draft.
+    document_date: datetime.date | None
     state: InvoiceState
     currency: str
     purpose: str | None
     notes: str | None
     payment_iban: str | None
+    # Null on a draft whose due date comes from the payment terms: it is
+    # counted from the day of issue, and the preview shows what it would be.
     payment_due_date: datetime.date | None
+    payment_due_date_from_terms: bool
     payment_conditions_code: str | None
     payment_method_code: str | None
+    # Null is "inherited" while there is no ``document_date``, and "none" after.
     payment_terms_days: int | None
     taxable: Decimal
     vat: Decimal
@@ -3532,7 +3574,19 @@ class InvoicePreviewOut(BaseModel):
     year: int
     document_type: DocumentType
     date: datetime.date
+    # The due date the document carries, or would carry if issued today.
     payment_due_date: datetime.date | None
+    payment_due_date_from_terms: bool
+    # What the payment terms alone give, also when a date was chosen.
+    computed_payment_due_date: datetime.date | None
+    # The days of the payment terms the document states: null beside a due date
+    # chosen by hand, which is stated alone.
+    stated_terms_days: int | None
+    # The payment conditions (TPxx) and method (MPxx) the document states, or
+    # would state if issued today: null where it has no payment block. Once
+    # issued they no longer follow the client or the issuer.
+    stated_payment_conditions_code: str | None
+    stated_payment_method_code: str | None
     issuer: InvoicePreviewParty | None
     client: InvoicePreviewParty | None
     lines: list[InvoicePreviewLine]
@@ -4030,7 +4084,7 @@ class SearchHit(BaseModel):
     scores exactly ``0.2/(60+rank)`` whatever its cosine was. Empty on
     the entity-code path, where nothing was ranked.
 
-    ``scope`` says which boundary the row was retrieved under, ``org`` or ``project``, and
+    ``scope`` says which filter the row was retrieved under, ``org`` or ``project``, and
     ``model_id`` is the backing blob's embedding model, where ``none`` means the row is
     keyword-only and carries no dense vector. Both had been on the MCP surface for some time
     and on this one not at all, although the two run the same function: a REST caller could

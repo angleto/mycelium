@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**375 tools across 24 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**385 tools across 25 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -183,6 +183,18 @@ over-fetch the org table and filter in its head.
 | `report_reply` | Write on one of your reports. It answers any open question. Pass |
 | `report_withdraw_question` | Close an open question to the reporter without waiting for the |
 | `task_report` | The problem report a task of this workspace came from: who reported |
+
+### agents (7)
+
+| Tool | Summary |
+|---|---|
+| `agent_machine_stop` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `agent_machines_list` | The machines that can start agents in this workspace: which are heard, |
+| `agent_order_withdraw` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `agent_order_write` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `agent_orders_list` | The latest orders to start an agent in this workspace, with what became |
+| `agent_stop_all` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `agent_stops_list` | What became of the stops you asked for, one per session. |
 
 ### navigation (16)
 
@@ -327,7 +339,7 @@ over-fetch the org table and filter in its head.
 | `append_note_part` | Stream a LARGE markdown body into a note part in chunks, past the |
 | `append_to_note` | Append ``text`` to ``note.summary`` (default) or ``note.transcript`` |
 | `archive_note` | Archive (or unarchive with ``archived=False``) a note. |
-| `clear_note_project` | Un-share a note: drop its project, KEEP its client. A projectless |
+| `clear_note_project` | File a note in no project: drop its project, KEEP its client. A |
 | `create_note` | Capture a note (voice\|text\|conversation). Unmetered. |
 | `create_task_note` | TASK-side of the bidirectional Proposal A link: create a *fresh* |
 | `delete_note` | Soft-delete a note (recoverable via restore_note). |
@@ -351,7 +363,7 @@ over-fetch the org table and filter in its head.
 | `list_trashed_note_parts` | Parts of a note that were trashed and can still be restored, most |
 | `list_turns` | List the turns of a conversation note, in order. Returns the paginated |
 | `merge_notes` | Fold the source note's parts into the target (task 7070a456 |
-| `move_note_to_project` | Move a note into a project (share it). A note has at most one |
+| `move_note_to_project` | File a note in a project. A note has at most one |
 | `patch_note_part_body_capability` | Mint a single-use ``note_part_body:patch`` capability and return a |
 | `patch_text_block_capability` | Mint a single-use ``<kind>:patch`` capability for a task description |
 | `pin_note` | Pin a note for the person this credential acts for: it is listed |
@@ -448,7 +460,7 @@ over-fetch the org table and filter in its head.
 | `update_project` | Edit a project. Only the given fields are changed; a project can |
 | `update_tag` | Rename / recolor / set status of a tag (status: active\|archived). |
 
-### tasks (76)
+### tasks (78)
 
 | Tool | Summary |
 |---|---|
@@ -473,7 +485,7 @@ over-fetch the org table and filter in its head.
 | `get_task` | Read one task with its full attribute set (for editing). Includes |
 | `get_task_revision` | Single revision lookup; 404 if the id doesn't belong to this |
 | `list_attachments` | List a note's OR a task's attachments (metadata only; the binary |
-| `list_checklist` | List a task's checklist items, ordered by position. |
+| `list_checklist` | List a task's checklist items, ordered by position. More than fit |
 | `list_comment_revisions` | Recovery-history timeline for ONE comment, most recent first |
 | `list_comments` | List a task's work-diary comments (doc_kind='task_description'), oldest |
 | `list_task_revisions` | Recovery-history timeline for a task, most recent first. |
@@ -510,6 +522,7 @@ over-fetch the org table and filter in its head.
 | `task_escalations` | Whether the task is waiting for a person's decision, and why: its |
 | `task_handoff_get` | The last handoff written on a task: read it when you take the task. |
 | `task_handoff_write` | Write your handoff on a task, as a part of its work note: what was |
+| `task_holds` | What keeps a task from starting now, newest wait first: each task it |
 | `task_lease_acquire` | Take possession of one named task. |
 | `task_lease_preempt` | Owner: take a held task back, freeing it for anybody to pick up. |
 | `task_lease_release` | Hand a task back without moving it: you are stopping work on |
@@ -518,6 +531,7 @@ over-fetch the org table and filter in its head.
 | `task_moves` | Who moved which task from where to where, and when, oldest first, a |
 | `task_pull` | Take the next unheld task in a workflow state, atomically. |
 | `task_revoke_decision` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
+| `task_steps` | The calls made with a step key in the task's current round, oldest |
 | `tasks_waiting_for_person` | Every task of the workspace that waits for a person: those with an |
 | `unassign_task` | Unassign a user from a task. |
 | `uncheck_item` | Un-tick a checklist item (clears ``done_at`` / ``done_by``). |
@@ -529,7 +543,7 @@ over-fetch the org table and filter in its head.
 | `upload_attachment_instructions` | Stream a huge file (GB, DICOM, MRI) as attachment; needs s3 and a personal access token. |
 | `work_digest` | What happened on the tasks of a client or project in a window: the |
 
-### misc (22)
+### misc (23)
 
 | Tool | Summary |
 |---|---|
@@ -551,6 +565,7 @@ over-fetch the org table and filter in its head.
 | `list_issuer_profiles` | List the workspace's issuer profiles (the cedente VAT subjects) so an |
 | `list_time_entries` | List time entries, newest first, each with its ``memo`` (the free-text |
 | `ping` | Liveness probe; returns the mycelium-core version. |
+| `read_text` | Read on in a long text that an answer cut: a task's description, a |
 | `reopen_annotation` | Reopen a resolved comment thread. |
 | `set_issuer_profile` | Create-or-update the default issuer profile, the invoice |
 | `spawn_due_recurrences` | Materialize due recurrences as independent task rows. |

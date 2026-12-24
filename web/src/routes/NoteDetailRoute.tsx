@@ -312,8 +312,9 @@ export function NoteDetailRoute({
   // Structural re-tagging through the named pair on NotePatchIn, not
   // attach/detach on /notes/{id}/tags: stating ``project_tag_id`` is
   // ONE intent (a MOVE -- the client follows and the memory blobs are
-  // rescoped), and an explicit null is the un-share path (docs/adr/0021:
-  // the note falls back to the client-level personal perimeter) instead
+  // rescoped), and an explicit null files the note in no project
+  // (docs/adr/0021: it keeps its client; every workspace member still
+  // reads it) instead
   // of the SPA having to find the attached project tag to delete it.
   // The patch carries no title/text, so the service's
   // replace-the-content path is not entered.
@@ -844,7 +845,7 @@ export function NoteDetailRoute({
                   onSetClient: (cid) => {
                     if (cid) void setStructural({ client_tag_id: cid })
                   },
-                  // ``null`` = "No project": un-share, keep the client.
+                  // ``null`` = "No project": drop the project, keep the client.
                   onSetProject: (pid) =>
                     void setStructural({ project_tag_id: pid }),
                 }}

@@ -7,6 +7,7 @@ import { RecentTasks } from './RecentTasks'
 import { resetPinsForTest } from '../api/pins'
 import { api, workspaceHeader } from '../api/client'
 import { clearSession, setSession } from '../auth/session'
+import { pinnedScopeCases, type ScopeTag } from './pinnedScope.cases'
 import '../i18n'
 
 // What the pinned list promises (migration 0027), against a double of the
@@ -25,13 +26,16 @@ const fetchMock = vi.hoisted(() => {
   return fn
 })
 
-type T = { id: string; title: string; state: string }
+type T = { id: string; title: string; state: string; tags?: ScopeTag[] }
 const TASKS: Record<string, T> = {
   a: { id: '00000000-0000-4000-8000-00000000000a', title: 'Aperto', state: 'todo' },
   b: { id: '00000000-0000-4000-8000-00000000000b', title: 'Chiuso', state: 'done' },
 }
 
 let pins: string[] = []
+// Tasks a test adds beside the two above (the breadth cases).
+let seeded: T[] = []
+const known = (id: string) => [...Object.values(TASKS), ...seeded].find((t) => t.id === id)!
 let binned: string[] = []
 const calls: string[] = []
 
@@ -43,7 +47,7 @@ function row(t: T) {
     priority: 1,
     importance: 1,
     urgency: 1,
-    tags: [],
+    tags: t.tags ?? [],
     created_at: '2026-11-01T00:00:00Z',
     updated_at: '2026-11-01T00:00:00Z',
   }
@@ -69,7 +73,7 @@ function answer(): void {
       return json(
         pins
           .filter((id) => !binned.includes(id))
-          .map((id) => row(Object.values(TASKS).find((t) => t.id === id)!)),
+          .map((id) => row(known(id))),
       )
     }
     const life = /^\/tasks\/([^/]+)\/(delete|restore)$/.exec(path)
@@ -119,6 +123,7 @@ beforeEach(() => {
   setSession({ token: 't', workspaceId: '00000000-0000-4000-8000-000000000001' })
   resetPinsForTest()
   pins = []
+  seeded = []
   binned = []
   calls.length = 0
   answer()
@@ -206,5 +211,23 @@ describe('PinnedTasks', () => {
       await new Promise((r) => setTimeout(r, 0))
     })
     expect(titles()).toEqual(['Aperto', 'Chiuso'])
+  })
+})
+
+describe('PinnedTasks', () => {
+  pinnedScopeCases({
+    render: (fresh) => (
+      <PinnedTasks
+        tasks={
+          fresh.map((f) => row({ ...f, state: 'todo' })) as unknown as Parameters<
+            typeof PinnedTasks
+          >[0]['tasks']
+        }
+      />
+    ),
+    seed: (items) => {
+      seeded = items.map((x) => ({ ...x, state: 'todo' }))
+      pins = items.map((x) => x.id)
+    },
   })
 })

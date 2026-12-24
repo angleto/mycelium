@@ -1,8 +1,9 @@
-"""Hierarchical memory (docs/adr/0005, 0007, 0016, FR-8).
+"""Hierarchical memory (docs/adr/0005, 0016, 0101, FR-8).
 
-``memory_blobs`` is PARTITION BY HASH (org_id) with mandatory RLS; the
-(org_id, project_id) predicate is the hard isolation boundary, never
-relevance. The cold tier (embedding) stays always queryable; the tier
+``memory_blobs`` is PARTITION BY HASH (org_id) with mandatory RLS: the
+workspace is the reading boundary, enforced by the database and never by
+relevance (ADR-0101). ``project_id`` is a filter a search may name
+(ADR-0123). The cold tier (embedding) stays always queryable; the tier
 is a latency hint driven by an access score, never retention. FTS is a
 generated column queried via raw SQL in retrieval (not mapped here).
 Provenance is N:1 via ``blob_sources`` for GDPR erasure.
@@ -57,10 +58,12 @@ class Tier(enum.StrEnum):
 
 
 class Reach(enum.StrEnum):
-    """How far a memory is recalled from (docs/adr/0123, migration 0099).
+    """Which searches return a memory (docs/adr/0123, migration 0099); never
+    who reads it, which is every member of the workspace.
 
-    ``project``: from its origin project only. ``workspace``: from every
-    project of the workspace, labelled with its origin. The origin itself is
+    ``project``: a search filtered on its origin project, or naming no
+    project; not one filtered on another project. ``workspace``: every
+    search, labelled with its origin. The origin itself is
     ``project_id`` and does not move with the reach (ADR-0114)."""
 
     project = "project"
@@ -173,7 +176,7 @@ class BlobSource(Base):
 
 class MemoryBlobTag(Base):
     """Structured facet on a memory blob (docs/adr/0003, 0005). Tags
-    narrow retrieval inside the (org, project) boundary, never across
+    narrow retrieval inside the workspace, never across
     it. Composite FK to the hash-partitioned blob (like ``blob_sources``)
     so erasing a blob cascades here.
 

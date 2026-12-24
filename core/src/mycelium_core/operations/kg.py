@@ -102,13 +102,7 @@ async def review_pending(ctx: OpCtx, p: KgReviewPendingIn) -> KgReviewPendingPag
     it, the note it came from and the ``version`` to echo when deciding. A
     proposed fact appears here and nowhere else until a person approves it.
     Pass ``next_cursor`` back as ``cursor`` for the next page."""
-    after: tuple[datetime.datetime, uuid.UUID] | None = None
-    if p.cursor:
-        try:
-            created_raw, id_raw = paging.decode_cursor(p.cursor)
-            after = (datetime.datetime.fromisoformat(created_raw), uuid.UUID(id_raw))
-        except (ValueError, TypeError) as exc:
-            raise paging.invalid("kg.review.pending", "cursor: not one this list issued") from exc
+    after = paging.moment_and_id("kg.review.pending", p.cursor)
     rows = await kg_svc.list_proposed_facts(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, limit=p.limit + 1, after=after
     )

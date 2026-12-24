@@ -60,7 +60,10 @@ from mycelium_core.services.invoice_format import (
 )
 from mycelium_core.services.payment_methods import (
     MODALITA_PAGAMENTO,
+    due_date,
+    payment_iban,
     resolve_payment,
+    states_payment,
 )
 
 # Supported PDF locales. NULL or any unknown tag falls back to ``it``.
@@ -574,6 +577,7 @@ def build_pdf(
     lines: Sequence[InvoiceLine],
     totals: Totals,
     *,
+    document_date: dt.date,
     number: str | None = None,
     is_draft: bool = False,
     logo: bytes | None = None,
@@ -588,6 +592,10 @@ def build_pdf(
     sees the prospective code instead of a bare "BOZZA" placeholder.
     ``is_draft`` adds a small DRAFT/BOZZA marker next to it so the
     page is still visibly non-emitted.
+
+    ``document_date`` is the date the document carries, resolved by the
+    caller (``issuer_calendar.document_date``): the page prints it and
+    derives none.
 
     ``altri_dati`` maps an InvoiceLine id to its AltriDatiGestionali
     rows (invoice_line_altri_dati); a line absent from it renders
@@ -639,7 +647,7 @@ def build_pdf(
         # short and unambiguous.
         display_number = invoice.series
     date_fmt = client.invoice_date_format if client is not None else None
-    issued = format_date((invoice.issued_at or dt.datetime.now(tz=dt.UTC)).date(), date_fmt)
+    issued = format_date(document_date, date_fmt)
 
     # Header: the logo sits left/right of the FATTURA title block, or (top)
     # above the letterhead band with the title below. See _header_flow.
@@ -852,13 +860,8 @@ def build_pdf(
 
     # --- payment block ---
     resolved = resolve_payment(invoice, client, issuer)
-    if (
-        invoice.payment_iban
-        or invoice.payment_due_date
-        or invoice.payment_terms_days is not None
-        or invoice.payment_conditions_code
-        or invoice.payment_method_code
-    ):
+    due = due_date(invoice, client, issuer, document_date)
+    if states_payment(invoice, client, issuer, due):
         pay_rows: list[list[object]] = [[Paragraph(_L(loc, "payment"), h_sec), Paragraph("", base)]]
         # Modalità: code + SdI short description (always Italian: the
         # MPxx label is taken from the SdI table verbatim, so foreign
@@ -870,10 +873,9 @@ def build_pdf(
                 Paragraph(f"{resolved.modalita} - {method_label}", small),
             ]
         )
-        if invoice.payment_iban:
-            pay_rows.append(
-                [Paragraph(_L(loc, "iban"), small), Paragraph(invoice.payment_iban, small)]
-            )
+        iban = payment_iban(invoice, client, issuer)
+        if iban:
+            pay_rows.append([Paragraph(_L(loc, "iban"), small), Paragraph(iban, small)])
         if resolved.terms_days is not None:
             pay_rows.append(
                 [
@@ -881,11 +883,11 @@ def build_pdf(
                     Paragraph(str(resolved.terms_days), small),
                 ]
             )
-        if invoice.payment_due_date is not None:
+        if due is not None:
             pay_rows.append(
                 [
                     Paragraph(_L(loc, "due_date"), small),
-                    Paragraph(format_date(invoice.payment_due_date, date_fmt), small),
+                    Paragraph(format_date(due, date_fmt), small),
                 ]
             )
         pay = Table(pay_rows, colWidths=[30 * mm, 90 * mm], hAlign="LEFT")

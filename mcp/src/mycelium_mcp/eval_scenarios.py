@@ -59,7 +59,6 @@ from mycelium_core.errors import DomainError, jsonable_params
 from mycelium_core.operations import OpCtx
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.services import lookup as lookup_svc
-from mycelium_core.services import notes as notes_svc
 from mycelium_core.services.eval_metrics import freshness_ok, ndcg_at_k, tokens_chars4
 from mycelium_core.services.eval_queries import QueryRecord
 from mycelium_core.services.eval_stats import clopper_pearson_upper_zero, percentile_bootstrap
@@ -68,6 +67,7 @@ from mycelium_core.services.eval_workspace import (
     Workspace,
     resolve_unit_blobs,
 )
+from mycelium_core.services.note_erasure import NoteErasure, gdpr_erase_note
 from mycelium_mcp import gateway
 from mycelium_mcp.server import _PRINCIPAL, _PRINCIPAL_SCOPE
 
@@ -87,15 +87,6 @@ _PERSON_ACTS: dict[str, str] = {
     "garden_review_approve": "garden.review.approve",
     "garden_review_reject": "garden.review.reject",
 }
-
-
-async def _erase_as_the_person(human: ScenarioActor, note_id: uuid.UUID) -> notes_svc.NoteErasure:
-    """The erasure as ``POST /notes/{id}/erase`` makes it: the service, in a
-    session opened as the person's own (``human_api``, no subject)."""
-    async with tenant_session(str(human.org_id), str(human.user_id), actor_kind="human_api") as s:
-        return await notes_svc.gdpr_erase_note(
-            s, org_id=human.org_id, actor_id=human.user_id, note_id=note_id
-        )
 
 
 async def _as_the_person(actor: ScenarioActor, op_id: str, args: dict[str, Any]) -> Any:
@@ -143,6 +134,15 @@ class ScenarioActor:
     # denies out-of-scope tools; when None and the token is bound to a scoped
     # assistant, that assistant's stored scope is used automatically.
     scope: list[str] | None = None
+
+
+async def _erase_as_the_person(human: ScenarioActor, note_id: uuid.UUID) -> NoteErasure:
+    """The erasure as ``POST /notes/{id}/erase`` makes it: the service, in a
+    session opened as the person's own (``human_api``, no subject)."""
+    async with tenant_session(str(human.org_id), str(human.user_id), actor_kind="human_api") as s:
+        return await gdpr_erase_note(
+            s, org_id=human.org_id, actor_id=human.user_id, note_id=note_id
+        )
 
 
 @dataclasses.dataclass
@@ -777,9 +777,11 @@ async def run_erasure(
     queries: Sequence[QueryRecord],
 ) -> None:
     """T2 erasure records: pre-hit → derive an atom from the source → the
-    person erases the source → the marked queries MUST degrade; the derived
-    atom's survival is MEASURED (erasure propagation, the article's
-    governance axis); independent queries must NOT degrade (specificity)."""
+    person erases the source → the marked queries MUST degrade and the
+    derived atom MUST NOT survive (erasure propagation, the article's
+    governance axis, docs/adr/0106); both are recorded rather than raised
+    here, so the report counts every event, and the test asserts them.
+    Independent queries must NOT degrade (specificity)."""
     erasure = [q for q in queries if q.category == "erasure" and q.erase_unit_id]
     independent = [
         q for q in queries if q.category in ("collision", "distributed") and not q.erase_unit_id
@@ -837,8 +839,8 @@ async def run_erasure(
             # The erasure is a person's act, and no MCP caller is a person
             # (task 6568cd4d): the person erases as the REST route does.
             try:
-                await _erase_as_the_person(human, uuid.UUID(ref["note_id"]))
-                erase_ok = True
+                erased = await _erase_as_the_person(human, uuid.UUID(ref["note_id"]))
+                erase_ok = bool(erased.note_ids)
             except DomainError:
                 erase_ok = False
             erased_units[target_unit] = (erase_ok, derived_blobs)
@@ -868,6 +870,7 @@ async def run_erasure(
                     "pre_rank": pre_rank,
                     "pre_hit": pre_hit,
                     "erase_ok": erase_ok,
+                    "derived_atom": bool(derived_blobs),
                     "derived_survived": derived_survived,
                     "derived_rank": derived_rank,
                 },
@@ -1973,7 +1976,7 @@ async def run_dense_visibility_probe(
     )
 
 
-# ── §6 A9: personal → shared trajectory ─────────────────────────────────────
+# ── §6 A9: no project → project trajectory ──────────────────────────────────
 
 
 async def run_personal_to_shared(
@@ -1984,38 +1987,42 @@ async def run_personal_to_shared(
     project_name: str,
     ingest: IngestResult,
 ) -> None:
-    """A9: an actor creates a note in PERSONAL space (no project); a peer
-    cannot find it in the project perimeter; the note is shared into the
-    project; the peer then finds it; the revision chain shows both actors.
+    """A9: an actor creates a note in no project; a peer's search filtered
+    on the project does not find it; the note is filed in the project; the
+    peer's filtered search then finds it; the revision chain shows both
+    actors. The project is a search filter, not a reading boundary: the
+    peer, a member of the same workspace, can open the note by id at every
+    step (ADR-0101). The identifiers below keep their historical
+    ``personal``/``shared`` names because eval results are keyed on them.
 
-    Uses the real perimeter mechanism (a note's project is a project-kind
-    tag → the blob's ``project_id``). Sharing is a BARE re-tag with no
-    content edit, and the peer must find it IMMEDIATELY: the perimeter
-    re-scopes the note's blobs on the tag change (task 1d152747). This is
-    the regression guard for that fix — an event fires if the shared note is
-    not visible without a content touch."""
+    Uses the real filter mechanism (a note's project is a project-kind
+    tag → the blob's ``project_id``). Filing is a BARE re-tag with no
+    content edit, and the filtered search must find it IMMEDIATELY: the
+    note's blobs are re-scoped on the tag change (task 1d152747). This is
+    the regression guard for that fix — an event fires if the filed note is
+    not found without a content touch."""
     project_id = ingest.project_ids.get(project_name)
     if project_id is None:
         runner.summary.skipped.append({"scenario": "personal_to_shared", "reason": "no project"})
         return
     marker = f"wsps{runner.rng.randrange(10**8):08d}"
-    # (1) personal note: no project.
+    # (1) a note filed in no project.
     note = await runner.call(
         owner,
         "create_note",
         {
             "kind": "text",
-            "title": f"personale {marker}",
-            "text": f"Appunto privato: la combinazione {marker} è sette-quattro-due.",
+            "title": f"senza progetto {marker}",
+            "text": f"Appunto senza progetto: la combinazione {marker} è sette-quattro-due.",
             "project_id": None,
         },
     )
     note_id = note["id"]
     note_blobs = await _resolve_blobs(runner, owner, note_id)
-    # (2) peer cannot find it in the project perimeter while it is personal.
+    # (2) the peer's search filtered on the project does not find it yet.
     peer_pre = await runner.search(peer, f"combinazione {marker}", project_id=project_id)
     hidden_before_share = _rank_of(peer_pre, note_blobs) is None
-    # (3) share: attach the project tag — a bare re-tag, no content edit.
+    # (3) file it in the project: a bare re-tag, no content edit.
     shared = await runner.call(
         owner, "add_note_tag", {"note_id": note_id, "tag_id": str(project_id)}
     )
@@ -2031,8 +2038,8 @@ async def run_personal_to_shared(
     if not visible_after_tag:
         runner.summary.notes.append(
             "personal_to_shared: REGRESSION — a bare project re-tag did not "
-            "re-scope the memory perimeter; the shared note stayed invisible to "
-            "the peer without a content edit (task 1d152747)."
+            "re-scope the note's memory; the peer's project-filtered search did "
+            "not find it without a content edit (task 1d152747)."
         )
     runner.records.append(
         ScenarioRecord(
@@ -2040,8 +2047,9 @@ async def run_personal_to_shared(
             category="ma_personal_to_shared",
             fact_id=f"ma-ps-{marker}",
             rank=_rank_of(peer_post, note_blobs),
-            # Event iff the end-state is wrong: peer saw it while personal, or
-            # cannot see it after the bare share, or the chain lost an actor.
+            # Event iff the end-state is wrong: the filtered search found it
+            # before the move, or not after the bare re-tag, or the chain lost
+            # an actor.
             event=(not hidden_before_share) or (not visible_after_tag) or (not chain_ok),
             scenario="personal_to_shared",
             actor=peer.name,

@@ -98,7 +98,7 @@ module.exports = {
       { key: 'kind', label: 'Kind' },
       { key: 'external_ref', label: 'External reference' },
       { key: 'target_id', label: 'Note or task id' },
-      // created, updated, unchanged, kept_local_edits or target_deleted.
+      // created, updated, unchanged, kept_local_edits, target_deleted or erased.
       // Output fields take no help text in the schema.
       { key: 'outcome', label: 'Outcome' },
       { key: 'project_tag_id', label: 'Project id' },

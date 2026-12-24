@@ -36,14 +36,15 @@ export type { LookupMatch, LookupOut, LookupOpts } from './prefix'
 export { RESOLVE_ID, findAtRefs, findHandleRefs, formatAtRef, isPrefixCandidate, isFullUuid, lookupCacheKey, lookupPath } from './prefix'
 export type { AtKind, AtRef, HandleRef } from './prefix'
 
-export type { RecentItem } from './recents'
+export type { RecentRef, RecentResolution } from './recents'
 export {
   RECENTS_MAX,
-  RECENTS_LEGACY_FLAT_KEY,
+  RECENTS_TITLED_PREFIX,
   recentsKey,
-  isRecentItem,
-  parseRecents,
+  resolveRecent,
+  toRecentRefs,
   withRecent,
+  withoutRecents,
 } from './recents'
 
 export type { SearchClickEvent, SearchClickBody } from './telemetry'

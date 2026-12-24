@@ -62,6 +62,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -153,6 +154,7 @@ async def claim(
             )
         )
     ).scalar_one()
+    _refuse_erased(existing)
     if existing.request_hash != request_hash:
         raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
     if existing.response_snapshot is None:
@@ -320,6 +322,25 @@ def step_key(raw: str | None) -> StepKey | None:
     )
 
 
+def step_key_form(task_id: uuid.UUID, check_round: int) -> str:
+    """The form of a step's key in a round of a task, for whoever writes one."""
+    return f"{STEP_KEY_PREFIX}{task_id}:round:{check_round}:step:<step>:call:<index>"
+
+
+async def round_claims(
+    session: AsyncSession, *, task_id: uuid.UUID, check_round: int
+) -> list[tuple[StepKey, ApiIdempotency]]:
+    """The step keys claimed in a round of a task, oldest first, each with its
+    claim, whose ``response_snapshot`` is null when it has no outcome on
+    record. A free-form key is no step and is left out."""
+    claims = await session.scalars(
+        select(ApiIdempotency)
+        .where(ApiIdempotency.task_id == task_id, ApiIdempotency.check_round == check_round)
+        .order_by(ApiIdempotency.created_at, ApiIdempotency.id)
+    )
+    return [(key, c) for c in claims if (key := step_key(c.idempotency_key)) is not None]
+
+
 @dataclass(frozen=True, slots=True)
 class StepClaim:
     """A step key's claim. ``replayed``: the call was applied before, and
@@ -452,6 +473,7 @@ async def claim_step(
             key_round=str(key.check_round),
             task_round=str(current),
         )
+    _refuse_erased(existing)
     if existing.request_hash != digest:
         raise UnprocessableError(MessageCode.IDEMPOTENCY_BODY_MISMATCH)
     if existing.response_snapshot is None:
@@ -483,6 +505,47 @@ async def _step_task(session: AsyncSession, task: str) -> uuid.UUID:
     if len(ids) > 1:
         raise UnprocessableError(MessageCode.ID_PREFIX_AMBIGUOUS, prefix=task, count=str(len(ids)))
     return ids[0]
+
+
+#: What an erasure leaves of a kept answer (docs/adr/0106). No answer has
+#: this shape: a step's is under ``answer``, a capture's has the entity's id.
+_ERASED = {"erased": "gdpr_erase"}
+
+
+def _refuse_erased(kept: ApiIdempotency) -> None:
+    if kept.response_snapshot == _ERASED:
+        raise NotFoundError(MessageCode.IDEMPOTENCY_ANSWER_ERASED)
+
+
+async def erase_answers(
+    session: AsyncSession, *, org_id: uuid.UUID, entity_ids: Collection[uuid.UUID]
+) -> int:
+    """Forget every kept answer that names one of these: it shows what the
+    call wrote (docs/adr/0106). The key stays spent, with neither the answer
+    nor the digest of the request, which would confirm a guess of a short
+    text: were the row deleted, a repeat of the call would write the text
+    again. Returns how many.
+
+    Named by the first eight digits of an id, how the MCP surface shortens
+    it. Another id beginning alike forgets an answer too many, and its repeat
+    is refused instead of answered."""
+    if not entity_ids:
+        return 0
+    heads = sorted({i.hex[:8] for i in entity_ids})
+    done = await session.execute(
+        update(ApiIdempotency)
+        .where(
+            ApiIdempotency.org_id == org_id,
+            ApiIdempotency.actor_id.isnot(None),
+            cast(ApiIdempotency.response_snapshot, String).regexp_match(
+                f"(^|[^0-9a-f])({'|'.join(heads)})([^0-9a-f]|$)"
+            ),
+        )
+        .values(response_snapshot=_ERASED, request_hash=b"")
+        .returning(ApiIdempotency.id)
+        .execution_options(synchronize_session=False)
+    )
+    return len(done.scalars().all())
 
 
 async def record_step(

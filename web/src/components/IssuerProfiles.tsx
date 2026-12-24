@@ -22,7 +22,13 @@ type Counter = components['schemas']['InvoiceCounterOut']
 // emitted-elsewhere value, so the next Mycelium allocation continues from
 // there. The backend rejects a value below the max number already
 // transmitted in Mycelium under the same key.
-function IssuerCounters({ profileId }: { profileId: string }) {
+function IssuerCounters({
+  profileId,
+  numberingYear,
+}: {
+  profileId: string
+  numberingYear: number
+}) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<Counter[]>([])
   const [err, setErr] = useState<string | null>(null)
@@ -30,7 +36,7 @@ function IssuerCounters({ profileId }: { profileId: string }) {
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [adding, setAdding] = useState(false)
   const [addSeries, setAddSeries] = useState('')
-  const [addYear, setAddYear] = useState(String(new Date().getFullYear()))
+  const [addYear, setAddYear] = useState(String(numberingYear))
   const [addLast, setAddLast] = useState('')
 
   const load = useCallback(async () => {
@@ -238,6 +244,7 @@ const EMPTY = {
   country: 'IT',
   sdi_code: '',
   tax_regime: 'RF01',
+  timezone: '',
   default_iban: '',
   pec: '',
   email: '',
@@ -373,6 +380,7 @@ export function IssuerProfiles() {
         country: p.country ?? 'IT',
         sdi_code: p.sdi_code ?? '',
         tax_regime: p.tax_regime ?? 'RF01',
+        timezone: p.timezone,
         default_iban: p.default_iban ?? '',
         pec: p.pec ?? '',
         email: p.email ?? '',
@@ -439,6 +447,7 @@ export function IssuerProfiles() {
       city: form.city,
       province: form.province || null,
       sdi_code: form.sdi_code || null,
+      timezone: form.timezone.trim() || null,
       default_iban: form.default_iban || null,
       pec: form.pec || null,
       email: form.email || null,
@@ -598,7 +607,12 @@ export function IssuerProfiles() {
               >
                 {t('paymentConnectors.button')}
               </button>
-              {showCounters === p.id && <IssuerCounters profileId={p.id} />}
+              {showCounters === p.id && (
+                <IssuerCounters
+                  profileId={p.id}
+                  numberingYear={p.numbering_year}
+                />
+              )}
               {showApiKeys === p.id && <IssuerApiKeys profileId={p.id} />}
               {showWebhooks === p.id && <WebhookEndpoints profileId={p.id} />}
               {showConnectors === p.id && <PaymentConnectors profileId={p.id} />}
@@ -789,6 +803,22 @@ export function IssuerProfiles() {
           {form.tax_regime === 'RF19' && (
             <p className="hint">{t('invoices.regimeRF19Hint')}</p>
           )}
+          <div className="row">
+            <label>
+              {t('invoices.timezone')}
+              <input
+                value={form.timezone}
+                placeholder={t('invoices.timezonePlaceholder')}
+                aria-describedby="issuer-timezone-hint"
+                onChange={(e) =>
+                  setForm({ ...form, timezone: e.target.value })
+                }
+              />
+            </label>
+          </div>
+          <p className="hint" id="issuer-timezone-hint">
+            {t('invoices.timezoneHint')}
+          </p>
           <div className="row">
             <input
               type="email"

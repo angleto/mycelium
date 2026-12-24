@@ -41,6 +41,7 @@ from mycelium_core.operations.notes_views import (
     TagBrief,
 )
 from mycelium_core.services import ingest_routing, note_inert, text_patch
+from mycelium_core.services import note_erasure as erasure_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import note_pins as pins_svc
@@ -298,13 +299,7 @@ async def list_(ctx: OpCtx, p: NotesListIn) -> NotesPage:
     timezone; ``order_by`` other than the default returns one page.
     ``work_closed=true`` lists the notes whose linked tasks are all closed,
     the ones waiting for a person to decide what they become."""
-    after: tuple[dt.datetime, uuid.UUID] | None = None
-    if p.cursor:
-        try:
-            created, row_id = paging.decode_cursor(p.cursor)
-            after = (dt.datetime.fromisoformat(created), uuid.UUID(row_id))
-        except (ValueError, TypeError) as exc:
-            raise paging.invalid("notes.list", "cursor: not one this list issued") from exc
+    after = paging.moment_and_id("notes.list", p.cursor)
     order_by = None if after is not None else p.order_by
     note_ids: list[uuid.UUID] | None = list(p.ids) if p.ids is not None else None
     if p.task_id is not None:
@@ -391,7 +386,7 @@ async def list_(ctx: OpCtx, p: NotesListIn) -> NotesPage:
     closed = await note_inert.work_closed_note_ids(ctx.session, org_id=ctx.org_id, note_ids=ids)
     previews = await notes_svc._previews_by_note(ctx.session, note_ids=ids)
     bodies = (
-        await notes_svc._bodies_by_note(ctx.session, note_ids=ids) if p.include_transcript else {}
+        await notes_svc.bodies_by_note(ctx.session, note_ids=ids) if p.include_transcript else {}
     )
     out: list[NoteListOut] = []
     for n in items:
@@ -466,11 +461,19 @@ class NoteEraseIn(BaseModel):
     note_id: uuid.UUID
 
 
+class KeptOut(BaseModel):
+    kind: erasure_svc.KeptKind
+    id: uuid.UUID
+
+
 class NoteErasedOut(BaseModel):
     note_id: uuid.UUID
     memory_blobs_deleted: int
     audio_ref: str | None = Field(
         description="The stored audio to delete out of band, if the note had one."
+    )
+    kept: list[KeptOut] = Field(
+        description="What was written from the note and stays: words of it may be there."
     )
 
 
@@ -484,12 +487,16 @@ class NoteErasedOut(BaseModel):
     targets=(Target("notes", "note_id"),),
 )
 async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
-    """Erase a note for good, under the GDPR: its memory blobs and
-    conversation turns, then the note. Unlike deleting it, nothing can bring
-    it back. A person's act."""
-    res = await notes_svc.gdpr_erase_note(
+    """Erase a note for good, under the GDPR, with its untouched
+    distillations and the memories a model derived only from it. Everything
+    else written from it stays, and ``kept`` names it. Unlike deleting it,
+    nothing can bring it back. A person's act."""
+    res = await erasure_svc.gdpr_erase_note(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, note_id=p.note_id
     )
     return NoteErasedOut(
-        note_id=p.note_id, memory_blobs_deleted=res.memory_blobs_deleted, audio_ref=res.audio_ref
+        note_id=p.note_id,
+        memory_blobs_deleted=res.memory_blobs_deleted,
+        audio_ref=res.audio_ref,
+        kept=[KeptOut(kind=kind, id=i) for kind, i in res.kept],
     )

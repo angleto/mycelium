@@ -8,9 +8,13 @@ enforced, one failing workspace never stops the rest) and:
      rows (``FOR UPDATE SKIP LOCKED``), POSTs each signed payload, and records
      the outcome with exponential backoff.
   2. ``purge_expired_deliveries`` drops terminal rows past the retention window.
+  3. ``retention.purge_deleted_assistant_outputs`` purges what the assistant
+     and the email responder wrote and was deleted, past its window
+     (docs/adr/0106).
 
-Registered only when ``settings.webhooks_enabled`` (see worker ``main``); a
-disabled deploy never runs the loop, so the fiscal path is untouched.
+The loop always runs: the retention of step 3 is hygiene and must not ride a
+default-off setting. Steps 1 and 2 run only when ``settings.webhooks_enabled``,
+so a disabled deploy never touches the fiscal outbox.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
+from mycelium_core.services import retention
 from mycelium_core.services import webhooks as webhooks_svc
 
 _log = logging.getLogger("mycelium.worker.webhooks")
@@ -71,16 +76,20 @@ async def run_once() -> tuple[int, int]:
             owner = await _owner_of(org_id)
             if owner is None:
                 continue
+            delivered = failed = purged = 0
             async with tenant_session(str(org_id), str(owner), actor_kind="system") as s:
-                delivered, failed = await webhooks_svc.deliver_due(s, org_id=org_id)
-                purged = await webhooks_svc.purge_expired_deliveries(s, org_id=org_id)
-            if delivered or failed or purged:
+                if get_settings().webhooks_enabled:
+                    delivered, failed = await webhooks_svc.deliver_due(s, org_id=org_id)
+                    purged = await webhooks_svc.purge_expired_deliveries(s, org_id=org_id)
+                outputs = await retention.purge_deleted_assistant_outputs(s, org_id=org_id)
+            if delivered or failed or purged or outputs:
                 _log.info(
-                    "webhooks tick org=%s delivered=%d failed=%d purged=%d",
+                    "webhooks tick org=%s delivered=%d failed=%d purged=%d outputs_purged=%d",
                     org_id,
                     delivered,
                     failed,
                     purged,
+                    outputs,
                 )
             total_delivered += delivered
             total_failed += failed

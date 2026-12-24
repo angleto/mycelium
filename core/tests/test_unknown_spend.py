@@ -330,8 +330,8 @@ async def test_the_database_says_who_took_it_and_keeps_it(_embedder: None) -> No
 
 async def test_the_backfill_reads_what_the_rows_kept(_embedder: None) -> None:
     """A row with a token or a worker was a model's; one with neither, a person's."""
-    path = next((Path(__file__).parents[1] / "migrations/versions").glob("0129_*.py"))
-    spec = importlib.util.spec_from_file_location("migration_0129", path)
+    path = next((Path(__file__).parents[1] / "migrations/versions").glob("0134_*.py"))
+    spec = importlib.util.spec_from_file_location("migration_0134", path)
     assert spec is not None and spec.loader is not None
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)

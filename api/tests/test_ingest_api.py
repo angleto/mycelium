@@ -178,3 +178,42 @@ async def test_patch_needs_the_current_version_and_can_clear_the_project() -> No
             json={"expected_version": made["version"], "name": "Lost"},
         )
         assert stale.status_code == 409
+
+
+async def test_an_erased_note_is_not_delivered_again() -> None:
+    """docs/adr/0106: the erasure leaves the reference as a tombstone. The
+    same payload again, or a changed one, writes nothing: no note, and no
+    fingerprint of what arrived. An agent's credential cannot erase."""
+    async with _client() as c:
+        h = await _person(c)
+        raw = (await _connector(c, h))["raw"]
+        body = {"kind": "note", "external_ref": "rec-9", "title": "Call", "text": "said once"}
+        first = (await c.post("/api/v1/ingest", headers=_key(raw), json=body)).json()
+        note_id = first["target_id"]
+
+        created = await c.post(
+            "/ai-assistants",
+            headers=h,
+            json={"label": "Ext", "handle": f"e{uuid.uuid4().hex[:8]}", "scope": ["memory:delete"]},
+        )
+        agent = {
+            "Authorization": f"Bearer {created.json()['raw_secret']}",
+            "X-Workspace-Id": h["X-Workspace-Id"],
+        }
+        refused = await c.post(f"/notes/{note_id}/erase", headers=agent, json={})
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "agent.person_only"
+
+        erased = await c.post(f"/notes/{note_id}/erase", headers=h, json={})
+        assert erased.status_code == 200, erased.text
+        out = erased.json()
+        assert out["note_ids"] == [note_id]
+        assert len(out["ingest_item_ids"]) == 1 and out["part_ids"]
+
+        for again in (body, {**body, "text": "said twice"}):
+            r = await c.post("/api/v1/ingest", headers=_key(raw), json=again)
+            assert r.status_code == 200, r.text
+            assert (r.json()["outcome"], r.json()["target_id"]) == ("erased", None)
+        listed = (await c.get("/notes", headers=h)).json()
+        items = listed["items"] if isinstance(listed, dict) else listed
+        assert items == []

@@ -130,10 +130,6 @@ export const it: Catalog = {
       heard: 'sentita {{d}} fa',
     },
     host: {
-      claude_code: 'Claude Code',
-      codex: 'Codex',
-      gemini_cli: 'Gemini CLI',
-      agy: 'Antigravity (agy)',
       unknown: 'Host sconosciuto',
     },
     missing: {
@@ -143,6 +139,10 @@ export const it: Catalog = {
       wake: 'sveglia non disponibile',
       usage_export: 'nessuna esportazione del consumo',
       hub_session_id: 'nessun id di sessione dall’hub',
+      resume: 'non si può riprendere',
+      permission_prompts: 'non può chiedere un permesso',
+      messages_in_turn: 'riceve messaggi solo fra un turno e l’altro',
+      undeclared: 'capacità non dichiarate',
     },
     dur: {
       s: '{{n}} s',
@@ -481,27 +481,43 @@ export const it: Catalog = {
       task: 'Questo task non è collegato a niente.',
     },
     kind: { note: 'Nota', task: 'Task' },
-    fixed: {
-      mentions: 'citata nel testo: cambia modificando il testo',
-      promoted: 'promozione: non si scollega',
+    promotionFixed: 'promozione: non si scollega',
+    alsoMentioned: {
+      out: 'è anche nel testo di questa pagina',
+      in: 'cita anche questa pagina nel suo testo',
+      both: 'si citano anche nel testo',
     },
+    mentionsTitle: 'Citazioni nel testo',
+    mentionsHint: 'Cambiano modificando il testo.',
     depType: {
       FS: 'finché non finisce',
       SS: 'finché non inizia',
       FF: 'solo per le date: non finisce prima che finisca',
       SF: 'solo per le date: non finisce prima che inizi',
     },
-    group: {
-      related: { none: 'Collegati' },
-      derives_from: { out: 'Nasce da', in: 'Da qui è nato' },
-      works_on: { out: 'Ci lavora su', in: 'Ci lavora' },
-      promoted_to: { out: 'È diventata il task', in: 'Nato dalla promozione di' },
-      result_of: { out: 'Prodotta da', in: 'Ha prodotto' },
-      supersedes: { out: 'Sostituisce', in: 'Sostituita da' },
-      contradicts: { out: 'Contraddice', in: 'Contraddetta da' },
-      subtask_of: { out: 'Fa parte di', in: 'Sottotask' },
-      depends_on: { out: 'Aspetta', in: 'Lo aspettano' },
-      mentions: { out: 'Cita nel testo', in: 'Citato nel testo di' },
+    // Seen from the item the page is on, which each side of the pair says
+    // its own way; "nota" is feminine and "task" masculine.
+    relation: {
+      note: {
+        related: { none: 'Collegata a' },
+        derives_from: { out: 'Nasce da', in: 'Ha dato origine a' },
+        works_on: { in: 'Ci lavora' },
+        promoted_to: { out: 'È diventata' },
+        result_of: { out: 'Prodotta da' },
+        supersedes: { out: 'Sostituisce', in: 'Sostituita da' },
+        contradicts: { out: 'Contraddice', in: 'Contraddetta da' },
+        mentions: { out: 'Cita', in: 'Citata da', both: 'Si citano' },
+      },
+      task: {
+        related: { none: 'Collegato a' },
+        derives_from: { out: 'Nasce da' },
+        works_on: { out: 'Lavora su' },
+        promoted_to: { in: 'Promosso da' },
+        result_of: { in: 'Ha prodotto' },
+        subtask_of: { out: 'Sottotask di', in: 'Ha come sottotask' },
+        depends_on: { out: 'Aspetta', in: 'Aspettato da' },
+        mentions: { out: 'Cita', in: 'Citato da', both: 'Si citano' },
+      },
     },
     choice: {
       note: {
@@ -1528,7 +1544,7 @@ export const it: Catalog = {
     archived: 'archiviato',
     personal: 'personale',
     personalHint:
-      "Sei l'unico membro, e nessuna connessione valida per tutto l'account (pannello del browser, accesso da dispositivo) lo raggiunge. Qui vanno i dati personali e di salute.",
+      "Sei l'unico membro, e nessuna connessione valida per tutto l'account (pannello del browser, accesso da dispositivo) lo raggiunge. Usalo per ciò che nessun altro deve leggere.",
     markPersonal: 'Rendi personale',
     unmarkPersonal: 'Rendi ordinario',
     current: 'corrente',
@@ -1603,7 +1619,7 @@ export const it: Catalog = {
     ingestNewProject: 'Progetto',
     ingestNoProject: 'nessun progetto',
     ingestNewProjectHint:
-      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta personale e un task va in General.',
+      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta senza progetto e un task va in General; ogni membro del workspace li legge.',
     ingestRevokeHint:
       'Il collegamento compare sotto il connettore in Impostazioni → Connessioni, dove puoi revocarlo quando vuoi.',
     ingestPickConnector: 'Scegli un connettore, oppure dai un nome a uno nuovo.',
@@ -2809,11 +2825,11 @@ export const it: Catalog = {
     rateCards: 'Tariffari',
     rateAdd: 'Aggiungi / aggiorna tariffario',
     rateHint:
-      "Prezza un modello così l'uso con la chiave della piattaforma (our_key) viene addebitato. Il costo provider è per token; l'addebito è costo provider × markup. L'uso BYOK è addebitato dal fattore fee BYOK e non richiede tariffario.",
+      "L'uso con la chiave della piattaforma (our_key) si addebita al costo del fornitore × ricarico. Imposta un nostro prezzo per token per sostituirlo, o un ricarico 0 per rendere gratuito il modello. L'uso BYOK è addebitato dal fattore fee BYOK e non richiede tariffario.",
     rateModel: 'Id modello',
     rateProvider: 'Provider',
-    rateCostIn: 'Costo provider / token input',
-    rateCostOut: 'Costo provider / token output',
+    ratePriceIn: 'Nostro prezzo / token input (vuoto: costo del fornitore × ricarico)',
+    ratePriceOut: 'Nostro prezzo / token output',
     rateMarkup: 'Markup',
     rateSave: 'Salva tariffario',
     usage: 'Consumo',
@@ -2878,7 +2894,7 @@ export const it: Catalog = {
     howConsolidate:
       'Il consolidamento (fatto dalla AI) fonde piu frammenti correlati dello stesso workspace/progetto in un concetto "consolidated"; gli originali mantengono la provenienza.',
     howIsolation:
-      'Isolamento duro: una ricerca vede solo questo workspace (e progetto, se impostato), mai un altro tenant.',
+      'Una ricerca vede solo questo workspace, mai un altro. Con un progetto impostato trova i frammenti di quel progetto e quelli scritti per essere richiamati da tutto il workspace.',
     tierLegend:
       'Ogni risultato mostra il tier (hot/warm/cold = indizio di recency, non ritenzione) e rrf (punteggio di pertinenza, piu alto = meglio).',
     humus: {
@@ -3130,7 +3146,7 @@ export const it: Catalog = {
     restoreSourceHint:
       "Riporta in vita la nota sorgente preservata e ritira quest'atomo (reversibile)",
     confirmErase:
-      'Cancellare definitivamente "{{title}}" e la sua memoria? Operazione irreversibile.',
+      'Cancellare definitivamente "{{title}}" con le sue distillazioni mai toccate e le memorie che un modello ha derivato solo da lei? Tutto il resto scritto a partire da lei resta (task, commenti, risposte, altre note, memorie) e può contenere ancora qualche sua parola. Operazione irreversibile.',
     copyId: 'Copia ID nota',
     idCopied: 'ID copiato',
     back: '← Note',
@@ -3323,6 +3339,22 @@ export const it: Catalog = {
     causale: 'Causale',
     iban: 'IBAN per il pagamento',
     dueDate: 'Data scadenza pagamento',
+    due: {
+      computed:
+        'Calcolata dai giorni di termine: {{date}} se la emetti oggi. Conta dal giorno di emissione; scrivi una data per sostituirla.',
+      kept: 'Calcolata dai giorni di termine: {{date}}, contata dalla data che il documento ha già.',
+      fixed: 'Calcolata dai giorni di termine il giorno di emissione.',
+      set: 'Scritta sulla fattura.',
+      chosen:
+        'Scritta sulla fattura: non cambia con il giorno di emissione, e il documento indica solo questa data, senza i giorni di termine.',
+      chosenWithDays:
+        'Scritta sulla fattura, che è stata emessa indicando anche {{days}} giorni di termine. Se cambi la data o i giorni, indica solo la data.',
+      otherwise: 'Dai giorni di termine sarebbe {{date}}.',
+      useTerms: 'Usa la data calcolata',
+      noTerms: 'Nessuna scadenza: scrivi una data o i giorni di termine.',
+      none: 'Questo documento non indica una scadenza.',
+      afterSave: 'Calcolata dai giorni di termine: la vedi dopo il salvataggio.',
+    },
     termsDays: 'Giorni termini pagamento',
     condizioni: 'Condizioni pagamento',
     modalita: 'Modalità pagamento',
@@ -3338,6 +3370,10 @@ export const it: Catalog = {
     showPec: 'Mostra PEC',
     defaultCondizioni: 'Condizioni pagamento (default)',
     defaultModalita: 'Modalità pagamento (default)',
+    timezone: 'Fuso orario delle fatture',
+    timezonePlaceholder: 'es. Europe/Rome',
+    timezoneHint:
+      'Data e anno di numerazione delle fatture seguono questo fuso (nome IANA). Vuoto: Europe/Rome per un emittente italiano, UTC per gli altri. Le fatture già emesse mantengono la loro data.',
     defaultTermsDays: 'Giorni termini (default)',
     counters: 'Contatori fattura',
     countersHint:
@@ -3544,7 +3580,7 @@ export const it: Catalog = {
     kind: { note: 'note', task: 'task' },
     defaultProject: 'Progetto',
     defaultProjectHint:
-      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta personale e un task va in General.',
+      'Dove finisce un elemento che non indica un progetto. Senza, una nota resta senza progetto e un task va in General; ogni membro del workspace li legge.',
     tags: {
       default_tag_ids: 'Tag su ogni elemento',
       unplaced_tag_ids: 'Tag aggiunti quando l’elemento non indica un progetto',
@@ -3914,6 +3950,16 @@ export const it: Catalog = {
     outcome: 'Esito',
     httpStatus: 'HTTP',
     receivedAt: 'Ricevuta',
+  },
+  pins: {
+    scopeFocus: 'Pinned: solo il focus',
+    scopeClient: 'Pinned: tutto il cliente',
+    scopeAll: 'Pinned: tutti i clienti',
+    scopeNext: 'Clic per: {{next}}',
+    scopeInert: 'Si vedono tutti i pinned: non c\'è un focus a cui restringere',
+    hidden_one: '1 pinned fuori da questa vista',
+    hidden_other: '{{count}} pinned fuori da questa vista',
+    hiddenHint: 'Mostra tutti i pinned, di tutti i clienti',
   },
   error: {
     generic: 'Si e verificato un errore.',

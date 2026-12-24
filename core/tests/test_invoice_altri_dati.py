@@ -72,7 +72,7 @@ async def _setup(s, org: uuid.UUID, user: uuid.UUID) -> uuid.UUID:
 async def _draft_line(s, org: uuid.UUID, user: uuid.UUID, **kw):
     """A draft with one line, the fixture every test starts from."""
     client_id = await _setup(s, org, user)
-    d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+    d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
     line = await inv.add_line(
         s,
         org_id=org,
@@ -347,7 +347,7 @@ async def test_invalid_block_does_not_leave_a_half_created_line() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         client_id = await _setup(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         with pytest.raises(DomainError):
             await inv.add_line(
                 s,

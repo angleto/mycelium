@@ -4,7 +4,7 @@ Status: Accepted in principle (2026-12-12, by Angelo, task 77fd63ee: who owns
 what, and that no voiceprint is kept); mechanics proposed. Rewritten the same
 day: the first version kept a per-user voice library, and Angelo replaced it
 with naming per recording. Relates to:
-[ADR-0101](0101-personal-data-lives-in-a-personal-workspace.md) (personal
+[ADR-0101](0101-a-workspace-can-be-marked-personal.md) (personal
 data), [ADR-0097](0097-a-connector-reads-a-source-through-an-adapter.md) (one
 recording, one note).
 
