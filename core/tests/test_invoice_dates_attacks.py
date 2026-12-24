@@ -18,7 +18,6 @@ import pytest
 from test_invoice_issuer_dates import (  # type: ignore[import-not-found]  # a sibling test module: pytest puts it on the path, mypy does not
     Channel,
     _desk,
-    at,
     cited_date,
     data_of,
 )
@@ -142,7 +141,6 @@ async def test_editing_a_failed_draft_after_new_year() -> None:
             invoice_id=a,
             expected_version=row.version,
             values={"payment_terms_days": 10},
-            clock=at(_utc(2027, 2, 1, 9)),
         )
         assert c.payment_due_date == dt.date(2027, 1, 10)
 
