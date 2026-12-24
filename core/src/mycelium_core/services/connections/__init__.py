@@ -101,6 +101,35 @@ class Item:
 
 Triple = tuple[Relation, ItemKind, ItemKind]
 
+#: The order an item's connections are read in, by meaning (docs/adr/0077,
+#: decision 1): where the item comes from, what came of it, what it is
+#: related to, what it replaces or contradicts, the structure of the work,
+#: and last what a body only names. Written out for each direction: sorting
+#: on the enums' own values put "in" before "out", so what an item gave rise
+#: to was read before what it comes from.
+READING_ORDER: tuple[tuple[Relation, Direction], ...] = (
+    (Relation.derives_from, Direction.out),
+    (Relation.promoted_to, Direction.in_),
+    (Relation.result_of, Direction.out),
+    (Relation.derives_from, Direction.in_),
+    (Relation.promoted_to, Direction.out),
+    (Relation.result_of, Direction.in_),
+    (Relation.related, Direction.none),
+    (Relation.works_on, Direction.out),
+    (Relation.works_on, Direction.in_),
+    (Relation.supersedes, Direction.out),
+    (Relation.supersedes, Direction.in_),
+    (Relation.contradicts, Direction.out),
+    (Relation.contradicts, Direction.in_),
+    (Relation.subtask_of, Direction.out),
+    (Relation.subtask_of, Direction.in_),
+    (Relation.depends_on, Direction.out),
+    (Relation.depends_on, Direction.in_),
+    (Relation.mentions, Direction.out),
+    (Relation.mentions, Direction.in_),
+)
+_RANK = {pair: i for i, pair in enumerate(READING_ORDER)}
+
 
 class Adapter(Protocol):
     #: The prefix of this adapter's handles.
@@ -171,15 +200,13 @@ def _invalid() -> DomainError:
 async def list_connections(
     session: AsyncSession, *, org_id: uuid.UUID, item: Item
 ) -> list[Connection]:
-    """Every connection of ``item``, from every mechanism, in a stable order:
-    by relation, then direction, then the other item's title."""
+    """Every connection of ``item``, from every mechanism, in
+    ``READING_ORDER``, then by the other item's title."""
     rows: list[Connection] = []
     for name in sorted(adapters()):
         rows.extend(await adapters()[name].list(session, org_id=org_id, item=item))
-    order = {r: i for i, r in enumerate(Relation)}
     return sorted(
-        rows,
-        key=lambda c: (order[c.relation], c.direction.value, (c.other_title or "").lower()),
+        rows, key=lambda c: (_RANK[c.relation, c.direction], (c.other_title or "").lower())
     )
 
 

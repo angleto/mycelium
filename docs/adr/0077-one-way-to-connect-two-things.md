@@ -63,10 +63,11 @@ What a person meets:
 A connection links two items, each a note or a task. Every page shows them in
 one panel, Connections, with the same layout on a note and on a task:
 
-- ordered by meaning, not by table: what this item comes from, what comes from
-  it, what it is related to, what it replaces or contradicts, and for a task
-  the structure of the work (parent, subtasks, what it waits for, what waits
-  for it);
+- ordered by meaning, not by table: what this item comes from (a promotion and
+  the task that produced it included), what came of it, what it is related to
+  and the work on it, what it replaces or contradicts, and for a task the
+  structure of the work (parent, subtasks, what it waits for, what waits for
+  it). The sequence is `READING_ORDER` in `services/connections`;
 - each row a sentence that starts with its relation, its direction in words
   ("Comes from X", "Gave rise to X"), then the other item's kind and title,
   and Disconnect where the connection can be removed;
@@ -74,9 +75,9 @@ one panel, Connections, with the same layout on a note and on a task:
   has a typed connection it is a mark on that row; of any other item it is one
   row, also when each mentions the other, in a section of its own that says
   once that a mention is changed by editing the text;
-- one Connect: pick any note or task, then one of the relations valid for
-  that pair, each described in words. A mention never keeps an item from
-  being picked; a connection by the same relation does.
+- one Connect: choose the relation, each described in words, then a note or a
+  task it is valid with. A mention never keeps an item from being picked; a
+  connection by the same relation does.
 
 Amended on 2026-12-22 (Angelo, task 269b5e10). The panel first said the
 relation in a heading over each group and gave a mention a row like any other.

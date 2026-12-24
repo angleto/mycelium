@@ -59,6 +59,23 @@ def _seen(rows: list[conn.Connection]) -> set[tuple[str, str, str | None]]:
     return {(c.relation.value, c.direction.value, c.other_title) for c in rows}
 
 
+def test_every_connection_has_one_place_in_the_reading_order() -> None:
+    """Each relation in both directions, "related" in none, once each: a
+    relation added without its place fails here, not on a person's page."""
+    expected = {
+        (r, d)
+        for r in Relation
+        for d in ((Direction.none,) if r is Relation.related else (Direction.out, Direction.in_))
+    }
+    assert set(conn.READING_ORDER) == expected
+    assert len(conn.READING_ORDER) == len(expected)
+    # Where an item comes from, or what it waits for, is read first of the two.
+    place = conn.READING_ORDER.index
+    for r in Relation:
+        if r not in (Relation.related, Relation.promoted_to):
+            assert place((r, Direction.out)) < place((r, Direction.in_)), r
+
+
 async def test_every_mechanism_round_trips_with_its_direction() -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
@@ -98,6 +115,15 @@ async def test_every_mechanism_round_trips_with_its_direction() -> None:
             ("works_on", "in", "work"),
             ("result_of", "out", "work"),
         }
+        # In the order of docs/adr/0077, decision 1. Seen failing on 43441f6e,
+        # where "related" came first here and in the task's list below.
+        assert [c.relation.value for c in seen] == [
+            "derives_from",
+            "result_of",
+            "related",
+            "works_on",
+            "supersedes",
+        ]
         assert _seen(await conn.list_connections(s, org_id=org, item=origin)) == {
             ("derives_from", "in", "derived")
         }
@@ -112,6 +138,13 @@ async def test_every_mechanism_round_trips_with_its_direction() -> None:
             ("depends_on", "out", "first"),
             ("related", "none", "buddy"),
         }
+        assert [c.relation.value for c in from_work] == [
+            "result_of",
+            "related",
+            "works_on",
+            "subtask_of",
+            "depends_on",
+        ]
         dep = next(c for c in from_work if c.relation is Relation.depends_on)
         # "first" is still open, so the finish-to-start dependency holds.
         assert dep.wait is not None
