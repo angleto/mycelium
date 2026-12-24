@@ -44,24 +44,38 @@ the tool proposes the erasure and the person confirms it in their own session.
   blobs and those of the annotations on it, the classifier's suggestions and
   pending jobs, and the webhook deliveries that carry its title. Its rows of
   the activity log keep who, when and what, and lose their `diff`;
-- a note a model wrote (`origin_model_id`) only from notes that go, at any
-  depth, unless a person edited it after the model;
-- a memory all of whose citations point to what goes.
+- its distillations, and theirs, when every source recorded for them goes too
+  and nothing was done to them since: no change of title or text by anybody
+  through any surface, no part added, moved or binned, no merge, no handoff, no
+  comment, no attachment, no checklist item;
+- a memory all of whose citations point to what goes, when a model derived it
+  (`memory_blobs.origin_model_id`).
 
 **3. What stays, as it was, and is named in the response** by kind and id
-(`kept`): tasks, comments and the replies to them, the assistant's replies,
-email drafts; notes a person wrote or edited, also when the assistant rewrote
-them, and notes another was merged into, with the merged part, and the
-distillations, facts and memories made from them; and anything that also has a
-source that is not going. A memory that stays loses its citation of the note.
+(`kept`): everything else written from the note. Tasks, comments and the
+replies to them, the assistant's replies, email drafts; every note that is not
+an untouched distillation, so patterns, seasons, revisions of a proposal, what
+an agent run or the assistant wrote, and a note another was merged into, with
+the merged part; the facts read in those notes; and every memory a person
+wrote, that names no model, or that cites something else. A memory that stays
+loses its citation of the note, and with none left it is reached by no bin or
+retention, which look a memory up by what it cites.
 
-When it is not certain that something is only the note's, it stays. Whether a
-person edited a note is read from the activity log, which is never thinned. A
-note a model wrote that carries a comment or a handoff stays too, since they
-would go with it. The record of a generation names the whole lineage of what was
-read and not which source was read directly, so a distillation of a note that
-was itself written from an earlier note, or had one merged into it, stays when
-only the later one is erased, and goes with the earliest.
+When it is not certain that something is only the note's, it stays:
+
+- only a distillation is written from one note and nothing else. A pattern or
+  a season has several sources, and one deleted for good leaves no record. An
+  agent run reads the task, and the assistant the conversation, which no
+  record holds;
+- the distilled note is the one the `hypha_of` link names. If it was deleted
+  for good, or a person removed the link, the record alone does not say what
+  the text came from, and the distillation stays;
+- whether a distillation changed is read from the activity log, which is never
+  thinned, and who changed it is not asked: a text a person dictated over
+  Telegram or had an agent write is logged as the agent's act;
+- the record names the whole lineage and not which source was read directly,
+  so a distillation of a note another had been merged into stays when only the
+  second is erased.
 
 **4. Nothing brings the note back.** The reference a connector delivered it
 from and the copy of the email message it was made from stay as tombstones
@@ -111,7 +125,8 @@ or moved, a membership ended) its text goes at most
   by its ordinary acts.
 - A foreign key into a note is declared in
   `note_erasure.REFERENCES_TO_A_NOTE` with what happens to it, and a test
-  compares the list with the schema.
+  compares the list with the schema. The same test file declares every `uuid`
+  column with no foreign key, so a new one fails until it is classified.
 - The declaration functions still accept tasks and comments, and an email
   draft may still have the status `erased`: the wider erasure used them and
   nothing does now.
@@ -128,14 +143,23 @@ or moved, a membership ended) its text goes at most
 - **Ask the person about each derived thing during the erasure.** The erasure
   would wait on answers. The list in the response asks the same question
   after the note is gone.
-- **Read `hypha_of` links instead of a record.** A person may draw or remove
-  one; it says what somebody thinks, not what a model read.
+- **Delete every note a model wrote only from notes that go, unless a person
+  edited it.** Built first. It deleted a note the assistant had written from
+  the erased one and from a task of the person, a pattern whose other source
+  was gone, a text the person had dictated over Telegram or asked an agent to
+  write, files and checklist items the person had put in, and memories the
+  person had written.
+- **Read `hypha_of` links alone.** A person may draw one: it says what
+  somebody thinks, not what a model read. It is read together with the record.
 
 ## Limits
 
 - Words of the erased note can survive in everything the response names, and
   in what no record ties to it: text a person copied by hand, a task a person
   promoted from it, and what an outside agent wrote in a later call.
+- A distillation whose text an outside caller supplied is deleted like any
+  other: the call says it is the distillation of that note, and nothing
+  records what else the caller had read.
 - A generation recorded before migration 0122 may name no source, and is then
   neither erased nor named.
 - A merged part keeps the id of the note it came from

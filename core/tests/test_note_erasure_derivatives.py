@@ -207,6 +207,7 @@ async def test_erasure_leaves_nothing_of_the_note_and_what_is_only_its_own(
             operation_id=f"mem-{uuid.uuid4()}",
             namespace="agent",
             sources=[("note", str(src.id))],
+            origin_model_id="test-model",
         )
         person = await kg.ensure_entity(s, org_id=org, name=f"Paolo {m}", entity_type="person")
         place = await kg.ensure_entity(s, org_id=org, name="Milano", entity_type="place")
@@ -370,8 +371,10 @@ async def test_a_proposal_at_the_gate_is_erased_with_its_source() -> None:
         assert await s.get(Note, res.distilled_note_id) is None
 
 
-async def test_a_removed_lineage_link_does_not_save_the_derivative() -> None:
-    """The ``hypha_of`` link is a person's to remove; the derivation is not."""
+async def test_a_distillation_whose_lineage_link_was_removed_stays_and_is_named() -> None:
+    """With no ``hypha_of`` link to the source, by a person's act or because the
+    distilled note was deleted for good, nothing says which note the text came
+    from; the derivation, which nobody can remove, still names it."""
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         src = await _note(s, org, user, "s", "body to distil")
@@ -387,7 +390,8 @@ async def test_a_removed_lineage_link_does_not_save_the_derivative() -> None:
         src_id = src.id
     async with _person(org, user) as s:
         erased = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src_id)
-        assert erased.derived_note_ids == (d,)
+        assert erased.derived_note_ids == ()
+        assert erased.kept == ((note_erasure.KeptKind.note, d),)
 
 
 @pytest.mark.parametrize(
@@ -625,6 +629,96 @@ async def test_every_reference_to_a_note_is_classified(owner: sa.Engine) -> None
     assert set(catalogue) == set(declared)
     for table, column, reach in note_erasure.REFERENCES_TO_A_NOTE:
         assert catalogue[(table, column)] == expected_action[reach], (table, column)
+
+
+#: The ``uuid`` columns with no foreign key that can hold the id of a note or
+#: of a part. The erasure empties or deletes those of ``_CLEARED``; the others
+#: name what happened, or a decision, with none of the note's words.
+_CLEARED = (
+    "agent_runs.artifact_note_id",
+    "classification_jobs.node_id",
+    "entity_revision.entity_id",
+    "precomputed_suggestions.node_id",
+    "task_handoffs.artifact_note_id",
+    "webhook_deliveries.entity_id",
+)
+_NAMES_ONLY = (
+    "activity_log.entity_id",
+    "activity_log_erasure_pending.entity_id",
+    "body_reference.target_id",
+    "capability_tokens.resource_id",
+    "classification_feedback.node_id",
+    "delegated_decision.result_id",
+    "delegated_decision.target_id",
+    "event_outbox.node_id",
+    "generation_source.moved_part_id",
+    "generation_source.part_id",
+    "note_part.merged_from_note_id",
+    "note_part_trash.merged_from_note_id",
+    "search_clicks.hit_id",
+)
+#: Columns that never name a note: people, credentials, tags, other tables.
+_OF_SOMETHING_ELSE = (
+    "activity_log.actor_id",
+    "activity_log.actor_subject_id",
+    "activity_log.worker_id",
+    "agent_machines.token_id",
+    "agent_sessions.opened_by_token_id",
+    "agent_workers.opened_by_token_id",
+    "body_reference.chosen_by",
+    "capability_tokens.worker_id",
+    "credit_ledger.created_by",
+    "decision_requests.created_by_subject",
+    "dispatch_requests.decided_by",
+    "email_account_default_tags.org_id",
+    "entity_revision.actor_id",
+    "entity_revision.actor_subject_id",
+    "entity_revision.worker_id",
+    "event_outbox.actor_id",
+    "invoice_counters.issuer_profile_id",
+    "invoices.client_tag_id",
+    "link_proposal.decided_by",
+    "link_proposal_exposure.shown_to",
+    "link_rejection.rejected_by",
+    "memory_blobs.cluster_id",
+    "memory_blobs.id",
+    "memory_blobs.project_id",
+    "note_part_trash.trashed_by",
+    "oauth_authorization_requests.ingest_connector_id",
+    "payment_customer_links.client_tag_id",
+    "project_profile.workflow_id",
+    "refresh_tokens.family_id",
+    "revoked_tokens.revoked_by",
+    "revoked_tokens.subject_id",
+    "task_leases.holder_token_id",
+    "tasks.external_subscription_id",
+    "usage_record.created_by",
+    "work_handoff_bases.note_revision_id",
+)
+
+
+async def test_every_reference_with_no_foreign_key_is_declared_once(owner: sa.Engine) -> None:
+    """A ``uuid`` with no foreign key is the reference the catalogue cannot
+    classify, so a new one fails here until somebody says whether it can name
+    a note, and has ``gdpr_erase_note`` deal with it if it can."""
+    declared = [*_CLEARED, *_NAMES_ONLY, *_OF_SOMETHING_ELSE]
+    assert len(declared) == len(set(declared)), "a column is declared twice"
+    with owner.connect() as c:
+        live = set(
+            c.execute(
+                text(
+                    "SELECT cl.relname || '.' || a.attname FROM pg_class cl"
+                    " JOIN pg_attribute a ON a.attrelid = cl.oid AND a.attnum > 0"
+                    " WHERE cl.relnamespace = 'public'::regnamespace"
+                    " AND cl.relkind IN ('r', 'p') AND NOT cl.relispartition"
+                    " AND a.atttypid = 'uuid'::regtype"
+                    " AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = cl.oid"
+                    "   AND (k.contype = 'f' AND a.attnum = ANY(k.conkey)"
+                    "     OR k.contype = 'p' AND k.conkey = ARRAY[a.attnum]))"
+                )
+            ).scalars()
+        )
+    assert live == set(declared)
 
 
 async def test_an_erasure_from_another_project_s_request_reaches_the_blobs(

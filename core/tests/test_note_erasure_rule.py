@@ -1,7 +1,8 @@
 """The rule of the erasure of a note (docs/adr/0106), one row per kind.
 
-``GOES`` are written only from the note, by a model, and nobody has worked on
-them since; ``STAYS`` is everything else. Each case writes one thing from a
+``GOES`` are what is certainly only the note's: its distillations nobody has
+touched, the memories a model derived from it, its facts. ``STAYS`` is
+everything else. Each case writes one thing from a
 source note through the product's own path, has the person erase the source,
 and compares every row of the workspace in ``WATCHED`` before and after, read
 as the owner of the tables:
@@ -13,10 +14,11 @@ as the owner of the tables:
 Then the acts that touch what stayed still work: emptying the bin, a merge, an
 edit of the task the assistant wrote, and the erasure of a note that stayed.
 
-Observed failing with one condition of ``note_erasure._only_from`` or
-``_going`` taken out at a time: others' work on the note ignored (5 failed),
-other sources ignored (2), a handoff in the note ignored (1), nothing derived
-taken (7).
+Observed failing, with ``test_verify_gdpr_minimal_attacks`` and
+``test_note_erasure_derivatives``, with one condition of ``note_erasure`` taken
+out at a time: changes to the distillation ignored, its other sources ignored,
+any generated note taken for a distillation, every memory deletable, no
+distillation taken.
 """
 
 from __future__ import annotations
@@ -57,7 +59,7 @@ from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.email import EmailResponderJob
-from mycelium_core.models.memory_blob import BlobSource
+from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_derivation import NoteDerivation
 from mycelium_core.models.note_part import NotePart
@@ -68,6 +70,8 @@ from mycelium_core.services import agent_runtime as runtime
 from mycelium_core.services import (
     annotations,
     email_responder,
+    entity_revisions,
+    garden_review,
     handoff_form,
     kg,
     note_derivation,
@@ -116,6 +120,9 @@ def _rows(engine: sa.Engine, org: uuid.UUID) -> dict[tuple[str, str], dict[str, 
                 sa.text(f"SELECT to_jsonb(t) FROM {table} t WHERE org_id = :o"),  # noqa: S608
                 {"o": org},
             ):
+                # The proposal a revision replaced can go: the foreign key
+                # empties the link (``Reach.REFERENCE``).
+                row.pop("revises_note_id", None)
                 found[(table, row["id"])] = row
     return found
 
@@ -171,7 +178,9 @@ async def _assistant_note(ids: Ids, src: uuid.UUID, m: str) -> tuple[KeptKind, u
         ).scalar_one()
 
 
-async def _memory(ids: Ids, m: str, *sources: tuple[str, uuid.UUID]) -> tuple[KeptKind, uuid.UUID]:
+async def _memory(
+    ids: Ids, m: str, *sources: tuple[str, uuid.UUID], model: str | None = "test-model"
+) -> tuple[KeptKind, uuid.UUID]:
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         blob = await memory_svc.write_blob(
             s,
@@ -181,12 +190,19 @@ async def _memory(ids: Ids, m: str, *sources: tuple[str, uuid.UUID]) -> tuple[Ke
             text_body=f"remembered {m}",
             operation_id=uuid.uuid4().hex,
             sources=[(kind, str(i)) for kind, i in sources],
+            origin_model_id=model,
         )
         return KeptKind.memory, blob.id
 
 
 async def _memory_of_it(ids: Ids, src: uuid.UUID, m: str) -> tuple[KeptKind, uuid.UUID]:
     return await _memory(ids, m, ("note", src))
+
+
+async def _memory_that_names_no_model(
+    ids: Ids, src: uuid.UUID, m: str
+) -> tuple[KeptKind, uuid.UUID]:
+    return await _memory(ids, m, ("note", src), model=None)
 
 
 async def _memory_of_it_and_its_distillation(
@@ -232,13 +248,11 @@ async def _run_note(ids: Ids, src: uuid.UUID, m: str) -> tuple[KeptKind, uuid.UU
 
 
 GOES: dict[str, Case] = {
-    "a work note an agent run wrote": _run_note,
     "a distillation the person approved": _distillation,
     "a distillation of a distillation": _distilled_twice,
     "a distillation in the bin": _distillation_in_the_bin,
-    "a note the assistant wrote": _assistant_note,
-    "a memory citing it": _memory_of_it,
-    "a memory citing it and its distillation": _memory_of_it_and_its_distillation,
+    "a memory a model derived from it": _memory_of_it,
+    "a memory a model derived from it and its distillation": _memory_of_it_and_its_distillation,
     "a fact read in it": _fact,
 }
 
@@ -509,7 +523,37 @@ async def _run_note_with_a_handoff(ids: Ids, src: uuid.UUID, m: str) -> tuple[Ke
     return kind, note_id
 
 
+async def _revised_distillation(ids: Ids, src: uuid.UUID, m: str) -> tuple[KeptKind, uuid.UUID]:
+    """A model wrote it again after reading what the person said of the first."""
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        first = await decomp.distill_note(
+            s,
+            org_id=ids[0],
+            actor_id=ids[1],
+            note_id=src,
+            distilled_text=f"distilled {m}",
+            origin_model_id="test-model",
+        )
+        note = await nt.get_note(
+            s, org_id=ids[0], note_id=first.distilled_note_id, include_gated=True
+        )
+        revision = await garden_review.revise_node(
+            s,
+            org_id=ids[0],
+            actor_id=ids[1],
+            note_id=note.id,
+            text=f"distilled again {m}",
+            origin_model_id="test-model",
+            expected_version=note.version,
+        )
+        return KeptKind.note, revision.id
+
+
 STAYS: dict[str, Case] = {
+    "a work note an agent run wrote": _run_note,
+    "a note the assistant wrote": _assistant_note,
+    "a revision of its distillation": _revised_distillation,
+    "a memory that names no model": _memory_that_names_no_model,
     "a run's work note with another's handoff": _run_note_with_a_handoff,
     "a distillation the person edited": _edited_distillation,
     "a distillation the person retitled": _retitled_distillation,
@@ -627,10 +671,63 @@ async def test_a_handoff_that_stays_loses_the_link_to_an_artifact_that_went(
                 artifact_note_id=artifact,
             )
         )
-    await _erase(ids, src)
+    await _erase(ids, artifact)
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         left = (await s.execute(select(TaskHandoff))).scalar_one()
         assert (left.message, left.artifact_note_id) == ("over to you", None)
+
+
+async def test_a_memory_left_with_no_citation_is_swept_by_no_bin_or_retention() -> None:
+    """Every path that deletes a memory by its provenance looks it up by a
+    source it cites, so one that cites nothing is found by none of them."""
+    ids, m = await _org(), _marker()
+    src = await _source(ids, m)
+    _, memory = await _memory_that_names_no_model(ids, src, m)
+    binned, expired = await _other(ids, "binned"), await _other(ids, "expired")
+    res = await _erase(ids, src)
+    assert res.kept == ((KeptKind.memory, memory),)
+
+    async def bin_it(note_id: uuid.UUID) -> None:
+        async with _person(*ids) as s:
+            note = await nt.get_note(s, org_id=ids[0], note_id=note_id)
+            await nt.soft_delete_note(
+                s, org_id=ids[0], actor_id=ids[1], note_id=note_id, expected_version=note.version
+            )
+
+    await bin_it(binned)
+    async with _person(*ids) as s:
+        await trash.empty_trash(s, org_id=ids[0], actor_id=ids[1])
+    await bin_it(expired)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await s.execute(
+            sa.update(Note).values(deleted_at=sa.func.now() - sa.text("interval '9 years'"))
+        )
+        assert await entity_revisions.hard_delete_soft_deleted(s, after_days=90) == (0, 1)
+        assert (
+            await s.execute(select(MemoryBlob.text).where(MemoryBlob.id == memory))
+        ).scalar_one()
+
+
+async def test_a_memory_a_person_rewrote_is_the_person_s() -> None:
+    """The write that finds a near copy puts its text in the memory it finds,
+    which then names the author of that text and not of the one it replaced."""
+    ids, m = await _org(), _marker()
+    src = await _source(ids, m)
+    _, derived = await _memory_of_it(ids, src, m)
+    async with _person(*ids) as s:
+        mine = await memory_svc.write_memory(
+            s,
+            org_id=ids[0],
+            actor_id=ids[1],
+            project_id=None,
+            text_body=f"remembered {m}",
+            operation_id=uuid.uuid4().hex,
+            sources=[("note", str(src))],
+            dedupe=True,
+        )
+    assert mine.merged_into is not None and mine.blob.id == derived
+    res = await _erase(ids, src)
+    assert res.kept == ((KeptKind.memory, derived),)
 
 
 async def test_what_stayed_still_works(owner: sa.Engine) -> None:  # noqa: F811

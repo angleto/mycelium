@@ -8,9 +8,11 @@ its own are refused (``agent.person_only``).
 
 It deletes the note with what is the note's own (parts, live and in the part
 bin, revisions, attachments and their bytes, facts, search blobs, what the
-classifier cached), the notes a model wrote only from notes that go
-(:func:`_only_from`), and the memories left with no other source. Everything
-else stays as it is, and what is recorded as written from the note is named
+classifier cached), its distillations that nobody touched (:func:`_going`),
+and the memories a model derived that are left with no citation
+(:func:`_may_go`). Everything else stays as it is: when it is not certain that
+something is only the note's, it stays. What is recorded as written from the
+note is named
 in ``NoteErasure.kept``. Words of the note can survive there: that is the
 decision, not an oversight. The wide erasure that followed every word emptied
 tasks and deleted people's replies.
@@ -22,7 +24,7 @@ forgotten with the key spent (``idempotency.erase_answers``), pending and sent
 webhook snapshots of it go, and its rows of the activity log get a marker in
 place of their ``diff``.
 
-Concurrency. The note is locked FOR UPDATE, then the notes written from it, in
+Concurrency. The note is locked FOR UPDATE, then its distillations, in
 the order every writer holds them (``note_lineage.in_lock_order``). A
 generation holds its sources FOR KEY SHARE when it writes and checks that they
 still read as what it read (``note_derivation.hold_sources``): either the
@@ -37,7 +39,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import ColumnElement, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import index_maintenance_scope
@@ -50,9 +52,12 @@ from mycelium_core.models.email import EmailMessage, EmailResponderJob
 from mycelium_core.models.ingest_connector import IngestItem, IngestOutcome
 from mycelium_core.models.kg import KgEdge
 from mycelium_core.models.membership import Role
+from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_derivation import GenerationSource, NoteDerivation
+from mycelium_core.models.note_link import NoteNoteLink
 from mycelium_core.models.note_part import NotePart, NotePartTrash
+from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.services import (
     audit,
     comment_search,
@@ -64,8 +69,7 @@ from mycelium_core.services import (
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import kg as kg_svc
 from mycelium_core.services import notes as notes_svc
-from mycelium_core.services.memory import erase_citations
-from mycelium_core.services.note_part_rows import HANDOFF_ACTION
+from mycelium_core.services.memory import erase_citations, is_free_memory
 from mycelium_core.services.rbac import require_role
 
 
@@ -152,7 +156,7 @@ class NoteErasure:
     """What the erasure removed, by id and by kind, and what it left."""
 
     audio_ref: str | None
-    # The note, then the notes a model wrote only from it.
+    # The note, then its distillations that nobody touched.
     note_ids: tuple[uuid.UUID, ...]
     part_ids: tuple[uuid.UUID, ...]
     memory_blob_ids: tuple[uuid.UUID, ...]
@@ -193,108 +197,125 @@ async def _messages_of(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> 
     )
 
 
-#: The acts on a note that change what it says. The others a person does on a
-#: note a model wrote (approving it, tagging, archiving, binning) leave the
-#: model's text as it was. Any act on a part changes the text.
-_EDITS = ("update", "append", "append_message", "restore_revision", "parts_reorder", "merge_in")
+#: The acts on a note that change what it says. The others (approving it,
+#: tagging, archiving, binning) leave the generated text as it was. Any act on
+#: a part of it, a merge out of it or a handoff written into it too, counts.
+_EDITS = (
+    "update",
+    "append",
+    "append_message",
+    "restore_revision",
+    "parts_reorder",
+    "merge_in",
+    "transcribe",
+)
 
 
-async def _holds_others_work(session: AsyncSession, note_id: uuid.UUID) -> bool:
-    """Whether a person edited this note, or it holds a comment or a handoff.
+async def _untouched(session: AsyncSession, note_id: uuid.UUID) -> bool:
+    """Whether the note is still what the model wrote and nothing else: its
+    content never changed, whoever asked and through whatever surface, and
+    nobody put a comment, a file or a checklist item in it.
 
-    Read from the activity log, which is never thinned: the revisions are
-    (``entity_revisions.coarsen`` keeps one a day, then one a week, whoever
-    wrote it), and the person's could be the one that went. Generated notes
-    are created with their ``origin_model_id``, so every edit is after the
-    model. A comment and a handoff another session wrote into a work note are
-    not a person's edits, but they go with the note, and both are left where
-    they are."""
-    parts = [
-        *(await session.execute(select(NotePart.id).where(NotePart.note_id == note_id))).scalars(),
-        *(
-            await session.execute(select(NotePartTrash.id).where(NotePartTrash.note_id == note_id))
-        ).scalars(),
-    ]
-    commented = await session.execute(
-        select(Annotation.id).where(Annotation.note_part_id.in_(parts)).limit(1)
-    )
-    if commented.first() is not None:
-        return True
-    acts = await session.execute(
-        select(ActivityLog.action, ActivityLog.actor_kind, ActivityLog.actor_subject_id)
-        .where(
-            or_(
-                (ActivityLog.entity == "note")
-                & (ActivityLog.entity_id == note_id)
-                & ActivityLog.action.in_(_EDITS),
-                (ActivityLog.entity == "note_part")
-                & (
-                    ActivityLog.entity_id.in_(parts)
-                    | (ActivityLog.diff["note_id"].astext == str(note_id))
-                ),
-            )
-        )
-        .distinct()
-    )
-    return any(
-        action == HANDOFF_ACTION or caller_svc.classify(kind, subject).is_person
-        for action, kind, subject in acts
-    )
-
-
-async def _only_from(
-    session: AsyncSession, note_id: uuid.UUID, going: set[uuid.UUID], messages: set[uuid.UUID]
-) -> bool:
-    """Whether a model wrote this note, from notes that go and nothing else,
-    and no person has worked on it since. What it received later (a merge, a
-    handoff written into it) counts as a source too."""
-    model_id = (
-        await session.execute(select(Note.origin_model_id).where(Note.id == note_id))
-    ).scalar_one_or_none()
-    if model_id is None:
-        return False
-    sources = set(
-        (
-            await session.execute(
-                select(NoteDerivation.source_note_id).where(
-                    NoteDerivation.derived_note_id == note_id
-                )
-            )
-        ).scalars()
-    )
-    for source_id, message_id in await session.execute(
-        select(GenerationSource.source_note_id, GenerationSource.source_email_message_id).where(
-            or_(
-                GenerationSource.derived_note_id == note_id,
-                GenerationSource.host_note_id == note_id,
-            )
-        )
+    The changes are read from the activity log, which is never thinned; the
+    revisions are (``entity_revisions.coarsen``). Who made the change is not
+    asked: the log records a text the person dictated over Telegram, or asked
+    an agent to write, as the model's or the agent's act."""
+    parts = select(NotePart.id).where(NotePart.note_id == note_id)
+    for found in (
+        select(ActivityLog.id).where(
+            ActivityLog.entity == "note",
+            ActivityLog.entity_id == note_id,
+            ActivityLog.action.in_(_EDITS),
+        ),
+        select(ActivityLog.id).where(
+            ActivityLog.entity == "note_part", ActivityLog.entity_id.in_(parts)
+        ),
+        # A part in the bin, or gone from the note, was put there by an act.
+        select(NotePartTrash.id).where(NotePartTrash.note_id == note_id),
+        select(Annotation.id).where(Annotation.note_part_id.in_(parts)),
+        select(Attachment.id).where(Attachment.note_id == note_id),
+        select(TaskChecklistItem.id).where(TaskChecklistItem.note_id == note_id),
     ):
-        if message_id is not None and message_id not in messages:
+        if (await session.execute(found.limit(1))).first() is not None:
             return False
-        if source_id is not None:
-            sources.add(source_id)
-    return sources <= going and not await _holds_others_work(session, note_id)
+    return True
+
+
+async def _all_sources_go(
+    session: AsyncSession, note_id: uuid.UUID, going: list[uuid.UUID]
+) -> bool:
+    """Whether everything recorded as a source of this note goes."""
+    notes = (
+        await session.execute(
+            select(NoteDerivation.source_note_id).where(NoteDerivation.derived_note_id == note_id)
+        )
+    ).scalars()
+    messages = (
+        await session.execute(
+            select(GenerationSource.source_email_message_id).where(
+                GenerationSource.derived_note_id == note_id
+            )
+        )
+    ).scalars()
+    return set(notes) <= set(going) and set(messages) <= await _messages_of(session, going)
 
 
 async def _going(session: AsyncSession, source_id: uuid.UUID) -> list[uuid.UUID]:
-    """The note, and the notes a model wrote only from notes that go, at any
-    depth; each locked before it is judged."""
+    """The note, then its distillations, and theirs, that nothing else is in;
+    each locked before it is judged.
+
+    Only a distillation is written from one note and nothing else. A pattern
+    or a season has several sources, and one deleted for good left no record;
+    an agent run and the assistant also read what no record holds (the task,
+    the conversation). All of those stay. The distilled note is the one the
+    ``hypha_of`` link names: with it gone too, nothing shows what the text
+    came from, and the distillation stays."""
     await _lock(session, [source_id])
-    reached = {source_id}
-    frontier = reached
-    while frontier := (
-        await note_derivation.derived_from(session, source_note_ids=frontier) - reached
-    ):
-        await _lock(session, frontier)
-        reached |= frontier
-    going = {source_id}
-    while True:
-        messages = await _messages_of(session, going)
-        found = {n for n in reached - going if await _only_from(session, n, going, messages)}
-        if not found:
-            return [source_id, *sorted(going - {source_id}, key=str)]
-        going |= found
+    going = [source_id]
+    frontier = going
+    while frontier:
+        distilled = set(
+            (
+                await session.execute(
+                    select(Note.id)
+                    .join(NoteNoteLink, NoteNoteLink.child_note_id == Note.id)
+                    .where(
+                        NoteNoteLink.parent_note_id.in_(frontier),
+                        NoteNoteLink.kind == "hypha_of",
+                        Note.humus_kind == "distillation",
+                        Note.id.not_in(going),
+                    )
+                )
+            ).scalars()
+        )
+        await _lock(session, distilled)
+        frontier = [
+            n
+            for n in sorted(distilled, key=str)
+            if await _all_sources_go(session, n, going) and await _untouched(session, n)
+        ]
+        going = going + frontier
+    return going
+
+
+async def _may_go(session: AsyncSession, *, message_ids: list[uuid.UUID]) -> ColumnElement[bool]:
+    """The blobs an erasure deletes once nothing else is cited: an index, the
+    copy the mailbox made of an erased message, and a memory a model derived.
+    A memory with no model on it was written by a person, or does not say."""
+    copies = select(BlobSource.blob_id).where(
+        BlobSource.source_kind == "email_message",
+        BlobSource.source_id.in_([str(m) for m in message_ids]),
+    )
+    ingested = (
+        await session.execute(
+            select(MemoryBlob.id).where(MemoryBlob.namespace == "email", MemoryBlob.id.in_(copies))
+        )
+    ).scalars()
+    return or_(
+        ~is_free_memory(),
+        MemoryBlob.id.in_(list(ingested)),
+        MemoryBlob.origin_model_id.is_not(None),
+    )
 
 
 async def _written_from(
@@ -448,13 +469,14 @@ async def gdpr_erase_note(
     # the note it was written from, and under the request's perimeter the
     # provenance would go and the blob, with the text, would stay.
     async with index_maintenance_scope(session):
-        blob_ids, cited_otherwise = await erase_citations(
+        blob_ids, memories_left = await erase_citations(
             session,
             sources=[("note", str(n)) for n in erased_ids]
             + [("note_part", str(p)) for p in [*part_ids, *gone_parts]]
             + [("email_message", str(m)) for m in message_ids]
             # The annotations on the parts die with them.
             + await comment_search.sources_of_parts(session, part_ids),
+            deletable=await _may_go(session, message_ids=message_ids),
         )
     # Facts before the rows: ``kg_edge.source_note_id`` is SET NULL, and a
     # fact whose source is emptied can no longer be found by it.
@@ -466,7 +488,7 @@ async def gdpr_erase_note(
     for nid in erased_ids:
         await kg_svc.erase_by_source(session, org_id=org_id, actor_id=actor_id, source_note_id=nid)
     kept -= {(KeptKind.kg_fact, f) for f in fact_ids}
-    kept |= {(KeptKind.memory, b) for b in cited_otherwise}
+    kept |= {(KeptKind.memory, b) for b in memories_left}
     # A connector's reference stays, as a tombstone: with no row, the next
     # delivery of the same reference would create the note again; with the
     # row as it was, it would keep the fingerprints of what was delivered.

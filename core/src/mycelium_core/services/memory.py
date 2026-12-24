@@ -1264,6 +1264,7 @@ async def write_memory(
                 reach=reach,
                 sources=sources,
                 text_body=piece.text,
+                origin_model_id=origin_model_id,
                 fts_lang=fts_lang,
                 result=result,
                 result_hosted=result_hosted,
@@ -1343,6 +1344,7 @@ async def _merge_if_duplicate(
     reach: Reach,
     sources: Sequence[tuple[str, str]],
     text_body: str,
+    origin_model_id: str | None,
     fts_lang: str,
     result: EmbedResult,
     result_hosted: EmbedResult | None,
@@ -1389,6 +1391,9 @@ async def _merge_if_duplicate(
             elsewhere.append(found)
             continue
         survivor.text = text_body
+        # Who wrote the text that is there now: the erasure of a note deletes
+        # a memory a model derived and not one a person wrote.
+        survivor.origin_model_id = origin_model_id
         survivor.fts_language = fts_lang
         survivor.embedding = result.vector
         survivor.model_id = result.model_id
@@ -1601,6 +1606,8 @@ async def merge_duplicate(
                 basis=CostBasis.local,
             )
         survivor.text = text_body
+        # The caller does not say who wrote the text it merges into.
+        survivor.origin_model_id = None
         survivor.fts_language = detect_fts_language(text_body)
         survivor.embedding = result.vector if result is not None else None
         survivor.model_id = result.model_id if result is not None else _NO_EMBED_MODEL
@@ -2177,11 +2184,14 @@ async def erase_citations(
     session: AsyncSession,
     *,
     sources: Sequence[tuple[str, str]],
+    deletable: ColumnElement[bool] | None = None,
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """Bulk provenance erase: drop the ``blob_sources`` rows for every
     ``(source_kind, source_id)`` pair, then delete any blob left with no
-    provenance at all. Returns the blobs deleted, and those that lost a
-    citation and stay for what else they cite.
+    provenance at all, of those ``deletable`` admits when it is given.
+    Returns the blobs deleted, and those that lost a citation and stay. One
+    that stays with no provenance is reached by no later call: every path
+    that deletes by provenance looks it up by a source it cites.
 
     The shared primitive behind :func:`gdpr_erase`, the erasure of a note
     (``note_erasure``, docs/adr/0106) AND the SOVEREIGN
@@ -2225,6 +2235,7 @@ async def erase_citations(
                         ~select(BlobSource.blob_id)
                         .where(BlobSource.blob_id == MemoryBlob.id)
                         .exists(),
+                        *(() if deletable is None else (deletable,)),
                     )
                 )
             )

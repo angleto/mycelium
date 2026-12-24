@@ -215,8 +215,11 @@ async def test_what_the_backfill_must_tie(
         )
     await _merge(org, user, src, host)
     async with tenant_session(str(org), str(user)) as s:
-        if case != "a part deleted for good":
-            await _approved_distillation(s, org, user, host, f"distilled {m}")
+        atom = (
+            None
+            if case == "a part deleted for good"
+            else await _approved_distillation(s, org, user, host, f"distilled {m}")
+        )
     async with _person(org, user) as s:
         await note_parts.trash_part(s, org_id=org, actor_id=user, part_id=part.id)
         if case == "a part deleted for good":
@@ -243,11 +246,9 @@ async def test_what_the_backfill_must_tie(
             await trash.purge_rows(s, task_ids=[], note_ids=[host])
     assert _where(owner, m) != []
     done = await _erase(org, user, src)
-    if case == "a part deleted for good":
-        # The host stays, with its revisions, and is named (docs/adr/0106).
-        assert (KeptKind.note, host) in done.kept
-    else:
-        assert _where(owner, m) == []
+    # The host stays, with its revisions, or its distillation does, the host
+    # being gone: tied, each is named (docs/adr/0106).
+    assert (KeptKind.note, host if atom is None else atom) in done.kept
 
 
 @pytest.mark.parametrize("merged", [False, True], ids=["in the note", "in a host"])

@@ -3029,7 +3029,7 @@ class NoteEraseOut(BaseModel):
 
     audio_ref: str | None
     memory_blobs_deleted: int
-    #: The note named, then the notes a model wrote only from it.
+    #: The note named, then its distillations nobody touched.
     note_ids: list[uuid.UUID]
     part_ids: list[uuid.UUID]
     memory_blob_ids: list[uuid.UUID]

@@ -3139,7 +3139,7 @@ export const it: Catalog = {
     restoreSourceHint:
       "Riporta in vita la nota sorgente preservata e ritira quest'atomo (reversibile)",
     confirmErase:
-      'Cancellare definitivamente "{{title}}" e ciò che è stato generato solo da lei? Restano task, commenti, risposte, note scritte o modificate da una persona e tutto ciò che ha altre fonti: possono contenere ancora qualche sua parola. Operazione irreversibile.',
+      'Cancellare definitivamente "{{title}}" con le sue distillazioni mai toccate e le memorie che un modello ha derivato solo da lei? Tutto il resto scritto a partire da lei resta (task, commenti, risposte, altre note, memorie) e può contenere ancora qualche sua parola. Operazione irreversibile.',
     copyId: 'Copia ID nota',
     idCopied: 'ID copiato',
     back: '← Note',

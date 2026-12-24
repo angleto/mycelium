@@ -12,7 +12,6 @@ import uuid
 from collections.abc import Sequence
 from decimal import Decimal
 
-import sqlalchemy as sa
 from sqlalchemy import select
 from test_note_erasure_derivatives import (  # type: ignore[import-not-found]
     _marker,
@@ -20,7 +19,6 @@ from test_note_erasure_derivatives import (  # type: ignore[import-not-found]
     _org,
     _person,
     _providers,  # noqa: F401  (autouse fixture)
-    _where,
     owner,  # noqa: F401  (fixture)
 )
 from tests_helpers import seed_ai_assistant_identity
@@ -28,6 +26,7 @@ from tests_helpers import seed_ai_assistant_identity
 from mycelium_core.ai_providers import LLMResult
 from mycelium_core.db import tenant_session
 from mycelium_core.models.executor import Executor, ExecutorKind
+from mycelium_core.models.note import Note
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.services import assistant as assistant_svc
 from mycelium_core.services import executors as exec_svc
@@ -142,13 +141,10 @@ class _FakeTg:
         return b""
 
 
-async def test_r3_a_note_the_assistant_copied_in_the_same_turn_goes_with_its_source(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
+async def test_r3_a_note_the_assistant_copied_in_the_same_turn_is_named() -> None:
     """In one turn the assistant reads a note (``get_note``) and writes a new
-    one from it (``create_note``): a model writing from a note's text, in the
-    request that read it. The new note carries no ``origin_model_id`` and no
-    derivation, so the erasure of the source does not reach it."""
+    one from it (``create_note``). The erasure of the source names the copy,
+    which stays: a turn also reads what no record holds (docs/adr/0106)."""
     org, user = await _org()
     m = _marker()
     async with tenant_session(str(org), str(user)) as s:
@@ -174,8 +170,9 @@ async def test_r3_a_note_the_assistant_copied_in_the_same_turn_goes_with_its_sou
     )
     assert reply == "saved"
     async with _person(org, user) as s:
-        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
-    assert _where(owner, m) == []
+        done = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=note.id)
+        copy = (await s.execute(select(Note.id).where(Note.title == "recap"))).scalar_one()
+    assert done.kept == ((note_erasure.KeptKind.note, copy),)
 
 
 # --- an email draft over a thread ---------------------------------------------

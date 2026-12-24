@@ -4,10 +4,10 @@
 a link is a person's assertion: it can be drawn between notes nobody
 generated, and removed. This row is the fact of the generation. The
 application inserts and reads it, never updates nor deletes it (migration
-0122); it goes with either note. The erasure of a note reads it to find the
-notes written only from the note, which go, and the others, which stay and are
-named (``services.note_erasure``), and the database
-refuses to commit a note carrying ``origin_model_id`` without one.
+0122); it goes with either note. The erasure of a note reads it to tell
+whether everything a distillation was written from goes, and to name what stays
+(``services.note_erasure``), and the database refuses to commit a note carrying
+``origin_model_id`` without one.
 """
 
 from __future__ import annotations

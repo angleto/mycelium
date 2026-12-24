@@ -40,8 +40,8 @@ rows for the notes and ``generation_source`` rows for the email messages;
 a Telegram reply and a drafted email reply get ``generation_source`` rows.
 A merge records, before it moves the parts, where each came from and which
 note received them (:func:`record_moved_parts`). The erasure reads both
-tables (``services.note_erasure``) to delete the notes written only from the
-erased one and to name everything else that was.
+tables (``services.note_erasure``) to tell whether everything a distillation
+was written from goes, and to name what stays.
 """
 
 from __future__ import annotations

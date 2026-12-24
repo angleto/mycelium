@@ -487,10 +487,10 @@ class NoteErasedOut(BaseModel):
     targets=(Target("notes", "note_id"),),
 )
 async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
-    """Erase a note for good, under the GDPR, with the notes and memories a
-    model wrote only from it. Tasks, comments, replies and anything a person
-    edited or with another source stay, and ``kept`` names them. Unlike
-    deleting it, nothing can bring it back. A person's act."""
+    """Erase a note for good, under the GDPR, with its untouched
+    distillations and the memories a model derived only from it. Everything
+    else written from it stays, and ``kept`` names it. Unlike deleting it,
+    nothing can bring it back. A person's act."""
     res = await erasure_svc.gdpr_erase_note(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, note_id=p.note_id
     )
