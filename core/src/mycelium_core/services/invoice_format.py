@@ -31,7 +31,7 @@ from mycelium_core.models.invoice import (
     IssuerProfile,
 )
 from mycelium_core.sdi_channel import IntermediaryIdentity
-from mycelium_core.services.payment_methods import due_date, resolve_payment
+from mycelium_core.services.payment_methods import due_date, resolve_payment, states_payment
 
 _NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
 
@@ -721,13 +721,7 @@ def _build_xml(
     # information to carry); the resolver provides system defaults
     # (TP02 / MP05) only when the block is actually emitted.
     due = due_date(inv, client, fiscal, document_date)
-    if (
-        inv.payment_iban
-        or due
-        or inv.payment_terms_days is not None
-        or inv.payment_conditions_code
-        or inv.payment_method_code
-    ):
+    if states_payment(inv, due):
         resolved = resolve_payment(inv, client, fiscal)
         pay = _sub(body, "DatiPagamento")
         _sub(pay, "CondizioniPagamento", resolved.condizioni)

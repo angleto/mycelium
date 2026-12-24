@@ -3,7 +3,9 @@
 // Pinned: a date the payment terms give is shown as computed and never sent
 // back as the person's; a date the person writes is sent; clearing it, or
 // "Use the computed date", sends null. Seen failing on 029fec2c, where a save
-// that did not touch the due date sent the one the server had filled in.
+// that did not touch the due date sent the one the server had filled in. A
+// chosen date is said to be stated without the net days (point 8): the tests
+// on the days were seen failing on 64627585, which said nothing about them.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -69,6 +71,7 @@ function draft(over: Record<string, unknown>) {
     payment_due_date: h.invoice.payment_due_date ?? COMPUTED,
     payment_due_date_from_terms: h.invoice.payment_due_date_from_terms,
     computed_payment_due_date: COMPUTED,
+    stated_terms_days: h.invoice.payment_due_date_from_terms ? 30 : null,
     issuer: null,
     client: null,
     lines: [],
@@ -80,8 +83,12 @@ function draft(over: Record<string, unknown>) {
 let host: HTMLDivElement
 let root: Root
 
-async function open(over: Record<string, unknown> = {}) {
+async function open(
+  over: Record<string, unknown> = {},
+  previewed: Record<string, unknown> = {},
+) {
   draft(over)
+  Object.assign(h.preview, previewed)
   await act(async () =>
     root.render(
       <MemoryRouter initialEntries={['/invoices?id=i-1']}>
@@ -190,6 +197,38 @@ describe('the due date of a draft', () => {
     expect(due().value).toBe('2027-06-30')
     expect(hint()).toContain(chosen)
     expect(hint()).toContain(other)
+  })
+
+  it.each([
+    ['en', 'states only this date, without the net days'],
+    ['it', 'indica solo questa data, senza i giorni di termine'],
+  ])('chosen promises no days, in %s', async (lang, words) => {
+    await i18n.changeLanguage(lang)
+    await open()
+    expect(hint()).not.toContain(words)
+    await act(async () => type(due(), '2027-06-30'))
+    expect(hint()).toContain(words)
+  })
+
+  it('says the days an invoice was issued with, until its terms change', async () => {
+    await open(
+      { payment_due_date: '2027-06-30', payment_due_date_from_terms: false },
+      { stated_terms_days: 30 },
+    )
+    expect(hint()).toContain('issued stating 30 net days')
+    await act(async () => type(due(), '2027-07-31'))
+    expect(hint()).toContain('states only this date')
+  })
+
+  it('offers no inherited days on a document that has its date', async () => {
+    const days = () =>
+      labelled<HTMLInputElement>(i18n.t('invoices.termsDays'), 'input')
+    await open()
+    expect(days().placeholder).toBe('inherit')
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await open({ document_date: '2026-12-10' })
+    expect(days().placeholder).toBe('')
   })
 
   it.each(['cleared', 'given back'])('%s sends null', async (how) => {

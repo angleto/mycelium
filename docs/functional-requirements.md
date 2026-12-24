@@ -232,7 +232,10 @@ single GUI/REST/MCP choke point).
 - Due date: unless a person writes one, it is the payment terms counted from
   the day of issue, and a draft shows what it would be today, said to be
   computed. A person can write any date while the invoice is a draft (web,
-  REST, MCP); it is never moved, and clearing it gives the computed one back
+  REST, MCP); it is never moved, and clearing it gives the computed one back.
+  The XML, the PDF and the preview state a computed date with the days of the
+  terms, and a chosen one without them. A document sent again states what it
+  stated the first time, unless the person changed its date or its terms
   (ADR-0132).
 - History search; mark paid (manual reconciliation in v1); TD04 credit
   note.

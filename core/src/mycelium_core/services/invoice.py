@@ -95,8 +95,10 @@ from mycelium_core.services.issuer_calendar import (
     utc_now,
 )
 from mycelium_core.services.payment_methods import (
+    apply_recorded_terms,
     due_date,
     due_date_from_terms,
+    record_payment_terms,
     resolve_payment,
     validate_condizioni,
     validate_modalita,
@@ -1179,6 +1181,16 @@ async def update_draft(
         )
     if "purpose" in values:
         values["purpose"] = validate_purpose(values["purpose"])  # type: ignore[arg-type]
+    if (
+        inherit_payment_defaults
+        and inv.payment_due_date_from_terms
+        and "payment_due_date" in values
+        and values["payment_due_date"] is None
+    ):
+        # Hands back to the terms a due date that is already theirs.
+        del values["payment_due_date"]
+    due_before = (inv.payment_due_date_from_terms, inv.payment_due_date)
+    days_before = inv.payment_terms_days
     for field, value in values.items():
         setattr(inv, field, value)
     if "payment_due_date" in values:
@@ -1202,10 +1214,17 @@ async def update_draft(
         if iban is not None:
             inv.payment_iban = iban
     # A draft that has its date already (a scarto reopened, a dispatch that
-    # failed) has a due date too, and follows the terms the person gives it
-    # now. On any other the date waits for the issue: see ``due_date``.
-    if inv.payment_due_date_from_terms and inv.document_date is not None:
-        inv.payment_due_date = due_date_from_terms(inv, cp, issuer, inv.document_date)
+    # failed) has its terms and its due date too. Only an edit that changes
+    # one of them moves what it states; no edit and no change of a profile
+    # does otherwise. On a draft without a date these wait for the issue.
+    if inv.document_date is not None:
+        if inv.payment_terms_days is None and days_before is not None:
+            record_payment_terms(inv, cp, issuer)
+        elif (inv.payment_terms_days, inv.payment_due_date_from_terms, inv.payment_due_date) != (
+            days_before,
+            *due_before,
+        ):
+            apply_recorded_terms(inv)
     # The issuer (hence regime, stamp_duty and forfettario-ness) may have
     # changed: keep taxable/vat/stamp_duty/total consistent.
     await _persist_totals(session, grant=grant, org_id=org_id, inv=inv)
@@ -2129,10 +2148,6 @@ async def _issue(
     number in the sequence of that year, and the due date its payment terms
     give from that date (docs/adr/0132).
 
-    The terms are stored with the due date they gave, so that a document sent
-    again states the same days and the same date even if the client's terms
-    have changed since.
-
     The date comes first because it chooses the counter, and it is read again
     once the counter is held. Without that, a wait for the lock that crosses
     midnight on 31 December would spend a number of the year just ended on a
@@ -2160,9 +2175,7 @@ async def _issue(
     inv.issued_at = now
     inv.document_date = on
     inv.year = on.year
-    if inv.payment_due_date_from_terms:
-        inv.payment_terms_days = resolve_payment(inv, client, issuer).terms_days
-        inv.payment_due_date = due_date_from_terms(inv, client, issuer, on)
+    record_payment_terms(inv, client, issuer)
 
 
 async def _allocate_transmission_seq(session: AsyncSession, *, intermediary_id: str) -> int:
@@ -3420,6 +3433,9 @@ class InvoicePreview:
     # What the payment terms alone give, also when a date was chosen: what
     # clearing the chosen one would put back.
     computed_payment_due_date: dt.date | None
+    # The days of the payment terms it states, or would state: none beside a
+    # due date chosen by hand.
+    stated_terms_days: int | None
 
 
 async def _would_be_number(
@@ -3503,6 +3519,7 @@ async def _gather_preview(
         year=year,
         payment_due_date=due_date(inv, client, issuer, on),
         computed_payment_due_date=due_date_from_terms(inv, client, issuer, on),
+        stated_terms_days=resolve_payment(inv, client, issuer).terms_days,
     )
 
 

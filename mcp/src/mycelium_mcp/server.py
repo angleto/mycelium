@@ -9231,6 +9231,7 @@ async def _invoice_with_due_date(
         "payment_due_date": p.payment_due_date.isoformat() if p.payment_due_date else None,
         "payment_due_date_from_terms": i.payment_due_date_from_terms,
         "computed_payment_due_date": computed.isoformat() if computed else None,
+        "stated_terms_days": p.stated_terms_days,
     }
 
 
@@ -9638,11 +9639,11 @@ async def update_invoice(
     ``payment_due_date`` ("YYYY-MM-DD"), ``payment_conditions_code``
     (TPxx), ``payment_method_code`` (MPxx) and ``payment_terms_days``
     (0-365). Any other key is refused. A ``payment_due_date`` you set is a
-    choice and is never moved, whatever the terms: set it only when the
-    person wants that date. null hands it back to the payment terms, counted
-    from the day of issue. The client and the issuer cannot be
-    changed on a draft: delete it (``delete_invoice_draft``) and create a
-    new one.
+    choice and is never moved, and the document then states that date without
+    the days of the terms: set it only when the person wants that date. null
+    hands it back to the payment terms, counted from the day of issue. The
+    client and the issuer cannot be changed on a draft: delete it
+    (``delete_invoice_draft``) and create a new one.
 
     ``expected_version`` is the invoice's ``version`` as you last read it.
     A stale one is refused with ``concurrency.stale_version`` and the
@@ -9897,7 +9898,9 @@ async def get_invoice(token: str, org_id: str, invoice_id: str) -> dict[str, Any
     ``payment_due_date_from_terms`` is true on a draft it is not fixed: it is
     the payment terms counted as if the invoice were issued today, and it is
     fixed on the day of issue. ``computed_payment_due_date`` is what the terms
-    give, also when a person chose another date."""
+    give, also when a person chose another date. ``stated_terms_days`` are the
+    days the document states: null beside a chosen date, which it states
+    alone."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
         return await _invoice_with_due_date(s, org=org, user=user, invoice_id=uuid.UUID(invoice_id))

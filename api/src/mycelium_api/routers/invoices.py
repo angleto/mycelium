@@ -76,6 +76,7 @@ def _inv_out(i: Invoice) -> InvoiceOut:
         kind=i.kind,
         document_type=i.document_type,
         parent_invoice_id=i.parent_invoice_id,
+        document_date=i.document_date,
         series=i.series,
         year=i.year,
         number=i.number,
@@ -938,6 +939,7 @@ async def get_preview(
         payment_due_date=p.payment_due_date,
         payment_due_date_from_terms=inv.payment_due_date_from_terms,
         computed_payment_due_date=p.computed_payment_due_date,
+        stated_terms_days=p.stated_terms_days,
         issuer=issuer,
         client=client,
         lines=[

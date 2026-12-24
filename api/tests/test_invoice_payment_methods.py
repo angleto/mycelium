@@ -213,10 +213,13 @@ async def test_a_due_date_is_computed_until_the_person_sets_one() -> None:
         assert await patch(payment_due_date="2099-12-31") == ("2099-12-31", False)
         assert await patch(notes="saved again", payment_terms_days=10) == ("2099-12-31", False)
         assert (await previewed())[:2] == ("2099-12-31", False)
+        # Stated alone, without the days of the terms.
+        assert (await c.get(f"{url}/preview", headers=h)).json()["stated_terms_days"] is None
         assert await patch(payment_due_date=None) == (None, True)
         due, from_terms, _ = await previewed()
         assert from_terms is True
         assert due not in (None, "2099-12-31")
+        assert (await c.get(f"{url}/preview", headers=h)).json()["stated_terms_days"] == 10
 
 
 async def test_counter_override_rejects_value_below_max_emitted() -> None:

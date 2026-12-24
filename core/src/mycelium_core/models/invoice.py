@@ -272,6 +272,10 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
             " OR document_date IS NOT NULL",
             name="due_date_from_terms_at_issue",
         ),
+        CheckConstraint(
+            "stated_terms_days IS NULL OR document_date IS NOT NULL",
+            name="stated_terms_days_when_issued",
+        ),
     )
 
     #: The emitted ``<Numero>`` verbatim, when the document's identity comes
@@ -338,6 +342,11 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     payment_conditions_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     payment_method_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     payment_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The days a document that has its date states, stored with it; None is
+    #: "states none". ``payment_terms_days`` is then the record of its terms,
+    #: which a document with a due date set by hand has and does not state.
+    #: Read it through ``payment_methods.resolve_payment`` (docs/adr/0132).
+    stated_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, server_default="0")
     vat: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, server_default="0")
     # Virtual stamp duty (imposta di stamp_duty): EUR 2.00 on a forfettario

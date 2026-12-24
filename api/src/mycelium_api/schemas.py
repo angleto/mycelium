@@ -3413,6 +3413,8 @@ class InvoiceOut(BaseModel):
     # the date of issue, and the preview shows the ones it would take now.
     year: int
     number: int | None
+    # Null until it is issued; kept if it comes back to draft.
+    document_date: datetime.date | None
     state: InvoiceState
     currency: str
     purpose: str | None
@@ -3424,6 +3426,7 @@ class InvoiceOut(BaseModel):
     payment_due_date_from_terms: bool
     payment_conditions_code: str | None
     payment_method_code: str | None
+    # Null is "inherited" while there is no ``document_date``, and "none" after.
     payment_terms_days: int | None
     taxable: Decimal
     vat: Decimal
@@ -3585,6 +3588,9 @@ class InvoicePreviewOut(BaseModel):
     payment_due_date_from_terms: bool
     # What the payment terms alone give, also when a date was chosen.
     computed_payment_due_date: datetime.date | None
+    # The days of the payment terms the document states: null beside a due date
+    # chosen by hand, which is stated alone.
+    stated_terms_days: int | None
     issuer: InvoicePreviewParty | None
     client: InvoicePreviewParty | None
     lines: list[InvoicePreviewLine]

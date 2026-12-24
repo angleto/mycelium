@@ -62,6 +62,7 @@ from mycelium_core.services.payment_methods import (
     MODALITA_PAGAMENTO,
     due_date,
     resolve_payment,
+    states_payment,
 )
 
 # Supported PDF locales. NULL or any unknown tag falls back to ``it``.
@@ -859,13 +860,7 @@ def build_pdf(
     # --- payment block ---
     resolved = resolve_payment(invoice, client, issuer)
     due = due_date(invoice, client, issuer, document_date)
-    if (
-        invoice.payment_iban
-        or due
-        or invoice.payment_terms_days is not None
-        or invoice.payment_conditions_code
-        or invoice.payment_method_code
-    ):
+    if states_payment(invoice, due):
         pay_rows: list[list[object]] = [[Paragraph(_L(loc, "payment"), h_sec), Paragraph("", base)]]
         # Modalità: code + SdI short description (always Italian: the
         # MPxx label is taken from the SdI table verbatim, so foreign

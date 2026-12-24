@@ -218,6 +218,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
     `payment_due_date`; while they do, a draft not issued yet stores none and
     the date is counted from `document_date` at the issue. ADR-0132, migration
     0131.
+  - `payment_terms_days` is what was set on a draft, null meaning inherited;
+    once there is a `document_date` it is the record of the document's terms,
+    null meaning none. `stated_terms_days` are the days the XML and the PDF of
+    such a document carry: null beside a due date chosen by hand. ADR-0132.
 - `invoice_lines(invoice_id, ..., natura?, esigibilita_iva?, ritenuta?,
   cassa?, bollo?)`
   - `quantity` / `unit_price` are `Numeric(_,4)` and the XML emits them

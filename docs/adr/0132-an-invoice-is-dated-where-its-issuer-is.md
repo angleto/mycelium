@@ -1,11 +1,12 @@
 # ADR-0132: An invoice is dated where its issuer is, on the day it is issued
 
 Status: Proposed (2026-12-23; task b710ca8b, project mycelium, branch
-invoice-dates-b710ca8b; migration 0130; point 7: task 2a31548a, migration
-0131). That the dates of an invoice are calendar dates in the issuer's zone was
-decided by a person on 2026-12-21, and that a computed due date counts from the
-day of issue and can be replaced by the person while the invoice is a draft on
-2026-12-23; how is what is proposed here. Amends
+invoice-dates-b710ca8b; migration 0130; points 7 and 8: task 2a31548a,
+migration 0131). A person decided that the dates of an invoice are calendar
+dates in the issuer's zone (2026-12-21), that a computed due date counts from
+the day of issue and can be replaced by the person while the invoice is a draft
+(2026-12-23), and that a due date chosen by hand is stated without the days of
+the terms (2026-12-24); how is what is proposed here. Amends
 [ADR-0009](0009-invoice-immutability.md) (which year a number belongs to).
 Relates to [ADR-0046](0046-two-phase-durable-transmit.md) (a resend reuses the
 identity of the first attempt) and
@@ -79,10 +80,14 @@ identity.
    - While it is true, a draft not issued yet stores no due date. The preview,
      its XML and its PDF count it as if the invoice were issued today, and
      `computed_payment_due_date` gives it also beside a chosen one.
-   - Issuing stores the date, and with it the terms it was counted from. A
-     document sent again keeps both, whatever became of the client's terms;
-     terms the person gives it while it is back in draft count from the date
-     it already has.
+   - Issuing stores the date, and records in `payment_terms_days` the terms
+     the document had, chosen date or not. On a document that has its date an
+     empty column means it had no terms: nothing is inherited from the client
+     or the issuer any more, so a document sent again says the same whatever
+     became of theirs. While it is back in draft, only an edit of its due date
+     or its terms moves them: new terms count from the date it already has, a
+     cleared date is counted with the terms recorded, and emptied terms are
+     inherited anew and recorded.
    - Any date written on a draft, by REST, MCP or the web, is a choice. Null
      hands the due date back to the terms. The web sends the field only when
      the person changed it, and shows the computed date beside it in words.
@@ -90,6 +95,21 @@ identity.
      The credit note it files for a refund states none, and inherits neither
      the IBAN nor the terms.
    - A credit note a person creates follows the same rule, from its own date.
+8. **A due date chosen by hand is stated alone.** The XML, the PDF and the
+   preview carry that date and no number of days: thirty days and a date sixty
+   days away are two answers to one question, and the date is the person's.
+   Clearing it brings back the days with the computed date. FatturaPA has both
+   elements optional.
+   - `terms_days_to_state` decides it, and what it decides is stored with the
+     document's date in `invoices.stated_terms_days`, which the PDF, drawn
+     again at each request, and the XML of a document sent again both read.
+   - A document with no due date has nothing in place of the days, and keeps
+     them: `payment_due_date_from_terms` false alone does not drop them.
+   - A document issued before this rule goes on stating what it stated.
+     Migration 0131 reads the days from the XML that was filed, and none
+     where it has none. Only a document back in draft keeps no XML, so what it
+     stated cannot be known: it gets the days it would have been sent again
+     with, its own, its client's or its issuer's of that day.
 
 ## Consequences
 
@@ -113,9 +133,20 @@ identity.
 - As for the document's date, a pod of the version before that fills a due
   date after migration 0131 is refused by a check, and so is a payment
   connector of that version that writes one.
-- **Not decided here:** a chosen date does not change the days of the terms,
-  so a document can state thirty days and a due date sixty days away. It was
-  so before for a date typed by hand.
+- A draft that already had a due date when migration 0131 ran has a chosen
+  one, so it will state that date without the days, and the web says so beside
+  the field. An invoice a payment connector writes with the day the money came
+  in states that day alone, where it also stated the issuer's days.
+- An invoice issued before and sent back to draft may state both. It does until
+  the person changes its due date or its terms.
+- The PDF of an invoice issued before states the days that were filed, also
+  where the terms of the client or the issuer have changed since: it used to
+  follow them, and could disagree with the XML.
+- An invoice issued by a pod of the version before after migration 0131 has the
+  right XML and a PDF without the days.
+- The IBAN and the codes of the payment method and conditions are still read
+  from the client and the issuer where the document has none of its own, also
+  once it is issued.
 
 ## Alternatives rejected
 
@@ -124,6 +155,11 @@ identity.
   date.
 - **Keeping the computed date in a second column beside the chosen one.**
   Every reader of the due date would have to know which of the two holds.
+- **Deciding the days of an issued document from its row, like a draft's.**
+  Every invoice issued before has `payment_due_date_from_terms` false, so the
+  days would go from the PDF of each while its XML has them.
+- **Stating the days between the document's date and the chosen one.** It gives
+  as an agreed term a number nobody agreed.
 - **Computing the date of an issued document from `issued_at` in the new
   zone.** It would change `Data` on every document issued between midnight and
   02:00 in Rome, and again at any change of zone.

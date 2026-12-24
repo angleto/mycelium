@@ -16934,6 +16934,8 @@ export interface components {
             year: number;
             /** Number */
             number: number | null;
+            /** Document Date */
+            document_date: string | null;
             state: components["schemas"]["InvoiceState"];
             /** Currency */
             currency: string;
@@ -17051,6 +17053,8 @@ export interface components {
             payment_due_date_from_terms: boolean;
             /** Computed Payment Due Date */
             computed_payment_due_date: string | null;
+            /** Stated Terms Days */
+            stated_terms_days: number | null;
             issuer: components["schemas"]["InvoicePreviewParty"] | null;
             client: components["schemas"]["InvoicePreviewParty"] | null;
             /** Lines */

@@ -866,10 +866,20 @@ export function InvoicesRoute() {
       dTermsDays.trim() === saved ? preview?.computed_payment_due_date : undefined
     if (!isDraft) {
       if (!sel.payment_due_date) return t('invoices.due.none')
-      return t(dDueFromTerms ? 'invoices.due.fixed' : 'invoices.due.chosen')
+      return t(dDueFromTerms ? 'invoices.due.fixed' : 'invoices.due.set')
     }
     if (!dDueFromTerms) {
-      const now = t(dDue ? 'invoices.due.chosen' : 'invoices.due.none')
+      // An invoice sent back to draft may have been issued with the days
+      // beside its date, and says so until either is changed.
+      const stated =
+        dTermsDays.trim() === saved && dDue === chosenDue(sel)
+          ? preview?.stated_terms_days
+          : null
+      const now = !dDue
+        ? t('invoices.due.none')
+        : stated != null
+          ? t('invoices.due.chosenWithDays', { days: stated })
+          : t('invoices.due.chosen')
       return date ? `${now} ${t('invoices.due.otherwise', { date })}` : now
     }
     if (date === undefined) return t('invoices.due.afterSave')
@@ -2422,8 +2432,14 @@ export function InvoicesRoute() {
                 min={0}
                 max={365}
                 value={dTermsDays}
+                // A document that has its date inherits no terms any more:
+                // empty is none, and not what a profile says today.
                 placeholder={
-                  effTerms != null ? String(effTerms) : t('invoices.inherit')
+                  sel.document_date
+                    ? ''
+                    : effTerms != null
+                      ? String(effTerms)
+                      : t('invoices.inherit')
                 }
                 disabled={!isDraft}
                 onChange={(e) => dField(setDTermsDays)(e.target.value)}
