@@ -8,7 +8,8 @@ has never been issued the column is empty, and the date is counted when the
 document is issued.
 
 Upgrade: true only for a draft never issued, with no due date and not written
-by a payment connector, which leaves the date out on purpose. Every date
+by a payment connector, purged since or not, which leaves the date out on
+purpose. Every date
 already there stays, as a chosen one. The one a draft was filled with cannot
 be told from the others: the audit row of an edit names no field, and the web
 sent the filled date back as an explicit one at the next save. No date, no
@@ -56,6 +57,16 @@ down_revision: str | None = "0130"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+#: Who wrote the invoice ``i``, by the activity log: it is append-only, and has
+#: named the connector since the first document one wrote. The links to the
+#: provider's objects (``payment_object_links``) go with a purged connector.
+BY_A_CONNECTOR = (
+    "EXISTS (SELECT 1 FROM activity_log d JOIN activity_log c"
+    " ON c.org_id = d.org_id AND c.entity = 'payment_connector' AND c.entity_id = d.actor_id"
+    " WHERE d.org_id = i.org_id AND d.entity = 'invoice' AND d.entity_id = i.id"
+    " AND d.action = 'create_draft')"
+)
+
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
@@ -73,7 +84,7 @@ def upgrade() -> None:
     op.execute(
         "UPDATE invoices i SET payment_due_date_from_terms = true"
         " WHERE i.document_date IS NULL AND i.payment_due_date IS NULL"
-        " AND NOT EXISTS (SELECT 1 FROM payment_object_links l WHERE l.invoice_id = i.id)"
+        f" AND NOT {BY_A_CONNECTOR}"
     )
     op.alter_column("invoices", "payment_due_date_from_terms", server_default=sa.true())
     op.create_check_constraint(

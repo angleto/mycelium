@@ -31,7 +31,9 @@ from test_payment_connectors_service import (  # type: ignore[import-not-found]
     _ingest,
     _invoice_paid,
     _issuer_with_iban,
+    _migration,
     _org_and_issuer,
+    _owner_transaction,
     _refund,
     _run,
 )
@@ -39,6 +41,7 @@ from test_payment_connectors_service import (  # type: ignore[import-not-found]
 from mycelium_core.db import tenant_session
 from mycelium_core.models.invoice import DocumentType
 from mycelium_core.services import invoice as inv
+from mycelium_core.services import payment_connectors as connectors
 
 CFG = str(pathlib.Path(__file__).resolve().parents[1] / "alembic.ini")
 
@@ -102,6 +105,33 @@ async def test_a_refund_a_connector_writes_takes_no_iban() -> None:
             xml = await inv.get_xml_preview(s, org_id=org, actor_id=user, invoice_id=d.id)
             assert (shown.effective_iban, in_xml(xml)) == (None, None)
 
+    # The migrations read who wrote them in the activity log, with the
+    # connector purged and its links gone.
+    async with tenant_session(str(org), str(user)) as s:
+        by_hand = await inv.create_draft(
+            s, org_id=org, actor_id=user, client_tag_id=documents[0].client_tag_id
+        )
+        for act in (connectors.revoke_connector, connectors.purge_connector):
+            await act(s, org_id=org, actor_id=user, connector_id=connector)
+    for name in (
+        "0131_a_due_date_says_whether_the_terms_gave_it.py",
+        "0133_a_document_says_whether_it_inherits_an_iban.py",
+    ):
+        with _owner_transaction() as conn:
+            told = dict(
+                conn.execute(
+                    sa.text(
+                        # A constant of the migration, not a value from outside.
+                        f"SELECT i.id, {_migration(name).BY_A_CONNECTOR}"  # noqa: S608
+                        " FROM invoices i WHERE i.org_id = :org"
+                    ),
+                    {"org": org},
+                )
+                .tuples()
+                .all()
+            )
+        assert told == {**{d.id: True for d in documents}, by_hand.id: False}
+
 
 async def test_a_connectors_document_shows_and_takes_no_iban() -> None:
     desk = await _desk(default_iban=IBAN)
@@ -127,7 +157,10 @@ def test_the_migration_tells_a_connectors_documents(own_migrated_database: str) 
     cfg = Config(CFG)
     command.downgrade(cfg, "0132")
     engine = sa.create_engine(own_migrated_database)
-    org, by_hand, connector, issued, shadow = (uuid.uuid4() for _ in range(5))
+    """The rows of a purged connector: its links are gone with it. Seen
+    failing on ffed2432, which asked them."""
+    org, person, purged = (uuid.uuid4() for _ in range(3))
+    by_hand, connector, issued = (uuid.uuid4() for _ in range(3))
     kept = sa.text("SELECT id, payment_iban, version, updated_at FROM invoices ORDER BY id")
     try:
         with engine.begin() as conn:
@@ -141,16 +174,26 @@ def test_the_migration_tells_a_connectors_documents(own_migrated_database: str) 
                     " CASE WHEN id = :issued THEN date '2026-07-01' END"
                     " FROM unnest(CAST(:ids AS uuid[])) AS id"
                 ),
-                {"org": org, "issued": issued, "ids": [by_hand, connector, issued, shadow]},
+                {"org": org, "issued": issued, "ids": [by_hand, connector, issued]},
             )
             conn.execute(
                 sa.text(
-                    "INSERT INTO payment_object_links"
-                    " (id, org_id, connector_id, object_kind, object_id, invoice_id, dry_run)"
-                    " SELECT id, :org, gen_random_uuid(), 'charge', 'c', id, id = :shadow"
-                    " FROM unnest(CAST(:ids AS uuid[])) AS id"
+                    "INSERT INTO activity_log (org_id, actor_id, entity, entity_id, action)"
+                    " VALUES (:org, :person, 'payment_connector', :purged, 'create'),"
+                    " (:org, :person, 'payment_connector', :purged, 'purge'),"
+                    " (:org, :person, 'invoice', :by_hand, 'create_draft'),"
+                    " (:org, :purged, 'invoice', :connector, 'create_draft'),"
+                    " (:org, :person, 'invoice', :connector, 'update_draft'),"
+                    " (:org, :purged, 'invoice', :issued, 'create_draft')"
                 ),
-                {"org": org, "shadow": shadow, "ids": [connector, issued, shadow]},
+                {
+                    "org": org,
+                    "person": person,
+                    "purged": purged,
+                    "by_hand": by_hand,
+                    "connector": connector,
+                    "issued": issued,
+                },
             )
             before = conn.execute(kept).all()
         command.upgrade(cfg, "0133")
@@ -161,7 +204,6 @@ def test_the_migration_tells_a_connectors_documents(own_migrated_database: str) 
                 by_hand: True,
                 connector: False,
                 issued: False,
-                shadow: False,
             }
         command.downgrade(cfg, "0132")
         with engine.connect() as conn:

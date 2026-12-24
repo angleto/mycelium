@@ -129,7 +129,10 @@ identity.
      had it shown on the page of an invoice sent without one.
    - A document a payment connector writes takes none, whoever saves it
      afterwards: `invoices.inherits_payment_iban` is false on it. A person can
-     still write one.
+     still write one. Migrations 0131 and 0133 tell the documents already there
+     by who wrote them in the activity log. Their links to the provider's
+     objects do not say it: they go with a purged connector, and a draft it had
+     left would have been sent as a bank transfer for money already collected.
    - While the document is back in draft, a code or an IBAN the person sets is
      stated, one the person empties is inherited anew and kept in its turn, and
      a payment block opened then takes the codes of that day. Any other save

@@ -22,7 +22,9 @@ ROWS: dict[str, tuple[bool, str | None, bool, bool]] = {
     # Filled by the service or typed by a person: nobody can tell.
     "draft with a date": (False, "2027-01-09", False, False),
     "draft without": (False, None, False, True),
-    # Left out on purpose by the connector.
+    # Left out on purpose by the connector, which may be purged since: the
+    # activity log is all that is left of it. Seen failing on ffed2432, which
+    # asked the links a purge deletes.
     "connector's draft without": (False, None, True, False),
     "issued with a date": (True, "2026-07-31", False, False),
     # A scarto reopened later is the same document: still without a date.
@@ -37,29 +39,54 @@ def test_no_due_date_moves_and_each_says_where_it_comes_from(own_migrated_databa
     command.downgrade(cfg, BEFORE)
     engine = sa.create_engine(own_migrated_database)
     ids = {name: uuid.uuid4() for name in ROWS}
+    org, person, purged = (uuid.uuid4() for _ in range(3))
+    log = sa.text(
+        "INSERT INTO activity_log (org_id, actor_id, entity, entity_id, action)"
+        " VALUES (:org, :actor, :entity, :id, :action)"
+    )
     try:
         with engine.begin() as conn:
             conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
+            for action in ("create", "revoke", "purge"):
+                conn.execute(
+                    log,
+                    {
+                        "org": org,
+                        "actor": person,
+                        "entity": "payment_connector",
+                        "id": purged,
+                        "action": action,
+                    },
+                )
             for name, (issued, due, connector, _) in ROWS.items():
                 conn.execute(
                     sa.text(
                         "INSERT INTO invoices (id, org_id, client_tag_id, year, issued_at,"
                         " document_date, payment_due_date, version, updated_at)"
-                        " VALUES (:id, gen_random_uuid(), gen_random_uuid(), 2026,"
+                        " VALUES (:id, :org, gen_random_uuid(), 2026,"
                         " CAST(:issued AS timestamptz), CAST(:issued AS date),"
                         " CAST(:due AS date), 7, '2026-08-01 10:00+00')"
                     ),
-                    {"id": ids[name], "issued": "2026-07-01" if issued else None, "due": due},
+                    {
+                        "id": ids[name],
+                        "org": org,
+                        "issued": "2026-07-01" if issued else None,
+                        "due": due,
+                    },
                 )
-                if connector:
+                # A person's later edit does not make a document theirs, nor
+                # does a connector's (a payment recorded) make it a connector's.
+                writers = (purged, person) if connector else (person, purged)
+                for action, actor in zip(("create_draft", "update_draft"), writers, strict=True):
                     conn.execute(
-                        sa.text(
-                            "INSERT INTO payment_object_links"
-                            " (id, org_id, connector_id, object_kind, object_id, invoice_id)"
-                            " VALUES (:id, gen_random_uuid(), gen_random_uuid(),"
-                            " 'charge', 'c', :id)"
-                        ),
-                        {"id": ids[name]},
+                        log,
+                        {
+                            "org": org,
+                            "actor": actor,
+                            "entity": "invoice",
+                            "id": ids[name],
+                            "action": action,
+                        },
                     )
             before = conn.execute(sa.text(_KEPT)).all()
         command.upgrade(cfg, AFTER)
