@@ -464,9 +464,14 @@ async def _assistant_reply(
         finally:
             c.execute(sa.text(f"SELECT {turn.format('unlock')}"))
             c.commit()
+    # The queue is open to every workspace (its policy hides nothing), so the
+    # job is looked up by its own: another test's is there too, whenever one
+    # that enqueues ran before on the same database.
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         return KeptKind.assistant_reply, (
-            await s.execute(select(TelegramAssistantJob.id))
+            await s.execute(
+                select(TelegramAssistantJob.id).where(TelegramAssistantJob.org_id == ids[0])
+            )
         ).scalar_one()
 
 
