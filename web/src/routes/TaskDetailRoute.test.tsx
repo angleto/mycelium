@@ -75,7 +75,16 @@ function answerAll(): void {
                       failures: 0,
                       threshold: 3,
                       budget: { tokens: null, credits: null, seconds: null },
-                      spent: { tokens: null, credits: null, seconds: null },
+                      spent: {
+                        tokens: 0,
+                        credits: '0',
+                        seconds: 0,
+                        possessions: 0,
+                        held: false,
+                        tokens_undeclared: 0,
+                        credits_undeclared: 0,
+                      },
+                      budget_check: { tokens: null, credits: null, seconds: null },
                     }
                   : path === '/tasks/decisions'
                     ? { decisions: [] }

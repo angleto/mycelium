@@ -61,6 +61,7 @@ from mycelium_core.services.invoice_format import (
 from mycelium_core.services.payment_methods import (
     MODALITA_PAGAMENTO,
     due_date,
+    payment_iban,
     resolve_payment,
     states_payment,
 )
@@ -860,7 +861,7 @@ def build_pdf(
     # --- payment block ---
     resolved = resolve_payment(invoice, client, issuer)
     due = due_date(invoice, client, issuer, document_date)
-    if states_payment(invoice, due):
+    if states_payment(invoice, client, issuer, due):
         pay_rows: list[list[object]] = [[Paragraph(_L(loc, "payment"), h_sec), Paragraph("", base)]]
         # Modalità: code + SdI short description (always Italian: the
         # MPxx label is taken from the SdI table verbatim, so foreign
@@ -872,10 +873,9 @@ def build_pdf(
                 Paragraph(f"{resolved.modalita} - {method_label}", small),
             ]
         )
-        if invoice.payment_iban:
-            pay_rows.append(
-                [Paragraph(_L(loc, "iban"), small), Paragraph(invoice.payment_iban, small)]
-            )
+        iban = payment_iban(invoice, client, issuer)
+        if iban:
+            pay_rows.append([Paragraph(_L(loc, "iban"), small), Paragraph(iban, small)])
         if resolved.terms_days is not None:
             pay_rows.append(
                 [

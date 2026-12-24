@@ -18,6 +18,7 @@ from mycelium_cli.cmds import annotations as annotations_cmd
 from mycelium_cli.cmds import attachments as attachments_cmd
 from mycelium_cli.cmds import auth as auth_cmd
 from mycelium_cli.cmds import clients as clients_cmd
+from mycelium_cli.cmds import doctor as doctor_cmd
 from mycelium_cli.cmds import help_cmd
 from mycelium_cli.cmds import invoices as invoices_cmd
 from mycelium_cli.cmds import notes as notes_cmd
@@ -132,6 +133,9 @@ app.command(name="what-now", help="Advisor: feasible tasks for a window/location
     what_now_cmd.what_now
 )
 app.command(name="open", help="Open the SPA on a resource (browser fallback).")(open_cmd.open_url)
+app.command(name="doctor", help="What is wrong between CLI, server, hooks and relay.")(
+    doctor_cmd.doctor
+)
 app.command(name="completion", help="Print the shell completion script.")(completion_cmd.completion)
 app.command(name="help", help="Show the help of a command (same as -h).")(help_cmd.help_command)
 

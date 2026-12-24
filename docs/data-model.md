@@ -224,6 +224,14 @@ org-scoped entity. Memory is partitioned by `org_id`.
     once there is a `document_date` it is the record of the document's terms,
     null meaning none. `stated_terms_days` are the days the XML and the PDF of
     such a document carry: null beside a due date chosen by hand. ADR-0132.
+  - `stated_payment_conditions_code` and `stated_payment_method_code` are the
+    codes such a document carries, its own or those it inherited when it was
+    issued: null without a payment block. `payment_conditions_code` and
+    `payment_method_code` stay what was set on it, and an empty `payment_iban`
+    means none. ADR-0132, migration 0132.
+  - `inherits_payment_iban` says whether a draft with an empty `payment_iban`
+    takes its client's or its issuer's when it is issued: false on a document
+    a payment connector wrote. ADR-0132, migration 0133.
 - `invoice_lines(invoice_id, ..., natura?, esigibilita_iva?, ritenuta?,
   cassa?, bollo?)`
   - `quantity` / `unit_price` are `Numeric(_,4)` and the XML emits them

@@ -2,7 +2,8 @@
 
 Status: Proposed (2026-12-23; task b710ca8b, project mycelium, branch
 invoice-dates-b710ca8b; migration 0130; points 7 and 8: task 2a31548a,
-migration 0131). A person decided that the dates of an invoice are calendar
+migration 0131; point 9: tasks 77a7b948 and 8c39999b, migrations 0132 and
+0133). A person decided that the dates of an invoice are calendar
 dates in the issuer's zone (2026-12-21), that a computed due date counts from
 the day of issue and can be replaced by the person while the invoice is a draft
 (2026-12-23), and that a due date chosen by hand is stated without the days of
@@ -110,6 +111,35 @@ identity.
      where it has none. Only a document back in draft keeps no XML, so what it
      stated cannot be known: it gets the days it would have been sent again
      with, its own, its client's or its issuer's of that day.
+9. **The payment method, the conditions and the IBAN are those of the day of
+   issue.** They were read from the client and the issuer each time an issued
+   invoice was drawn: an issuer whose usual method became the card turned the
+   PDF of an invoice filed with a bank transfer into one paid by card, and a
+   save of the notes after a failed send gave the document an IBAN its first
+   sending did not have.
+   - Issuing stores the two codes the document states in
+     `stated_payment_conditions_code` and `stated_payment_method_code`, its own
+     or inherited. The XML, the PDF, the preview, REST, MCP and the web form
+     read those. None is a document without a payment block.
+   - The IBAN has its column, and on a document that has its date an empty one
+     means none. A draft without its own takes its client's or its issuer's
+     when it is issued, as it does the due date; until then `payment_iban()`
+     gives it to the page, the XML and the PDF alike. It used to reach a draft
+     only when it was created or saved: an issuer that got an IBAN in between
+     had it shown on the page of an invoice sent without one.
+   - A document a payment connector writes takes none, whoever saves it
+     afterwards: `invoices.inherits_payment_iban` is false on it. A person can
+     still write one. Migrations 0131 and 0133 tell the documents already there
+     by who wrote them in the activity log. Their links to the provider's
+     objects do not say it: they go with a purged connector, and a draft it had
+     left would have been sent as a bank transfer for money already collected.
+   - While the document is back in draft, a code or an IBAN the person sets is
+     stated, one the person empties is inherited anew and kept in its turn, and
+     a payment block opened then takes the codes of that day. Any other save
+     moves none of them.
+   - Migration 0132 reads the codes of a document issued before from the XML
+     that was filed. Only one back in draft has no XML, and gets those it would
+     have been sent again with.
 
 ## Consequences
 
@@ -144,9 +174,17 @@ identity.
   follow them, and could disagree with the XML.
 - An invoice issued by a pod of the version before after migration 0131 has the
   right XML and a PDF without the days.
-- The IBAN and the codes of the payment method and conditions are still read
-  from the client and the issuer where the document has none of its own, also
-  once it is issued.
+- An invoice sent back to draft without an IBAN does not take the one its
+  client or its issuer was given meanwhile: the person writes it on the
+  document.
+- A draft issued without being saved again carries an IBAN, and so a payment
+  block, where it had none.
+- A connector of the version before that writes a draft after migration 0133
+  leaves it to inherit the IBAN.
+- The PDF of an invoice issued before states the method that was filed, also
+  where that of the client or the issuer has changed since.
+- The PDF still draws the names, the addresses and the tax regime of the issuer
+  and the client from their profiles of today, also once the invoice is issued.
 
 ## Alternatives rejected
 
@@ -158,6 +196,14 @@ identity.
 - **Deciding the days of an issued document from its row, like a draft's.**
   Every invoice issued before has `payment_due_date_from_terms` false, so the
   days would go from the PDF of each while its XML has them.
+- **Recording the codes in `payment_method_code` and
+  `payment_conditions_code`.** Each alone opens the payment block, so a
+  document sent back whose only payment datum was its IBAN would keep a block
+  after the person removes it; and what the person set could no longer be told
+  from what was inherited.
+- **Drawing the PDF of an issued invoice from its XML.** The document sent back
+  to draft has none, and it is there that a new sending could say something
+  else.
 - **Stating the days between the document's date and the chosen one.** It gives
   as an agreed term a number nobody agreed.
 - **Computing the date of an issued document from `issued_at` in the new

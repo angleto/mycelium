@@ -128,6 +128,9 @@ async def test_payment_method_precedence_invoice_over_client_over_issuer() -> No
         xml = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
         assert "<CondizioniPagamento>TP02</CondizioniPagamento>" in xml
         assert "<ModalitaPagamento>MP05</ModalitaPagamento>" in xml
+        shown = (await c.get(f"/invoices/{inv['id']}/preview", headers=h)).json()
+        assert shown["stated_payment_conditions_code"] == "TP02"
+        assert shown["stated_payment_method_code"] == "MP05"
         assert "<GiorniTerminiPagamento>7</GiorniTerminiPagamento>" in xml
         # 2. invoice has nothing -> client wins
         inv2 = (

@@ -14,7 +14,7 @@ as the whole of it. It re-indexes those through the same resync, which is
 the only path that keeps the pointer set and the blob set one thing.
 The third (migration 0090) indexes the comments and annotations written
 before comments were indexed (docs/adr/0120), through the resync the
-comment listener runs. The fourth (migration 0132) indexes the note titles
+comment listener runs. The fourth (migration 0135) indexes the note titles
 written before a title was indexed (docs/adr/0133). All passes are
 idempotent and none re-embeds what it has already finished with.
 
@@ -156,7 +156,7 @@ async def _drain(
             await tenant_checkpoint(session)
 
     # Fourth pass: the titles of the notes written before a title was indexed
-    # (migration 0132, docs/adr/0133). One note per transaction, same ceiling.
+    # (migration 0135, docs/adr/0133). One note per transaction, same ceiling.
     title_cursor = None
     while indexed + rechunked < parts_per_tick:
         titles = await note_title_search.run_backfill(session, batch_size=1, after=title_cursor)

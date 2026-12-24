@@ -25,7 +25,7 @@ import httpx
 
 from mycelium_cli.config import Profile, load_config
 from mycelium_cli.credentials import Credential, load_credential
-from mycelium_cli.http import authed_client
+from mycelium_cli.http import CLIError, authed_client
 
 _TTL_SECONDS = 60
 
@@ -79,7 +79,7 @@ def _fetch_ids(prof: Profile, cred: Credential, endpoint: str) -> list[str]:
             if resp.status_code != 200:
                 return []
             payload = resp.json()
-    except (httpx.HTTPError, ValueError):
+    except (CLIError, httpx.HTTPError, ValueError):
         return []
     # A paged list (``/notes``) answers ``{"items": [...]}``: its first page,
     # newest first, is what a completion offers.

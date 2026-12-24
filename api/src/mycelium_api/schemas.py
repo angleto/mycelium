@@ -2512,8 +2512,8 @@ class MemoryHitOut(BaseModel):
     # source is multi-chunk; ``None`` means the caller should fall back
     # to ``blob.summary`` / a head of ``blob.text``.
     chunk_snippet: str | None = None
-    # Provenance marker (ADR-0034): "humus" when surfaced via the parallel
-    # humus source (archived material decomposed into atoms), else None.
+    # Provenance marker (ADR-0034): "humus" when the source note is
+    # archived material decomposed into an atom, else None.
     # The SPA renders a leaf icon + "from archived material" affordance.
     provenance: str | None = None
 
@@ -3582,6 +3582,11 @@ class InvoicePreviewOut(BaseModel):
     # The days of the payment terms the document states: null beside a due date
     # chosen by hand, which is stated alone.
     stated_terms_days: int | None
+    # The payment conditions (TPxx) and method (MPxx) the document states, or
+    # would state if issued today: null where it has no payment block. Once
+    # issued they no longer follow the client or the issuer.
+    stated_payment_conditions_code: str | None
+    stated_payment_method_code: str | None
     issuer: InvoicePreviewParty | None
     client: InvoicePreviewParty | None
     lines: list[InvoicePreviewLine]

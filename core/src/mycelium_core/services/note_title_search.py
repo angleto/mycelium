@@ -259,7 +259,7 @@ async def run_backfill(
     after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> BackfillSweep:
     """Index the titles that have no pointer yet: the ones written before
-    migration 0132. The worker calls it a note per transaction
+    migration 0135. The worker calls it a note per transaction
     (``note_search_backfill._drain``).
 
     The cursor moves on what was EXAMINED, in creation order, so a note whose

@@ -1,6 +1,8 @@
 # ADR-0034 — Humus policy in the LLM walk
 
-Status: Accepted (ratified 2026-05-29)
+Status: Accepted (ratified 2026-05-29). Amended 2026-12-23: in the focused
+walk an atom has no source, no boost and no slot cap of its own (see the
+Amendment at the end); the free wander is unchanged.
 Date: 2026-05-27
 Tracks: task `e980e5f9-6028-4ae0-9850-9564c1e8a602`
 Depends on: ADR-0029 (note garden), ADR-0030 (bge-m3), ADR-0032 (`garden_classify`), ADR-0039 (decomposition pipeline — the humus producer)
@@ -116,3 +118,34 @@ tell exploitation of fresh links from resurfacing of humus. No separate
 signal enum is needed — provenance on the existing `links` signal is
 enough, and it keeps the anti-monoculture rescoring (ADR-0033) operating
 over one unified candidate list rather than two.
+
+## Amendment (2026-12-23, task e3331d65): in the focused walk an atom is a note like the others
+
+Decided by Angelo on 2026-12-07. It replaces, for the focused walk only, the
+parallel source, the boost and the 30% cap of "When humus enters context", "How
+retrieval sees humus" and "Calibration against runaway".
+
+**Decision.** An atom is found by the same branches as every other note and
+takes the place its own match earns. The leaf marker stays and is now read from
+the note (`humus_flag`), so every atom served carries it, whichever branch found
+it. The free wander keeps its bias and its 50% cap.
+
+**What was wrong.** RRF fuses by rank. The best atom for a query is rank 1 of the
+atom list even when it is a poor match in the corpus, so it received the score of
+the best dense hit of the whole corpus. With four atoms in the workspace, some
+atom was close to first in almost every search.
+
+**Measured on production**, client and server of 2026-12-23:
+
+| what | measured |
+|---|---|
+| first result is an atom, `/memory/search`, 40 decision-recall questions about Symbolum cards | 29 of 40 |
+| first result is an atom, searches agents ran from 13 to 23 December that returned a note | 62 of 219 |
+| times those searches showed an atom, and times one was opened in the next 25 tool calls | 206, 0 |
+| slots an atom could take for a limit of 3 or less, `int(limit * 0.3)` | 0 |
+
+**What it does not cover.** Whether atoms are worth keeping: they stay, frozen,
+and are retrieved on their merit. The parallel outside source of
+[ADR-0074](0074-a-search-asks-an-outside-source-and-keeps-the-last-word.md),
+still proposed, took this one as its precedent; fusing it by rank within its own
+list would have the same defect.

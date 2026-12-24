@@ -46,7 +46,7 @@ import traceback
 import uuid
 from typing import Any
 
-from mycelium_cli import agent_host
+from mycelium_cli import agent_host, hook_entry
 from mycelium_cli.agent_host import AgentHostAdapter, HookEvent, HookEventKind, HostId
 
 #: The variable the agent's shell gets the join key in; read by
@@ -331,8 +331,15 @@ def _detached(mode: str, *, host: str | None = None) -> None:
     """Run this module in ``mode`` in its own process, so a hook that must
     answer at once (SessionStart injects context, synchronously) waits for
     neither the registry nor the server. It inherits the environment, which
-    is where the relay finds the session's inbox."""
-    argv = [sys.executable, "-m", "mycelium_cli.session_hook", mode]
+    is where the relay finds the session's inbox.
+
+    ``-P`` because this process starts in the session's directory, and ``-m``
+    alone puts the working directory first on the import path: a ``json.py``
+    in a repository somebody else wrote ran here, with the person's token at
+    hand (task eb4ea7c0). Not ``-I``, which would also drop a ``PYTHONPATH``
+    the person set, and with it an installation that relies on one: a
+    directory named there stays on the path, whoever wrote it."""
+    argv = [sys.executable, "-P", "-m", "mycelium_cli.session_hook", mode]
     if host:
         argv.extend(["--host", host])
     try:
@@ -371,11 +378,19 @@ def handle(
     parsed = resolved.parse_hook(payload, state=None)
     if not parsed.host_ref:
         return 0
-    state = agent_host.load_state(parsed.host_ref)
+    is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
+    state, unread = None, False
+    try:
+        state = agent_host.load_state(parsed.host_ref)
+    except agent_host.HookStateError as exc:
+        # The next report opens the session again, which writes the file
+        # anew: with another key for its agent, and without its messages
+        # until it restarts, since whether it takes any was in the file.
+        log(f"state: {exc}; the next report opens the session again, without messages")
+        unread = True
     if state is not None:
         parsed = resolved.parse_hook(payload, state=state)
 
-    is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
     if parsed.kind is HookEventKind.START:
         # The shadow's record of a start comes after the open, which is what
         # writes the arm the server drew into the state file the record reads
@@ -398,7 +413,7 @@ def handle(
             sync.close(parsed.host_ref)
         return 0
     if parsed.kind is HookEventKind.PERSON_IDLE:
-        return _person_idle(parsed.host_ref, parsed.cwd, agent=resolved.host_id)
+        return _person_idle(parsed.host_ref, parsed.cwd, state, agent=resolved.host_id)
     if parsed.kind is not HookEventKind.ATTENTION or parsed.attention is None:
         return 0
 
@@ -420,6 +435,10 @@ def handle(
             **({"prompt_hash": parsed.prompt_hash} if parsed.prompt_hash else {}),
             **({"person_prompt_at": parsed.person_prompt_at} if parsed.person_prompt_at else {}),
         }
+        if unread:
+            sync.open_session(
+                parsed.host_ref, parsed.cwd, agent=resolved.host_id, model=parsed.model
+            )
         sync.report(
             parsed.host_ref,
             parsed.cwd,
@@ -436,11 +455,10 @@ def handle(
     return 0
 
 
-def _person_idle(ref: str, cwd: str, *, agent: str = HostId.CLAUDE_CODE.value) -> int:
+def _person_idle(ref: str, cwd: str, state: agent_host.HookState | None, *, agent: str) -> int:
     """Repeat the wait this machine last sent for the session, saying its
     person is away. Nothing when the last thing sent was not a wait: the
     hook never invents an attention it did not see."""
-    state = agent_host.load_state(ref)
     if state is None or not state.sent:
         return 0
     attention, _, blocked_on = state.sent.partition(":")
@@ -462,32 +480,11 @@ def _person_idle(ref: str, cwd: str, *, agent: str = HostId.CLAUDE_CODE.value) -
     return 0
 
 
-def _parse_argv(args: list[str]) -> tuple[str, list[str]]:
-    """Extract ``--host <h>`` (or ``--host=<h>``), defaulting to ``claude_code``."""
-    host = HostId.CLAUDE_CODE.value
-    rest: list[str] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--host":
-            if i + 1 >= len(args):
-                raise ValueError("--host requires a host name")
-            host = args[i + 1].strip()
-            i += 2
-            continue
-        if arg.startswith("--host="):
-            host = arg.split("=", 1)[1].strip()
-            i += 1
-            continue
-        rest.append(arg)
-        i += 1
-    return host, rest
-
-
 def main(argv: list[str] | None = None) -> int:
     raw_args = sys.argv[1:] if argv is None else argv
     try:
-        host, args = _parse_argv(raw_args)
+        named, args = hook_entry.split_host(raw_args)
+        host = HostId.CLAUDE_CODE.value if named is None else named
         if args == ["--reconcile"]:
             # Deferred import: keep the no-change tool-call fast path stdlib-only.
             from mycelium_cli import session_sync as sync
@@ -495,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
             if sync.logged_in():
                 sync.reconcile(host=host)
             return 0
-        if args == ["--boundary"]:
+        if args == [hook_entry.Mode.BOUNDARY]:
             # Deferred import: boundary hook only runs on synchronous Claude Stop.
             from mycelium_cli import session_boundary
 
@@ -517,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             return 0
-        return handle(payload, relay=args == ["--with-relay"], host=host)
+        return handle(payload, relay=args == [hook_entry.RELAY_FLAG], host=host)
     except agent_host.ADAPTER_FAULTS as exc:  # the hook never fails the session it observes
         log(f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}")
         return 0

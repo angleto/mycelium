@@ -1,4 +1,4 @@
-"""The search blob of a note's title (migration 0132, docs/adr/0133).
+"""The search blob of a note's title (migration 0135, docs/adr/0133).
 
 One row per note, one blob per row: a title is at most 300 characters, so it
 is never chunked. The provenance of the blob is ``('note_title', note_id)``.

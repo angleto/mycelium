@@ -43,7 +43,6 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from collections.abc import Sequence
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
@@ -80,6 +79,7 @@ from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.rbac import require_role
+from mycelium_core.services.verifications import PossessionCost
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
 # and it is stated because a bound that does not say what happens when
@@ -325,6 +325,7 @@ async def _end_leases(
     lease_ids: Sequence[uuid.UUID],
     reason: LeaseRelease,
     expired_by: dt.datetime | None = None,
+    cost: PossessionCost | None = None,
 ) -> set[uuid.UUID]:
     """End the leases that are still live, and say which ones THIS call ended.
 
@@ -346,6 +347,13 @@ async def _end_leases(
     been told it was extended (third verification of task 9d4088e9). A
     release the holder or the owner asked for does not pass it: those end
     the lease whatever its deadline says.
+
+    ``cost`` is what the holder reports as it ends. It is written with the
+    end, so what the task spent is complete when a budget the end left
+    unknown is recorded, here and for every path that ends a possession
+    (``escalations.record_unknown_budget``). A person's possession leaves
+    nothing unknown: recording it counted again, in the week it ended, a task
+    an agent had left unknown before.
     """
     if not lease_ids:
         return set()
@@ -355,23 +363,27 @@ async def _end_leases(
     ]
     if expired_by is not None:
         still_held.append(TaskLease.expires_at <= expired_by)
-    return set(
-        (
-            await session.execute(
-                update(TaskLease)
-                .where(*still_held)
-                .values(
-                    # Dated by the database (``task_leases_only_forward``),
-                    # and read back by whoever returns the row.
-                    released_at=func.now(),
-                    release_reason=reason.value,
-                    version=TaskLease.version + 1,
-                )
-                .returning(TaskLease.id)
-                .execution_options(synchronize_session="fetch")
+    reported = {"cost_tokens": cost.tokens, "cost_credits": cost.credits} if cost else {}
+    ended = (
+        await session.execute(
+            update(TaskLease)
+            .where(*still_held)
+            .values(
+                # Dated by the database (``task_leases_only_forward``),
+                # and read back by whoever returns the row.
+                released_at=func.now(),
+                release_reason=reason.value,
+                version=TaskLease.version + 1,
+                **reported,
             )
-        ).scalars()
-    )
+            .returning(TaskLease.id, TaskLease.org_id, TaskLease.task_id, TaskLease.by_model)
+            .execution_options(synchronize_session="fetch")
+        )
+    ).all()
+    for _, org_id, task_id, by_model in ended:
+        if by_model:
+            await escalations_svc.record_unknown_budget(session, org_id=org_id, task_id=task_id)
+    return {lease_id for lease_id, *_ in ended}
 
 
 async def _log_expiry(
@@ -1142,6 +1154,7 @@ async def release(
     worker_id: uuid.UUID | None = None,
     require_holder: bool = True,
     handoff_owed: bool = True,
+    cost: PossessionCost | None = None,
 ) -> TaskLease | None:
     """Hand a task back. Returns None when nothing was held.
 
@@ -1174,7 +1187,7 @@ async def release(
                 session, org_id=org_id, task_id=task_id, worker_id=holder.worker_id
             )
     await session.flush()
-    if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason):
+    if lease.id not in await _end_leases(session, lease_ids=[lease.id], reason=reason, cost=cost):
         # Ended between the read and the write -- by the sweep, after its
         # deadline passed. Nothing was held any more, which is what this
         # function returns None for; the release that happened is logged
@@ -1674,8 +1687,7 @@ async def release_on_transition(
     new_state_id: uuid.UUID,
     ends_work: bool,
     worker_id: uuid.UUID | None = None,
-    cost_tokens: int | None = None,
-    cost_credits: Decimal | None = None,
+    cost: PossessionCost | None = None,
 ) -> tuple[LeaseRelease, TaskLease] | None:
     """A lease is held for the duration of ONE state; leaving it ends the
     possession. Returns why it ended and the lease, or None when nothing was
@@ -1702,12 +1714,12 @@ async def release_on_transition(
     those words: the holder could never check that task again, and any
     other worker could close it as if the dead session had passed it on.
 
-    ``cost_tokens`` and ``cost_credits`` are what the holder reports the
-    possession cost it (migration 0061), written on the lease only when the
-    holder is the one moving: a cost reported on somebody else's possession,
-    or on none, is refused rather than written on theirs or dropped.
+    ``cost`` is what the holder reports the possession cost it (migration
+    0061), written on the lease only when the holder is the one moving: a cost reported
+    on somebody else's possession, or on none, is refused rather than written
+    on theirs or dropped.
     """
-    reported = cost_tokens is not None or cost_credits is not None
+    reported = cost is not None and (cost.tokens is not None or cost.credits is not None)
     lease = await live_lease(session, task_id=task_id)
     if lease is None or lease.state_id == new_state_id:
         if reported:
@@ -1731,11 +1743,8 @@ async def release_on_transition(
         task_id=task_id,
         reason=reason,
         require_holder=False,
+        cost=cost,
     )
-    if reported:
-        lease.cost_tokens = cost_tokens
-        lease.cost_credits = cost_credits
-        await session.flush()
     # The release wrote ``released_at`` with a statement, not through this
     # object, and the caller reads it.
     await session.refresh(lease)

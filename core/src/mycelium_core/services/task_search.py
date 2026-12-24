@@ -855,7 +855,7 @@ class UnifiedHit:
     part_id: uuid.UUID | None = None
     # Why this hit ranked here, carried through from ``memory.Hit``: the
     # per-branch entries are 1-BASED RANKS (lexical_exact / lexical_stem /
-    # semantic / semantic_hosted / humus), not scores, and only ``rrf`` is a
+    # semantic / semantic_hosted), not scores, and only ``rrf`` is a
     # score -- ``score`` above is that same fused value. Without the
     # breakdown a caller cannot tell a hit the lexical branch found from one
     # only the dense branch reached, and the fused number cannot tell them

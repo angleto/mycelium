@@ -1743,8 +1743,7 @@ async def set_state(
             new_state_id=state_id,
             ends_work=now_terminal or closes_work,
             worker_id=worker_id,
-            cost_tokens=cost.tokens if cost is not None else None,
-            cost_credits=cost.credits if cost is not None else None,
+            cost=cost,
         )
         if old_state_id != state_id
         else None

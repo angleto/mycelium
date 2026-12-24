@@ -193,6 +193,19 @@ diffs from SQLAlchemy models. Non-model objects (RLS policies,
 functions, triggers, GRANTs) still need hand-written `op.execute(...)`
 in the revision body.
 
+A revision that locks a table others use sets `lock_timeout` in both
+directions (`SET LOCAL lock_timeout = '10s'`, first): waiting for the lock it
+makes every later query on that table wait behind it.
+`core/tests/test_migration_lock_budget.py` refuses one that does not, as far
+as the text of the file shows it: not a statement that starts a line inside
+a triple-quoted string, nor a limit lifted or set after the lock (task
+6c9e0a87). The limit bounds the wait and not the time the lock is held: every revision of a
+run shares one transaction, so rows written after an `ALTER TABLE` are
+written with the table closed until the run ends. Where they may be many,
+commit the change of the schema first and write them in an
+`autocommit_block`, as 0134 does; what precedes the block must then be able
+to run twice.
+
 Pre-commit: `ruff format --check .` and `ruff check .` must be green
 before the revision lands ([memory: flow-frontend-tsc-cache]).
 

@@ -83,8 +83,14 @@ def open_session(
     a server older than the fields refuses an opening that names them, and
     the session would not open at all. What the service declares of itself
     has no such opening to spare: it goes with every one, so this CLI needs
-    a server that has migration 0120."""
-    previous = agent_host.load_state(host_ref)
+    a server that has migration 0120.
+
+    A state file that does not say what it holds is as none here, and only
+    here: what the opening writes takes its place."""
+    try:
+        previous = agent_host.load_state(host_ref)
+    except agent_host.HookStateError:
+        previous = None
     resolved_agent = agent or (previous.agent if previous else agent_host.HostId.CLAUDE_CODE.value)
     resolved_model = model or (previous.model if previous else None)
     if accepts_messages is None:
@@ -227,8 +233,10 @@ def report(
 
 
 def close(host_ref: str) -> None:
-    state = agent_host.load_state(host_ref)
-    agent_host.drop_state(host_ref)
+    try:
+        state = agent_host.load_state(host_ref)
+    finally:
+        agent_host.drop_state(host_ref)
     if state is None:
         return
     with client(timeout=HOOK_TIMEOUT_S) as c:

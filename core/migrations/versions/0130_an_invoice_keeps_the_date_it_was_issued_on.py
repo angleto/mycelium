@@ -38,8 +38,8 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0130"
-# 0125 to 0127 and 0129 are taken by work in progress on other branches: whoever
-# merges second chains on the head it finds.
+# 0125 to 0127 and 0129 were taken by work on other branches when this was
+# written: whoever merges second chains on the head it finds.
 down_revision: str | None = "0128"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

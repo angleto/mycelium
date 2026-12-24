@@ -940,6 +940,8 @@ async def get_preview(
         payment_due_date_from_terms=inv.payment_due_date_from_terms,
         computed_payment_due_date=p.computed_payment_due_date,
         stated_terms_days=p.stated_terms_days,
+        stated_payment_conditions_code=p.stated_payment_conditions_code,
+        stated_payment_method_code=p.stated_payment_method_code,
         issuer=issuer,
         client=client,
         lines=[

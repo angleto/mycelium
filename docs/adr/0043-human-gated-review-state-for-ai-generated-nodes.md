@@ -26,8 +26,8 @@ until a workspace opts in):
 - **D1** — `notes.origin_model_id` + `notes.review_state` (migration 0056,
   NULL-default, partial index on the rare `proposed` rows).
 - **D2** — the `review_state IS DISTINCT FROM 'proposed'` exclusion on every
-  retrieval/listing surface: the `HumusStage` source, the `memory.retrieve`
-  base predicate (covers lexical + dense + humus in one place), `list_notes`,
+  retrieval/listing surface: the `memory.retrieve` base predicate (covers
+  lexical + dense in one place), `list_notes`,
   `get_note` (with an `include_proposed` inbox bypass), the `task_search`
   note branch, the `@`-lookup picker, and the free-wander `humus_note_ids`
   set. Regression-tested absent-then-present-after-approve.
@@ -134,8 +134,8 @@ it from the walk until approval. No concept is overloaded.
 ### D2. One uniform exclusion predicate on every retrieval/listing surface
 
 Every place that surfaces notes adds `review_state IS DISTINCT FROM
-'proposed'`: the `HumusStage` (retrieval/stages/humus.py), `memory.retrieve`
-note path, `notes.list_notes` / `get_note`, and the `task_search` note
+'proposed'`: the `memory.retrieve` note path
+(`proposed_note_blob_exclusion`, retrieval/stages/humus.py), `notes.list_notes` / `get_note`, and the `task_search` note
 branch. A pending proposal is invisible everywhere except the proposer and
 the review inbox — it cannot pollute search, the walk, or any listing.
 (Enumerated so none is missed; a regression test asserts a `proposed` note

@@ -2373,11 +2373,17 @@ export function InvoicesRoute() {
             // Resolved defaults if the user leaves the override blank.
             const c = clients.find((x) => x.id === dClient)
             const isr = profiles.find((p) => p.id === dIssuer)
+            // A document that has its date and no code of its own goes on
+            // stating the one it was issued with, not a profile's of today.
+            const kept = sel.document_date ? preview : null
             const effCondizioni =
+              (!sel.payment_conditions_code &&
+                kept?.stated_payment_conditions_code) ||
               c?.default_payment_conditions_code ||
               isr?.default_payment_conditions_code ||
               'TP02'
             const effModalita =
+              (!sel.payment_method_code && kept?.stated_payment_method_code) ||
               c?.default_payment_method_code ||
               isr?.default_payment_method_code ||
               'MP05'

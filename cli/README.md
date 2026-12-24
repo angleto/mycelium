@@ -30,7 +30,8 @@ agent token (PAT, `mycelium_at_…`) stored at
 `~/.config/mycelium/credentials.toml` with mode 0600.
 
 ```sh
-mycelium auth status     # check the saved credential and round-trip /buildinfo
+mycelium auth status     # whether the API answers and accepts the saved credential
+mycelium doctor          # the same, and the hooks, the relay, the versions: what to do about each
 mycelium auth whoami     # show identity behind the saved PAT
 mycelium auth whoami --project NAME   # what a session on it is told at its start
 mycelium auth logout     # forget + server-side revoke
@@ -57,6 +58,46 @@ every terminal and agent on the machine, and one worker for all of them
 would make them indistinguishable. A task moves to `done` from the CLI only
 when another worker handed it over; your own work you hand over, and a
 person closes it from the web app.
+
+## When something is wrong
+
+```sh
+mycelium doctor          # one line per check, and under it what to do
+mycelium doctor --json   # {"ok": ..., "checks": [{name, status, message, fix}]}
+```
+
+It checks:
+
+- that the server is ready, that it accepts this profile's credential and in
+  which workspace, and whether the CLI is the server's release;
+- for each agent host found on this `PATH`, whether the hooks in the settings file
+  `install-hooks` writes are the ones this CLI installs, run an executable
+  that exists, and are not turned off there (`disableAllHooks`, Claude Code);
+- whether each live session that accepts messages has its relay, whatever the
+  hooks say now, and whether a new session will start one;
+- what `hooks.log` says of the last 24 hours: how many errors, and which part
+  wrote the last. The text of an error stays in the file.
+
+It exits 1 when a check fails. A warning leaves the exit code at 0: it is
+something that will stop working, a choice that may be yours, or a check that
+could not look, which says `not checked` and never passes. Not checked are:
+
+- the credential, when the server errs;
+- the hooks, when one names `mycelium-hook` in a form of your own (a wrapper, a
+  pipe), or when they are there and their host is not on this `PATH`;
+- the relay, when such a hook is on `SessionStart`, or when a session runs in
+  the background or its state file cannot be read.
+
+It changes nothing, and has no option that does. It prints no token, and no
+user or password an address holds: an address with an `@` after the server's
+name may hold a password written without escaping, and is neither printed nor
+asked. It does not check:
+
+- the Mycelium entries of the MCP clients on this machine;
+- whether a session shows on the sessions page;
+- hooks, or the switch that turns them off, in another file than that one: a
+  project's settings, the ones an organization manages;
+- a switch that turns the hooks of another host than Claude Code off.
 
 ## Daily flow
 
@@ -143,7 +184,11 @@ mycelium sessions --watch 10              # keep it open in a pane, redrawn ever
 
 `install-hooks` without `--apply` prints the settings block instead of
 merging it; with it, the hooks are added to `~/.claude/settings.json` next to
-any you already have, and the previous file is kept beside it. For a popup
+any you already have, and the previous file is kept beside it. Run again, it
+changes only what a new release needs and the hooks whose `mycelium-hook` is
+gone, which it makes run this CLI's. A hook that names `mycelium-hook` in a
+form of your own is left as it is and nothing is added on its event, since it
+may run any of them; the command says so. For a popup
 from anywhere in tmux, add to `~/.tmux.conf`:
 
 ```
@@ -249,8 +294,8 @@ The experiment needs the hooks (`install-hooks --apply`) and a session
 started under the launcher; any other session is never cleared, and the
 reset shadow keeps recording it.
 
-Run `install-hooks --apply` again after upgrading: a release can read a new
-event (2.4.29 added `PreCompact`, the only one that tells a manual compaction
+Run `install-hooks --apply` again after upgrading (`mycelium doctor` says when
+it is due): a release can read a new event (2.4.29 added `PreCompact`, the only one that tells a manual compaction
 from an automatic one; 2.4.30 added `PostToolUseFailure`, without which a
 failed tool call goes unseen; the restart experiment added a second, synchronous
 `Stop` hook, `mycelium-hook --boundary`). Claude Code normally picks up the change in

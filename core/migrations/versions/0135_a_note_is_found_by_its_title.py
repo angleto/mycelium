@@ -12,8 +12,8 @@
 Downgrade erases the title blobs, then drops the table. A memory made from a
 title and from something else keeps the rest of its provenance and stays.
 
-Revision ID: 0132
-Revises: 0131
+Revision ID: 0135
+Revises: 0134
 Create Date: 2026-12-24
 """
 
@@ -27,8 +27,8 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
 
-revision: str = "0132"
-down_revision: str | None = "0131"
+revision: str = "0135"
+down_revision: str | None = "0134"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -37,6 +37,8 @@ _ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''
 
 
 def upgrade() -> None:
+    # The foreign keys lock ``notes`` and ``memory_blobs`` against writers.
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.create_table(
         _T,
         sa.Column("note_id", PG_UUID(as_uuid=True), nullable=False),
@@ -76,6 +78,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     # The blobs go with their provenance: dropping the pointers alone would
     # leave them retrievable and owned by nothing. Only those that name no
     # other source: a memory consolidated from a title names its note too.
