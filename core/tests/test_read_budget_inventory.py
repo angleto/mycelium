@@ -181,7 +181,7 @@ READS: dict[str, tuple[dict[str, Any], dict[str, int]]] = {
     "list_trashed_note_parts": ({"note_id": "{work_note}"}, {"items": ROWS}),
     "list_note_links": ({"note_id": "{work_note}"}, {"outgoing": ROWS}),
     # Finding any of them.
-    "search": ({"q": "breve"}, {}),
+    "search": ({"query": "breve"}, {}),
     "memory_recall": ({"query": "breve"}, {}),
     "graph_focus_context": ({"seed": "{work_note}"}, {}),
     "graph_walk": ({"seed": "{work_note}"}, {}),

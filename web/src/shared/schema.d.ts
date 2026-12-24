@@ -17102,6 +17102,10 @@ export interface components {
             computed_payment_due_date: string | null;
             /** Stated Terms Days */
             stated_terms_days: number | null;
+            /** Stated Payment Conditions Code */
+            stated_payment_conditions_code: string | null;
+            /** Stated Payment Method Code */
+            stated_payment_method_code: string | null;
             issuer: components["schemas"]["InvoicePreviewParty"] | null;
             client: components["schemas"]["InvoicePreviewParty"] | null;
             /** Lines */

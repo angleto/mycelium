@@ -12,9 +12,8 @@ from mycelium_core.services.retrieval.stages.graph_proximity import (
     GraphProximityStage,
 )
 from mycelium_core.services.retrieval.stages.humus import (
-    HumusCapStage,
-    HumusStage,
-    humus_note_blob_exclusion,
+    HUMUS_PROVENANCE,
+    humus_blob_predicate,
     ineffective_source_blob_exclusion,
     proposed_note_blob_exclusion,
 )
@@ -35,14 +34,13 @@ from mycelium_core.services.retrieval.stages.semantic import SemanticDenseStage
 from mycelium_core.services.retrieval.stages.trace import RetrievalTraceStage
 
 __all__ = [
+    "HUMUS_PROVENANCE",
     "AccessCounterStage",
     "CrossEncoderRerankerStage",
     "DedupeBySourceStage",
     "GraderMinStage",
     "GraphGate",
     "GraphProximityStage",
-    "HumusCapStage",
-    "HumusStage",
     "LexicalFTSStage",
     "LimitStage",
     "OrderingStage",
@@ -53,7 +51,7 @@ __all__ = [
     "RetrievalTraceStage",
     "SemanticDenseStage",
     "combine_outcomes",
-    "humus_note_blob_exclusion",
+    "humus_blob_predicate",
     "ineffective_source_blob_exclusion",
     "proposed_note_blob_exclusion",
 ]

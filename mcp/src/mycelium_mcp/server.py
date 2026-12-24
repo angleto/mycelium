@@ -9266,6 +9266,8 @@ async def _invoice_with_due_date(
         "payment_due_date_from_terms": i.payment_due_date_from_terms,
         "computed_payment_due_date": computed.isoformat() if computed else None,
         "stated_terms_days": p.stated_terms_days,
+        "stated_payment_conditions_code": p.stated_payment_conditions_code,
+        "stated_payment_method_code": p.stated_payment_method_code,
     }
 
 
@@ -9934,7 +9936,10 @@ async def get_invoice(token: str, org_id: str, invoice_id: str) -> dict[str, Any
     fixed on the day of issue. ``computed_payment_due_date`` is what the terms
     give, also when a person chose another date. ``stated_terms_days`` are the
     days the document states: null beside a chosen date, which it states
-    alone."""
+    alone. ``stated_payment_conditions_code`` (TPxx) and
+    ``stated_payment_method_code`` (MPxx) are the ones it states, its own or
+    inherited, null without a payment block; once issued they no longer follow
+    the client or the issuer."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:read")
         return await _invoice_with_due_date(s, org=org, user=user, invoice_id=uuid.UUID(invoice_id))

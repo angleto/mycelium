@@ -10,12 +10,12 @@ hit/miss discordants and cluster-bootstrap CIs on per-query reciprocal-rank
 differences (clusters = fact_id), via ``eval_stats`` — no new statistics
 here.
 
-Ablation honesty: ``retrieve_with_meta`` exposes per-call knobs for humus
-(``humus=False``) and the reranker (``rerank=True``) but NOT for switching
-off the lexical or dense branches. Rather than adding pipeline knobs in an
-eval task, ``dense_only`` and ``lexical_only`` are served by the direct
-scoring paths (same expressions as the T2 hardness gate) and labelled
-``proxy=True`` in every record and in the manifest: they measure the
+Ablation honesty: ``retrieve_with_meta`` exposes a per-call knob for the
+reranker (``rerank=True``) but NOT for switching off the lexical or dense
+branches. Rather than adding pipeline knobs in an eval task, ``dense_only``
+and ``lexical_only`` are served by the direct scoring paths (same
+expressions as the T2 hardness gate) and labelled ``proxy=True`` in every
+record and in the manifest: they measure the
 channel, not the pipeline minus one branch. Real branch knobs are a freeze
 (T5) decision.
 
@@ -56,7 +56,6 @@ from mycelium_core.services.eval_workspace import (
 CHUNK_CHARS = 512
 
 SYSTEM_MYCELIUM = "mycelium"
-SYSTEM_MYCELIUM_HUMUS_OFF = "mycelium_humus_off"
 SYSTEM_MYCELIUM_RERANK = "mycelium_rerank"
 SYSTEM_BM25 = "bm25"
 SYSTEM_DENSE = "dense_only"
@@ -308,7 +307,7 @@ async def run_baselines(
     note_units = {uid for uid, m in ingest.units.items() if m.get("kind") == "note"}
     rag_index = await NaiveRagIndex.build(ws, embedder)
 
-    systems: list[str] = [SYSTEM_MYCELIUM, SYSTEM_MYCELIUM_HUMUS_OFF]
+    systems: list[str] = [SYSTEM_MYCELIUM]
     if rerank:
         systems.append(SYSTEM_MYCELIUM_RERANK)
     systems += [SYSTEM_BM25, SYSTEM_DENSE, SYSTEM_NAIVE_RAG]
@@ -336,7 +335,6 @@ async def run_baselines(
                     operation_id=f"t6-{name}-{r.query_id}",
                     limit=k,
                     embedder=embedder,
-                    humus=False if name == SYSTEM_MYCELIUM_HUMUS_OFF else None,
                     rerank=name == SYSTEM_MYCELIUM_RERANK,
                     probe=True,
                 )

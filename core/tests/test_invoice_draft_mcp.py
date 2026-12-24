@@ -118,6 +118,8 @@ async def test_update_invoice_sets_and_clears_header_fields() -> None:
     assert out["payment_due_date_from_terms"] is True
     assert out["payment_due_date"] == out["computed_payment_due_date"] is not None
     assert out["stated_terms_days"] == 30
+    codes = (out["stated_payment_conditions_code"], out["stated_payment_method_code"])
+    assert codes == ("TP02", "MP05")
     read = await get_invoice(token=token, org_id=org, invoice_id=d["id"])
     assert read["payment_due_date"] == out["payment_due_date"]
     async with tenant_session(org, user) as s:

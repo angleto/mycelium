@@ -68,7 +68,6 @@ async def test_baselines_end_to_end(_embedder: None, tmp_path: Path) -> None:
     by_name = {r.system: r for r in runs}
     assert set(by_name) == {
         base.SYSTEM_MYCELIUM,
-        base.SYSTEM_MYCELIUM_HUMUS_OFF,
         base.SYSTEM_BM25,
         base.SYSTEM_DENSE,
         base.SYSTEM_NAIVE_RAG,
