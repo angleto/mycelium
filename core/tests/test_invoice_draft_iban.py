@@ -3,7 +3,9 @@
 
 An inherited IBAN reached a draft only when it was created or saved, and the
 page read it from the profiles at any time. Seen failing on ce64198e: every
-test of the services here but ``test_an_iban_of_its_own_wins``.
+test of the services here but ``test_an_iban_of_its_own_wins`` and
+``test_an_iban_a_draft_took_is_not_moved_by_a_profile``, which hold what must
+not change.
 """
 
 from __future__ import annotations
@@ -24,6 +26,19 @@ from test_invoice_payment_codes import (  # type: ignore[import-not-found]
     set_client,
     set_issuer,
 )
+from test_payment_connectors_service import (  # type: ignore[import-not-found]
+    _connector,
+    _ingest,
+    _invoice_paid,
+    _issuer_with_iban,
+    _org_and_issuer,
+    _refund,
+    _run,
+)
+
+from mycelium_core.db import tenant_session
+from mycelium_core.models.invoice import DocumentType
+from mycelium_core.services import invoice as inv
 
 CFG = str(pathlib.Path(__file__).resolve().parents[1] / "alembic.ini")
 
@@ -57,6 +72,37 @@ async def test_an_iban_of_its_own_wins() -> None:
     assert in_xml((await desk.send(draft, JANUARY)).xml) == ("TP02", "MP05", IBAN)
 
 
+@pytest.mark.parametrize("written_by", ["the draft", "a save"])
+async def test_an_iban_a_draft_took_is_not_moved_by_a_profile(written_by: str) -> None:
+    desk = await _desk(**({"default_iban": IBAN} if written_by == "the draft" else {}))
+    draft = await desk.draft(DECEMBER)
+    if written_by == "a save":
+        await set_issuer(desk, default_iban=IBAN)
+        await edit(desk, draft, notes="saved")
+    await set_issuer(desk, default_iban=OTHER_IBAN)
+    assert await said(desk, draft) == ("TP02", "MP05", IBAN)
+    assert in_xml((await desk.send(draft, JANUARY)).xml) == ("TP02", "MP05", IBAN)
+
+
+async def test_a_refund_a_connector_writes_takes_no_iban() -> None:
+    """Through the pipeline of the events: the note is written by another call
+    than the invoice."""
+    org, user, _ = await _org_and_issuer()
+    issuer = await _issuer_with_iban(org, user)
+    connector = await _connector(org, user, issuer, credit_note_mode="draft")
+    for payload in (_invoice_paid(), _refund(event_id="evt_refund", amount=12200)):
+        _, event = await _ingest(org, connector, payload)
+        assert event is not None
+        assert await _run(org, connector, event) == "done"
+    async with tenant_session(str(org), str(user)) as s:
+        documents = await inv.list_invoices(s, org_id=org, actor_id=user)
+        assert {d.document_type for d in documents} == {DocumentType.TD01, DocumentType.TD04}
+        for d in documents:
+            _, shown = await inv.get_preview(s, org_id=org, actor_id=user, invoice_id=d.id)
+            xml = await inv.get_xml_preview(s, org_id=org, actor_id=user, invoice_id=d.id)
+            assert (shown.effective_iban, in_xml(xml)) == (None, None)
+
+
 async def test_a_connectors_document_shows_and_takes_no_iban() -> None:
     desk = await _desk(default_iban=IBAN)
     draft = await desk.draft(DECEMBER, inherit_payment_defaults=False)
@@ -81,33 +127,42 @@ def test_the_migration_tells_a_connectors_documents(own_migrated_database: str) 
     cfg = Config(CFG)
     command.downgrade(cfg, "0132")
     engine = sa.create_engine(own_migrated_database)
-    by_hand, connector = uuid.uuid4(), uuid.uuid4()
+    org, by_hand, connector, issued, shadow = (uuid.uuid4() for _ in range(5))
     kept = sa.text("SELECT id, payment_iban, version, updated_at FROM invoices ORDER BY id")
     try:
         with engine.begin() as conn:
             conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
             conn.execute(
                 sa.text(
-                    "INSERT INTO invoices (id, org_id, client_tag_id, year, version, updated_at)"
-                    " SELECT id, gen_random_uuid(), gen_random_uuid(), 2026, 7,"
-                    " '2026-08-01 10:00+00' FROM unnest(CAST(:ids AS uuid[])) AS id"
+                    "INSERT INTO invoices (id, org_id, client_tag_id, year, version, updated_at,"
+                    " issued_at, document_date)"
+                    " SELECT id, :org, gen_random_uuid(), 2026, 7, '2026-08-01 10:00+00',"
+                    " CASE WHEN id = :issued THEN timestamptz '2026-07-01' END,"
+                    " CASE WHEN id = :issued THEN date '2026-07-01' END"
+                    " FROM unnest(CAST(:ids AS uuid[])) AS id"
                 ),
-                {"ids": [by_hand, connector]},
+                {"org": org, "issued": issued, "ids": [by_hand, connector, issued, shadow]},
             )
             conn.execute(
                 sa.text(
                     "INSERT INTO payment_object_links"
-                    " (id, org_id, connector_id, object_kind, object_id, invoice_id)"
-                    " VALUES (:id, gen_random_uuid(), gen_random_uuid(), 'charge', 'c', :id)"
+                    " (id, org_id, connector_id, object_kind, object_id, invoice_id, dry_run)"
+                    " SELECT id, :org, gen_random_uuid(), 'charge', 'c', id, id = :shadow"
+                    " FROM unnest(CAST(:ids AS uuid[])) AS id"
                 ),
-                {"id": connector},
+                {"org": org, "shadow": shadow, "ids": [connector, issued, shadow]},
             )
             before = conn.execute(kept).all()
         command.upgrade(cfg, "0133")
         with engine.connect() as conn:
             assert conn.execute(kept).all() == before
             inherits = conn.execute(sa.text("SELECT id, inherits_payment_iban FROM invoices"))
-            assert dict(inherits.tuples().all()) == {by_hand: True, connector: False}
+            assert dict(inherits.tuples().all()) == {
+                by_hand: True,
+                connector: False,
+                issued: False,
+                shadow: False,
+            }
         command.downgrade(cfg, "0132")
         with engine.connect() as conn:
             assert conn.execute(kept).all() == before
