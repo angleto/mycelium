@@ -14,10 +14,11 @@ both directions, whether or not the other one does. The rule above sees only
 the migrations that set a limit, so one that set none passed: the first
 version of 0134 did, and with one reader's transaction open its upgrade was
 still waiting after 40 s, with every later reader of the leases behind it.
-Checked from 0116 on, where nothing is excepted: from 0060 to 0115 seven
-migrations take such a lock with no limit (0074, 0077, 0092, 0094, 0097, 0100
-and 0115), six of them released. The locks are read off the statements the
-file spells out, so one taken by a function of the package is not seen.
+Checked from 0115 on, where nothing is excepted: from 0060 to 0114 six
+migrations take such a lock with no limit (0074, 0077, 0092, 0094, 0097 and
+0100), all of them released. 0115 was the seventh until task 501502c3. The
+locks are read off the statements the file spells out, so one taken by a
+function of the package is not seen.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import re
 
 VERSIONS = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions"
 FIRST_CHECKED = 60
-FIRST_BOUNDED = 116
+FIRST_BOUNDED = 115
 
 # The operations and the statements that lock a table others use: against
 # writers at least (an index not built concurrently, a trigger, a foreign key
@@ -149,7 +150,7 @@ def test_a_migration_that_locks_a_table_waits_for_it_on_a_budget() -> None:
 
 
 def test_the_check_sees_a_lock_with_no_budget(tmp_path: pathlib.Path) -> None:
-    (tmp_path / "0115_before.py").write_text("def upgrade():\n    op.add_column('t', c)\n")
+    (tmp_path / "0114_before.py").write_text("def upgrade():\n    op.add_column('t', c)\n")
     (tmp_path / "0116_neither.py").write_text(
         "def upgrade():\n    op.add_column('t', c)\n\n"
         "def downgrade():\n    op.drop_column('t', 'c')\n"

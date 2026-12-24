@@ -248,6 +248,7 @@ _PROVISION_WITH_TARGET = _PROVISION.replace(
 
 
 def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.create_table(
         _O,
         sa.Column("endpoint", sa.String(2048), nullable=False),
@@ -320,6 +321,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.execute("DROP FUNCTION public.telegram_chat_of_member(uuid)")
     op.execute("DROP TRIGGER trg_push_subscriptions_release_owner ON push_subscriptions")
     op.execute("DROP FUNCTION public.push_subscriptions_release_owner()")
