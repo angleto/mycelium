@@ -8,6 +8,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
+from mycelium_cli import hook_entry
 from mycelium_cli.agent_host import (
     LIVE_STATUSES,
     REGISTRY_TIMEOUT_S,
@@ -138,7 +139,7 @@ CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
     # Outside arm B of the restart experiment it reads one state file and
     # answers nothing; in arm B it reads the turn's end of the transcript
     # and asks the server once, within the hook timeout of the CLI (4 s).
-    ("Stop", False, 15, "--boundary"),
+    ("Stop", False, 15, hook_entry.Mode.BOUNDARY),
     ("StopFailure", True, 15, None),
     ("SessionEnd", False, 5, None),
     # Only the reset shadow reads it (docs/adr/0081): the payload's
@@ -391,7 +392,7 @@ class ClaudeCodeHost:
             if mode:
                 cmd = f"{command} {mode}"
             elif relay and event == "SessionStart":
-                cmd = f"{command} --with-relay"
+                cmd = f"{command} {hook_entry.RELAY_FLAG}"
             else:
                 cmd = command
             entry: dict[str, Any] = {

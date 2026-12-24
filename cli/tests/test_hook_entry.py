@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from mycelium_cli import hook_entry
-from mycelium_cli.hook_entry import HookCommand
+from mycelium_cli.hook_entry import HookCommand, Mode
 
 MINE = "/usr/local/bin/mycelium-hook"
 
@@ -193,3 +193,43 @@ def test_found_is_what_a_shell_would_run(tmp_path: Path, monkeypatch: pytest.Mon
     hook.chmod(0o755)
     assert os.access(hook, os.X_OK)
     assert found(str(hook)) == found("mycelium-hook") == str(hook)
+
+
+@pytest.mark.parametrize(
+    "command", ["/gone/mycelium-hook $x", "/gone/mycelium-hook\r", "/gone/mycelium-hook\u00a0"]
+)
+def test_what_is_not_our_form_at_the_end_is_not_read(command: str) -> None:
+    """A shell expands the first, and names another file by the other two."""
+    assert hook_entry.read({"command": command}, MINE) is None
+
+
+def test_a_backslash_escaped_in_double_quotes_is_one() -> None:
+    read = hook_entry.read({"command": r'"/a\\b/mycelium-hook"'}, MINE)
+    assert read is not None
+    assert read.executable == r"/a\b/mycelium-hook"
+
+
+@pytest.mark.parametrize(
+    "options", ["--newmode", "--boundary --with-relay", "--with-relay --with-relay", "--host"]
+)
+def test_options_that_ask_for_none_of_our_modes_are_not_read(options: str) -> None:
+    """``mycelium-hook`` takes one option beside the host, so these run
+    neither of what they name. Seen failing on b1a072a4: read, and taken for
+    the attention hook or the boundary's."""
+    assert hook_entry.read({"command": f"{MINE} {options}"}, MINE) is None
+
+
+@pytest.mark.parametrize(
+    ("options", "mode", "relay"),
+    [
+        ("", Mode.ATTENTION, False),
+        ("--host claude_code --with-relay", Mode.ATTENTION, True),
+        ("--with-relay --host=claude_code", Mode.ATTENTION, True),
+        ("--boundary", Mode.BOUNDARY, False),
+        ("--host claude_code --boundary", Mode.BOUNDARY, False),
+    ],
+)
+def test_an_entry_says_what_it_runs(options: str, mode: Mode, relay: bool) -> None:
+    read = hook_entry.read({"command": f"{MINE} {options}".strip()}, MINE)
+    assert read is not None
+    assert (read.mode, read.relay) == (mode, relay)

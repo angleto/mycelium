@@ -46,7 +46,7 @@ import traceback
 import uuid
 from typing import Any
 
-from mycelium_cli import agent_host
+from mycelium_cli import agent_host, hook_entry
 from mycelium_cli.agent_host import AgentHostAdapter, HookEvent, HookEventKind, HostId
 
 #: The variable the agent's shell gets the join key in; read by
@@ -473,32 +473,11 @@ def _person_idle(ref: str, cwd: str, state: agent_host.HookState | None, *, agen
     return 0
 
 
-def _parse_argv(args: list[str]) -> tuple[str, list[str]]:
-    """Extract ``--host <h>`` (or ``--host=<h>``), defaulting to ``claude_code``."""
-    host = HostId.CLAUDE_CODE.value
-    rest: list[str] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--host":
-            if i + 1 >= len(args):
-                raise ValueError("--host requires a host name")
-            host = args[i + 1].strip()
-            i += 2
-            continue
-        if arg.startswith("--host="):
-            host = arg.split("=", 1)[1].strip()
-            i += 1
-            continue
-        rest.append(arg)
-        i += 1
-    return host, rest
-
-
 def main(argv: list[str] | None = None) -> int:
     raw_args = sys.argv[1:] if argv is None else argv
     try:
-        host, args = _parse_argv(raw_args)
+        named, args = hook_entry.split_host(raw_args)
+        host = HostId.CLAUDE_CODE.value if named is None else named
         if args == ["--reconcile"]:
             # Deferred import: keep the no-change tool-call fast path stdlib-only.
             from mycelium_cli import session_sync as sync
@@ -506,7 +485,7 @@ def main(argv: list[str] | None = None) -> int:
             if sync.logged_in():
                 sync.reconcile(host=host)
             return 0
-        if args == ["--boundary"]:
+        if args == [hook_entry.Mode.BOUNDARY]:
             # Deferred import: boundary hook only runs on synchronous Claude Stop.
             from mycelium_cli import session_boundary
 
@@ -528,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             return 0
-        return handle(payload, relay=args == ["--with-relay"], host=host)
+        return handle(payload, relay=args == [hook_entry.RELAY_FLAG], host=host)
     except agent_host.ADAPTER_FAULTS as exc:  # the hook never fails the session it observes
         log(f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}")
         return 0

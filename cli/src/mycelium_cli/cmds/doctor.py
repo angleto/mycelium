@@ -10,8 +10,9 @@ the two cannot disagree.
 
 **A check that could not look does not pass.** A server that gives no answer,
 or errs, leaves the credential unknown; a hook written in a form this CLI
-does not write leaves unknown what it runs; a registry that does not answer
-leaves the relay unknown. Each says so as a warning.
+does not write leaves unknown what it runs; a registry that does not answer,
+or a session's state file that cannot be read, leaves the relay unknown. Each
+says so as a warning.
 
 **What it prints holds no secret.** The text of an exception is never
 printed, only its name: a library quotes in it what it was given, the header
@@ -50,7 +51,7 @@ import typer
 from rich.table import Table
 from rich.text import Text
 
-from mycelium_cli import __version__, agent_host, hook_entry, session_relay
+from mycelium_cli import __version__, agent_host, session_relay
 from mycelium_cli.agent_host import AgentHostAdapter
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.config import Profile, config_path, load_config
@@ -217,13 +218,9 @@ def check_credential(c: httpx.Client, cred: Credential, now: dt.datetime) -> Che
 # ---------------------------------------------------------------------------
 
 
-def _hook_entries(document: dict[str, Any], adapter: AgentHostAdapter) -> list[dict[str, Any]]:
-    events = document.get(adapter.hooks_key)
-    return (
-        [h for entries in events.values() for h in session_cmd.our_hooks(entries)]
-        if isinstance(events, dict)
-        else []
-    )
+def _hooks_disabled(adapter: AgentHostAdapter, document: dict[str, Any]) -> bool:
+    claude = adapter.host_id == agent_host.HostId.CLAUDE_CODE.value
+    return claude and document.get("disableAllHooks") is True
 
 
 def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
@@ -242,15 +239,15 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
     )
     try:
         document = session_cmd.read_settings(path)
-        entries = _hook_entries(document, adapter)
+        hooks = session_cmd.read_hooks(document, adapter, executable)
         changed = session_cmd.merge_host_hooks(copy.deepcopy(document), adapter, executable)
     except CLIError as exc:
         return Check(name, Status.FAIL, str(exc), f"repair the file, then run: {install}")
-    if not entries:
+    if not hooks:
         return Check(
             name, Status.WARN, f"none in {path}: its sessions do not show in Mycelium", run
         )
-    if claude and document.get("disableAllHooks") is True:
+    if _hooks_disabled(adapter, document):
         return Check(
             name,
             Status.WARN,
@@ -258,7 +255,7 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
             "its sessions do not show in Mycelium",
             f'take "disableAllHooks" out of {path}, unless you want no hook to run',
         )
-    read = [r for h in entries if (r := hook_entry.read(h, executable)) is not None]
+    read = [h for entries in hooks.values() for h in entries if h is not None]
     gone = sorted({r.executable for r in read if r.found is None})
     if gone:
         return Check(
@@ -274,7 +271,7 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
             f"older than this CLI in {path}: {', '.join(changed)} would change",
             run,
         )
-    if unread := session_cmd.unread_hooks(document, adapter, executable):
+    if unread := [event for event, entries in hooks.items() if None in entries]:
         return Check(
             name,
             Status.WARN,
@@ -298,24 +295,79 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
     return Check(name, Status.PASS, f"current in {path}")
 
 
+def _check_hosts_not_found(found: agent_host.DiscoveryResult, executable: str) -> list[Check]:
+    """A host is known by its command on this PATH, and it may be on another:
+    a settings file with hooks of ours says that it is, or was, here."""
+    looked_at = {session_cmd.host_settings_path(a) for a in found.present.values()}
+    checks = []
+    for adapter in found.adapters.values():
+        path = session_cmd.host_settings_path(adapter)
+        if path in looked_at:
+            continue
+        try:
+            document = session_cmd.read_settings(path)
+        except CLIError as exc:
+            said = str(exc)
+        else:
+            if not session_cmd.read_hooks(document, adapter, executable):
+                continue
+            said = f"{path} has hooks of Mycelium's"
+        checks.append(
+            Check(
+                f"hooks: {adapter.display_name}",
+                Status.WARN,
+                f"not checked: {adapter.binary_name} is not on this PATH, and {said}",
+                f"run this where `{adapter.binary_name}` is found; if you removed "
+                f"{adapter.display_name}, take the hooks out of {path}",
+            )
+        )
+    return checks
+
+
 def check_relay(adapter: AgentHostAdapter) -> Check:
     """Whether each live session that accepts messages has the process that
-    brings them (docs/adr/0079)."""
+    brings them (docs/adr/0079), and whether a new one will.
+
+    The hooks answer the second alone. A session that started before they
+    were changed still waits for its messages, so the live ones are looked at
+    whatever the hooks say."""
     name = "relay"
     try:
         document = session_cmd.read_settings(session_cmd.host_settings_path(adapter))
     except CLIError as exc:
         return Check(name, Status.WARN, f"not checked: {exc}", "see the hooks check")
-    # By the text: an entry whose form is not read may start the relay too,
-    # and the sessions below say whether it did.
-    on = any(session_cmd.RELAY_FLAG in str(h["command"]) for h in _hook_entries(document, adapter))
-    if not on:
-        return Check(
-            name,
-            Status.PASS,
-            "off: sessions here take no messages from the sessions page "
-            "(mycelium session install-hooks --apply --relay turns it on)",
+    hooks = session_cmd.read_hooks(document, adapter, session_cmd.hook_command())
+    on_start = hooks.get("SessionStart", [])
+    starters = [h for h in on_start if h is not None and h.relay]
+    try:
+        if not starters and None not in on_start and not _any_may_accept():
+            return Check(
+                name,
+                Status.PASS,
+                "off: sessions here take no messages from the sessions page "
+                "(mycelium session install-hooks --apply --relay turns it on)",
+            )
+    except agent_host.HookStateError as exc:
+        return Check(name, Status.WARN, f"not checked: {exc}", "make it readable")
+    live = _check_live_relays(adapter)
+    if live.status is not Status.PASS:
+        return live
+    if any(h.found for h in starters) and not _hooks_disabled(adapter, document):
+        return Check(name, Status.PASS, f"on, {live.message}")
+    if starters:
+        said = "a new session starts none: the hook that does is not run"
+    elif None in on_start:
+        said = (
+            "not checked for new sessions: a hook on SessionStart names mycelium-hook in a form "
+            "this CLI does not write, and may start it"
         )
+    else:
+        return Check(name, Status.PASS, f"off for new sessions, {live.message}")
+    return Check(name, Status.WARN, f"{live.message}; {said}", "see the hooks check")
+
+
+def _check_live_relays(adapter: AgentHostAdapter) -> Check:
+    name = "relay"
     try:
         live = adapter.live_sessions()
     except agent_host.HostRegistryError as exc:
@@ -326,8 +378,15 @@ def check_relay(adapter: AgentHostAdapter) -> Check:
             f"not checked: {adapter.display_name} does not list its sessions",
             f"see what it answers: {exc.command}",
         )
-    states = {s.host_ref: agent_host.load_state(s.host_ref) for s in live}
-    accepting = [s for s in live if (st := states[s.host_ref]) and st.accepts_messages]
+    accepting, unread = [], []
+    for s in live:
+        try:
+            state = agent_host.load_state(s.host_ref)
+        except agent_host.HookStateError:
+            unread.append(s)
+            continue
+        if state is not None and state.accepts_messages:
+            accepting.append(s)
     # The registry gives a background session no process, which is what a
     # relay is known by.
     placed = [s for s in accepting if s.pid is not None]
@@ -340,25 +399,49 @@ def check_relay(adapter: AgentHostAdapter) -> Check:
             f"not checked: the relays' locks could not be read ({exc.strerror})",
             f"make {agent_host.log_path().parent / 'relay'} readable",
         )
-    unknown = len(accepting) - len(placed)
-    aside = f"; {unknown} in the background could not be checked" if unknown else ""
+    background = len(accepting) - len(placed)
+    aside = f"; {background} in the background could not be checked" if background else ""
+    if unread:
+        aside += f"; the state file of {_names(unread)} could not be read"
+    restart = (
+        "restart those sessions (claude --resume keeps the conversation): "
+        "a session starts its relay, and writes its state file, when it starts"
+    )
     if without:
-        names = ", ".join(s.name or Path(s.cwd).name for s in without)
         return Check(
             name,
             Status.FAIL,
-            f"messages do not reach {len(without)} of {len(placed)} sessions: {names}{aside}",
-            "restart those sessions (claude --resume keeps the conversation): "
-            "a session starts its relay when it starts",
+            f"messages do not reach {len(without)} of {len(placed)} sessions: "
+            f"{_names(without)}{aside}",
+            restart,
         )
-    if unknown and not placed:
+    running = f"running for {len(placed)} live sessions{aside}"
+    if unread:
+        return Check(name, Status.WARN, f"not checked for all: {running}", restart)
+    if background:
         return Check(
             name,
             Status.WARN,
-            f"not checked: {unknown} sessions in the background, which have no process to look for",
+            f"not checked for all: {running}"
+            if placed
+            else f"not checked: {background} sessions in the background, which have no process "
+            "to look for",
             "write to one from the sessions page, which says whether the message arrived",
         )
-    return Check(name, Status.PASS, f"on, running for {len(placed)} live sessions{aside}")
+    return Check(name, Status.PASS, running)
+
+
+def _any_may_accept() -> bool:
+    """Whether a session of this machine, alive or not, accepts messages: with
+    none, a relay that is off has nothing to be asked about."""
+    known = agent_host.all_states()
+    return any(s.accepts_messages for s in known.values()) or len(known) < len(
+        agent_host.state_refs()
+    )
+
+
+def _names(sessions: list[agent_host.LiveSession]) -> str:
+    return ", ".join(s.name or Path(s.cwd).name for s in sessions)
 
 
 def check_log(now: dt.datetime) -> Check:
@@ -490,7 +573,9 @@ def examine() -> list[Check]:
         )
         if adapter.capabilities.wake:
             checks.append(_guarded("relay", partial(check_relay, adapter)))
-    if not found.present:
+    unfound = _check_hosts_not_found(found, command)
+    checks.extend(unfound)
+    if not found.present and not unfound:
         checks.append(
             Check(
                 "hooks", Status.PASS, "no agent host on this machine, so there is none to install"

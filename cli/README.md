@@ -70,21 +70,28 @@ It checks:
 
 - that the server is ready, that it accepts this profile's credential and in
   which workspace, and whether the CLI is the server's release;
-- for each agent host found here, whether the hooks in the settings file
+- for each agent host found on this `PATH`, whether the hooks in the settings file
   `install-hooks` writes are the ones this CLI installs, run an executable
   that exists, and are not turned off there (`disableAllHooks`, Claude Code);
-- whether each live session that accepts messages has its relay;
+- whether each live session that accepts messages has its relay, whatever the
+  hooks say now, and whether a new session will start one;
 - what `hooks.log` says of the last 24 hours: how many errors, and which part
   wrote the last. The text of an error stays in the file.
 
 It exits 1 when a check fails. A warning leaves the exit code at 0: it is
 something that will stop working, a choice that may be yours, or a check that
-could not look, which says `not checked` and never passes. A server that errs
-leaves the credential not checked; a hook that names `mycelium-hook` in a form
-of your own (a wrapper, a pipe) leaves the hooks not checked.
+could not look, which says `not checked` and never passes. Not checked are:
+
+- the credential, when the server errs;
+- the hooks, when one names `mycelium-hook` in a form of your own (a wrapper, a
+  pipe), or when they are there and their host is not on this `PATH`;
+- the relay, when such a hook is on `SessionStart`, or when a session runs in
+  the background or its state file cannot be read.
 
 It changes nothing, and has no option that does. It prints no token, and no
-user or password an address holds. It does not check:
+user or password an address holds: an address with an `@` after the server's
+name may hold a password written without escaping, and is neither printed nor
+asked. It does not check:
 
 - the Mycelium entries of the MCP clients on this machine;
 - whether a session shows on the sessions page;
@@ -180,8 +187,8 @@ merging it; with it, the hooks are added to `~/.claude/settings.json` next to
 any you already have, and the previous file is kept beside it. Run again, it
 changes only what a new release needs and the hooks whose `mycelium-hook` is
 gone, which it makes run this CLI's. A hook that names `mycelium-hook` in a
-form of your own is left as it is, with no second one beside it, and the
-command says so. For a popup
+form of your own is left as it is and nothing is added on its event, since it
+may run any of them; the command says so. For a popup
 from anywhere in tmux, add to `~/.tmux.conf`:
 
 ```

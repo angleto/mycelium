@@ -31,6 +31,7 @@ import shlex
 import stat
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -412,6 +413,81 @@ def test_a_hook_whose_form_is_not_read_is_left_alone_and_does_not_pass(
     assert theirs in _read(machine)["hooks"]["Stop"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sh -c 'mycelium-hook --boundary'",
+        "mycelium-hook --boundary; true",
+        "mycelium-hook --boundary>/dev/null",
+    ],
+)
+def test_no_second_boundary_hook_is_added_beside_a_persons_own(command: str, machine: Path) -> None:
+    """A flag that touches a quote or an operator is no word between spaces.
+    Seen failing on b1a072a4: the boundary hook was added again."""
+    settings: dict[str, Any] = {}
+    session_cmd.merge_hooks(settings, str(machine / "bin" / "mycelium-hook"))
+    stop = settings["hooks"]["Stop"]
+    [ours] = [h for h in session_cmd.our_hooks(stop) if "--boundary" in h["command"]]
+    ours["command"] = command
+    _settings(machine).parent.mkdir()
+    _settings(machine).write_text(json.dumps(settings), encoding="utf-8")
+    said = " ".join(_install().split())
+    assert "not added a second time" in said
+    assert len([c for c in _commands(machine) if "--boundary" in c]) == 1
+
+
+def test_nothing_is_added_on_an_event_whose_hook_does_not_say_what_it_runs(machine: Path) -> None:
+    """The script may run both of ours. Seen failing on b1a072a4: the boundary
+    hook was added beside it."""
+    settings = {"hooks": {"Stop": [{"hooks": [{"command": "~/bin/my-mycelium-hook.sh"}]}]}}
+    session_cmd.merge_hooks(settings, str(machine / "bin" / "mycelium-hook"))
+    assert len(settings["hooks"]["Stop"]) == 1
+    assert "UserPromptSubmit" in settings["hooks"]
+
+
+def test_no_second_hook_is_added_beside_one_run_without_a_shell(machine: Path) -> None:
+    """A host runs an entry with ``args`` without a shell, and what names us
+    may be there. Seen failing on b1a072a4: a second hook was added, and
+    doctor passed."""
+    theirs = {"type": "command", "command": "sh", "args": ["-c", "mycelium-hook"]}
+    settings = {"hooks": {"SessionStart": [{"hooks": [theirs]}]}}
+    session_cmd.merge_hooks(settings, str(machine / "bin" / "mycelium-hook"))
+    assert settings["hooks"]["SessionStart"] == [{"hooks": [theirs]}]
+    _settings(machine).parent.mkdir()
+    _settings(machine).write_text(json.dumps(settings), encoding="utf-8")
+    _said(_hooks(), Status.WARN, "not checked on SessionStart")
+
+
+def test_turning_the_relay_on_and_off_keeps_the_other_options(machine: Path) -> None:
+    executable = str(machine / "bin" / "mycelium-hook")
+    entry = {"type": "command", "command": f"{executable} --host claude_code"}
+    settings = {"hooks": {"SessionStart": [{"hooks": [entry]}]}}
+    session_cmd.merge_hooks(settings, executable, relay=True)
+    assert entry["command"] == f"{executable} --host claude_code --with-relay"
+    session_cmd.merge_hooks(settings, executable, relay=False)
+    assert entry["command"] == f"{executable} --host claude_code"
+
+
+def test_a_deleted_executable_is_repaired_on_an_event_this_cli_does_not_install(
+    machine: Path,
+) -> None:
+    executable = str(machine / "bin" / "mycelium-hook")
+    entry = {"type": "command", "command": "/gone/mycelium-hook"}
+    settings = {"hooks": {"AnEventNoLongerRead": [{"hooks": [entry]}]}}
+    assert "AnEventNoLongerRead" in session_cmd.merge_hooks(settings, executable)
+    assert entry["command"] == executable
+
+
+def test_hooks_of_a_host_that_is_not_on_this_path_are_not_checked(machine: Path) -> None:
+    """Seen failing on b1a072a4: "no agent host on this machine", passed, of
+    hooks whose executable was gone."""
+    _write(machine, "/gone/mycelium-hook")
+    (machine / "bin" / "claude").unlink()
+    checks = {c.name: c for c in doctor.examine()}
+    assert "hooks" not in checks
+    _said(checks["hooks: Claude Code"], Status.WARN, "not checked", "not on this PATH")
+
+
 def test_no_hook_that_is_read_does_not_pass_either(machine: Path) -> None:
     """Seen failing on 05d75ab6: every entry is a wrapper of the person's.
     None is added beside it: the wrapper may run ours, and twice is worse."""
@@ -611,7 +687,17 @@ def test_a_session_with_no_relay_fails_by_name(
         _opened(ref)
     relays(101)
     relays(102)
-    _said(doctor.check_relay(_claude()), Status.PASS, "2 live sessions", "1 in the background")
+    # The two are served; the third was not looked at, so this does not pass.
+    # Seen failing on b1a072a4, which passed with the third as an aside.
+    _said(
+        doctor.check_relay(_claude()),
+        Status.WARN,
+        "not checked for all",
+        "2 live sessions",
+        "1 in the background",
+    )
+    _registry(machine, _row("a", 101, "humus"), _row("b", 102, "symbolum"))
+    _said(doctor.check_relay(_claude()), Status.PASS, "on, running for 2 live sessions")
 
     # A relay killed outright leaves its lock file, and holds it no longer.
     _registry(machine, _row("a", 101, "humus"), _row("d", 103, "kiwi"), _row("e", 104, "atlas"))
@@ -621,6 +707,99 @@ def test_a_session_with_no_relay_fails_by_name(
     check = doctor.check_relay(_claude())
     _said(check, Status.FAIL, "2 of 3", "kiwi", "atlas", "restart")
     assert "humus" not in check.message
+
+
+@pytest.mark.parametrize(
+    "state", [None, b"{", b"", b"[]", b"3", b'{"host_ref": "d"}', b"\xff"], ids=str
+)
+def test_a_session_whose_state_could_not_be_read_does_not_pass(
+    state: bytes | None, machine: Path
+) -> None:
+    """The session accepts messages and has no relay, and only its state file
+    says that it accepts them. None is a file that cannot be opened. Seen
+    failing on b1a072a4: such a session counted as one that takes no
+    messages, or the check ended in a ``TypeError``."""
+    _install("--relay")
+    _registry(machine, _row("d", 103, "kiwi"))
+    _opened("d")
+    assert doctor.check_relay(_claude()).status is Status.FAIL
+    [path] = agent_host.sessions_dir().glob("*.json")
+    if state is None:
+        path.chmod(0)
+    else:
+        path.write_bytes(state)
+    _said(doctor.check_relay(_claude()), Status.WARN, "not checked", "kiwi")
+
+
+def test_a_directory_of_states_that_cannot_be_read_does_not_pass(machine: Path) -> None:
+    """Seen failing on b1a072a4: read as no session at all."""
+    _install("--relay")
+    _registry(machine, _row("d", 103, "kiwi"))
+    _opened("d")
+    agent_host.sessions_dir().chmod(0)
+    try:
+        _said(doctor.check_relay(_claude()), Status.WARN, "not checked")
+        _install("--no-relay")
+        _said(doctor.check_relay(_claude()), Status.WARN, "not checked")
+    finally:
+        agent_host.sessions_dir().chmod(0o700)
+
+
+def test_a_relay_behind_a_persons_script_is_not_said_to_be_off(
+    machine: Path, relays: Callable[[int], None]
+) -> None:
+    """Every hook runs a script of the person's, which may start the relay.
+    Seen failing on b1a072a4: "off", passed, of a session that waits for its
+    messages."""
+    _write(machine, "~/bin/my-mycelium-hook.sh")
+    _registry(machine, _row("d", 103, "kiwi"))
+    _opened("d")
+    _said(doctor.check_relay(_claude()), Status.FAIL, "kiwi")
+    relays(103)
+    _said(doctor.check_relay(_claude()), Status.WARN, "not checked for new sessions")
+
+
+def test_a_session_waits_for_its_messages_though_the_relay_is_now_off(machine: Path) -> None:
+    """It started before the hooks were changed. Seen failing on b1a072a4."""
+    _install()
+    _registry(machine, _row("d", 103, "kiwi"))
+    _opened("d")
+    _said(doctor.check_relay(_claude()), Status.FAIL, "kiwi")
+
+
+@pytest.mark.parametrize("why", ["disabled", "gone"])
+def test_a_relay_no_hook_will_start_does_not_pass(why: str, machine: Path) -> None:
+    """Seen failing on b1a072a4: the flag in the text was the relay on."""
+    _install("--relay")
+    _registry(machine)
+    _said(doctor.check_relay(_claude()), Status.PASS, "on, ")
+    settings = _read(machine)
+    if why == "disabled":
+        settings["disableAllHooks"] = True
+    else:
+        [start] = session_cmd.our_hooks(settings["hooks"]["SessionStart"])
+        start["command"] = "/gone/mycelium-hook --with-relay"
+    _settings(machine).write_text(json.dumps(settings), encoding="utf-8")
+    _said(doctor.check_relay(_claude()), Status.WARN, "is not run")
+
+
+def test_the_relays_flag_on_another_event_starts_none(machine: Path) -> None:
+    """Seen failing on b1a072a4: read as the relay on."""
+    _write(machine, "mycelium-hook")
+    settings = _read(machine)
+    for hook in session_cmd.our_hooks(settings["hooks"]["Stop"]):
+        hook["command"] = "mycelium-hook --with-relay"
+    _settings(machine).write_text(json.dumps(settings), encoding="utf-8")
+    _registry(machine)
+    _said(doctor.check_relay(_claude()), Status.PASS, "off")
+
+
+def test_two_questions_at_once_are_not_a_relay(machine: Path) -> None:
+    """A question shares the lock: were it to take it alone, a relay that
+    starts meanwhile would read it as another relay and leave."""
+    with _lock(machine, 107).open("w") as other:
+        fcntl.flock(other, fcntl.LOCK_SH)
+        assert not session_relay.serving(107)
 
 
 def test_a_session_opened_without_messages_misses_no_relay(machine: Path) -> None:
@@ -687,6 +866,24 @@ def test_a_relay_is_known_by_its_lock_whatever_the_files_date(
 # ---------------------------------------------------------------------------
 # The log
 # ---------------------------------------------------------------------------
+
+
+def test_the_logs_dates_are_this_machines(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fourteen hours east of UTC, an error of 25 hours ago is over a day old."""
+    now = dt.datetime.now(dt.UTC)
+    path = agent_host.log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with monkeypatch.context() as m:
+        m.setenv("TZ", "Pacific/Kiritimati")
+        time.tzset()
+        try:
+            at = (now - dt.timedelta(hours=25)).astimezone().replace(tzinfo=None)
+            path.write_text(f"{at.isoformat(timespec='seconds')} KeyError: x\n", encoding="utf-8")
+            said = doctor.check_log(now)
+        finally:
+            m.undo()
+            time.tzset()
+    assert said.status is Status.PASS, said
 
 
 def test_the_log_is_news_for_a_day_and_a_traceback_is_one_error() -> None:
@@ -1056,6 +1253,15 @@ def test_one_checks_fault_is_its_own_result(machine: Path, monkeypatch: pytest.M
     assert "the check itself failed" in checks["relay"]["message"]
     assert "claude_code.py:" in checks["relay"]["message"]  # where, and not the row it read
     assert "hooks log" in checks
+
+
+def test_the_text_of_a_checks_own_fault_is_not_printed() -> None:
+    def faulty() -> Check:
+        raise ValueError(PASSWORD)
+
+    said = doctor._guarded("x", faulty)
+    _said(said, Status.FAIL, "ValueError")
+    assert PASSWORD not in said.message
 
 
 def test_a_page_in_place_of_the_api_is_refused_wherever_it_is_read() -> None:
