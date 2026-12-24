@@ -1891,6 +1891,9 @@ async def _process_credit_note(
         actor_id=connector.id,
         parent_invoice_id=parent_id,
         purpose=intent.reason or connector.default_purpose,
+        # As for its invoices: a refund goes back the way the money came, not
+        # by the issuer's IBAN and payment terms.
+        inherit_payment_defaults=False,
     )
     await _apply_partial(session, connector=connector, note=note, intent=intent, parent=parent)
 

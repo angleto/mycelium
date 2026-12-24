@@ -2984,3 +2984,35 @@ async def test_recompose_refuses_a_draft_a_person_edited() -> None:
     async with tenant_session(str(org_id), str(user_id)) as s:
         kept = await inv_svc.get_invoice(s, org_id=org_id, actor_id=user_id, invoice_id=doc.id)
         assert kept.notes == "corrected by hand before promoting"
+
+
+@pytest.mark.parametrize("iban", [False, True])
+async def test_a_refund_note_inherits_no_payment_defaults(iban: bool) -> None:
+    """The credit note of a refund states no due date, IBAN or terms: nobody
+    gave it any, and the money went back the way it came. Seen failing on
+    64627585, with a due date and thirty days, and with the IBAN already on
+    029fec2c."""
+    org_id, user_id, issuer_id = await _org_and_issuer()
+    if iban:
+        issuer_id = await _issuer_with_iban(org_id, user_id)
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        await inv_svc.update_issuer_profile(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            profile_id=issuer_id,
+            values={"default_payment_terms_days": 30},
+        )
+    connector_id = await _connector(org_id, user_id, issuer_id)
+    await _emit_parent(org_id, connector_id)
+    _created, event_id = await _ingest(
+        org_id, connector_id, _refund(event_id="evt_ref", amount=12200)
+    )
+    assert event_id is not None
+    assert await _run(org_id, connector_id, event_id) == "done"
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        docs = await inv_svc.list_invoices(s, org_id=org_id, actor_id=user_id)
+        (note,) = [d for d in docs if d.document_type is DocumentType.TD04]
+        assert (note.payment_due_date, note.payment_iban) == (None, None)
+        assert "<TipoDocumento>TD04<" in (note.xml or "")
+        assert "DatiPagamento" not in (note.xml or "")

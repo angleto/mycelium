@@ -87,7 +87,9 @@ identity.
      hands the due date back to the terms. The web sends the field only when
      the person changed it, and shows the computed date beside it in words.
    - A payment connector states its own due date or none, and none stays none.
-   - A credit note follows the same rule, from its own date.
+     The credit note it files for a refund states none, and inherits neither
+     the IBAN nor the terms.
+   - A credit note a person creates follows the same rule, from its own date.
 
 ## Consequences
 

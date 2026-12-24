@@ -2718,9 +2718,11 @@ async def create_credit_note(
     parent_invoice_id: uuid.UUID,
     purpose: str | None = None,
     clock: Clock = utc_now,
+    inherit_payment_defaults: bool = True,
 ) -> Invoice:
     """TD04 credit note linked to a transmitted invoice (ADR-0009: the
-    only post-emission correction). Copies the parent's lines."""
+    only post-emission correction). Copies the parent's lines.
+    ``inherit_payment_defaults`` is ``create_draft``'s."""
     grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     purpose = validate_purpose(purpose)
     parent = await load_invoice(session, grant=grant, org_id=org_id, invoice_id=parent_invoice_id)
@@ -2759,6 +2761,7 @@ async def create_credit_note(
         kind=InvoiceKind.credit_note,
         parent_invoice_id=parent.id,
         clock=clock,
+        inherit_payment_defaults=inherit_payment_defaults,
     )
     for ln in await load_lines(session, grant=grant, org_id=org_id, invoice_id=parent.id):
         # The note was created in this transaction and nobody else can see
