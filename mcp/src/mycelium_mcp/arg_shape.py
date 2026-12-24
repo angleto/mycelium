@@ -63,15 +63,25 @@ def closed_schema(schema: Mapping[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def _closest(key: str, accepted: Sequence[str]) -> str | None:
+def _closest(key: str, accepted: Sequence[str], required: Collection[str] = ()) -> str | None:
     """The published key a slip most plausibly meant: same letters in another
-    case or with ``-`` for ``_`` first, then a close spelling."""
+    case or with ``-`` for ``_`` first, then a close spelling, then the one
+    required key it is the beginning of."""
     folded = key.casefold().replace("-", "_")
     for a in accepted:
         if a.casefold() == folded:
             return a
     near = difflib.get_close_matches(key, accepted, n=1, cutoff=0.8)
-    return near[0] if near else None
+    if near:
+        return near[0]
+    # A short form is far from the word it shortens (``q`` against ``query``
+    # scores 0.33), so it is matched as what it is: the start of one key the
+    # call cannot do without, and of no other. Not of any published key: ``id``,
+    # written for the entity, begins the optional ``idempotency_key`` that 239
+    # tools take, and the example then carried the entity as a retry key (check
+    # of 24 December 2026).
+    starts = [a for a in accepted if a in required and a.casefold().startswith(folded)]
+    return starts[0] if len(starts) == 1 else None
 
 
 def _show(value: Any) -> str:
@@ -97,6 +107,8 @@ class Shape:
     #: known, or not the caller's to know, and then only ``injected`` is
     #: checked.
     accepted: Sequence[str] | None
+    #: Those of ``accepted`` a call must carry.
+    required: Collection[str] = ()
     #: Keys the surface supplies itself (the credential): the refusal says to
     #: omit them, and never repeats the value written for them.
     injected: Collection[str] = ()
@@ -136,7 +148,7 @@ def _corrected(
             )
         elif accepted is None:
             fixed[k] = v
-        elif (near := _closest(k, accepted)) is not None and near not in given:
+        elif (near := _closest(k, accepted, shape.required)) is not None and near not in given:
             reasons[k] = (
                 f"'{k}' is not an argument of {shape.tool}: did you mean '{near}'? "
                 "Argument names are case-sensitive"
@@ -196,7 +208,7 @@ def unknown_argument_error(
             ((k, v),) = strays.items()
             whole = _object(v)
             own = target.accepted is not None and (
-                k in target.accepted or _closest(k, target.accepted) is not None
+                k in target.accepted or _closest(k, target.accepted, target.required) is not None
             )
             if whole is not None and not own:
                 # ``args={...}`` with no ``arguments``: an object where one is
@@ -290,7 +302,12 @@ class ClosedArgsFastMCP(FastMCP):
         published = [p for p in tool.parameters.get("properties", {}) if p not in injected]
         return unknown_argument_error(
             arguments,
-            Shape(tool=name, accepted=published, injected=injected),
+            Shape(
+                tool=name,
+                accepted=published,
+                required=tool.parameters.get("required", ()),
+                injected=injected,
+            ),
             nested=self._nested_arguments.get(name),
         )
 
