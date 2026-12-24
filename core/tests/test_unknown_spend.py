@@ -12,12 +12,19 @@ Those below "what the first version missed" were observed failing on bb42905a,
 the first version of the change, which an independent review measured, but for
 the trigger's, whose subject is the migration and not the code.
 
-The three of the upgrade were observed failing on the first form of migration
-0134, on 2026-12-24.
+Those below "what the independent check found" were run on be5fda39, which has
+the second version, on 2026-12-24. Observed failing there: the two closes past
+the budget, a person's possession, and the limit of no credits, which read the
+text ``None``; and, above, the three of the upgrade, on the first form of
+migration 0134. The others held already, and each guards something an edit
+could lose unseen: planted faults in the count of the credits, in whose ended
+possessions count, in the trigger of 0134 and in what it writes were each seen
+by one of these tests.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import datetime as dt
 import os
@@ -38,6 +45,7 @@ from test_task_close_check import as_owner  # type: ignore[import-not-found]
 from test_verification_record import (  # type: ignore[import-not-found]
     AGENT,
     PERSON,
+    REPORT,
     _embedder,
     _Org,
     _org,
@@ -487,3 +495,227 @@ async def test_the_weekly_measure_counts_a_task_once(_embedder: None) -> None:
     await _held(o, second, None)
     after = this_week()
     assert after == before + 1
+
+
+# ----- what the independent check found --------------------------------------
+
+
+async def test_an_agent_that_closes_the_task_past_its_budget_asks_nothing(
+    _embedder: None,
+) -> None:
+    """The check that closes the work spends the rest of the budget: there is
+    nothing left to spend on, and a finished task waited for a person."""
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    author, checker = await o.worker("a"), await o.worker("b")
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author, cost=PossessionCost(tokens=600))
+    await o.take(task_id, checker)
+    await o.move(AGENT, task_id, "closed", checker, report=REPORT, cost=PossessionCost(tokens=600))
+    st = await _state(o, task_id)
+    assert (st.spend.tokens, st.checks.tokens) == (1200, "exceeded")
+    assert st.escalations == []
+
+
+async def test_a_person_who_closes_a_task_waiting_for_its_budget_is_not_asked_again(
+    _embedder: None,
+) -> None:
+    """The close is the decision, with a possession live or not."""
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    await _held(o, task_id, PossessionCost(tokens=1000))
+    assert len((await _state(o, task_id)).escalations) == 1
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+    await o.move(PERSON, task_id, "checking")
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+    await o.move(PERSON, task_id, "closed")
+    st = await _state(o, task_id)
+    assert [e for e in st.escalations if e.resolved_at is None] == []
+    assert len(st.escalations) == 1
+
+
+async def test_a_person_s_possession_records_no_unknown_budget(_embedder: None) -> None:
+    """The weekly measure counts the tasks an agent left unknown that week: a
+    person's possession ending on one counted it again."""
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    await _held(o, task_id, None)
+    assert len(await _recorded(o, task_id)) == 1
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+    await o.move(PERSON, task_id, "checking")
+    assert (await _state(o, task_id)).checks.tokens == UNKNOWN
+    assert len(await _recorded(o, task_id)) == 1
+
+
+async def test_what_a_person_took_and_gave_back_is_not_an_undeclared_cost(
+    _embedder: None,
+) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=task_id)
+        await leases_svc.release(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, reason=LeaseRelease.explicit
+        )
+    st = await _state(o, task_id)
+    assert (st.spend.tokens, st.spend.possessions, st.checks.tokens) == (0, 0, "within")
+    assert await _recorded(o, task_id) == []
+
+
+async def test_a_limit_of_no_credits_reached_by_an_unknown_spend_names_no_amount(
+    _embedder: None,
+) -> None:
+    """The amount spent was stored as the text "None"."""
+    o = await _org()
+    task_id = await _started(o)
+    await _held(o, task_id, None)
+    await _limit(o, task_id, tokens=0, credits=Decimal(0))
+    st = await _state(o, task_id)
+    assert st.checks.credits == "exceeded"
+    assert st.escalations[0].detail["over"] == {
+        "tokens": {"spent": None, "budget": 0},
+        "credits": {"spent": None, "budget": "0"},
+    }
+
+
+async def test_tokens_and_credits_are_judged_each_by_its_own_count(_embedder: None) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000, credits=Decimal(5))
+    await _held(o, task_id, PossessionCost(tokens=10))
+    st = await _state(o, task_id)
+    assert (st.checks.tokens, st.checks.credits) == ("within", UNKNOWN)
+    assert (st.spend.tokens, st.spend.credits) == (10, None)
+    assert await _recorded(o, task_id) == [{"undeclared": {"credits": 1}, "possessions": 1}]
+    await _held(o, task_id, PossessionCost(credits=Decimal("4.9999")))
+    st = await _state(o, task_id)
+    assert (st.checks.tokens, st.checks.credits) == (UNKNOWN, UNKNOWN)
+    assert (await _recorded(o, task_id))[1]["undeclared"] == {"tokens": 1, "credits": 1}
+    await _held(o, task_id, PossessionCost(credits=Decimal("0.0001")))
+    st = await _state(o, task_id)
+    assert st.checks.credits == "exceeded"
+    assert [set(e.detail["over"]) for e in st.escalations] == [{"credits"}]
+
+
+async def test_one_token_below_the_limit_is_within_it_until_a_cost_is_missing(
+    _embedder: None,
+) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    await _held(o, task_id, PossessionCost(tokens=999))
+    st = await _state(o, task_id)
+    assert (st.checks.tokens, st.escalations) == ("within", [])
+    await _held(o, task_id, None)
+    st = await _state(o, task_id)
+    assert (st.checks.tokens, st.escalations) == (UNKNOWN, [])
+
+
+async def test_a_checker_s_possession_counts_and_a_reopened_round_goes_on_from_it(
+    _embedder: None,
+) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    author, checker = await o.worker("a"), await o.worker("b")
+    await o.take(task_id, author)
+    await o.move(AGENT, task_id, "checking", author, cost=PossessionCost(tokens=100))
+    await o.take(task_id, checker)
+    await o.move(AGENT, task_id, "closed", checker, report=REPORT)
+    st = await _state(o, task_id)
+    assert (st.spend.tokens, st.spend.possessions, st.spend.tokens_undeclared) == (100, 2, 1)
+    # The close escalates nothing and still records that the limit is unknown.
+    assert await _recorded(o, task_id) == [{"undeclared": {"tokens": 1}, "possessions": 2}]
+    await o.move(PERSON, task_id, "working")
+    await _held(o, task_id, PossessionCost(tokens=1))
+    st = await _state(o, task_id)
+    assert (st.spend.tokens, st.spend.possessions, st.checks.tokens) == (101, 3, UNKNOWN)
+
+
+async def test_ends_at_once_of_one_possession_record_it_once(_embedder: None) -> None:
+    """Two releases and two sweeps of one possession, four times over."""
+    o = await _org()
+    for _ in range(4):
+        task_id = await _started(o, tokens=1000)
+        worker = await o.worker(uuid.uuid4().hex[:6])
+        await o.take(task_id, worker)
+        await asyncio.gather(
+            _released(o, task_id, worker),
+            _swept(o, task_id, worker),
+            _released(o, task_id, worker),
+            _swept(o, task_id, worker),
+            return_exceptions=True,
+        )
+        assert len(await _recorded(o, task_id)) == 1
+
+
+async def test_a_worker_deleted_while_it_holds_leaves_the_spend_unknown(_embedder: None) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    worker = await o.worker("w")
+    await o.take(task_id, worker)
+    _sql("DELETE FROM agent_workers WHERE id = :w", w=worker)
+    st = await _state(o, task_id)
+    assert (st.spend.held, st.checks.tokens) == (True, UNKNOWN)
+    await _swept(o, task_id, worker)
+    st = await _state(o, task_id)
+    assert (st.spend.held, st.spend.tokens, st.spend.tokens_undeclared) == (False, None, 1)
+    assert await _recorded(o, task_id) == [{"undeclared": {"tokens": 1}, "possessions": 1}]
+
+
+async def test_the_guard_of_0134_refuses_all_that_the_one_of_0063_did(_embedder: None) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    worker = await o.worker("w")
+    await o.take(task_id, worker)
+    cost = PossessionCost(tokens=5, credits=Decimal(1))
+    await o.move(AGENT, task_id, "checking", worker, cost=cost)
+    for change in (
+        "acquired_at = now() - interval '1 day'",
+        "work_round = work_round + 1",
+        "in_station = NOT in_station",
+        "by_model = NOT by_model",
+        "cost_tokens = 4",
+        "cost_tokens = NULL",
+        "cost_tokens = -1",
+        "cost_credits = 0.5",
+        "cost_credits = NULL",
+        "released_at = now() + interval '1 day'",
+        "release_reason = 'expired'",
+        "expires_at = now() + interval '9 day'",
+        "renewed_at = now()",
+        "holder_worker_id = gen_random_uuid()",
+        "holder_user_id = gen_random_uuid()",
+        "holder_identity_id = gen_random_uuid()",
+        "state_id = gen_random_uuid()",
+    ):
+        with pytest.raises(DBAPIError, match=r"a lease|a released"):
+            _sql(
+                f"UPDATE task_leases SET {change} WHERE task_id = :t",  # noqa: S608 - literals above
+                t=task_id,
+            )
+
+
+async def test_a_lease_born_with_a_flag_of_its_own_is_given_the_callers(_embedder: None) -> None:
+    """The owner's session has no caller, so what it takes is no model's."""
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    _sql(
+        "INSERT INTO task_leases (id, org_id, task_id, state_id, expires_at, by_model, cost_tokens)"
+        " SELECT gen_random_uuid(), org_id, id, state_id, now() + interval '1 hour', true, 9"
+        " FROM tasks WHERE id = :t",
+        t=task_id,
+    )
+    st = await _state(o, task_id)
+    assert (st.spend.tokens, st.spend.held) == (0, False)
+
+
+async def test_the_application_role_may_not_write_who_took_a_lease(_embedder: None) -> None:
+    o = await _org()
+    task_id = await _started(o, tokens=1000)
+    await _held(o, task_id, None)
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with o.session(PERSON) as s:  # type: ignore[attr-defined]
+            await s.execute(
+                text("UPDATE task_leases SET by_model = false WHERE task_id = :t"), {"t": task_id}
+            )

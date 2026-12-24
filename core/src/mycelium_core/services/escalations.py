@@ -766,11 +766,16 @@ async def refuse_renewal(
 
 
 def _exhausted(task: Task, spend: Spend, checks: BudgetChecks) -> dict[str, Any] | None:
+    """The limits the spend reached, or None. ``spent`` is None where nobody
+    declared any and the limit is zero, which anything reaches."""
     over: dict[str, Any] = {}
     if checks.tokens is BudgetCheck.exceeded:
         over["tokens"] = {"spent": spend.tokens, "budget": task.budget_tokens}
     if checks.credits is BudgetCheck.exceeded:
-        over["credits"] = {"spent": str(spend.credits), "budget": str(task.budget_credits)}
+        over["credits"] = {
+            "spent": None if spend.credits is None else str(spend.credits),
+            "budget": str(task.budget_credits),
+        }
     if checks.seconds is BudgetCheck.exceeded:
         over["seconds"] = {"spent": spend.seconds, "budget": task.budget_seconds}
     return over or None
@@ -779,8 +784,8 @@ def _exhausted(task: Task, spend: Spend, checks: BudgetChecks) -> dict[str, Any]
 async def record_unknown_budget(
     session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID
 ) -> None:
-    """Record on the task that a possession ended and left a limit that cannot
-    be checked. Called where a possession ends and nowhere else
+    """Record on the task that a model's possession ended and left a limit
+    that cannot be checked. Called where one ends and nowhere else
     (``task_leases._end_leases``), so there is at most one for each, however
     it ended. No actor: the server observed it. No amount goes in it: the log
     is not behind the grant that shows amounts (docs/adr/0109).
@@ -824,6 +829,8 @@ async def after_spend(
     nothing says the limit was reached. A move that ends the work escalates
     nothing: there is nothing left to spend on. The escalation names the
     worker of the call; ``on_behalf_of`` only for the sweep (``_raise``)."""
+    if ends_work:
+        return None
     task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one()
     if task.budget_tokens is None and task.budget_credits is None and task.budget_seconds is None:
         return None

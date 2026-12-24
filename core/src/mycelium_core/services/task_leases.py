@@ -351,7 +351,9 @@ async def _end_leases(
     ``cost`` is what the holder reports as it ends. It is written with the
     end, so what the task spent is complete when a budget the end left
     unknown is recorded, here and for every path that ends a possession
-    (``escalations.record_unknown_budget``).
+    (``escalations.record_unknown_budget``). A person's possession leaves
+    nothing unknown: recording it counted again, in the week it ended, a task
+    an agent had left unknown before.
     """
     if not lease_ids:
         return set()
@@ -374,13 +376,14 @@ async def _end_leases(
                 version=TaskLease.version + 1,
                 **reported,
             )
-            .returning(TaskLease.id, TaskLease.org_id, TaskLease.task_id)
+            .returning(TaskLease.id, TaskLease.org_id, TaskLease.task_id, TaskLease.by_model)
             .execution_options(synchronize_session="fetch")
         )
     ).all()
-    for _, org_id, task_id in ended:
-        await escalations_svc.record_unknown_budget(session, org_id=org_id, task_id=task_id)
-    return {lease_id for lease_id, _, _ in ended}
+    for _, org_id, task_id, by_model in ended:
+        if by_model:
+            await escalations_svc.record_unknown_budget(session, org_id=org_id, task_id=task_id)
+    return {lease_id for lease_id, *_ in ended}
 
 
 async def _log_expiry(
