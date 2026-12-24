@@ -151,12 +151,6 @@ An earlier measurement truncated every chunk at 512 tokens, while 490 of the
 0.035. At 2048 tokens the same thresholds give 97/103 = 0.942, which is why
 they were measured again.
 
-**To be measured again (2026-12-23, task c0fe1545).** Since that date the note's
-title is indexed with its first part, so the head chunk of a note whose text
-does not already open with its title has a different vector from the one these
-figures were taken on. The effect on the thresholds has not been measured. The
-script composes the text the same way, so running it again measures it.
-
 Not measured: a language model through the gateway. It would send transcripts
 to a third party, and the measurement above does not show that it is needed
 before the feedback says so.

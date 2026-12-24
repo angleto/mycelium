@@ -157,6 +157,7 @@ from mycelium_core.models.note_part import NotePart, NotePartTrash, NotePartUISt
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.note_pin import NotePin
 from mycelium_core.models.note_tag import NoteTag
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.notification import (
     Notification,
     NotificationChannelKind,
@@ -370,6 +371,7 @@ __all__ = [
     "NoteStatus",
     "NoteTag",
     "NoteTaskLink",
+    "NoteTitleIndexPointer",
     "NoteTurn",
     "Notification",
     "NotificationChannelKind",

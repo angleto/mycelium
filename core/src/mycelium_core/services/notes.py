@@ -969,13 +969,13 @@ async def _note_set(
         edit_session_id=edit_session_id,
         restored_from=restored_from,
     )
-    if "title" in values:
-        # The title is indexed with the note's first part, and the UPDATE above
-        # is a Core one on ``Note``, which marks no part. Lazy import:
+    if "title" in values or "index_scope" in values:
+        # The UPDATE above is a Core one, which fires no mapper event, and the
+        # index of the title follows both columns (docs/adr/0133). Lazy import:
         # ``note_search`` imports this module.
-        from mycelium_core.services import note_search
+        from mycelium_core.services import note_title_search
 
-        await note_search.mark_note_parts_dirty(session, note_id=note_id)
+        note_title_search.mark_note_title_dirty(session, note_id)
     return new_version
 
 
@@ -2339,11 +2339,11 @@ async def gdpr_erase_note(
     """Cascade: memory blobs (by note provenance) + note + turns. The
     S3 audio_ref is returned for the caller/worker to delete.
 
-    Two provenance shapes are erased: the legacy note-level blob
-    (``source_kind='note'``, written by older transcribes) and the
-    per-part search blobs (``source_kind='note_part'``) that the note
-    search index (services.note_search) now writes for every part. Both
-    must go so an erase leaves no embedding behind.
+    Every provenance shape is erased: the legacy note-level blob
+    (``source_kind='note'``, written by older transcribes), the per-part
+    search blobs (``source_kind='note_part'``, services.note_search), the
+    title's (``'note_title'``, services.note_title_search) and those of the
+    annotations. All must go so an erase leaves no embedding behind.
 
     Trashed parts (``note_part_trash``, migration 0089) hold bodies too;
     they go with the note row via the FK CASCADE, and their blobs were
@@ -2392,10 +2392,15 @@ async def gdpr_erase_note(
             source_id=str(pid),
         )
     # The annotations on its parts die with them, and their blobs quote the
-    # note as much as the parts do (docs/adr/0120).
+    # note as much as the parts do (docs/adr/0120); its title has a blob of
+    # its own (docs/adr/0133).
     from mycelium_core.services import comment_search as _comment_search
+    from mycelium_core.services import note_title_search as _note_title_search
 
-    for kind, sid in await _comment_search.sources_of_parts(session, part_ids):
+    for kind, sid in [
+        *_note_title_search.sources_of_notes([note_id]),
+        *await _comment_search.sources_of_parts(session, part_ids),
+    ]:
         blobs_deleted += await memory_svc.gdpr_erase(
             session, org_id=org_id, actor_id=actor_id, source_kind=kind, source_id=sid
         )

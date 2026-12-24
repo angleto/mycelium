@@ -95,14 +95,7 @@ async def test_update_part_reembeds_on_text_change(_embedder: None) -> None:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         note = await nt.create_note(
-            s,
-            org_id=org,
-            actor_id=user,
-            kind=NoteKind.text,
-            # Named, because an unnamed note takes its title from this text and
-            # the title stays in the index when the text goes.
-            title="Versions",
-            text="first version",
+            s, org_id=org, actor_id=user, kind=NoteKind.text, text="first version"
         )
         nid = note.id
     async with tenant_session(str(org), str(user)) as s:

@@ -12,12 +12,11 @@ part indexed before the indexer chunked anything holds ONE blob, and
 above the chunker threshold that blob is the head of the part presented
 as the whole of it. It re-indexes those through the same resync, which is
 the only path that keeps the pointer set and the blob set one thing.
-The third gives the note's title to first parts indexed before the title
-went with them, which no edit of the part would otherwise bring about.
-The fourth (migration 0090) indexes the comments and annotations written
+The third (migration 0090) indexes the comments and annotations written
 before comments were indexed (docs/adr/0120), through the resync the
-comment listener runs. All four passes are idempotent and none re-embeds
-what it has already finished with.
+comment listener runs. The fourth (migration 0132) indexes the note titles
+written before a title was indexed (docs/adr/0133). All passes are
+idempotent and none re-embeds what it has already finished with.
 
 Unlike ``task_search_backfill`` there is no separate embedding-backfill
 call here: keyword-only blobs (embedder timed out) are re-embedded
@@ -43,7 +42,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_checkpoint, tenant_session
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
-from mycelium_core.services import comment_search, note_search
+from mycelium_core.services import comment_search, note_search, note_title_search
 
 _log = logging.getLogger("mycelium.worker.note_search")
 
@@ -87,7 +86,7 @@ async def _drain(
     org_id: uuid.UUID,
     parts_per_tick: int = _PARTS_PER_TICK,
 ) -> tuple[int, int]:
-    """Both passes, ONE PART PER TRANSACTION, committing in between.
+    """Every pass, ONE PART PER TRANSACTION, committing in between.
 
     The transaction boundary is the whole point of this function, and it
     is here rather than inside the services because the caller owns the
@@ -142,17 +141,7 @@ async def _drain(
         if sweep.rechunked:
             await tenant_checkpoint(session)
 
-    # Third pass: first parts indexed before the note's title went with them.
-    after = None
-    while indexed + rechunked < parts_per_tick:
-        titles = await note_search.run_title_backfill(session, batch_size=1, after_id=after)
-        if titles.last_examined is None:
-            break
-        after = titles.last_examined
-        indexed += titles.indexed
-        await tenant_checkpoint(session)
-
-    # Fourth pass: comments and annotations written before they were indexed
+    # Third pass: comments and annotations written before they were indexed
     # (migration 0090, docs/adr/0120). Same unit, one comment per
     # transaction, and the same budget per comment as per part, so the same
     # lock_timeout argument holds. It shares the tick's ceiling.
@@ -164,6 +153,18 @@ async def _drain(
         comment_cursor = comments.last
         indexed += comments.indexed
         if comments.indexed:
+            await tenant_checkpoint(session)
+
+    # Fourth pass: the titles of the notes written before a title was indexed
+    # (migration 0132, docs/adr/0133). One note per transaction, same ceiling.
+    title_cursor = None
+    while indexed + rechunked < parts_per_tick:
+        titles = await note_title_search.run_backfill(session, batch_size=1, after=title_cursor)
+        if titles.last is None:
+            break
+        title_cursor = titles.last
+        indexed += titles.indexed
+        if titles.indexed:
             await tenant_checkpoint(session)
 
     _log.debug("note-search drain org=%s indexed=%d rechunked=%d", org_id, indexed, rechunked)

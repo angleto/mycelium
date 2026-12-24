@@ -1022,7 +1022,7 @@ async def hard_delete_soft_deleted(
         ]
     # The comments of those tasks and parts go by the same cascade, and their
     # blobs are known only by provenance once they have (docs/adr/0120).
-    from mycelium_core.services import comment_search
+    from mycelium_core.services import comment_search, note_title_search
 
     comment_sources = await comment_search.sources_of_tasks(session, task_ids)
     comment_sources += await comment_search.sources_of_parts(session, part_ids)
@@ -1048,7 +1048,10 @@ async def hard_delete_soft_deleted(
             {"ids": [str(n) for n in note_ids]},
         )
     await erase_blobs_for_sources(
-        session, sources=[("note_part", str(p)) for p in part_ids] + comment_sources
+        session,
+        sources=[("note_part", str(p)) for p in part_ids]
+        + note_title_search.sources_of_notes(note_ids)
+        + comment_sources,
     )
     if task_blob_ids:
         await session.execute(

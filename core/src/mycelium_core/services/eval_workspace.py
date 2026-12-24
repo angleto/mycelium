@@ -50,11 +50,12 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 
 SOURCE_KIND_WSEVAL = "wseval"
 GENERATION_MATRIX_V1 = {
@@ -1241,12 +1242,17 @@ async def ingest_workspace(
 async def resolve_unit_blobs(
     session: AsyncSession, *, org_id: uuid.UUID, note_id: uuid.UUID
 ) -> list[uuid.UUID]:
-    """Blob ids serving a note unit (via the note_search index pointers)."""
+    """Blob ids serving a note unit (its parts' and its title's, via the
+    index pointers)."""
     rows = (
         await session.execute(
-            select(NotePartIndexPointer.blob_id).where(
-                NotePartIndexPointer.org_id == org_id,
-                NotePartIndexPointer.note_id == note_id,
+            union_all(
+                *(
+                    select(pointer.blob_id).where(
+                        pointer.org_id == org_id, pointer.note_id == note_id
+                    )
+                    for pointer in (NotePartIndexPointer, NoteTitleIndexPointer)
+                )
             )
         )
     ).scalars()

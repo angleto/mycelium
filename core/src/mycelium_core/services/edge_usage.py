@@ -58,12 +58,13 @@ import datetime
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_edge_usage import NoteEdgeUsage
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.retrieval_trace import RetrievalTrace
 from mycelium_core.services.graph import _pair_key
 from mycelium_core.services.note_effective import effective_note_clause
@@ -102,9 +103,13 @@ async def _blob_to_note(
         return {}
     rows = (
         await session.execute(
-            select(NotePartIndexPointer.blob_id, NotePartIndexPointer.note_id).where(
-                NotePartIndexPointer.org_id == org_id,
-                NotePartIndexPointer.blob_id.in_(blob_ids),
+            union_all(
+                *(
+                    select(pointer.blob_id, pointer.note_id).where(
+                        pointer.org_id == org_id, pointer.blob_id.in_(blob_ids)
+                    )
+                    for pointer in (NotePartIndexPointer, NoteTitleIndexPointer)
+                )
             )
         )
     ).all()

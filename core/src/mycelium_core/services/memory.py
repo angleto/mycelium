@@ -55,6 +55,7 @@ from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
@@ -923,7 +924,7 @@ async def _wants_agent_channel(session: AsyncSession, tag_ids: set[uuid.UUID]) -
 def is_free_memory() -> ColumnElement[bool]:
     """The blob is a free memory, not the index of something.
 
-    A task, a note part and a comment are indexed as blobs in this table,
+    A task, a note part, a note title and a comment are indexed as blobs in this table,
     each bound to its source by a pointer row and rewritten by the next sync
     of that source. Such a blob is not a memory a caller wrote: merging into
     it is overwritten by that sync, deleting it as a copy unindexes its
@@ -936,7 +937,12 @@ def is_free_memory() -> ColumnElement[bool]:
     return and_(
         *(
             ~select(pointer.blob_id).where(pointer.blob_id == MemoryBlob.id).exists()
-            for pointer in (TaskIndexPointer, NotePartIndexPointer, CommentIndexPointer)
+            for pointer in (
+                TaskIndexPointer,
+                NotePartIndexPointer,
+                NoteTitleIndexPointer,
+                CommentIndexPointer,
+            )
         )
     )
 

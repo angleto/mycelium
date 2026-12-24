@@ -27,10 +27,11 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, select, union_all
 
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.services import graph_local
 from mycelium_core.services.retrieval.types import Candidate, RetrievalContext, Stage
 
@@ -150,9 +151,13 @@ class GraphProximityStage(Stage):
             return []
         rows = (
             await ctx.session.execute(
-                select(NotePartIndexPointer.blob_id, NotePartIndexPointer.note_id).where(
-                    NotePartIndexPointer.org_id == ctx.org_id,
-                    NotePartIndexPointer.blob_id.in_(blob_ids),
+                union_all(
+                    *(
+                        select(pointer.blob_id, pointer.note_id).where(
+                            pointer.org_id == ctx.org_id, pointer.blob_id.in_(blob_ids)
+                        )
+                        for pointer in (NotePartIndexPointer, NoteTitleIndexPointer)
+                    )
                 )
             )
         ).all()
@@ -170,7 +175,7 @@ class GraphProximityStage(Stage):
     async def _blobs_for_notes(
         ctx: RetrievalContext, note_rank: dict[uuid.UUID, int]
     ) -> dict[uuid.UUID, int]:
-        """Every indexed blob of the reached notes that the search's own
+        """Every indexed part blob of the reached notes that the search's own
         perimeter and tag filters admit, carrying its note's graph rank.
 
         A link crosses projects, so the walk does too; what it injects goes

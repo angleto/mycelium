@@ -4008,8 +4008,8 @@ class SearchIn(BaseModel):
 class SearchHit(BaseModel):
     """One row in the unified search response. The entity ref depends on
     ``kind``: ``task_id`` for ``kind='task'`` (via ``task_index_pointer``),
-    ``note_id`` + ``part_id`` for ``kind='note'`` (via
-    ``note_part_index_pointer``), neither for an opaque ``kind='blob'``.
+    ``note_id`` for ``kind='note'``, with ``part_id`` unless only the note's
+    title matched, neither for an opaque ``kind='blob'``.
     The ``blob_id`` is always the underlying memory row. ``snippet`` is
     the server-side ``ts_headline`` extract; ``title`` is the task/note
     title when applicable, otherwise None.

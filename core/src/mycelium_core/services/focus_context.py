@@ -19,7 +19,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import DomainError, NotFoundError
@@ -28,6 +28,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.services import graph as graph_svc
 from mycelium_core.services import graph_local
 from mycelium_core.services import memory as memory_svc
@@ -270,8 +271,8 @@ async def _retrieval_ranks(
     limit: int,
 ) -> dict[uuid.UUID, int]:
     """Map the hybrid retrieval ranking for ``query`` back to note ids (via
-    the note-part index pointer), keeping the best rank per note. Notes are
-    first-class retrieval hits (their parts are indexed as blobs), so this is
+    the index pointers), keeping the best rank per note. Notes are first-class
+    retrieval hits (their parts and titles are indexed as blobs), so this is
     a note-space ranking despite retrieve() working over blobs."""
     hits = await memory_svc.retrieve(
         session,
@@ -287,8 +288,11 @@ async def _retrieval_ranks(
     blob_ids = [h.blob.id for h in hits]
     rows = (
         await session.execute(
-            select(NotePartIndexPointer.blob_id, NotePartIndexPointer.note_id).where(
-                NotePartIndexPointer.blob_id.in_(blob_ids)
+            union_all(
+                *(
+                    select(pointer.blob_id, pointer.note_id).where(pointer.blob_id.in_(blob_ids))
+                    for pointer in (NotePartIndexPointer, NoteTitleIndexPointer)
+                )
             )
         )
     ).all()

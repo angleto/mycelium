@@ -5,8 +5,8 @@ The note-part analogue of ``services.task_search``. Decision 2026-06-09
 pipeline (``memory_blobs``: FTS generated + pgvector + RRF) without a
 parallel index, indexed PER PART so each part re-embeds independently.
 The binding is held by ``note_part_index_pointer``; the indexed text is
-the part's ``title || body``, and for the first part of a note the note's
-own title above them.
+the part's ``title || body``. The title of the NOTE is its own source,
+kept by ``note_title_search`` (docs/adr/0133).
 
 Why per-part (not per-note): a long note is several parts; editing one
 part should not re-embed the whole note, and the chunked-append path
@@ -65,27 +65,15 @@ import asyncio
 import datetime as dt
 import hashlib
 import logging
-import re
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from sqlalchemy import (
-    ColumnElement,
-    ScalarSelect,
-    Select,
-    and_,
-    delete,
-    event,
-    func,
-    select,
-    union_all,
-    update,
-)
+from sqlalchemy import Select, delete, event, func, select, union_all, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import InstrumentedAttribute, Session, aliased, object_session
+from sqlalchemy.orm import Session, object_session
 
 from mycelium_core.embed_dims import EMBED_DIM
 from mycelium_core.embedder import Embedder, EmbedResult, EmbedSide, get_embedder
@@ -95,6 +83,7 @@ from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.services import body_references, comment_search
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.chunker import (
@@ -110,7 +99,6 @@ logger = logging.getLogger(__name__)
 
 _DIRTY_KEY = "note_search_dirty"
 _DELETED_KEY = "note_search_deleted"
-_DIRTY_NOTES_KEY = "note_search_dirty_notes"
 # Budget for the WHOLE part, shared across its chunks: see embed_chunks.
 _EMBED_TIMEOUT_S = 2.0
 # Ceiling on embed CALLS per part per commit. The deadline alone does not
@@ -193,55 +181,15 @@ def _part_after_delete(  # pyright: ignore[reportUnusedFunction]
 # ---------------------------------------------------------------- rendering
 
 
-#: Every character Python calls a space, spelled out: ``run_title_backfill``
-#: hands the same class to PostgreSQL, whose own ``\s`` and ``btrim`` stop at
-#: other characters (a trailing tab or a no-break space, checked 2026-12-24).
-_SPACES = f"[{''.join(c for c in map(chr, range(0x3001)) if c.isspace())}]+"
-
-
-def _one_line(title: str | None) -> str:
-    return re.sub(_SPACES, " ", title or "").strip(" ")
-
-
-def _line_key(line: str) -> str:
-    """A line as it is compared with a title: spaces folded, heading mark off."""
-    return _one_line(line).lstrip("# ")
-
-
-def render_part_for_search(part: NotePart, note_title: str | None = None) -> str:
+def render_part_for_search(part: NotePart) -> str:
     """Title (if any) then body. The title is the user-facing label;
     including it lets a search match a part by its heading even when the
-    body is terse.
-
-    ``note_title`` is the title of the note, given for its FIRST part only
-    (``_load_part``). Nothing indexed it before 2026-12-23, so a note was found
-    by its title only when some part repeated it. Measured on 169 notes of one
-    workspace that day, on the exact-word ranking alone: asked for their whole
-    title, 160 notes were not matched at all and 1 is now; asked for its first
-    words (at most five), the note is in the first three for 120 where it was
-    for 35.
-
-    Two alternatives were rejected. The title on every part: it would match as
-    many blobs as the note has parts and fill a list that is not grouped by
-    note (``memory_search``). Ranking first the texts whose opening LINE holds
-    the query: 128 instead of 120, for a change to the order of every search,
-    tasks and comments included. So a note that quotes another's title word for
-    word still ties with it on words.
-
-    A text whose first line IS the title is left as it is: its vector and its
-    word counts do not move. The whole line and not its beginning, because the
-    index holds words: a body that opens with ``Planimetry`` does not answer
-    for the title ``Plan``, nor ``Release 2.6.16`` for ``Release 2.6``.
-
-    Not covered: a note with a title and no text has no part, so nothing here
-    carries its title."""
+    body is terse."""
     title = (part.title or "").strip()
     body = part.body or ""
-    text = f"{title}\n\n{body}".strip() if title else body.strip()
-    heading = _one_line(note_title)
-    if _line_key(heading) in ("", _line_key(text.split("\n", 1)[0])):
-        return text
-    return f"{heading}\n\n{text}".strip()
+    if title:
+        return f"{title}\n\n{body}".strip()
+    return body.strip()
 
 
 def content_hash(text: str) -> str:
@@ -298,16 +246,12 @@ async def flush_note_search_dirty(session: AsyncSession) -> None:
     info = session.sync_session.info
     deleted_ids: set[uuid.UUID] = info.pop(_DELETED_KEY, set())
     dirty_ids: set[uuid.UUID] = info.pop(_DIRTY_KEY, set())
-    dirty_notes: set[uuid.UUID] = info.pop(_DIRTY_NOTES_KEY, set())
     dirty_ids -= deleted_ids
-    if not deleted_ids and not dirty_ids and not dirty_notes:
+    if not deleted_ids and not dirty_ids:
         return
     from mycelium_core.db import index_maintenance_scope
 
     try:
-        # The resync reads rows again from the database, so what the session
-        # still holds goes there first; here, inside the caller's perimeter.
-        await session.flush()
         # Org-scoped maintenance, not the caller's project perimeter: see
         # ``db.index_maintenance_scope``. Inside the ``try`` and after the
         # early return, so an aborted transaction with nothing pending still
@@ -315,16 +259,8 @@ async def flush_note_search_dirty(session: AsyncSession) -> None:
         async with index_maintenance_scope(session):
             for part_id in deleted_ids:
                 await _drop_part_blobs(session, part_id)
-            # Every embed first, then the writes, which hold the notes' locks
-            # until the commit.
-            ahead = {pid: await _embed_ahead(session, pid) for pid in dirty_ids}
-            await _lock_notes_of_parts(session, dirty_ids, dirty_notes)
-            for note_id in dirty_notes:
-                # Asked again under the lock: a part committed since the note
-                # was marked may have been given a title that is now old.
-                dirty_ids.update(await _part_ids_of_note(session, note_id))
-            for part_id in dirty_ids - deleted_ids:
-                await _write_part_index(session, part_id, ahead.get(part_id))
+            for part_id in dirty_ids:
+                await _resync_part_blob(session, part_id)
     except InvalidRequestError as exc:
         logger.warning(
             "note-search resync skipped (session unusable, likely partial savepoint rollback): %s",
@@ -344,14 +280,7 @@ async def delete_part_index_now(session: AsyncSession, part_id: uuid.UUID) -> No
     no longer resolve the blobs to delete (it would orphan them).
 
     The part's annotations go in the same cascade, so their blobs are erased
-    here too, while the rows still say which they are (docs/adr/0120).
-
-    The part's row, which the caller deletes next, and then the note's lock,
-    before the first blob goes: an edit holds the row when it asks for the
-    lock, and a rename holds the lock when it asks for the blobs, so the other
-    orders deadlock."""
-    await session.execute(select(NotePart.id).where(NotePart.id == part_id).with_for_update())
-    await _lock_notes_of_parts(session, [part_id])
+    here too, while the rows still say which they are (docs/adr/0120)."""
     await _drop_part_blobs(session, part_id)
     await erase_blobs_for_sources(
         session, sources=await comment_search.sources_of_parts(session, [part_id])
@@ -391,24 +320,10 @@ async def _drop_part_blobs(session: AsyncSession, part_id: uuid.UUID) -> None:
 # ---------------------------------------------------------------- resync
 
 
-def _first_part_id(note_id: InstrumentedAttribute[uuid.UUID]) -> ScalarSelect[uuid.UUID]:
-    """The id of a note's first part, in the order ``list_parts`` shows them."""
-    first = aliased(NotePart)
-    return (
-        select(first.id)
-        .where(first.note_id == note_id)
-        .order_by(first.ord, first.id)
-        .limit(1)
-        .correlate_except(first)
-        .scalar_subquery()
-    )
-
-
 async def _load_part(
     session: AsyncSession, part_id: uuid.UUID
-) -> tuple[NotePart, IndexScope, str | None] | None:
-    """The part, the index scope of the note that owns it, and the note's
-    title when this is the note's first part (None for every other).
+) -> tuple[NotePart, IndexScope] | None:
+    """The part, plus the index scope of the note that owns it.
 
     The scope lives on ``notes`` while the indexed unit is the part, so
     the resync has to read across the two. It rides along in the load
@@ -427,25 +342,15 @@ async def _load_part(
     """
     row = (
         await session.execute(
-            select(
-                NotePart,
-                Note.index_scope,
-                Note.title,
-                NotePart.id == _first_part_id(NotePart.note_id),
-            )
+            select(NotePart, Note.index_scope)
             .outerjoin(Note, Note.id == NotePart.note_id)
             .where(NotePart.id == part_id)
-            .execution_options(populate_existing=True)
         )
     ).one_or_none()
     if row is None:
         return None
-    part, scope, title, is_first = row
-    return (
-        part,
-        IndexScope(scope) if scope is not None else IndexScope.org,
-        title if is_first else None,
-    )
+    part, scope = row
+    return part, IndexScope(scope) if scope is not None else IndexScope.org
 
 
 async def _load_pointers(session: AsyncSession, part_id: uuid.UUID) -> list[NotePartIndexPointer]:
@@ -456,7 +361,6 @@ async def _load_pointers(session: AsyncSession, part_id: uuid.UUID) -> list[Note
                 select(NotePartIndexPointer)
                 .where(NotePartIndexPointer.part_id == part_id)
                 .order_by(NotePartIndexPointer.chunk_index)
-                .execution_options(populate_existing=True)
             )
         )
         .scalars()
@@ -514,91 +418,17 @@ async def embed_chunks(chunks: Sequence[Chunk]) -> list[EmbeddedChunk]:
     return out
 
 
-@dataclass(frozen=True)
-class _Embedded:
-    """A text and the chunks embedded from it."""
-
-    text: str
-    chunks: list[EmbeddedChunk]
-
-
-async def _embed_text(text: str) -> _Embedded:
-    chunks = pick_chunker(namespace="note", text=text).chunks(text)
-    return _Embedded(text, await embed_chunks(chunks))
-
-
-async def _lock_notes_of_parts(
-    session: AsyncSession,
-    part_ids: Collection[uuid.UUID],
-    note_ids: Collection[uuid.UUID] = (),
-) -> None:
-    """One writer at a time for the index of a note, until the commit.
-
-    The indexed text comes from two rows, the note (its title) and the part,
-    and which part carries the title from the others' order. So commits can
-    change it without meeting on a row: a rename and an edit of the body,
-    which the web app sends as separate requests, a rename and a part put in
-    front, a sweep and an edit. Each read the other's old half, and the last to
-    write left it in the index for good (check of 24 December 2026). Whoever
-    comes second here reads what the first committed.
-
-    By note and not by part: a lock on each part left the title of a part put
-    in front during a rename, which neither commit knew the other had touched.
-    Not the note's row, which ``merge_notes`` holds while it waits for the
-    parts' rows that an edit holds here. In id order, so that two commits over
-    the same notes wait instead of deadlocking."""
-    of_parts = select(NotePart.note_id).where(NotePart.id.in_(part_ids))
-    for note_id in sorted({*(await session.execute(of_parts)).scalars(), *note_ids}):
-        key = f"note-search:{note_id}"
-        await session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
-
-
-async def _embed_ahead(
-    session: AsyncSession, part_id: uuid.UUID, *, rechunk: bool = False
-) -> _Embedded | None:
-    """The slow half of a resync, done before any lock is held: the vectors of
-    the text the part has now, or None when the index already says it."""
-    loaded = await _load_part(session, part_id)
-    if loaded is None:
-        return None
-    part, index_scope, note_title = loaded
-    if index_scope == IndexScope.none:
-        return None
-    text = render_part_for_search(part, note_title)
-    pointers = await _load_pointers(session, part_id)
-    if pointers and pointers[0].content_hash == content_hash(text) and not rechunk:
-        return None
-    return await _embed_text(text)
-
-
 async def _resync_part_blob(
     session: AsyncSession, part_id: uuid.UUID, *, rechunk: bool = False
-) -> bool:
-    """Bring the part's SET of index blobs in line with its text; whether the
-    set was written."""
-    ahead = await _embed_ahead(session, part_id, rechunk=rechunk)
-    await _lock_notes_of_parts(session, [part_id])
-    return await _write_part_index(session, part_id, ahead, rechunk=rechunk)
-
-
-async def _write_part_index(
-    session: AsyncSession,
-    part_id: uuid.UUID,
-    ahead: _Embedded | None,
-    *,
-    rechunk: bool = False,
-) -> bool:
-    """The fast half of a resync, under the note's lock: everything is read
-    again. ``ahead`` is used when the text is still the one it was made from;
-    otherwise the text is embedded here, once, and only then does a concurrent
-    writer wait for an embed.
+) -> None:
+    """Bring the part's SET of index blobs in line with its text.
 
     Four paths, gated on (a) whether the part has a pointer set and (b)
     the content hash, which is a property of the part and is carried on
     every row of the set (so the cheap path reads it off chunk 0, a
     lookup on a primary-key prefix):
       - part gone, or ``index_scope='none'``: erase the set by provenance
-      - no pointers: INSERT the set
+      - no pointers: chunk, embed, INSERT the set
       - pointers + same hash: skip (cheap path, no embed)
       - pointers + new hash: reconcile the set against the new chunking
 
@@ -612,8 +442,8 @@ async def _write_part_index(
         # Part is gone (hard delete that didn't go through after_delete,
         # e.g. a note-cascade DELETE). Clean the blobs/pointers too.
         await _drop_part_blobs(session, part_id)
-        return False
-    part, index_scope, note_title = loaded
+        return
+    part, index_scope = loaded
     if index_scope == IndexScope.none:
         # Before the content_hash short-circuit below, deliberately. A scope
         # flip leaves the rendered text identical, so the hash is unchanged
@@ -623,23 +453,23 @@ async def _write_part_index(
         # provenance rather than through the pointer, or a long part would
         # lose its head and keep chunks 1..N-1 indexed.
         await _drop_part_blobs(session, part_id)
-        return False
-    text_body = render_part_for_search(part, note_title)
+        return
+    text_body = render_part_for_search(part)
     new_hash = content_hash(text_body)
 
     pointers = await _load_pointers(session, part_id)
 
-    if pointers and pointers[0].note_id != part.note_id:
-        # ``merge_notes`` moved the part to another note. The set's ownership
-        # (note, project, tags) follows before its text is looked at: the text
-        # may be unchanged, or may have lost the title of the note it opened.
-        await _refresh_pointers_note(session=session, pointers=pointers, part=part)
-
     if pointers and pointers[0].content_hash == new_hash and not rechunk:
-        return False
+        # Text unchanged. ``merge_notes`` reparents a part (new note_id)
+        # without touching its body; refresh the set's ownership so the
+        # hits still resolve to -- and are project-scoped to -- the new
+        # note, without a needless re-embed.
+        if pointers[0].note_id != part.note_id:
+            await _refresh_pointers_note(session=session, pointers=pointers, part=part)
+        return
 
-    if ahead is None or ahead.text != text_body:
-        ahead = await _embed_text(text_body)
+    chunks = pick_chunker(namespace="note", text=text_body).chunks(text_body)
+    embedded = await embed_chunks(chunks)
     project_id = await project_of_note(session, note_id=part.note_id)
     tag_ids = await index_tag_ids(session, org_id=part.org_id, note_id=part.note_id)
 
@@ -648,7 +478,7 @@ async def _write_part_index(
             session=session,
             part=part,
             pointers=pointers,
-            embedded=ahead.chunks,
+            embedded=embedded,
             project_id=project_id,
             tag_ids=tag_ids,
             content_hash_value=new_hash,
@@ -657,12 +487,11 @@ async def _write_part_index(
         await _create_blob_set(
             session=session,
             part=part,
-            embedded=ahead.chunks,
+            embedded=embedded,
             project_id=project_id,
             tag_ids=tag_ids,
             content_hash_value=new_hash,
         )
-    return True
 
 
 async def project_of_note(session: AsyncSession, *, note_id: uuid.UUID) -> uuid.UUID | None:
@@ -946,11 +775,6 @@ async def _part_ids_of_note(session: AsyncSession, note_id: uuid.UUID) -> list[u
 async def mark_note_parts_dirty(session: AsyncSession, *, note_id: uuid.UUID) -> None:
     """Queue every part of a note for re-index at commit.
 
-    Called when something the parts' index text or scope depends on changes
-    on the NOTE: its scope, its title, or which part comes first (the title
-    goes with the first part). A part whose text did not change costs its
-    load and a hash, never an embed.
-
     The note-level half of the ``index_scope`` guard, for the flip
     itself. No mapper listener is registered on ``Note`` and the scope
     lives there, so the UPDATE that sets it marks nothing dirty: without
@@ -966,7 +790,6 @@ async def mark_note_parts_dirty(session: AsyncSession, *, note_id: uuid.UUID) ->
     an erase issued inline from a project-scoped request deletes the
     provenance and leaves the blob.
     """
-    session.sync_session.info.setdefault(_DIRTY_NOTES_KEY, set()).add(note_id)
     for pid in await _part_ids_of_note(session, note_id):
         mark_note_part_dirty(session, pid)
 
@@ -1009,9 +832,15 @@ async def rescope_note_blobs(
                     NotePartIndexPointer.note_id == note_id,
                     NotePartIndexPointer.org_id == org_id,
                 )
-                # Its annotations' blobs are in the note's perimeter too
-                # (docs/adr/0120).
-                .union(comment_search.blobs_of_notes([note_id]))
+                # Its title's blob and its annotations' blobs are in the
+                # note's perimeter too (docs/adr/0133, docs/adr/0120).
+                .union(
+                    select(NoteTitleIndexPointer.blob_id).where(
+                        NoteTitleIndexPointer.note_id == note_id,
+                        NoteTitleIndexPointer.org_id == org_id,
+                    ),
+                    comment_search.blobs_of_notes([note_id]),
+                )
             ),
         )
         .values(project_id=project_id)
@@ -1042,11 +871,16 @@ async def sync_note_blob_tags(
     from mycelium_core.models.note_tag import NoteTag
     from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag
 
-    # The parts' blobs and the note's annotations' blobs (docs/adr/0120),
-    # which carry the note's tags for the same reason.
+    # The parts' blobs, the title's (docs/adr/0133) and the note's annotations'
+    # (docs/adr/0120), which carry the note's tags for the same reason.
     blob_note = union_all(
         select(
             NotePartIndexPointer.blob_id, NotePartIndexPointer.org_id, NotePartIndexPointer.note_id
+        ),
+        select(
+            NoteTitleIndexPointer.blob_id,
+            NoteTitleIndexPointer.org_id,
+            NoteTitleIndexPointer.note_id,
         ),
         select(
             CommentIndexPointer.blob_id, CommentIndexPointer.org_id, CommentIndexPointer.note_id
@@ -1274,63 +1108,6 @@ async def rechunk_candidate_ids(
     return list((await session.execute(stmt)).scalars().all())
 
 
-class TitleSweep(NamedTuple):
-    """What one pass of the title sweep did; ``last_examined`` is passed back
-    as ``after_id``, for the reason given on :class:`RechunkSweep`."""
-
-    indexed: int
-    last_examined: uuid.UUID | None
-
-
-async def run_title_backfill(
-    session: AsyncSession, *, batch_size: int = 50, after_id: uuid.UUID | None = None
-) -> TitleSweep:
-    """Re-index first parts whose blob does not open with their note's title.
-
-    The back-catalogue of the indexer that left the title out: those parts
-    have a pointer and an unchanged body, so no other pass looks at them. The
-    predicate is ``render_part_for_search``'s own test for a title already
-    there, read on the first chunk, so a part this pass re-indexed stops
-    matching it. A first line that the chunker joined to the next ones (a
-    paragraph longer than a chunk) goes on matching: the cursor steps over it,
-    the hash makes it a load, and it is not counted as indexed."""
-
-    def key(line: ColumnElement[str]) -> ColumnElement[str]:  # ``_line_key``
-        return func.ltrim(func.btrim(func.regexp_replace(line, _SPACES, " ", "g"), " "), "# ")
-
-    title = key(func.coalesce(Note.title, ""))
-    stmt = (
-        select(NotePart.id)
-        .join(Note, Note.id == NotePart.note_id)
-        .join(
-            NotePartIndexPointer,
-            and_(
-                NotePartIndexPointer.part_id == NotePart.id,
-                NotePartIndexPointer.chunk_index == 0,
-            ),
-        )
-        .join(MemoryBlob, MemoryBlob.id == NotePartIndexPointer.blob_id)
-        .where(
-            Note.index_scope != IndexScope.none,
-            title != "",
-            key(func.split_part(MemoryBlob.text, "\n", 1)) != title,
-            NotePart.id == _first_part_id(NotePart.note_id),
-        )
-        .order_by(NotePart.id)
-        .limit(batch_size)
-    )
-    if after_id is not None:
-        stmt = stmt.where(NotePart.id > after_id)
-    part_ids = list((await session.execute(stmt)).scalars())
-    indexed = 0
-    for part_id in part_ids:
-        try:
-            indexed += await _resync_part_blob(session, part_id)
-        except Exception:
-            logger.exception("note-search title backfill failed for part_id=%s", part_id)
-    return TitleSweep(indexed, part_ids[-1] if part_ids else None)
-
-
 class RechunkSweep(NamedTuple):
     """What one pass of the rechunk sweep did, and where it got to.
 
@@ -1385,11 +1162,8 @@ async def run_rechunk_backfill(
             loaded = await _load_part(session, part_id)
             if loaded is None:
                 continue
-            part, _scope, note_title = loaded
-            if (
-                approx_tokens(render_part_for_search(part, note_title))
-                < get_chunk_threshold_tokens()
-            ):
+            part, _scope = loaded
+            if approx_tokens(render_part_for_search(part)) < get_chunk_threshold_tokens():
                 continue
             await _resync_part_blob(session, part_id, rechunk=True)
             rechunked += 1

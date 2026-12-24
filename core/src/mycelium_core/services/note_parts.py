@@ -434,9 +434,6 @@ async def create_part(
         note_id=note_id,
         changed_fields=[f"parts[{target_ord}]._create"],
     )
-    if ord is not None:
-        # The parts below moved down, and the first one carries the title.
-        await note_search.mark_note_parts_dirty(session, note_id=note_id)
     await audit.log(
         session,
         org_id=org_id,
@@ -902,8 +899,6 @@ async def trash_part(
     await note_search.delete_part_index_now(session, part_id)
     await session.execute(delete(NotePart).where(NotePart.id == part_id, NotePart.org_id == org_id))
     await session.flush()
-    # The next part may be the first one now, which carries the note's title.
-    await note_search.mark_note_parts_dirty(session, note_id=part.note_id)
     await _log_parts_revision(
         session,
         org_id=org_id,
@@ -990,9 +985,7 @@ async def restore_part(
     await session.flush()
     # Re-index: trash dropped the blob, so this mints a fresh one from
     # the restored row on the next search flush.
-    # Every part, not only this one: restored in front, it takes the note's
-    # title from the part that had it.
-    await note_search.mark_note_parts_dirty(session, note_id=part.note_id)
+    note_search.mark_note_part_dirty(session, part.id)
     await _log_parts_revision(
         session,
         org_id=org_id,
@@ -1104,8 +1097,6 @@ async def delete_part(
     await note_search.delete_part_index_now(session, part_id)
     await session.execute(delete(NotePart).where(NotePart.id == part_id, NotePart.org_id == org_id))
     await session.flush()
-    # The next part may be the first one now, which carries the note's title.
-    await note_search.mark_note_parts_dirty(session, note_id=part.note_id)
     await _log_parts_revision(
         session,
         org_id=org_id,
@@ -1173,8 +1164,6 @@ async def reorder_parts(
             .execution_options(synchronize_session=False)
         )
     await session.flush()
-    # The note's title is indexed with the first part, which may have changed.
-    await note_search.mark_note_parts_dirty(session, note_id=note_id)
     # The PREVIOUS revision holds the previous ordering, which is the
     # only record of it: reorder rewrites every ord in place and keeps
     # no history of its own.

@@ -27,7 +27,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, comment_search
+from mycelium_core.services import audit, comment_search, note_title_search
 from mycelium_core.services.memory import erase_blobs_for_sources
 from mycelium_core.services.rbac import require_role
 
@@ -159,6 +159,7 @@ async def purge_rows(
     # ``entity_revisions.hard_delete_soft_deleted``).
     sources: list[tuple[str, str]] = [("task", str(tid)) for tid in task_ids]
     sources.extend(("note", str(nid)) for nid in note_ids)
+    sources.extend(note_title_search.sources_of_notes(note_ids))
     # The comments of the purged tasks and parts die in the same cascade
     # (docs/adr/0120).
     sources.extend(await comment_search.sources_of_tasks(session, list(task_ids)))

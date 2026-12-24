@@ -6132,9 +6132,9 @@ async def search(
     task branch). Task facets ``due_before`` (ISO date/datetime),
     ``assignee_handles``, ``state_id`` narrow the task branch, so "tasks due
     today assigned to X" is answerable here too. ``note`` hits carry
-    ``note_id`` + ``part_id`` + a title; results carry an ``ts_headline``
-    snippet, and a note takes ONE slot however many of its parts matched:
-    the best part wins the row and the others are listed in
+    ``note_id`` + a title, and ``part_id`` unless only the title matched;
+    results carry an ``ts_headline`` snippet, and a note takes ONE slot however
+    many of its parts matched: the best part wins the row and the others are listed in
     ``other_part_ids`` (task 859ad2d3). A sentence from a task's comment or
     a note's annotation finds the task or the note: the comment takes its
     parent's slot, gives the snippet, and is named by ``comment_id``.

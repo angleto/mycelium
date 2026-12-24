@@ -1667,7 +1667,7 @@ async def _purge_project_subgraph(
     # The comments of these tasks and notes go in the cascade below, and a
     # task comment's blobs carry no project scalar, so the scalar sweep at
     # the end would not reach them (docs/adr/0120). By provenance, first.
-    from mycelium_core.services import comment_search
+    from mycelium_core.services import comment_search, note_title_search
     from mycelium_core.services.memory import erase_blobs_for_sources
 
     comment_sources = await comment_search.sources_of_tasks(session, task_ids)
@@ -1678,7 +1678,10 @@ async def _purge_project_subgraph(
             .all()
         )
         comment_sources += await comment_search.sources_of_parts(session, part_ids)
-    await erase_blobs_for_sources(session, sources=comment_sources)
+    # The titles too, by the same rule: what goes is what these notes are the
+    # source of, whatever scalar the blob carries (docs/adr/0133).
+    title_sources = note_title_search.sources_of_notes(note_ids)
+    await erase_blobs_for_sources(session, sources=comment_sources + title_sources)
     if task_ids:
         await session.execute(delete(Task).where(Task.id.in_(task_ids)))
     if note_ids:

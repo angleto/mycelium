@@ -32,7 +32,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, replace
 
-from sqlalchemy import ColumnElement, String, and_, cast, or_, select
+from sqlalchemy import ColumnElement, CompoundSelect, String, and_, cast, or_, select, union_all
 from sqlalchemy.orm import aliased
 
 from mycelium_core.models.annotation import Annotation
@@ -60,15 +60,29 @@ from mycelium_core.services.retrieval.types import (
 HUMUS_PROVENANCE = "humus"
 
 
+def _blobs_of_notes_where(
+    org_id: uuid.UUID, *conds: ColumnElement[bool]
+) -> CompoundSelect[tuple[uuid.UUID]]:
+    """The blobs whose source is a note that satisfies ``conds``: the blobs of
+    its parts and the blob of its title (docs/adr/0133). By provenance, not by
+    pointer, so a consolidated blob and a pointer-less legacy one are covered.
+    ``source_id`` is text, so the ids are cast to meet it."""
+    return union_all(
+        select(BlobSource.blob_id)
+        .join(NotePart, cast(NotePart.id, String) == BlobSource.source_id)
+        .join(Note, Note.id == NotePart.note_id)
+        .where(BlobSource.source_kind == "note_part", BlobSource.org_id == org_id, *conds),
+        select(BlobSource.blob_id)
+        .join(Note, cast(Note.id, String) == BlobSource.source_id)
+        .where(BlobSource.source_kind == "note_title", BlobSource.org_id == org_id, *conds),
+    )
+
+
 def humus_blob_predicate(
     org_id: uuid.UUID, kinds: frozenset[str] | None = None
 ) -> ColumnElement[bool]:
     """SQL predicate selecting blobs whose source note carries
-    ``humus_flag``. A note blob is ``BlobSource(source_kind='note_part',
-    source_id=str(part.id))`` (services.note_search) and ``humus_flag``
-    lives on ``notes``, so the join is blob -> note_part -> note. The
-    ``note_part`` filter bounds the join to note blobs; ``NotePart.id`` is
-    cast to text (always safe) to meet the text ``source_id`` column.
+    ``humus_flag`` (:func:`_blobs_of_notes_where`).
 
     ``kinds`` optionally restricts to specific ``humus_kind`` values
     (``distillation`` | ``pattern`` | ``season``); None/empty = every humus
@@ -79,8 +93,6 @@ def humus_blob_predicate(
     atom-PRESENCE A/B is done at the case level (ConsolidationCase sources),
     not with this knob."""
     conds = [
-        BlobSource.source_kind == "note_part",
-        BlobSource.org_id == org_id,
         Note.humus_flag.is_(True),
         # Effective source notes only: a humus atom awaiting human review
         # (ADR-0043 D2) or sitting in the bin (task c5da112c) is out of the
@@ -93,12 +105,7 @@ def humus_blob_predicate(
     ]
     if kinds:
         conds.append(Note.humus_kind.in_(tuple(kinds)))
-    return MemoryBlob.id.in_(
-        select(BlobSource.blob_id)
-        .join(NotePart, cast(NotePart.id, String) == BlobSource.source_id)
-        .join(Note, Note.id == NotePart.note_id)
-        .where(*conds)
-    )
+    return MemoryBlob.id.in_(_blobs_of_notes_where(org_id, *conds))
 
 
 def humus_note_blob_exclusion(org_id: uuid.UUID) -> ColumnElement[bool]:
@@ -115,16 +122,7 @@ def humus_note_blob_exclusion(org_id: uuid.UUID) -> ColumnElement[bool]:
     already withheld from every branch by ``proposed_note_blob_exclusion``
     (always ANDed into the base tag_clauses in ``memory.retrieve``), so this
     exclusion only needs to remove the remaining, effective atoms."""
-    return MemoryBlob.id.notin_(
-        select(BlobSource.blob_id)
-        .join(NotePart, cast(NotePart.id, String) == BlobSource.source_id)
-        .join(Note, Note.id == NotePart.note_id)
-        .where(
-            BlobSource.source_kind == "note_part",
-            BlobSource.org_id == org_id,
-            Note.humus_flag.is_(True),
-        )
-    )
+    return MemoryBlob.id.notin_(_blobs_of_notes_where(org_id, Note.humus_flag.is_(True)))
 
 
 def proposed_note_blob_exclusion(org_id: uuid.UUID) -> ColumnElement[bool]:
@@ -139,16 +137,7 @@ def proposed_note_blob_exclusion(org_id: uuid.UUID) -> ColumnElement[bool]:
     Subsumed by :func:`ineffective_source_blob_exclusion` on the retrieval
     path (which also withholds soft-deleted sources); kept for callers and
     tests that need the proposed-only predicate in isolation."""
-    return MemoryBlob.id.notin_(
-        select(BlobSource.blob_id)
-        .join(NotePart, cast(NotePart.id, String) == BlobSource.source_id)
-        .join(Note, Note.id == NotePart.note_id)
-        .where(
-            BlobSource.source_kind == "note_part",
-            BlobSource.org_id == org_id,
-            review_gated(),
-        )
-    )
+    return MemoryBlob.id.notin_(_blobs_of_notes_where(org_id, review_gated()))
 
 
 def ineffective_source_blob_exclusion(
@@ -162,8 +151,8 @@ def ineffective_source_blob_exclusion(
 
     - a note that is an unreviewed autonomous proposal
       held at the review gate (pending or declined, ADR-0043 D2, ADR-0075) or SOFT-DELETED
-      (``deleted_at`` set) withholds every blob carrying ``note_part``
-      provenance from it -- the same join shape the proposed-only
+      (``deleted_at`` set) withholds every blob carrying
+      ``note_part`` or ``note_title`` provenance from it -- the same join shape the proposed-only
       exclusion always used, so pointer-less legacy part blobs are
       covered too, and a consolidated blob is (conservatively) withheld
       while ANY of its member parts belongs to an ineffective note;
@@ -199,16 +188,7 @@ def ineffective_source_blob_exclusion(
     ineffective_note: ColumnElement[bool] = review_gated()
     if not include_deleted:
         ineffective_note = or_(ineffective_note, Note.deleted_at.is_not(None))
-    ineffective_note_blobs = (
-        select(BlobSource.blob_id)
-        .join(NotePart, cast(NotePart.id, String) == BlobSource.source_id)
-        .join(Note, Note.id == NotePart.note_id)
-        .where(
-            BlobSource.source_kind == "note_part",
-            BlobSource.org_id == org_id,
-            ineffective_note,
-        )
-    )
+    ineffective_note_blobs = _blobs_of_notes_where(org_id, ineffective_note)
     # A comment's blobs are withheld with the comment, and with the task or
     # the note it was written on (docs/adr/0120): a comment is seen where its
     # parent is and no wider. Through the pointer, which names the parent;

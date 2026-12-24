@@ -2,8 +2,8 @@
 
 Wraps the existing memory RRF pipeline with a kind-aware split: ``task``
 kind uses the org-wide retrieve (project_id=None) and resolves blobs to
-tasks via ``task_index_pointer``; ``note`` kind resolves note-part blobs
-to their note via ``note_part_index_pointer`` (per-project); ``blob``
+tasks via ``task_index_pointer``; ``note`` kind resolves the blobs
+of its parts, title and annotations to the note (per-project); ``blob``
 kind keeps the per-project predicate. Snippet is computed server-side via
 Postgres ``ts_headline``; the response is typed.
 """

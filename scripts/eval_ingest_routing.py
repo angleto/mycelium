@@ -14,7 +14,7 @@ Three steps, each writing what the next one reads:
 
 ``embed``
     From a notes file (a JSON list as the notes API returns them: ``id``,
-    ``kind``, ``title``, ``tags`` as ``[kind, name, id]`` triples, ``parts`` with
+    ``kind``, ``tags`` as ``[kind, name, id]`` triples, ``parts`` with
     ``title`` and ``body``), chunk and embed with the production embedder,
     ``LocalEmbedder``, at the window it runs with
     (``embedder_max_seq_tokens``). Needs the ``local-embedder`` extra::
@@ -106,18 +106,16 @@ def _project(note: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-def head_chunks(parts: list[dict[str, Any]], note_title: str | None = None) -> list[str]:
+def head_chunks(parts: list[dict[str, Any]]) -> list[str]:
     """The texts the router reads for a note: the first ``HEAD_CHUNKS``
-    chunks of every part, cut as the indexer cuts them, the note's title with
-    the first part as the indexer puts it."""
+    chunks of every part, cut as the indexer cuts them."""
     from mycelium_core.models.note_part import NotePart
     from mycelium_core.services.chunker import pick_chunker
     from mycelium_core.services.note_search import render_part_for_search
 
     out: list[str] = []
-    for i, p in enumerate(parts):
-        part = NotePart(title=p.get("title"), body=p.get("body") or "")
-        text = render_part_for_search(part, note_title if i == 0 else None)
+    for p in parts:
+        text = render_part_for_search(NotePart(title=p.get("title"), body=p.get("body") or ""))
         if not text:
             continue
         for chunk in pick_chunker(namespace="note", text=text).chunks(text):
@@ -135,7 +133,7 @@ async def _embed(raw: list[dict[str, Any]], out: Path) -> None:
     for i, n in enumerate(raw):
         project = _project(n)
         notes.append({"id": n["id"], "kind": n.get("kind"), "project": project})
-        for t in head_chunks(n.get("parts", []), n.get("title")):
+        for t in head_chunks(n.get("parts", [])):
             texts.append(t)
             owner.append(i)
     embedder = LocalEmbedder()

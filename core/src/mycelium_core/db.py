@@ -640,6 +640,7 @@ async def tenant_session(
     from mycelium_core.services.body_references import flush_body_reference_dirty
     from mycelium_core.services.comment_search import flush_comment_search_dirty
     from mycelium_core.services.note_search import flush_note_search_dirty
+    from mycelium_core.services.note_title_search import flush_note_title_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
     async with _session_on_one_connection() as (session, conn):
@@ -706,8 +707,9 @@ async def tenant_session(
             # is best-effort within a 2 s timeout and the backfill worker
             # fills the rest).
             await flush_task_search_dirty(session)
-            # Same chokepoint for the note index: one blob per note PART,
-            # resync'd atomically with the part mutation.
+            # Same chokepoint for the note index: the note's title, then one set
+            # of blobs per note PART, resync'd atomically with the mutation.
+            await flush_note_title_search_dirty(session)
             await flush_note_search_dirty(session)
             # Comments after both: a comment's blobs inherit its task's or
             # note's tags, and a note merge marks the annotations it moved
@@ -989,10 +991,12 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     from mycelium_core.services.body_references import flush_body_reference_dirty
     from mycelium_core.services.comment_search import flush_comment_search_dirty
     from mycelium_core.services.note_search import flush_note_search_dirty
+    from mycelium_core.services.note_title_search import flush_note_title_search_dirty
     from mycelium_core.services.task_search import flush_task_search_dirty
 
     captured = await _capture_gucs(session)
     await flush_task_search_dirty(session)
+    await flush_note_title_search_dirty(session)
     await flush_note_search_dirty(session)
     await flush_comment_search_dirty(session)
     await flush_body_reference_dirty(session)

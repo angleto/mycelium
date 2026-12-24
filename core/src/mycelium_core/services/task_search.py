@@ -61,7 +61,7 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
@@ -97,6 +97,7 @@ from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
+from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
@@ -813,8 +814,9 @@ class UnifiedHit:
 
     The entity ref depends on ``kind``:
       - ``task``: ``task_id`` set (resolved via ``task_index_pointer``).
-      - ``note``: ``note_id`` + ``part_id`` set (resolved via
-        ``note_part_index_pointer``); ``title`` is the note title.
+      - ``note``: ``note_id`` set, and ``part_id`` unless only the title
+        matched (resolved via the note's index pointers); ``title`` is the
+        note title.
       - ``blob``: none of the above set -- an opaque memory row.
     """
 
@@ -1126,9 +1128,9 @@ async def search_unified_with_meta(
 
     if want_note:
         # Note search mirrors the task branch: the 'note' channel tag
-        # scopes the retrieve to note-part blobs, then we resolve each
-        # blob to its note via ``note_part_index_pointer`` and surface a
-        # titled hit that the SPA can route to /notes/:id.
+        # scopes the retrieve to the notes' blobs (parts, titles and
+        # annotations), then we resolve each blob to its note via the
+        # index pointers and surface a titled hit that the SPA can route to /notes/:id.
         #
         # A caller that named a project gets that project. A caller that
         # named none gets EVERY perimeter, not the NULL one, and that is the
@@ -1217,12 +1219,29 @@ async def search_unified_with_meta(
                     # Note gone or filtered out (soft-deleted/archived).
                     continue
                 winner = by_note.get(note_id)
+                if winner is not None and winner.part_id is None and part_id is not None:
+                    # The title won the row, and it is on the row already: the
+                    # best section that matched says where to open the note
+                    # and gives the snippet.
+                    opened = replace(
+                        winner,
+                        part_id=part_id,
+                        snippet=snippets.get(h.blob.id),
+                        comment_id=blob_to_comment.get(h.blob.id),
+                    )
+                    rows[rows.index(winner)] = by_note[note_id] = opened
+                    collapsed.add(h.blob.id)
+                    continue
                 if winner is not None:
                     # Same document, lower-ranked section: no slot, but the
                     # id travels with the winner so a caller can offer the
                     # other sections without paying for them. An annotation
                     # names its part, which may already be on the row.
-                    if part_id != winner.part_id and part_id not in winner.other_part_ids:
+                    if (
+                        part_id is not None
+                        and part_id != winner.part_id
+                        and part_id not in winner.other_part_ids
+                    ):
                         winner.other_part_ids.append(part_id)
                     collapsed.add(h.blob.id)
                     continue
@@ -1448,7 +1467,7 @@ async def _entity_code_matches(
             )
         ).all()
         task_blob = {tid: bid for tid, bid in task_rows}
-    note_blob: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID]] = {}
+    note_blob: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID | None]] = {}
     if note_ids:
         # Route to the head of the note's FIRST part: the top of the document
         # is where a reader who followed an id wants to land. Both keys are
@@ -1474,6 +1493,16 @@ async def _entity_code_matches(
         ).all()
         for nid, bid, pid in note_rows:
             note_blob.setdefault(nid, (bid, pid))
+        # A note with a title and no indexed part has the title's blob only.
+        title_rows = (
+            await session.execute(
+                select(NoteTitleIndexPointer.note_id, NoteTitleIndexPointer.blob_id).where(
+                    NoteTitleIndexPointer.note_id.in_(note_ids)
+                )
+            )
+        ).all()
+        for nid, bid in title_rows:
+            note_blob.setdefault(nid, (bid, None))
 
     out: list[UnifiedHit] = []
     for i, m in enumerate(matches):
@@ -1617,11 +1646,12 @@ async def _resolve_task_ids(
 
 async def _resolve_note_refs(
     session: AsyncSession, blob_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID]]:
+) -> dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID | None]]:
     """Map each note blob id to ``(note_id, part_id)``: a part's blobs via
     ``note_part_index_pointer``, an annotation's via ``comment_index_pointer``
-    (docs/adr/0120). Both carry the note denormalised, so neither joins
-    ``note_part``."""
+    (docs/adr/0120), the title's, which is of no part, via
+    ``note_title_index_pointer`` (docs/adr/0133). All carry the note
+    denormalised, so none joins ``note_part``."""
     if not blob_ids:
         return {}
     rows = (
@@ -1633,7 +1663,17 @@ async def _resolve_note_refs(
             ).where(NotePartIndexPointer.blob_id.in_(blob_ids))
         )
     ).all()
-    out = {bid: (nid, pid) for bid, nid, pid in rows}
+    out: dict[uuid.UUID, tuple[uuid.UUID, uuid.UUID | None]] = {
+        bid: (nid, pid) for bid, nid, pid in rows
+    }
+    titles = (
+        await session.execute(
+            select(NoteTitleIndexPointer.blob_id, NoteTitleIndexPointer.note_id).where(
+                NoteTitleIndexPointer.blob_id.in_(blob_ids)
+            )
+        )
+    ).all()
+    out.update({bid: (nid, None) for bid, nid in titles})
     comments = (
         await session.execute(
             select(
