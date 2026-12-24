@@ -919,6 +919,7 @@ export const en = {
     tokens: '{{n}} tokens',
     credits: '{{n}} credits',
     atLeast: 'at least {{amount}} (possessions with no declared cost: {{missing}} of {{possessions}})',
+    soFar: 'at least {{amount}} so far',
     tokensUnknown: 'tokens unknown (possessions with no declared cost: {{missing}} of {{possessions}})',
     creditsUnknown: 'credits unknown (possessions with no declared cost: {{missing}} of {{possessions}})',
     tokensPending: 'tokens not declared yet',

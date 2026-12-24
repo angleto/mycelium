@@ -918,6 +918,7 @@ export const it: Catalog = {
     tokens: '{{n}} token',
     credits: '{{n}} crediti',
     atLeast: 'almeno {{amount}} (possessi senza costo dichiarato: {{missing}} su {{possessions}})',
+    soFar: 'almeno {{amount}} finora',
     tokensUnknown: 'token ignoti (possessi senza costo dichiarato: {{missing}} su {{possessions}})',
     creditsUnknown: 'crediti ignoti (possessi senza costo dichiarato: {{missing}} su {{possessions}})',
     tokensPending: 'token non ancora dichiarati',

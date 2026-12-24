@@ -164,7 +164,10 @@ export function TaskEscalation({
     const n = s[kind]
     const said = n != null ? t(`escalation.${kind}`, { n }) : null
     const missing = s[`${kind}_undeclared`]
-    if (missing === 0) return said ?? t(`escalation.${kind}Pending`)
+    if (missing === 0) {
+      if (!s.held) return said
+      return said ? t('escalation.soFar', { amount: said }) : t(`escalation.${kind}Pending`)
+    }
     const of = { missing, possessions: s.possessions }
     return said
       ? t('escalation.atLeast', { amount: said, ...of })

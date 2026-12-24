@@ -1905,14 +1905,34 @@ def _truncate(s: str, n: int) -> str:
 
 def _spent(spent: dict[str, Any], key: str) -> str:
     """What was spent, said as what is known of it: an agent that declared no
-    cost did not spend zero."""
-    amount, missing = spent[key], spent.get(f"{key}_undeclared", 0)
+    cost did not spend zero, and one that holds the task has not said yet."""
+    amount, missing = spent[key], spent.get(f"{key}_undeclared")
+    if missing is None:
+        # Seconds, which the server measures.
+        return str(amount)
+    why = []
     if missing:
-        said = "unknown" if amount is None else f"at least {amount}"
-        return f"{said} (possessions with no declared cost: {missing} of {spent['possessions']})"
-    if amount is None:
-        return "not declared yet (an agent holds the task)"
-    return str(amount)
+        why.append(f"possessions with no declared cost: {missing} of {spent['possessions']}")
+    if spent["held"]:
+        why.append("an agent holds the task and declares its cost when it ends")
+    if not why:
+        return str(amount)
+    if amount is not None:
+        said = f"at least {amount}"
+    else:
+        said = "unknown" if missing else "not declared yet"
+    return f"{said} ({'; '.join(why)})"
+
+
+def _against_the_budget(st: dict[str, Any], key: str) -> str:
+    checks = st.get("budget_check")
+    if checks is not None:
+        return f"{_spent(st['spent'], key)} of {st['budget'][key]}: {checks[key]}"
+    # The command is installed apart from the server. One older than it sums
+    # what was declared, and does not say whether anything was not.
+    said = f"{st['spent'][key]}{'' if key == 'seconds' else ' declared'}"
+    unsaid = "not known (this server is older than the command and does not say)"
+    return f"{said} of {st['budget'][key]}: {unsaid}"
 
 
 @app.command()
@@ -1932,10 +1952,9 @@ def escalation(task_id: str = typer.Argument(..., autocompletion=complete_task_i
     )
     if st.get("round_is_a_persons"):
         out().print("  in a round only a person may close")
-    budget, checks = st["budget"], st["budget_check"]
     for key in ("tokens", "credits", "seconds"):
-        if budget.get(key) is not None:
-            out().print(f"  {key}: {_spent(st['spent'], key)} of {budget[key]}: {checks[key]}")
+        if st["budget"].get(key) is not None:
+            out().print(f"  {key}: {_against_the_budget(st, key)}")
     for e in st["escalations"]:
         q = e["question"]
         state = f"answered: {q['answer']}" if q.get("answer") else q["status"]
