@@ -16,7 +16,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from test_note_title_index import (
+from test_note_title_index import (  # type: ignore[import-not-found]
     Ids,
     _embedder,  # noqa: F401  (autouse)
     _gate,
