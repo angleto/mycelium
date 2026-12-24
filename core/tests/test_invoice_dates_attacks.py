@@ -11,26 +11,22 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
-import pathlib
-import sys
 import uuid
 
 import httpx
 import pytest
-
-from mycelium_core.db import tenant_session
-from mycelium_core.errors import DomainError
-from mycelium_core.models.invoice import Invoice
-from mycelium_core.services import invoice as inv
-
-sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from test_invoice_issuer_dates import (  # the harness of that suite
+from test_invoice_issuer_dates import (  # type: ignore[import-not-found]  # a sibling test module: pytest puts it on the path, mypy does not
     Channel,
     _desk,
     at,
     cited_date,
     data_of,
 )
+
+from mycelium_core.db import tenant_session
+from mycelium_core.errors import DomainError
+from mycelium_core.models.invoice import Invoice
+from mycelium_core.services import invoice as inv
 
 
 def _utc(*parts: int) -> dt.datetime:
