@@ -34,6 +34,14 @@ def _suggestions(data: dict[str, Any]) -> Any:
     return data["suggestions"]
 
 
+def _by_cluster(data: dict[str, Any]) -> Any:
+    """The community of each node as rows, not as an object whose keys are
+    the nodes: one of 1,000 is past the read budget, and only a list can be
+    cut and read on (``row_pages``)."""
+    rows = sorted(data["clusters"].items(), key=lambda c: (c[1], c[0]))
+    return {**data, "clusters": [{"node_id": n, "cluster": c} for n, c in rows]}
+
+
 _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     # sensors
     ("garden_health", "garden.health", None),
@@ -41,7 +49,7 @@ _BINDINGS: tuple[tuple[str, str, Any], ...] = (
     ("garden_health_events", "garden.health.events", _under("events")),
     ("list_events", "garden.events", _under("events")),
     # structure
-    ("garden_clusters", "garden.clusters", None),
+    ("garden_clusters", "garden.clusters", _by_cluster),
     ("graph_walk", "garden.walk.reading_set", None),
     ("suggest_note_links", "garden.link_suggestions", _suggestions),
     ("list_written_backlinks", "garden.references.backlinks", None),

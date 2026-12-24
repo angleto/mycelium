@@ -610,10 +610,16 @@ async def get(
 
 
 def texts(v: Verification) -> dict[str, Any]:
-    """The texts of a check's report under the paths a composer quotes them
-    by and ``read_text`` continues them: ``assertions/<i>/note`` and
+    """The texts of a check's report under the paths its reads quote them by
+    and ``read_text`` continues them, such as ``assertions/<i>/note`` and
     ``attacks/<i>/note``, the index being the entry's place in the report."""
-    return {"assertions": list(v.assertions or []), "attacks": list(v.attacks or [])}
+    return {
+        "commands": list(v.commands or []),
+        "assertions": list(v.assertions or []),
+        "attacks": list(v.attacks or []),
+        "base_tests": list(v.base_tests or []),
+        "criteria": list(v.criteria or []),
+    }
 
 
 async def list_for_task(

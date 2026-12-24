@@ -758,7 +758,7 @@ async def get_body(session: AsyncSession, *, note_id: uuid.UUID) -> str:
     return _BODY_JOIN.join(await _ordered_part_bodies(session, note_id=note_id))
 
 
-async def _bodies_by_note(
+async def bodies_by_note(
     session: AsyncSession, *, note_ids: Sequence[uuid.UUID]
 ) -> dict[uuid.UUID, str]:
     """Batched ``{note_id: canonical body}`` for list endpoints.
@@ -798,10 +798,10 @@ async def _previews_by_note(
 ) -> dict[uuid.UUID, str]:
     """Batched ``{note_id: one-line preview}`` for list endpoints.
 
-    The bounded counterpart of :func:`_bodies_by_note`. ``DISTINCT ON``
+    The bounded counterpart of :func:`bodies_by_note`. ``DISTINCT ON``
     returns exactly one row per note, carrying at most
     ``_PREVIEW_SCAN_CHARS`` of its first non-empty part rather than
-    every part body joined. The ordering matches ``_bodies_by_note``
+    every part body joined. The ordering matches ``bodies_by_note``
     (ord, then id), so the preview is the first non-empty line the
     full body would have started with. Notes whose parts are all empty
     are absent from the map, which keeps null-vs-empty distinguished

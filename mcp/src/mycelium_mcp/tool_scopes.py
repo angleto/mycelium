@@ -41,7 +41,7 @@ from typing import Any
 
 from mycelium_core import text_window
 from mycelium_core.errors import DomainError
-from mycelium_mcp.read_budget import TextKind
+from mycelium_core.text_window import TextKind
 
 # Sentinel distinct from ``None``: ``None`` = META (allowed), a missing key
 # = UNMAPPED (denied, fail-closed).
@@ -454,6 +454,8 @@ _READ_TEXT_SCOPES: dict[TextKind, str] = {
     TextKind.checklist: "tasks:read",
     # As tasks.checks reads a check's report.
     TextKind.verification: "tasks:read",
+    # As task_contract_get and task_contract_history read them.
+    TextKind.contract: "tasks:read",
 }
 
 

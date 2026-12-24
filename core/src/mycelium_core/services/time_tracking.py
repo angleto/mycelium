@@ -35,7 +35,7 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
-from sqlalchemy import Integer, Select, cast, func, select, update
+from sqlalchemy import Integer, Select, cast, func, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -203,7 +203,7 @@ async def running_entries(
                     TimeEntry.worker_id.is_(None),
                     TimeEntry.ended_at.is_(None),
                 )
-                .order_by(TimeEntry.started_at)
+                .order_by(TimeEntry.started_at, TimeEntry.id)
             )
         )
         .scalars()
@@ -821,11 +821,13 @@ async def list_entries(
     project_tag_id: uuid.UUID | None = None,
     limit: int | None = None,
     offset: int = 0,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[TimeEntry]:
     """The entries the caller may read (``services.economics``): an owner
     every person's, narrowed by ``user_id`` if given; anyone else their
     own, and a ``user_id`` naming somebody else is refused. The filters are
-    those of :func:`_select_entries`."""
+    those of :func:`_select_entries`; ``after`` goes on past the entry with
+    that start and id."""
     return await _select_entries(
         session,
         org_id=org_id,
@@ -840,6 +842,7 @@ async def list_entries(
         project_tag_id=project_tag_id,
         limit=limit,
         offset=offset,
+        after=after,
     )
 
 
@@ -856,6 +859,7 @@ async def _select_entries(
     project_tag_id: uuid.UUID | None = None,
     limit: int | None = None,
     offset: int = 0,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[TimeEntry]:
     """Newest first. ``limit`` paginates the recency list; the report
     aggregation calls without a limit (order is irrelevant there).
@@ -880,6 +884,8 @@ async def _select_entries(
             continue
         stmt = stmt.where(TimeEntry.task_id.in_(tasks_carrying(tag_id)))
     stmt = stmt.order_by(TimeEntry.started_at.desc(), TimeEntry.id.desc())
+    if after is not None:
+        stmt = stmt.where(tuple_(TimeEntry.started_at, TimeEntry.id) < after)
     if limit is not None:
         stmt = stmt.offset(offset).limit(limit)
     return list((await session.execute(stmt)).scalars().all())

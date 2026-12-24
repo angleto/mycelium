@@ -390,6 +390,8 @@ async def test_an_edit_between_two_windows_is_stale_not_mixed() -> None:
 # Two thousand rows rendered directly: the answer is long on purpose, to see
 # that cutting never lengthens it, so the whole-answer gate does not apply.
 @pytest.mark.over_budget
+# Rendered for no tool, there is no call its cut rows could name.
+@pytest.mark.uncursored_cut
 def test_cutting_short_texts_never_makes_the_answer_longer() -> None:
     """Once the budget is spent every later text comes back empty with its
     markers, about 150 bytes each. A text shorter than its markers is then

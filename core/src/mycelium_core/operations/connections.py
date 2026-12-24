@@ -273,15 +273,7 @@ async def ended_waits(ctx: OpCtx, p: EndedWaitsIn) -> EndedWaitsPage:
     restore_dependency: both tasks, why it waited, who set it, who ended it
     and when, and whether putting it back would hold the waiting task now.
     The latest ended first; pass ``next_cursor`` back as ``cursor``."""
-    after = None
-    if p.cursor:
-        try:
-            at_raw, id_raw = paging.decode_cursor(p.cursor)
-            after = (datetime.datetime.fromisoformat(at_raw), uuid.UUID(id_raw))
-        except (ValueError, TypeError) as exc:
-            raise paging.invalid(
-                "connections.ended_waits", "cursor: not one this list issued"
-            ) from exc
+    after = paging.moment_and_id("connections.ended_waits", p.cursor)
     rows = await waits_svc.ended(
         ctx.session, org_id=ctx.org_id, task_id=p.task_id, limit=p.limit + 1, after=after
     )

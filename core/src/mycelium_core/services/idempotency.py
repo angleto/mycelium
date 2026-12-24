@@ -322,6 +322,25 @@ def step_key(raw: str | None) -> StepKey | None:
     )
 
 
+def step_key_form(task_id: uuid.UUID, check_round: int) -> str:
+    """The form of a step's key in a round of a task, for whoever writes one."""
+    return f"{STEP_KEY_PREFIX}{task_id}:round:{check_round}:step:<step>:call:<index>"
+
+
+async def round_claims(
+    session: AsyncSession, *, task_id: uuid.UUID, check_round: int
+) -> list[tuple[StepKey, ApiIdempotency]]:
+    """The step keys claimed in a round of a task, oldest first, each with its
+    claim, whose ``response_snapshot`` is null when it has no outcome on
+    record. A free-form key is no step and is left out."""
+    claims = await session.scalars(
+        select(ApiIdempotency)
+        .where(ApiIdempotency.task_id == task_id, ApiIdempotency.check_round == check_round)
+        .order_by(ApiIdempotency.created_at, ApiIdempotency.id)
+    )
+    return [(key, c) for c in claims if (key := step_key(c.idempotency_key)) is not None]
+
+
 @dataclass(frozen=True, slots=True)
 class StepClaim:
     """A step key's claim. ``replayed``: the call was applied before, and

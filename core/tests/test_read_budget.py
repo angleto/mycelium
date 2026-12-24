@@ -371,15 +371,21 @@ def _str_paths(
     tp: Any, prefix: tuple[str, ...] = (), seen: frozenset[type] = frozenset()
 ) -> set[tuple[str, ...]]:
     """The path of every string field of ``tp``, ``*`` for the elements of
-    a list, which is how a ``Mark`` names one. Every string, whatever it is
-    called: which of them are long is the render's to find, not a list of
-    names here."""
+    a list and each key of an object whose keys are a closed set (a
+    contract's sections), which is how a ``Mark`` names one. Every string,
+    whatever it is called: which of them are long is the render's to find,
+    not a list of names here."""
+    import enum
     import types
     import typing
 
     from pydantic import BaseModel
 
     origin = typing.get_origin(tp)
+    if origin is dict:
+        key, value = typing.get_args(tp)
+        if value is str and isinstance(key, type) and issubclass(key, enum.Enum):
+            return {(*prefix, str(k.value)) for k in key}
     if origin is not None:
         step = ("*",) if origin in (list, tuple, set, frozenset) else ()
         return set().union(*(_str_paths(a, prefix + step, seen) for a in typing.get_args(tp)))

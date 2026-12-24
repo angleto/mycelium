@@ -202,12 +202,35 @@ so never less than the wire's bytes); the declared size is checked where an
 answer is rendered, not proved. A comment whose line stands for it is
 reached through a page of `list_comments`, not a cursor into its own text:
 from there `read_text` goes on as from any comment.
+When all that the first section left out is the end of one text, the one line
+for everything carries that text's cursor in place of the section's call. At
+500 tokens a checker's context lost the cursor of the handoff it is there to
+read on a task with a checklist item or an answered step: four sections named
+cost 294 tokens against a half of 250, so the list was its one line. It is
+still lost when a section served before the handoff left something out, a
+send-back or a step with no outcome: the line then names that section's call.
 The one line for everything names the call of one section: the others are
 named only by a budget that holds one line a section. At the default budget
 the list never gets there (one line a section at its longest is measured by
 `test_task_context_list_bound` well under half of 8,000), so it is the start
 of a session, whose parts may be 500 tokens, that can meet it, and the take
-of the task lists the rest. `task_handoffs_list`, which the line for
-unreadable notes names, is not paged: with thousands of handoffs its own
-answer is longer than the read budget, which the render logs and does not
-prevent.
+of the task lists the rest.
+
+**The call of a line has what the line leaves out** (corrected 2026-12-23,
+found by the fifth check). A checklist cut from the state named `get_task`,
+which carries none; the steps with no outcome were named by an empty call; an
+incoming message named `get_note`, which has the note handed over and not the
+message; and the notes a handoff was written on named `get_note`, which has
+them as they are now and never the memories. A line names every read its piece
+is made of: the state is `get_task`, with `list_checklist` and `task_steps` when it has items and
+steps; the
+steps are `task_steps`, a read added for it (the calls made with a step key in
+the round, paged, each with whether its outcome is on record); an incoming
+handoff is `task_handoffs_list`, and `get_note` when its note was quoted (one
+line for many of them says `get_note` of each `artifact_note_id` the list
+gives, since the list has the ids and not the texts); and
+what a handoff rests on is the revision of its note (`get_note_revision`) and
+its memories, whose ids `task_handoff_get` now answers. Each of those calls is
+held to the read budget and read on to its end (docs/adr/0064, amendment of
+2026-12-23), and the test that makes them, one for each section, is in
+`core/tests/test_read_budget_inventory.py`.

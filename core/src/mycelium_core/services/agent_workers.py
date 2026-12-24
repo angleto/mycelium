@@ -37,7 +37,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import and_, func, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -524,8 +524,10 @@ async def list_workers(
     user_id: uuid.UUID | None = None,
     include_closed: bool = False,
     limit: int = 50,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> Sequence[AgentWorker]:
-    """Open workers, most recent first.
+    """Open workers, most recent first; ``after`` goes on past the one opened
+    then with that id.
 
     ``token_id`` narrows to the ones opened on one credential, which is
     the question a resumed session asks about itself. Left out, it
@@ -546,6 +548,14 @@ async def list_workers(
         stmt = stmt.where(AgentWorker.opened_by_user_id == user_id)
     if not include_closed:
         stmt = stmt.where(AgentWorker.closed_at.is_(None))
+    if after is not None:
+        opened, last = after
+        stmt = stmt.where(
+            or_(
+                AgentWorker.opened_at < opened,
+                and_(AgentWorker.opened_at == opened, AgentWorker.id > last),
+            )
+        )
     stmt = stmt.order_by(AgentWorker.opened_at.desc(), AgentWorker.id.asc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
 

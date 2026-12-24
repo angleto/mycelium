@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -921,11 +921,13 @@ async def list_assigned(
     assignee_identity_id: uuid.UUID,
     include_resolved: bool = False,
     limit: int = 100,
+    after: tuple[dt.datetime, uuid.UUID] | None = None,
 ) -> list[Annotation]:
     """The "assigned to me" inbox: annotations assigned to
     ``assignee_identity_id`` across the workspace, newest first. Excludes
     soft-deleted; ``include_resolved=False`` keeps only ``open`` items (the
-    actionable inbox). RLS scopes the SELECT to the tenant."""
+    actionable inbox). ``after`` goes on past the one created then with that
+    id. RLS scopes the SELECT to the tenant."""
     # The inbox has no document handle to start from, so it needs the
     # perimeter of its own: it was the surface handing back the part id of
     # a gated note to whoever had an assignment on it.
@@ -935,7 +937,9 @@ async def list_assigned(
     )
     if not include_resolved:
         stmt = stmt.where(Annotation.status == "open")
-    stmt = stmt.order_by(Annotation.created_at.desc()).limit(limit)
+    if after is not None:
+        stmt = stmt.where(tuple_(Annotation.created_at, Annotation.id) < after)
+    stmt = stmt.order_by(Annotation.created_at.desc(), Annotation.id.desc()).limit(limit)
     return list((await session.execute(stmt)).scalars().all())
 
 
