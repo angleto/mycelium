@@ -23,7 +23,7 @@ ROWS: dict[str, tuple[bool, str | None, bool, bool]] = {
     "draft with a date": (False, "2027-01-09", False, False),
     "draft without": (False, None, False, True),
     # Left out on purpose by the connector, which may be purged since: the
-    # activity log is all that is left of it. Seen failing on ffed2432, which
+    # activity log is all that is left of it. Seen failing on b9ee7ca5, which
     # asked the links a purge deletes.
     "connector's draft without": (False, None, True, False),
     "issued with a date": (True, "2026-07-31", False, False),

@@ -157,7 +157,7 @@ async def test_a_person_can_give_a_connectors_document_an_iban() -> None:
 
 def test_the_migration_tells_a_connectors_documents(own_migrated_database: str) -> None:
     """The rows of a purged connector: its links are gone with it. Seen
-    failing on ffed2432, which asked them."""
+    failing on b9ee7ca5, which asked them."""
     cfg = Config(CFG)
     command.downgrade(cfg, "0132")
     engine = sa.create_engine(own_migrated_database)
