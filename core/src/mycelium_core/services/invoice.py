@@ -95,6 +95,11 @@ from mycelium_core.services.issuer_calendar import (
     utc_now,
 )
 from mycelium_core.services.payment_methods import (
+    apply_recorded_terms,
+    due_date,
+    due_date_from_terms,
+    record_payment_terms,
+    resolve_payment,
     validate_condizioni,
     validate_modalita,
     validate_terms_days,
@@ -1069,6 +1074,9 @@ async def create_draft(
         year=issuer_date(issuer, clock()).year,
         state=InvoiceState.draft,
         purpose=purpose,
+        # A composer that does not inherit the payment story states its own
+        # due date, or none (``inherit_payment_defaults`` below).
+        payment_due_date_from_terms=inherit_payment_defaults,
     )
     session.add(inv)
     await session.flush()
@@ -1131,7 +1139,6 @@ async def update_draft(
     expected_version: int,
     values: dict[str, object],
     inherit_payment_defaults: bool = True,
-    clock: Clock = utc_now,
 ) -> Invoice:
     """Edit invoice-level fields while the document is still a draft.
 
@@ -1174,8 +1181,24 @@ async def update_draft(
         )
     if "purpose" in values:
         values["purpose"] = validate_purpose(values["purpose"])  # type: ignore[arg-type]
+    if (
+        inherit_payment_defaults
+        and inv.payment_due_date_from_terms
+        and "payment_due_date" in values
+        and values["payment_due_date"] is None
+    ):
+        # Hands back to the terms a due date that is already theirs.
+        del values["payment_due_date"]
+    due_before = (inv.payment_due_date_from_terms, inv.payment_due_date)
+    days_before = inv.payment_terms_days
     for field, value in values.items():
         setattr(inv, field, value)
+    if "payment_due_date" in values:
+        # A date given is the person's and is never moved; clearing it hands
+        # the due date back to the payment terms.
+        inv.payment_due_date_from_terms = (
+            inherit_payment_defaults and values["payment_due_date"] is None
+        )
     await session.flush()
     issuer = await _resolve_issuer(session, grant=grant, org_id=org_id, inv=inv)
     cp = (
@@ -1190,18 +1213,18 @@ async def update_draft(
         iban, _src = _effective_iban(inv, cp, issuer)
         if iban is not None:
             inv.payment_iban = iban
-    # When the user set net-days but no explicit due date, materialize
-    # the due date now so the draft preview shows it. The resolver picks
-    # up the days from the client / issuer too; auto-fill only when the
-    # field is empty (an explicit user-set date is never overwritten).
-    if inherit_payment_defaults and inv.payment_due_date is None:
-        from mycelium_core.services.payment_methods import resolve_payment as _rp
-
-        resolved = _rp(inv, cp, issuer)
-        if resolved.terms_days is not None:
-            inv.payment_due_date = document_date(inv, issuer, clock()) + dt.timedelta(
-                days=resolved.terms_days
-            )
+    # A draft that has its date already (a scarto reopened, a dispatch that
+    # failed) has its terms and its due date too. Only an edit that changes
+    # one of them moves what it states; no edit and no change of a profile
+    # does otherwise. On a draft without a date these wait for the issue.
+    if inv.document_date is not None:
+        if inv.payment_terms_days is None and days_before is not None:
+            record_payment_terms(inv, cp, issuer)
+        elif (inv.payment_terms_days, inv.payment_due_date_from_terms, inv.payment_due_date) != (
+            days_before,
+            *due_before,
+        ):
+            apply_recorded_terms(inv)
     # The issuer (hence regime, stamp_duty and forfettario-ness) may have
     # changed: keep taxable/vat/stamp_duty/total consistent.
     await _persist_totals(session, grant=grant, org_id=org_id, inv=inv)
@@ -2113,10 +2136,17 @@ async def _allocate_number(
 
 
 async def _issue(
-    session: AsyncSession, *, org_id: uuid.UUID, inv: Invoice, issuer: IssuerProfile, clock: Clock
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    inv: Invoice,
+    issuer: IssuerProfile,
+    client: ClientProfile,
+    clock: Clock,
 ) -> None:
-    """Give a document, once, its date, the year that date falls in, and its
-    number in the sequence of that year (docs/adr/0132).
+    """Give a document, once, its date, the year that date falls in, its
+    number in the sequence of that year, and the due date its payment terms
+    give from that date (docs/adr/0132).
 
     The date comes first because it chooses the counter, and it is read again
     once the counter is held. Without that, a wait for the lock that crosses
@@ -2145,6 +2175,7 @@ async def _issue(
     inv.issued_at = now
     inv.document_date = on
     inv.year = on.year
+    record_payment_terms(inv, client, issuer)
 
 
 async def _allocate_transmission_seq(session: AsyncSession, *, intermediary_id: str) -> int:
@@ -2481,7 +2512,7 @@ async def transmit(
         # within 5 days under the SAME numero + data -- allocating a new
         # number would leave a gap. A fresh draft takes both now.
         if inv.document_date is None:
-            await _issue(session, org_id=org_id, inv=inv, issuer=fiscal, clock=clock)
+            await _issue(session, org_id=org_id, inv=inv, issuer=fiscal, client=client, clock=clock)
         assert inv.document_date is not None  # _issue set it  # noqa: S101
         # The SdI file-name progressivo is max 5 alphanumeric chars (Specifiche
         # SDI, Allegato B). It must also be unique per trasmittente across every
@@ -2700,9 +2731,11 @@ async def create_credit_note(
     parent_invoice_id: uuid.UUID,
     purpose: str | None = None,
     clock: Clock = utc_now,
+    inherit_payment_defaults: bool = True,
 ) -> Invoice:
     """TD04 credit note linked to a transmitted invoice (ADR-0009: the
-    only post-emission correction). Copies the parent's lines."""
+    only post-emission correction). Copies the parent's lines.
+    ``inherit_payment_defaults`` is ``create_draft``'s."""
     grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
     purpose = validate_purpose(purpose)
     parent = await load_invoice(session, grant=grant, org_id=org_id, invoice_id=parent_invoice_id)
@@ -2741,6 +2774,7 @@ async def create_credit_note(
         kind=InvoiceKind.credit_note,
         parent_invoice_id=parent.id,
         clock=clock,
+        inherit_payment_defaults=inherit_payment_defaults,
     )
     for ln in await load_lines(session, grant=grant, org_id=org_id, invoice_id=parent.id):
         # The note was created in this transaction and nobody else can see
@@ -3394,6 +3428,14 @@ class InvoicePreview:
     document_date: dt.date
     # The calendar year it is numbered in, or would be if it were issued now.
     year: int
+    # The due date it carries, or would carry if it were issued now.
+    payment_due_date: dt.date | None
+    # What the payment terms alone give, also when a date was chosen: what
+    # clearing the chosen one would put back.
+    computed_payment_due_date: dt.date | None
+    # The days of the payment terms it states, or would state: none beside a
+    # due date chosen by hand.
+    stated_terms_days: int | None
 
 
 async def _would_be_number(
@@ -3475,6 +3517,9 @@ async def _gather_preview(
         number=display_number,
         document_date=on,
         year=year,
+        payment_due_date=due_date(inv, client, issuer, on),
+        computed_payment_due_date=due_date_from_terms(inv, client, issuer, on),
+        stated_terms_days=resolve_payment(inv, client, issuer).terms_days,
     )
 
 

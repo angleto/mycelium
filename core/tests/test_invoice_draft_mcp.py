@@ -94,6 +94,17 @@ async def test_update_invoice_sets_and_clears_header_fields() -> None:
         changes={"notes": "rivisto", "payment_due_date": "2027-01-31"},
     )
     assert out["version"] == v + 1
+    # A date set is a choice (docs/adr/0132): kept over the payment terms, and
+    # by an edit that does not name it.
+    out = await update_invoice(
+        token=token,
+        org_id=org,
+        invoice_id=d["id"],
+        expected_version=out["version"],
+        changes={"payment_terms_days": 30},
+    )
+    assert (out["payment_due_date"], out["payment_due_date_from_terms"]) == ("2027-01-31", False)
+    assert out["stated_terms_days"] is None
     # A key present with null clears it; a key left out is kept.
     out = await update_invoice(
         token=token,
@@ -102,7 +113,13 @@ async def test_update_invoice_sets_and_clears_header_fields() -> None:
         expected_version=out["version"],
         changes={"payment_due_date": None},
     )
-    assert out["version"] == v + 2
+    assert out["version"] == v + 3
+    # And cleared, the terms give it: shown as computed, and not stored.
+    assert out["payment_due_date_from_terms"] is True
+    assert out["payment_due_date"] == out["computed_payment_due_date"] is not None
+    assert out["stated_terms_days"] == 30
+    read = await get_invoice(token=token, org_id=org, invoice_id=d["id"])
+    assert read["payment_due_date"] == out["payment_due_date"]
     async with tenant_session(org, user) as s:
         stored = await invoice_svc.get_invoice(
             s, org_id=uuid.UUID(org), actor_id=uuid.UUID(user), invoice_id=uuid.UUID(d["id"])

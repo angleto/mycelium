@@ -3332,6 +3332,22 @@ export const it: Catalog = {
     causale: 'Causale',
     iban: 'IBAN per il pagamento',
     dueDate: 'Data scadenza pagamento',
+    due: {
+      computed:
+        'Calcolata dai giorni di termine: {{date}} se la emetti oggi. Conta dal giorno di emissione; scrivi una data per sostituirla.',
+      kept: 'Calcolata dai giorni di termine: {{date}}, contata dalla data che il documento ha già.',
+      fixed: 'Calcolata dai giorni di termine il giorno di emissione.',
+      set: 'Scritta sulla fattura.',
+      chosen:
+        'Scritta sulla fattura: non cambia con il giorno di emissione, e il documento indica solo questa data, senza i giorni di termine.',
+      chosenWithDays:
+        'Scritta sulla fattura, che è stata emessa indicando anche {{days}} giorni di termine. Se cambi la data o i giorni, indica solo la data.',
+      otherwise: 'Dai giorni di termine sarebbe {{date}}.',
+      useTerms: 'Usa la data calcolata',
+      noTerms: 'Nessuna scadenza: scrivi una data o i giorni di termine.',
+      none: 'Questo documento non indica una scadenza.',
+      afterSave: 'Calcolata dai giorni di termine: la vedi dopo il salvataggio.',
+    },
     termsDays: 'Giorni termini pagamento',
     condizioni: 'Condizioni pagamento',
     modalita: 'Modalità pagamento',
