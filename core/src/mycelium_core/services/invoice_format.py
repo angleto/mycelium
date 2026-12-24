@@ -31,7 +31,12 @@ from mycelium_core.models.invoice import (
     IssuerProfile,
 )
 from mycelium_core.sdi_channel import IntermediaryIdentity
-from mycelium_core.services.payment_methods import due_date, resolve_payment, states_payment
+from mycelium_core.services.payment_methods import (
+    due_date,
+    payment_iban,
+    resolve_payment,
+    states_payment,
+)
 
 _NS = "http://ivaservizi.agenziaentrate.gov.it/docs/xsd/fatture/v1.2"
 
@@ -220,19 +225,14 @@ def _effective_iban(
     the value the client/issuer would auto-supply; when it equals the
     upstream auto-fill we report that upstream origin instead. Returns
     (iban, source) with source "invoice"|"client"|"issuer"|None."""
-    client_iban = client.payment_iban if client is not None else None
-    issuer_iban = issuer.default_iban if issuer is not None else None
-    if inv.payment_iban:
-        if client_iban and inv.payment_iban == client_iban:
-            return inv.payment_iban, "client"
-        if issuer_iban and inv.payment_iban == issuer_iban:
-            return inv.payment_iban, "issuer"
-        return inv.payment_iban, "invoice"
-    if client_iban:
-        return client_iban, "client"
-    if issuer_iban:
-        return issuer_iban, "issuer"
-    return None, None
+    iban = payment_iban(inv, client, issuer)
+    if iban is None:
+        return None, None
+    if client is not None and iban == client.payment_iban:
+        return iban, "client"
+    if issuer is not None and iban == issuer.default_iban:
+        return iban, "issuer"
+    return iban, "invoice"
 
 
 # --- FatturaPA text charset (String*LatinType) ---
@@ -721,7 +721,7 @@ def _build_xml(
     # information to carry); the resolver provides system defaults
     # (TP02 / MP05) only when the block is actually emitted.
     due = due_date(inv, client, fiscal, document_date)
-    if states_payment(inv, due):
+    if states_payment(inv, client, fiscal, due):
         resolved = resolve_payment(inv, client, fiscal)
         pay = _sub(body, "DatiPagamento")
         _sub(pay, "CondizioniPagamento", resolved.condizioni)
@@ -735,8 +735,9 @@ def _build_xml(
         if due is not None:
             _sub(det, "DataScadenzaPagamento", due.isoformat())
         _sub(det, "ImportoPagamento", _money(inv.total))
-        if inv.payment_iban:
-            _sub(det, "IBAN", inv.payment_iban)
+        iban = payment_iban(inv, client, fiscal)
+        if iban:
+            _sub(det, "IBAN", iban)
     if collegata is not None:
         # TD04: link the corrected invoice by its FISCAL number + date
         # (e.g. "A12", 2026-03-01), NOT the internal UUID.

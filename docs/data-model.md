@@ -229,6 +229,9 @@ org-scoped entity. Memory is partitioned by `org_id`.
     issued: null without a payment block. `payment_conditions_code` and
     `payment_method_code` stay what was set on it, and an empty `payment_iban`
     means none. ADR-0132, migration 0132.
+  - `inherits_payment_iban` says whether a draft with an empty `payment_iban`
+    takes its client's or its issuer's when it is issued: false on a document
+    a payment connector wrote. ADR-0132, migration 0133.
 - `invoice_lines(invoice_id, ..., natura?, esigibilita_iva?, ritenuta?,
   cassa?, bollo?)`
   - `quantity` / `unit_price` are `Numeric(_,4)` and the XML emits them

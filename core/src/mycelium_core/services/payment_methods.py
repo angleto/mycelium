@@ -203,12 +203,37 @@ def _codes_today(
     )
 
 
-def states_payment(inv: Invoice, due: dt.date | None) -> bool:
+def inherited_iban(client: ClientProfile | None, issuer: IssuerProfile | None) -> str | None:
+    """The IBAN a document without its own takes today: client > issuer."""
+    return (client.payment_iban if client is not None else None) or (
+        (issuer.default_iban if issuer is not None else None) or None
+    )
+
+
+def payment_iban(
+    inv: Invoice, client: ClientProfile | None, issuer: IssuerProfile | None
+) -> str | None:
+    """The IBAN the document carries, or would carry if it were issued now, for
+    the page, the XML and the PDF alike.
+
+    Inherited only until the issue, which stores it (docs/adr/0132 point 9)."""
+    if inv.payment_iban or inv.document_date is not None or not inv.inherits_payment_iban:
+        return inv.payment_iban or None
+    return inherited_iban(client, issuer)
+
+
+def states_payment(
+    inv: Invoice,
+    client: ClientProfile | None,
+    issuer: IssuerProfile | None,
+    due: dt.date | None,
+) -> bool:
     """Whether the document has a payment block at all: some of its payment
-    data is its own, or it has a due date. The defaults of its client and its
-    issuer alone do not open one."""
+    data is its own, or it has an IBAN or a due date, inherited ones included.
+    The usual conditions and method of its client and its issuer alone do not
+    open one."""
     return bool(
-        inv.payment_iban
+        payment_iban(inv, client, issuer)
         or due
         or inv.payment_terms_days is not None
         or inv.payment_conditions_code
@@ -246,7 +271,7 @@ def terms_days_to_state(
     is not enough to say so: with no date (a payment connector's document)
     nothing answers in place of the days, and they stay."""
     if not inv.payment_due_date_from_terms and (
-        inv.payment_due_date is not None or not states_payment(inv, None)
+        inv.payment_due_date is not None or not states_payment(inv, client, issuer, None)
     ):
         return None
     return effective_terms_days(inv, client, issuer)
@@ -275,7 +300,7 @@ def record_payment_terms(
     document sent again says the same whatever became of them. One without a
     payment block has no terms to record: recording them would open it."""
     if inv.payment_terms_days is None and (
-        inv.payment_due_date_from_terms or states_payment(inv, inv.payment_due_date)
+        inv.payment_due_date_from_terms or states_payment(inv, client, issuer, inv.payment_due_date)
     ):
         inv.payment_terms_days = _inherited_terms_days(client, issuer)
     apply_recorded_terms(inv)
@@ -306,7 +331,7 @@ def record_payment_codes(
     profiles of today are read only for a code a person just emptied and for a
     payment block that was not there. A document without a block states
     neither."""
-    if not states_payment(inv, inv.payment_due_date):
+    if not states_payment(inv, client, issuer, inv.payment_due_date):
         inv.stated_payment_conditions_code = inv.stated_payment_method_code = None
         return
     condizioni, modalita = _codes_today(inv, client, issuer)
@@ -340,7 +365,9 @@ __all__ = [
     "MODALITA_PAGAMENTO",
     "STRIPE_METHOD_TO_MODALITA",
     "ResolvedPayment",
+    "inherited_iban",
     "modalita_for_stripe_method",
+    "payment_iban",
     "resolve_payment",
     "states_payment",
     "validate_condizioni",

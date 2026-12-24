@@ -329,7 +329,14 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="EUR")
     purpose: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: Empty on a draft never issued, the document would carry its client's or
+    #: its issuer's (``payment_methods.payment_iban``); once issued, it is none.
     payment_iban: Mapped[str | None] = mapped_column(String(34), nullable=True)
+    #: False on a document a payment connector writes: an issuer's IBAN on it
+    #: would state a card charge as a bank transfer.
+    inherits_payment_iban: Mapped[bool] = mapped_column(
+        nullable=False, default=True, server_default=text("true")
+    )
     #: The due date the person (or a connector) set, or the one the payment
     #: terms gave when the document was issued. Read it through
     #: ``payment_methods.due_date``: on a draft whose date comes from the

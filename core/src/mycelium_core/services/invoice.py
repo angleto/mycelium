@@ -98,6 +98,8 @@ from mycelium_core.services.payment_methods import (
     apply_recorded_terms,
     due_date,
     due_date_from_terms,
+    inherited_iban,
+    payment_iban,
     record_payment_codes,
     record_payment_terms,
     resolve_payment,
@@ -1079,13 +1081,15 @@ async def create_draft(
         # A composer that does not inherit the payment story states its own
         # due date, or none (``inherit_payment_defaults`` below).
         payment_due_date_from_terms=inherit_payment_defaults,
+        inherits_payment_iban=inherit_payment_defaults,
     )
     session.add(inv)
     await session.flush()
     # Resolve and freeze the effective payment IBAN now so it is
     # visible/editable on the draft (precedence: invoice > client >
     # issuer). The client may not have a profile yet at draft time;
-    # that is fine, update_draft re-resolves while still empty.
+    # that is fine: update_draft re-resolves while still empty, and so does
+    # the issue.
     # ``inherit_payment_defaults=False`` is how an automated composer says
     # "the payment story of this document is not the issuer's standing one".
     # A card connector must not inherit a bonifico IBAN: the IBAN alone opens
@@ -1094,10 +1098,8 @@ async def create_draft(
     # that a card charge was a bank transfer. Defaulting to True leaves every
     # hand-written invoice byte-for-byte as it was.
     if inherit_payment_defaults:
-        iban, _src = _effective_iban(inv, cp, issuer)
-        if iban is not None:
-            inv.payment_iban = iban
-            await session.flush()
+        inv.payment_iban = payment_iban(inv, cp, issuer)
+        await session.flush()
     await audit.log(
         session,
         org_id=org_id,
@@ -1215,13 +1217,11 @@ async def update_draft(
     # defaults). A document that has its date and no IBAN was issued without
     # one, and takes today's only where the person just emptied its own.
     if (
-        inherit_payment_defaults
+        inv.inherits_payment_iban
         and not inv.payment_iban
         and (inv.document_date is None or iban_before)
     ):
-        iban, _src = _effective_iban(inv, cp, issuer)
-        if iban is not None:
-            inv.payment_iban = iban
+        inv.payment_iban = inherited_iban(cp, issuer)
     # A draft that has its date already (a scarto reopened, a dispatch that
     # failed) has its terms, its due date and its payment codes too. Only an
     # edit that changes one of them moves what it states; no edit and no change
@@ -2163,7 +2163,8 @@ async def _issue(
 ) -> None:
     """Give a document, once, its date, the year that date falls in, its
     number in the sequence of that year, the due date its payment terms give
-    from that date, and the payment codes it states (docs/adr/0132).
+    from that date, and the IBAN and the payment codes it states
+    (docs/adr/0132).
 
     The date comes first because it chooses the counter, and it is read again
     once the counter is held. Without that, a wait for the lock that crosses
@@ -2189,6 +2190,8 @@ async def _issue(
         inv.number = await _allocate_number(
             session, org_id=org_id, issuer_profile_id=issuer.id, series=inv.series, year=year
         )
+    # Before the date, after which nothing is inherited any more.
+    inv.payment_iban = payment_iban(inv, client, issuer)
     inv.issued_at = now
     inv.document_date = on
     inv.year = on.year
@@ -3500,13 +3503,7 @@ async def _gather_preview(
     # draft was written.
     year = on.year if inv.document_date is None else inv.year
     totals = _compute_totals(lines, issuer)
-    # A document that has its date and no IBAN states none: the profiles are no
-    # longer asked.
-    iban, src = (
-        (None, None)
-        if inv.document_date is not None and not inv.payment_iban
-        else _effective_iban(inv, client, issuer)
-    )
+    iban, src = _effective_iban(inv, client, issuer)
     if inv.number_label:
         # A number this system did not mint: there is no sequence to peek and
         # nothing to assemble. Showing a would-be counter position here would
@@ -3527,7 +3524,7 @@ async def _gather_preview(
         display_number = f"{inv.series}-{n}"
     due = due_date(inv, client, issuer, on)
     payment = resolve_payment(inv, client, issuer)
-    has_payment = states_payment(inv, due)
+    has_payment = states_payment(inv, client, issuer, due)
     return InvoicePreview(
         issuer=issuer,
         client=client,
