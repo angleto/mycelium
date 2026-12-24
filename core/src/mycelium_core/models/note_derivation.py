@@ -4,9 +4,10 @@
 a link is a person's assertion: it can be drawn between notes nobody
 generated, and removed. This row is the fact of the generation. The
 application inserts and reads it, never updates nor deletes it (migration
-0122); it goes with either note. The erasure of a note reads it to reach what
-was generated from the note (``services.note_erasure``), and the database
-refuses to commit a note carrying ``origin_model_id`` without one.
+0122); it goes with either note. The erasure of a note reads it to tell
+whether everything a distillation was written from goes, and to name what stays
+(``services.note_erasure``), and the database refuses to commit a note carrying
+``origin_model_id`` without one.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ class GenerationSource(OrgScopedMixin, Base):
     source per row; a note written from a note is a :class:`NoteDerivation`.
     Inserted and read by the application, never updated nor deleted
     (migration 0122); the foreign keys take the row with either side. The
-    erasure of a note reads it to reach those outputs."""
+    erasure of a note leaves those outputs and reads this to name them."""
 
     __tablename__ = "generation_source"
     __table_args__ = (
@@ -105,7 +106,7 @@ class GenerationSource(OrgScopedMixin, Base):
     moved_part_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     # A note that received text of the source without being written from it:
     # a merge into it, a handoff written into it. The row stays when the part
-    # moves on or is deleted for good; the erasure finds the hosts by it, and a
+    # moves on or is deleted for good; the erasure names the hosts by it, and a
     # writer orders its locks by it (``services.note_lineage``).
     host_note_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("notes.id", ondelete="CASCADE"), nullable=True

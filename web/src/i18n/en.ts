@@ -3148,7 +3148,7 @@ export const en = {
     restoreSourceHint:
       'Revive the preserved source note and retire this atom (reversible)',
     confirmErase:
-      'Permanently erase "{{title}}" and its memory? This cannot be undone.',
+      'Permanently erase "{{title}}" with its distillations nobody has touched and the memories a model derived only from it? Everything else written from it stays (tasks, comments, replies, other notes, memories) and may still carry some of its words. This cannot be undone.',
     copyId: 'Copy note ID',
     idCopied: 'ID copied',
     back: '← Notes',

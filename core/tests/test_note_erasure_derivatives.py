@@ -1,28 +1,15 @@
-"""The erasure of a note reaches everything written from it (task ef7d062d,
-docs/adr/0106).
+"""The erasure of a note deletes what is only its own, and the records and
+locks it relies on (task ef7d062d, docs/adr/0106).
 
 Found by the independent verification of 2.6.3: after ``gdpr_erase_note`` of a
 source, the note distilled from it was still the first hit of the query that
 found the source (eval scenario ``erasure_propagation``, 3 events out of 3).
-The erasure deleted the note's blobs, facts and turns, and nothing generated
-from it.
 
-The main test does not ask the erasure's own list whether it is complete: it
-plants a marker in the source, lets the marker travel into every derivative
-the product can make (distillation, a distillation of that, a pattern, a
-revision of the pattern, parts merged into another note, that note's
-distillation and revisions, an agent's memory, a fact, an attachment), erases
-the source, and then reads every text-like and binary column of every table
-in the database, as the owner, for the marker.
-
-Observed failing against the erasure of 2.6.4 (commit 6f6c35d5), its body
-pasted over the new one. The source in the bin was not found
-(``NOTE_NOT_FOUND``), and the pending proposal survived its source's
-erasure. Allowed to find the note in the bin, it left the marker in
-``notes.title``, ``note_part.body``, ``memory_blobs.text`` and its two
-tsvectors, ``entity_revision.snapshot``, ``kg_entity.name`` and
-``precomputed_suggestions.rationale``.
-"""
+The main test plants a marker in the source, lets it travel into what is
+written only from it (a distillation, a distillation of that, an agent's
+memory, a fact, an attachment), erases the source, and reads every text-like
+and binary column of every table in the database, as the owner, for the
+marker. What stays is measured in ``test_note_erasure_rule``."""
 
 from __future__ import annotations
 
@@ -47,7 +34,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from mycelium_core.ai_providers import LLMResult, set_llm_override
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
-from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
+from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob
 from mycelium_core.models.note import Note, NoteKind
@@ -189,7 +176,9 @@ async def _approved_distillation(
     return res.distilled_note_id
 
 
-async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) -> None:
+async def test_erasure_leaves_nothing_of_the_note_and_what_is_only_its_own(
+    owner: sa.Engine,
+) -> None:
     org, user = await _org()
     m = _marker()  # the erased content
     keep = _marker()  # content of the notes that stay
@@ -198,9 +187,7 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
         await parts_svc.create_part(
             s, org_id=org, actor_id=user, note_id=src.id, body=f"second part {m}"
         )
-        other = await _note(s, org, user, f"Other {keep}", f"another archived note {keep}")
         alone = await _note(s, org, user, f"Alone {keep}", f"independent body {keep}")
-        host = await _note(s, org, user, f"Host {keep}", f"the host's own words {keep}")
         await att_svc.add_attachment(
             s,
             org_id=org,
@@ -210,7 +197,7 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
             mime_type="text/plain",
             data=f"attachment {m}".encode(),
         )
-        # An agent's memory citing the source and another note.
+        # An agent's memory citing the source.
         await memory_svc.write_blob(
             s,
             org_id=org,
@@ -219,11 +206,11 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
             text_body=f"agent memory: Paolo and {m}",
             operation_id=f"mem-{uuid.uuid4()}",
             namespace="agent",
-            sources=[("note", str(src.id)), ("note", str(alone.id))],
+            sources=[("note", str(src.id))],
+            origin_model_id="test-model",
         )
         person = await kg.ensure_entity(s, org_id=org, name=f"Paolo {m}", entity_type="person")
         place = await kg.ensure_entity(s, org_id=org, name="Milano", entity_type="place")
-        place_id = place.id
         await kg.add_fact(
             s,
             org_id=org,
@@ -235,65 +222,17 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
         d1 = await _approved_distillation(s, org, user, src.id, f"Distilled: {m}")
         # A derivative of the derivative.
         d2 = await _approved_distillation(s, org, user, d1, f"Distilled twice: {m}")
-        for n in (src, other):
-            n.is_archived = True
-        await s.flush()
-        pattern = await decomp.extract_cluster_pattern(
+        # Another note and its distillation, which nothing ties to the source.
+        proposal = await decomp.distill_note(
             s,
             org_id=org,
             actor_id=user,
-            source_note_ids=[src.id, other.id],
-            synthesized_text=f"pattern over {m} and {keep}",
+            note_id=alone.id,
+            distilled_text=f"Distilled: {keep}",
             origin_model_id="test-model",
         )
-        pnote = await s.get(Note, pattern.note_id)
-        assert pnote is not None
-        revision = await review.revise_node(
-            s,
-            org_id=org,
-            actor_id=user,
-            note_id=pattern.note_id,
-            expected_version=pnote.version,
-            text=f"revised pattern {m}",
-            origin_model_id="test-model",
-        )
-        src_id, d1_id, rev_id = src.id, d1, revision.id
-        host_id, other_id, alone_id = host.id, other.id, alone.id
-    # The source's parts go into the host, and the source to the bin.
-    async with tenant_session(str(org), str(user)) as s:
-        await parts_svc.merge_notes(
-            s, org_id=org, actor_id=user, source_note_id=src_id, target_note_id=host_id
-        )
-    async with tenant_session(str(org), str(user)) as s:
-        # An edit of a merged part logs the fields it changed, body included.
-        moved = (
-            (await s.execute(select(NotePart).where(NotePart.merged_from_note_id == src_id)))
-            .scalars()
-            .first()
-        )
-        assert moved is not None
-        await parts_svc.update_part(
-            s,
-            org_id=org,
-            actor_id=user,
-            part_id=moved.id,
-            expected_version=moved.version,
-            body=f"edited in the host {m}",
-        )
-    async with tenant_session(str(org), str(user)) as s:
-        dh = await _approved_distillation(s, org, user, host_id, f"host summary {m} {keep}")
-        # What an extraction over the host reads out of the merged parts.
-        merged_person = await kg.ensure_entity(
-            s, org_id=org, name=f"Merged {m}", entity_type="person"
-        )
-        await kg.add_fact(
-            s,
-            org_id=org,
-            subject_id=merged_person.id,
-            predicate="lives_in",
-            object_id=place_id,
-            source_note_id=host_id,
-        )
+        keeps = (alone.id, proposal.distilled_note_id)
+        src_id, d1_id = src.id, d1
         # What the classifier cached about a derived note.
         await s.execute(
             text(
@@ -318,10 +257,10 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
         erased = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src_id)
 
     assert erased.note_ids[0] == src_id
-    assert set(erased.derived_note_ids) == {d1_id, d2, pattern.note_id, rev_id, dh}
-    assert erased.host_note_ids == (host_id,)
+    assert set(erased.derived_note_ids) == {d1_id, d2}
+    assert erased.kept == ()
     assert len(erased.part_ids) >= 2 and len(erased.attachment_ids) == 1
-    assert len(erased.kg_fact_ids) == 2 and erased.memory_blob_ids
+    assert len(erased.kg_fact_ids) == 1 and erased.memory_blob_ids
     assert erased.activity_rows_redacted >= 1
     assert _where(owner, m) == []
     gone = [str(n) for n in (src_id, *erased.derived_note_ids)]
@@ -334,10 +273,8 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
             ).scalar_one()
             assert left == 0, table
     async with tenant_session(str(org), str(user)) as s:
-        for kept in (host_id, other_id, alone_id):
-            await nt.get_note(s, org_id=org, note_id=kept)
-        host_body = await nt.get_body(s, note_id=host_id)
-        assert keep in host_body and m not in host_body
+        for kept in keeps:
+            await nt.get_note(s, org_id=org, note_id=kept, include_gated=True)
         hits = await memory_svc.retrieve(
             s,
             org_id=org,
@@ -358,31 +295,17 @@ async def test_erasure_leaves_nothing_written_from_the_note(owner: sa.Engine) ->
         assert kept_hits, "the notes that stay are still found"
 
 
-@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
 async def test_erasure_takes_the_search_text_of_the_annotations(
-    owner: sa.Engine, through_a_host: bool
+    owner: sa.Engine,
 ) -> None:
     """An annotation on a part is indexed for search with the passage it
     quotes (docs/adr/0120). Its row goes with the part by a foreign key no
-    listener of the search index sees. On the note's own parts the permanent
-    delete finds the blob; on a part merged into a note that stays, only the
-    erasure looks for it. Observed failing in the ``host`` case with the
-    parts' annotations left out of what the erasure cites."""
+    listener of the search index sees."""
     org, user = await _org()
     marker = _marker()
     async with _person(org, user) as s:
         src = (await _note(s, org, user, "src", f"the plan names {marker} once")).id
-        host = (await _note(s, org, user, "host", "the host's own words")).id
         part = (await s.execute(select(NotePart.id).where(NotePart.note_id == src))).scalar_one()
-    if through_a_host:
-        async with _person(org, user) as s:
-            await parts_svc.merge_notes(
-                s, org_id=org, actor_id=user, source_note_id=src, target_note_id=host
-            )
-        async with _person(org, user) as s:
-            part = (
-                await s.execute(select(NotePart.id).where(NotePart.merged_from_note_id == src))
-            ).scalar_one()
     async with _person(org, user) as s:
         comment = await annotations_svc.create_comment(
             s,
@@ -448,8 +371,10 @@ async def test_a_proposal_at_the_gate_is_erased_with_its_source() -> None:
         assert await s.get(Note, res.distilled_note_id) is None
 
 
-async def test_a_removed_lineage_link_does_not_save_the_derivative() -> None:
-    """The ``hypha_of`` link is a person's to remove; the derivation is not."""
+async def test_a_distillation_whose_lineage_link_was_removed_stays_and_is_named() -> None:
+    """With no ``hypha_of`` link to the source, by a person's act or because the
+    distilled note was deleted for good, nothing says which note the text came
+    from; the derivation, which nobody can remove, still names it."""
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         src = await _note(s, org, user, "s", "body to distil")
@@ -465,7 +390,8 @@ async def test_a_removed_lineage_link_does_not_save_the_derivative() -> None:
         src_id = src.id
     async with _person(org, user) as s:
         erased = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src_id)
-        assert erased.derived_note_ids == (d,)
+        assert erased.derived_note_ids == ()
+        assert erased.kept == ((note_erasure.KeptKind.note, d),)
 
 
 @pytest.mark.parametrize(
@@ -539,78 +465,62 @@ class _SlowLLM:
         )
 
 
-async def _source_and_target(
-    through_a_host: bool,
-) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, str]:
-    """(org, user, source, the note a generation reads, marker). Through a
-    host: the generation reads a note holding parts merged out of the
-    source, and the host survives the erasure, so no foreign key fails the
-    generation; only the comparison of what it read with what is there."""
+async def _source() -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str]:
+    """(org, user, the note a generation reads, marker)."""
     org, user = await _org()
     m = _marker()
     async with tenant_session(str(org), str(user)) as s:
         src = (await _note(s, org, user, "s", f"the source's words {m}")).id
-        target = src
-        if through_a_host:
-            target = (await _note(s, org, user, "h", "the host's words")).id
-    if through_a_host:
-        async with tenant_session(str(org), str(user)) as s:
-            await parts_svc.merge_notes(
-                s, org_id=org, actor_id=user, source_note_id=src, target_note_id=target
-            )
-    return org, user, src, target, m
+    return org, user, src, m
 
 
-@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
 async def test_an_erasure_does_not_wait_for_a_model_reading_and_its_reading_is_dropped(
-    owner: sa.Engine, through_a_host: bool
+    owner: sa.Engine,
 ) -> None:
     """A distillation that has read its source and is waiting for the model
     when the erasure starts: the erasure does not wait for the model, and
-    the distillation, once the model answers, finds its source gone or its
-    text changed and writes nothing.
+    the distillation, once the model answers, finds its source gone and
+    writes nothing.
 
     The first version held the source from before the read, so the erasure
     waited for the model call; that held the person's erasure behind a call
     of seconds or minutes, and behind a knowledge-graph extraction in flight
     it did not return until the extraction did (independent verification of
     6e7f9c0e)."""
-    org, user, src, target, m = await _source_and_target(through_a_host)
+    org, user, src, m = await _source()
     llm = _SlowLLM()
 
     async def generate() -> uuid.UUID:
         async with tenant_session(str(org), str(user)) as s:
-            res = await decomp.distill_note(s, org_id=org, actor_id=user, note_id=target, llm=llm)
+            res = await decomp.distill_note(s, org_id=org, actor_id=user, note_id=src, llm=llm)
         return res.distilled_note_id
 
     gen = asyncio.create_task(generate())
     await llm.reading.wait()
     async with _person(org, user) as s:
-        erased = await asyncio.wait_for(
+        await asyncio.wait_for(
             note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src), timeout=20
         )
-    assert erased.host_note_ids == ((target,) if through_a_host else ())
     llm.answer.set()
-    with pytest.raises(NotFoundError if not through_a_host else ConflictError):
+    with pytest.raises(NotFoundError):
         await asyncio.wait_for(gen, timeout=30)
     assert _where(owner, m) == []
 
 
-@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
 async def test_an_erasure_waits_for_a_generation_that_holds_its_sources(
-    owner: sa.Engine, through_a_host: bool
+    owner: sa.Engine,
 ) -> None:
     """A distillation that has held its source and written, and has not
     committed yet, when the erasure starts: the erasure waits for the commit,
     then finds the distillation and erases it."""
-    org, user, src, target, m = await _source_and_target(through_a_host)
+    org, user, src, m = await _source()
     written = asyncio.Event()
     commit = asyncio.Event()
 
     async def generate() -> uuid.UUID:
         async with tenant_session(str(org), str(user)) as s:
             res = await decomp.distill_note(
-                s, org_id=org, actor_id=user, note_id=target, distilled_text=f"atom of {m}"
+                s, org_id=org, actor_id=user, note_id=src, distilled_text=f"atom of {m}"
             )
             written.set()
             await commit.wait()
@@ -719,6 +629,96 @@ async def test_every_reference_to_a_note_is_classified(owner: sa.Engine) -> None
     assert set(catalogue) == set(declared)
     for table, column, reach in note_erasure.REFERENCES_TO_A_NOTE:
         assert catalogue[(table, column)] == expected_action[reach], (table, column)
+
+
+#: The ``uuid`` columns with no foreign key that can hold the id of a note or
+#: of a part. The erasure empties or deletes those of ``_CLEARED``; the others
+#: name what happened, or a decision, with none of the note's words.
+_CLEARED = (
+    "agent_runs.artifact_note_id",
+    "classification_jobs.node_id",
+    "entity_revision.entity_id",
+    "precomputed_suggestions.node_id",
+    "task_handoffs.artifact_note_id",
+    "webhook_deliveries.entity_id",
+)
+_NAMES_ONLY = (
+    "activity_log.entity_id",
+    "activity_log_erasure_pending.entity_id",
+    "body_reference.target_id",
+    "capability_tokens.resource_id",
+    "classification_feedback.node_id",
+    "delegated_decision.result_id",
+    "delegated_decision.target_id",
+    "event_outbox.node_id",
+    "generation_source.moved_part_id",
+    "generation_source.part_id",
+    "note_part.merged_from_note_id",
+    "note_part_trash.merged_from_note_id",
+    "search_clicks.hit_id",
+)
+#: Columns that never name a note: people, credentials, tags, other tables.
+_OF_SOMETHING_ELSE = (
+    "activity_log.actor_id",
+    "activity_log.actor_subject_id",
+    "activity_log.worker_id",
+    "agent_machines.token_id",
+    "agent_sessions.opened_by_token_id",
+    "agent_workers.opened_by_token_id",
+    "body_reference.chosen_by",
+    "capability_tokens.worker_id",
+    "credit_ledger.created_by",
+    "decision_requests.created_by_subject",
+    "dispatch_requests.decided_by",
+    "email_account_default_tags.org_id",
+    "entity_revision.actor_id",
+    "entity_revision.actor_subject_id",
+    "entity_revision.worker_id",
+    "event_outbox.actor_id",
+    "invoice_counters.issuer_profile_id",
+    "invoices.client_tag_id",
+    "link_proposal.decided_by",
+    "link_proposal_exposure.shown_to",
+    "link_rejection.rejected_by",
+    "memory_blobs.cluster_id",
+    "memory_blobs.id",
+    "memory_blobs.project_id",
+    "note_part_trash.trashed_by",
+    "oauth_authorization_requests.ingest_connector_id",
+    "payment_customer_links.client_tag_id",
+    "project_profile.workflow_id",
+    "refresh_tokens.family_id",
+    "revoked_tokens.revoked_by",
+    "revoked_tokens.subject_id",
+    "task_leases.holder_token_id",
+    "tasks.external_subscription_id",
+    "usage_record.created_by",
+    "work_handoff_bases.note_revision_id",
+)
+
+
+async def test_every_reference_with_no_foreign_key_is_declared_once(owner: sa.Engine) -> None:
+    """A ``uuid`` with no foreign key is the reference the catalogue cannot
+    classify, so a new one fails here until somebody says whether it can name
+    a note, and has ``gdpr_erase_note`` deal with it if it can."""
+    declared = [*_CLEARED, *_NAMES_ONLY, *_OF_SOMETHING_ELSE]
+    assert len(declared) == len(set(declared)), "a column is declared twice"
+    with owner.connect() as c:
+        live = set(
+            c.execute(
+                text(
+                    "SELECT cl.relname || '.' || a.attname FROM pg_class cl"
+                    " JOIN pg_attribute a ON a.attrelid = cl.oid AND a.attnum > 0"
+                    " WHERE cl.relnamespace = 'public'::regnamespace"
+                    " AND cl.relkind IN ('r', 'p') AND NOT cl.relispartition"
+                    " AND a.atttypid = 'uuid'::regtype"
+                    " AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = cl.oid"
+                    "   AND (k.contype = 'f' AND a.attnum = ANY(k.conkey)"
+                    "     OR k.contype = 'p' AND k.conkey = ARRAY[a.attnum]))"
+                )
+            ).scalars()
+        )
+    assert live == set(declared)
 
 
 async def test_an_erasure_from_another_project_s_request_reaches_the_blobs(

@@ -1,9 +1,8 @@
 """Independent verification of task ef7d062d (docs/adr/0106): attacks on the
-erasure of a note and of everything written from it.
+erasure of a note and on what the database holds of it.
 
 Every test states the property the delivery claims. Those observed RED on
-6e7f9c0e are marked in their docstring; the others held.
-"""
+6e7f9c0e are marked in their docstring; the others held."""
 
 from __future__ import annotations
 
@@ -32,10 +31,8 @@ from mycelium_core.ai_providers import LLMResult
 from mycelium_core.db import tenant_session
 from mycelium_core.email_connector import FetchedMessage, OutgoingMessage
 from mycelium_core.models.email import EmailProvider
-from mycelium_core.services import audit, kg, note_erasure, trash
+from mycelium_core.services import audit, note_erasure, trash
 from mycelium_core.services import email as email_svc
-from mycelium_core.services import memory as memory_svc
-from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as nt
 
 # --- f. activity_log redaction -------------------------------------------------
@@ -88,7 +85,7 @@ async def test_f1_redaction_refuses_a_forged_erasure_row_naming_no_note() -> Non
 
 async def test_f2_redaction_refuses_the_id_of_a_note_deleted_but_not_erased() -> None:
     """RED on 6e7f9c0e. The function's guard is "the id no longer exists",
-    which a note purged from the bin (not erased: ADR-0106 point 7 says the
+    which a note purged from the bin (not erased: ADR-0106 point 5 says the
     bin is not an erasure) also satisfies. Any code holding the app role can
     then redact the audit rows of a note that was never erased."""
     org, user = await _org()
@@ -162,80 +159,6 @@ class _SlowKgLLM:
             "relations": [{"subject": name, "predicate": "lives_in", "object": "Milano"}],
         }
         return LLMResult(text=json.dumps(payload), tokens_in=1, tokens_out=1, model_id="slow-kg")
-
-
-async def test_a1_a_fact_extraction_over_a_host_in_flight_does_not_outlive_the_erasure(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """RED on 6e7f9c0e. ADR-0106 point 4 counts the facts extracted from a
-    host as generated from the erased content, and point 9 says the host
-    case needs the generator to hold its sources before reading. The
-    distillation does (``hold_sources``); the knowledge-graph extraction
-    (``kg.extract_facts``, also the worker's ``read_autonomously``) does
-    not: it reads the host's body with a plain SELECT, the erasure takes the
-    host FOR UPDATE without waiting, removes the merged part and the host's
-    facts and commits, and then the extraction writes a fact and an entity
-    named from the erased text."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "s", f"Paolo {m} lives in Milano")).id
-        host = (await _note(s, org, user, "h", "the host's words")).id
-    async with tenant_session(str(org), str(user)) as s:
-        await parts_svc.merge_notes(
-            s, org_id=org, actor_id=user, source_note_id=src, target_note_id=host
-        )
-    llm = _SlowKgLLM()
-
-    async def extract() -> None:
-        async with tenant_session(str(org), str(user)) as s:
-            await kg.extract_facts(s, org_id=org, actor_id=user, note_id=host, llm=llm)
-
-    gen = asyncio.create_task(extract())
-    await llm.reading.wait()
-    async with _person(org, user) as s:
-        erased = await asyncio.wait_for(
-            note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src), timeout=20
-        )
-    assert erased.host_note_ids == (host,)
-    llm.answer.set()
-    await asyncio.wait_for(gen, timeout=30)
-    assert _where(owner, m) == []
-
-
-async def test_a2_a_memory_written_over_a_host_goes_like_the_host_s_other_derivatives(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """RED on 6e7f9c0e. ADR-0106 point 4: "everything generated from a host"
-    goes, because nothing records whether a generation over the host came
-    before or after the merge. A memory blob an agent wrote citing the host
-    (after reading it with the merged part in it) is a generation over the
-    host, yet only blobs citing a note of the closure or one of its parts
-    are erased. The blob survives with the erased text and is retrievable."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "s", f"Paolo said {m}")).id
-        host = (await _note(s, org, user, "h", "the host's words")).id
-    async with tenant_session(str(org), str(user)) as s:
-        await parts_svc.merge_notes(
-            s, org_id=org, actor_id=user, source_note_id=src, target_note_id=host
-        )
-    async with tenant_session(str(org), str(user)) as s:
-        await memory_svc.write_blob(
-            s,
-            org_id=org,
-            actor_id=user,
-            project_id=None,
-            text_body=f"agent memory read from the host: Paolo said {m}",
-            operation_id=f"mem-{uuid.uuid4()}",
-            namespace="agent",
-            sources=[("note", str(host))],
-            origin_model_id="agent-model",
-        )
-    async with _person(org, user) as s:
-        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src)
-    assert _where(owner, m) == []
 
 
 # --- a. a note made from an email ----------------------------------------------

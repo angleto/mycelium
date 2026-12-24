@@ -1,7 +1,7 @@
 // The SPA's list of recent items, against what it leaves on the device.
 //
 // The title of a note erased for good must not stay in this browser's
-// localStorage (docs/adr/0106, point 12). So the store holds a kind and an
+// localStorage (docs/adr/0106). So the store holds a kind and an
 // id, the title shown is the one ``GET /lookup`` answers each time the list
 // is shown, an item the API no longer answers for leaves the list and the
 // store, and the rows an earlier build wrote with their titles are

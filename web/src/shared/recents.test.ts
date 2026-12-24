@@ -139,7 +139,7 @@ describe('resolveRecent', () => {
     expect(resolveRecent(ref(1), answer(match(2)))).toEqual({ state: 'gone' })
   })
 
-  it('reports a task an erasure left as a tombstone, with no title, as gone', () => {
+  it('reports an item with no title as gone', () => {
     const tomb = match(1, { kind: 'task', title: '' })
     expect(resolveRecent(ref(1, 'task'), answer(tomb))).toEqual({ state: 'gone' })
     expect(resolveRecent(ref(1, 'task'), answer({ ...tomb, title: null }))).toEqual({

@@ -839,8 +839,8 @@ async def test_build_notification_sender_routes_by_channel() -> None:
 
 async def test_the_task_a_notification_quotes_does_not_gate_its_dispatch() -> None:
     """A coordination notification names the task it quotes in
-    ``subject_task_id``, for the erasure (docs/adr/0106). Dispatch reads
-    ``task_id`` only: a notification whose subject is a closed task is
+    ``subject_task_id``, so it goes when the task is deleted for good.
+    Dispatch reads ``task_id`` only: a notification whose subject is a closed task is
     sent, where the same row with ``task_id`` set is suppressed (the test
     above)."""
     org, user, email = await _org_with_email()

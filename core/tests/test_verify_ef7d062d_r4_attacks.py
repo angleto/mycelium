@@ -1,10 +1,6 @@
 """Independent verification of task ef7d062d at d154ad98 (docs/adr/0106): the
-lineage recorded whole, followed through the outputs that are not notes, and
-what an erasure must leave.
-
-Each test plants a marker, checks it was written, erases as the person and
-reads every text-like column of every table.
-"""
+lineage recorded whole, what an erasure must leave, and the order in which the
+notes are held."""
 
 from __future__ import annotations
 
@@ -25,15 +21,15 @@ from test_note_erasure_derivatives import (  # type: ignore[import-not-found]
     _org,
     _person,
     _providers,  # noqa: F401  (autouse fixture)
-    _source_and_target,
+    _source,
     _where,
     owner,  # noqa: F401  (fixture)
 )
-from test_verify_ef7d062d_port_attacks import _handoff  # type: ignore[import-not-found]
 from test_verify_ef7d062d_r2_attacks import (  # type: ignore[import-not-found]
     _dispatched_llm_task,
     _EchoLLM,
     _found,
+    _handoff,
 )
 from test_verify_ef7d062d_r3_attacks import (  # type: ignore[import-not-found]
     _erase,
@@ -44,21 +40,17 @@ from test_verify_ef7d062d_r3_attacks import (  # type: ignore[import-not-found]
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import tenant_session
 from mycelium_core.models.entity_revision import EntityRevision
-from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.services import agent_runtime as runtime
 from mycelium_core.services import (
     annotations,
-    kg,
-    note_derivation,
     note_lineage,
     note_links,
     note_parts,
     trash,
 )
-from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as nt
-from mycelium_core.services import tasks as tasks_svc
+from mycelium_core.services.note_erasure import KeptKind
 
 
 async def _purge(org: uuid.UUID, user: uuid.UUID, note_id: uuid.UUID) -> None:
@@ -72,95 +64,6 @@ async def _purge(org: uuid.UUID, user: uuid.UUID, note_id: uuid.UUID) -> None:
             )
     async with _person(org, user) as s:
         await trash.empty_trash(s, org_id=org, actor_id=user)
-
-
-async def test_a_run_s_memory_of_a_purged_distillation_goes(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """source -> distillation -> the memory an agent run wrote, which cites its
-    task and the distillation. The purge of the distillation leaves the memory,
-    because it cites the task too."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "source", f"diagnosis {m}")).id
-        mid = await _approved_distillation(s, org, user, src, f"distilled {m}")
-        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="call")
-        reads = note_derivation.ReadSet()
-        await reads.read_note(s, mid)
-        await runtime._write_memory(
-            s,
-            org_id=org,
-            actor_id=user,
-            task=task,
-            text=f"learned {m}",
-            operation_id=uuid.uuid4().hex,
-            reads=reads,
-        )
-    await _purge(org, user, mid)
-    async with tenant_session(str(org), str(user)) as s:
-        kept = select(func.count()).where(MemoryBlob.text == f"learned {m}")
-        assert (await s.execute(kept)).scalar_one() == 1
-    await _erase(org, user, src)
-    assert _where(owner, m) == []
-
-
-async def test_a_consolidated_memory_of_a_purged_distillation_goes(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """The same, through the consolidation of two memories."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "source", f"diagnosis {m}")).id
-        other = (await _note(s, org, user, "other", "stays")).id
-        mid = await _approved_distillation(s, org, user, src, f"distilled {m}")
-        members = [
-            await memory_svc.write_blob(
-                s,
-                org_id=org,
-                actor_id=user,
-                project_id=None,
-                text_body=words,
-                operation_id=uuid.uuid4().hex,
-                sources=[("note", str(cited))],
-            )
-            for words, cited in ((f"one {m}", mid), ("two", other))
-        ]
-        await memory_svc.consolidate(
-            s,
-            org_id=org,
-            actor_id=user,
-            project_id=None,
-            blob_ids=[b.id for b in members],
-            operation_id=uuid.uuid4().hex,
-        )
-    await _purge(org, user, mid)
-    await _erase(org, user, src)
-    assert _where(owner, m) == []
-
-
-async def test_a_fact_read_in_a_purged_distillation_goes(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "source", f"diagnosis {m}")).id
-        mid = await _approved_distillation(s, org, user, src, f"distilled {m}")
-        who = await kg.ensure_entity(s, org_id=org, name=f"Paolo {m}", entity_type="person")
-        where = await kg.ensure_entity(s, org_id=org, name="Milano", entity_type="place")
-        await kg.add_fact(
-            s,
-            org_id=org,
-            subject_id=who.id,
-            predicate="lives_in",
-            object_id=where.id,
-            source_note_id=mid,
-        )
-    await _purge(org, user, mid)
-    await _erase(org, user, src)
-    assert _where(owner, m) == []
 
 
 async def test_the_erasure_of_a_passing_host_leaves_what_the_first_note_gave(
@@ -217,18 +120,16 @@ async def test_a_reply_to_an_annotation_on_an_erased_part_goes(
     assert _where(owner, m) == []
 
 
-@pytest.mark.parametrize("through_a_host", [False, True], ids=["source", "host"])
 async def test_a_run_s_handoff_written_after_the_erasure_is_refused(
     owner: sa.Engine,  # noqa: F811
-    through_a_host: bool,
 ) -> None:
     """The erasure commits between the run's read and its handoff: the hold of
     ``write_handoff`` in the agent run."""
-    org, user, src, target, m = await _source_and_target(through_a_host)
+    org, user, src, m = await _source()
     async with tenant_session(str(org), str(user)) as s:
         task_id = await _dispatched_llm_task(s, org, user)
         await note_links.ensure_artifact_link(
-            s, org_id=org, actor_id=user, note_id=target, task_id=task_id
+            s, org_id=org, actor_id=user, note_id=src, task_id=task_id
         )
     calls = {"n": 0}
 
@@ -255,7 +156,8 @@ async def test_merges_and_generators_against_the_erasure_of_the_origin(
     owner: sa.Engine,  # noqa: F811
 ) -> None:
     """source -> a -> b is merged on into c, and distilled, while the source is
-    erased. Whoever wins, nothing is left and PostgreSQL aborts nobody."""
+    erased. Whoever wins, the source is gone, the merged words stay with the
+    note that holds them (docs/adr/0106) and PostgreSQL aborts nobody."""
     aborted: list[str] = []
     for _ in range(8):
         org, user = await _org()
@@ -280,10 +182,9 @@ async def test_merges_and_generators_against_the_erasure_of_the_origin(
             return_exceptions=True,
         )
         aborted += [str(e)[:200] for e in done if isinstance(e, DBAPIError)]
-        if isinstance(done[0], BaseException):
-            await _erase(org, user, ids[0])
-        left = _where(owner, m)
-        assert left == [], done
+        assert not isinstance(done[0], BaseException), done
+        assert done[0].note_ids == (ids[0],)
+        assert "note_part.body" in _where(owner, m)
     assert aborted == []
 
 
@@ -314,8 +215,11 @@ async def test_what_the_backfill_must_tie(
         )
     await _merge(org, user, src, host)
     async with tenant_session(str(org), str(user)) as s:
-        if case != "a part deleted for good":
-            await _approved_distillation(s, org, user, host, f"distilled {m}")
+        atom = (
+            None
+            if case == "a part deleted for good"
+            else await _approved_distillation(s, org, user, host, f"distilled {m}")
+        )
     async with _person(org, user) as s:
         await note_parts.trash_part(s, org_id=org, actor_id=user, part_id=part.id)
         if case == "a part deleted for good":
@@ -341,8 +245,10 @@ async def test_what_the_backfill_must_tie(
             # source is in the bin too, and the person erases it next.
             await trash.purge_rows(s, task_ids=[], note_ids=[host])
     assert _where(owner, m) != []
-    await _erase(org, user, src)
-    assert _where(owner, m) == []
+    done = await _erase(org, user, src)
+    # The host stays, with its revisions, or its distillation does, the host
+    # being gone: tied, each is named (docs/adr/0106).
+    assert (KeptKind.note, host if atom is None else atom) in done.kept
 
 
 @pytest.mark.parametrize("merged", [False, True], ids=["in the note", "in a host"])
@@ -395,7 +301,8 @@ async def test_the_log_of_a_part_deleted_for_good_keeps_no_words(
         )
     assert "activity_log.diff" in _where(owner, m)
     await _erase(org, user, src)
-    assert _where(owner, m) == []
+    # A host keeps the revisions that photographed the part (docs/adr/0106).
+    assert _where(owner, m) == (["entity_revision.snapshot"] if merged else [])
 
 
 async def test_the_erasure_of_the_only_host_leaves_what_the_first_note_gave() -> None:

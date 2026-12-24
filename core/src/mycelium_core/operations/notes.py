@@ -461,11 +461,19 @@ class NoteEraseIn(BaseModel):
     note_id: uuid.UUID
 
 
+class KeptOut(BaseModel):
+    kind: erasure_svc.KeptKind
+    id: uuid.UUID
+
+
 class NoteErasedOut(BaseModel):
     note_id: uuid.UUID
     memory_blobs_deleted: int
     audio_ref: str | None = Field(
         description="The stored audio to delete out of band, if the note had one."
+    )
+    kept: list[KeptOut] = Field(
+        description="What was written from the note and stays: words of it may be there."
     )
 
 
@@ -479,11 +487,16 @@ class NoteErasedOut(BaseModel):
     targets=(Target("notes", "note_id"),),
 )
 async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
-    """Erase a note for good, under the GDPR, with everything written from
-    it. Unlike deleting it, nothing can bring it back. A person's act."""
+    """Erase a note for good, under the GDPR, with its untouched
+    distillations and the memories a model derived only from it. Everything
+    else written from it stays, and ``kept`` names it. Unlike deleting it,
+    nothing can bring it back. A person's act."""
     res = await erasure_svc.gdpr_erase_note(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, note_id=p.note_id
     )
     return NoteErasedOut(
-        note_id=p.note_id, memory_blobs_deleted=res.memory_blobs_deleted, audio_ref=res.audio_ref
+        note_id=p.note_id,
+        memory_blobs_deleted=res.memory_blobs_deleted,
+        audio_ref=res.audio_ref,
+        kept=[KeptOut(kind=kind, id=i) for kind, i in res.kept],
     )

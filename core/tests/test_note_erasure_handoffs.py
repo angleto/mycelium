@@ -1,86 +1,33 @@
-"""A handoff a model wrote from a note goes with the note, and the work note
-that holds it stays (docs/adr/0106, point 10); and the answer kept for a call
-that carried a key is forgotten when it names something erased.
-
-The two writers themselves (the assistant's turn, the agent's run) are
-measured in ``test_verify_ef7d062d_port_attacks``.
-"""
+"""The answer kept for a call that carried a key is forgotten when it names
+something erased, and the key stays spent (docs/adr/0106)."""
 
 from __future__ import annotations
 
 import uuid
 
 import pytest
-import sqlalchemy as sa
-from sqlalchemy import select
 from test_note_erasure_derivatives import (  # type: ignore[import-not-found]
-    _marker,
     _note,
     _org,
     _person,
     _providers,  # noqa: F401  (autouse fixture)
-    _where,
     owner,  # noqa: F401  (fixture)
 )
 
 from mycelium_core.db import tenant_session
 from mycelium_core.errors import NotFoundError
 from mycelium_core.models.api_idempotency import ApiIdempotency
-from mycelium_core.models.note_part import NotePart
 from mycelium_core.services import (
     handoff_form,
     idempotency,
-    note_derivation,
     note_erasure,
-    note_parts,
-    work_handoff,
 )
-from mycelium_core.services import tasks as tasks_svc
 
 
 def _said(words: str) -> handoff_form.HandoffIn:
     return handoff_form.from_model(
         {"done": [{"what": words}], "remaining": "", "decided": "", "doubts": "", "outside": []}
     )
-
-
-@pytest.mark.parametrize("binned", [False, True], ids=["live", "in the part bin"])
-async def test_only_the_handoff_written_from_the_note_goes(
-    owner: sa.Engine,  # noqa: F811
-    binned: bool,
-) -> None:
-    """The record is on the part: the handoff beside it in the same work note
-    stays, and a handoff in the part bin goes too, by the id it kept."""
-    org, user = await _org()
-    m, kept = _marker(), _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        note = await _note(s, org, user, "visit", f"diagnosis {m}")
-        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="call")
-        other = await work_handoff.write(
-            s, org_id=org, actor_id=user, task_id=task.id, handoff=_said(f"other {kept}")
-        )
-        reads = note_derivation.ReadSet()
-        await reads.read_note(s, note.id)
-        await reads.hold(s)
-        ours = await work_handoff.write(
-            s, org_id=org, actor_id=user, task_id=task.id, handoff=_said(f"told {m}")
-        )
-        await note_derivation.record_reads(s, org_id=org, reads=reads, part_id=ours.part_id)
-        work_note, ids = ours.note_id, (note.id, other.part_id, ours.part_id)
-    if binned:
-        async with _person(org, user) as s:
-            await note_parts.trash_part(s, org_id=org, actor_id=user, part_id=ids[2])
-        assert "note_part_trash.body" in _where(owner, m)
-    async with _person(org, user) as s:
-        done = await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=ids[0])
-    assert done.note_ids == (ids[0],)
-    assert _where(owner, m) == []
-    async with tenant_session(str(org), str(user)) as s:
-        left = (
-            await s.execute(select(NotePart.id, NotePart.body).where(NotePart.note_id == work_note))
-        ).all()
-    assert any(p == ids[1] and kept in body for p, body in left)
-    assert ids[2] not in {p for p, _ in left}
 
 
 @pytest.mark.parametrize("shown", ["whole", "short"])

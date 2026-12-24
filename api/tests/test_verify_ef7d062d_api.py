@@ -1,7 +1,7 @@
 """Independent verification of task ef7d062d (docs/adr/0106): the connector
 tombstone over HTTP, beyond the delivering connector itself.
 
-These measure what ADR-0106 point 5 does and does not promise. Both are
+These measure what ADR-0106 point 4 does and does not promise. Both are
 observations, recorded as tests of the behaviour seen on 6e7f9c0e: the ADR
 promises the tombstone for "the same reference" of the same connector and
 for a takeover, and says nothing about another push connector or about a

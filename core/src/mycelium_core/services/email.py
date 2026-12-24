@@ -731,7 +731,7 @@ async def _claim(
     that skips this.
     """
     column = EmailMessage.linked_note_id if model is Note else EmailMessage.linked_task_id
-    # A tombstone (docs/adr/0106, point 5) is no message: it cannot become a
+    # A tombstone (docs/adr/0106) is no message: it cannot become a
     # note or a task again.
     this = (EmailMessage.id == message_id, EmailMessage.erased_at.is_(None))
     read = select(EmailMessage).where(*this)
