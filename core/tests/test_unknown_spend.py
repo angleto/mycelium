@@ -11,21 +11,27 @@ because nothing was recorded at all. The first one read ``0`` for ``None``.
 Those below "what the first version missed" were observed failing on bb42905a,
 the first version of the change, which an independent review measured, but for
 the trigger's, whose subject is the migration and not the code.
+
+The three of the upgrade were observed failing on the first form of migration
+0134, on 2026-12-24.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
-import importlib.util
 import os
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, select, text
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.pool import NullPool
 from test_task_close_check import as_owner  # type: ignore[import-not-found]
@@ -40,7 +46,7 @@ from test_verification_record import (  # type: ignore[import-not-found]
 from mycelium_core.errors import ConflictError
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.escalation import EscalationReason
-from mycelium_core.models.task_lease import LeaseRelease, TaskLease
+from mycelium_core.models.task_lease import LeaseRelease
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import escalations as esc_svc
 from mycelium_core.services import task_leases as leases_svc
@@ -49,6 +55,13 @@ from mycelium_core.services.verifications import PossessionCost
 __all__ = ["_embedder"]
 
 UNKNOWN = "unknown"
+
+
+def _sql(statement: str, **params: Any) -> None:
+    """As the tables' owner with the triggers on, which ``as_owner`` turns off."""
+    engine = create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], poolclass=NullPool)
+    with engine.begin() as conn:
+        conn.execute(text(statement), params)
 
 
 async def _limit(o: _Org, task_id: uuid.UUID, **limits: Any) -> None:
@@ -321,30 +334,139 @@ async def test_the_database_says_who_took_it_and_keeps_it(_embedder: None) -> No
     o = await _org()
     task_id = await _started(o)
     await o.take(task_id, await o.worker("w"))
-    engine = create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], poolclass=NullPool)
-    with pytest.raises(DBAPIError, match="a lease keeps"), engine.begin() as conn:
-        conn.execute(
-            text("UPDATE task_leases SET by_model = false WHERE task_id = :t"), {"t": task_id}
+    with pytest.raises(DBAPIError, match="a lease keeps"):
+        _sql("UPDATE task_leases SET by_model = false WHERE task_id = :t", t=task_id)
+
+
+async def _took(o: _Org, who: dict[str, str], *, worker: bool) -> uuid.UUID:
+    task_id = await _started(o, tokens=1000)
+    async with o.session(who) as s:  # type: ignore[attr-defined]
+        held_by = (
+            (await workers_svc.open_worker(s, org_id=o.org, actor_id=o.user, label="w")).id
+            if worker
+            else None
         )
+        await leases_svc.acquire(
+            s, org_id=o.org, actor_id=o.user, task_id=task_id, worker_id=held_by
+        )
+    return task_id
 
 
-async def test_the_backfill_reads_what_the_rows_kept(_embedder: None) -> None:
-    """A row with a token or a worker was a model's; one with neither, a person's."""
-    path = next((Path(__file__).parents[1] / "migrations/versions").glob("0134_*.py"))
-    spec = importlib.util.spec_from_file_location("migration_0134", path)
-    assert spec is not None and spec.loader is not None
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
+async def test_the_upgrade_reads_who_took_each_lease_from_the_moves(
+    own_migrated_database: str, _embedder: None
+) -> None:
+    """Migration 0134 over leases already there: whose each was is what the
+    database recorded as it was taken, not a guess from the token or the
+    worker the lease names. A lease with no record is a model's: its spend is
+    left unknown rather than made zero. Up, down and up again say the same,
+    and no other column of a lease changes."""
     o = await _org()
-    modelled, personal = await _started(o), await _started(o)
-    await o.take(modelled, await o.worker("w"))
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=personal)
-    as_owner(text("UPDATE task_leases SET by_model = false WHERE org_id = :o"), {"o": o.org})
-    as_owner(text(migration.BACKFILL))
-    async with o.session(PERSON) as s:  # type: ignore[attr-defined]
-        rows = dict((await s.execute(select(TaskLease.task_id, TaskLease.by_model))).tuples().all())
-    assert (rows[modelled], rows[personal]) == (True, False)
+    mediated = await _took(o, AGENT, worker=True)
+    by_model = {"an agent": await _took(o, AGENT, worker=True), "a Telegram turn": mediated}
+    by_person = {
+        "a person": await _took(o, PERSON, worker=False),
+        "a person under a worker": await _took(o, PERSON, worker=True),
+        "a person who gave it back": (given_back := await _took(o, PERSON, worker=False)),
+    }
+    unrecorded = await _took(o, PERSON, worker=False)
+    engine = create_engine(own_migrated_database, poolclass=NullPool)
+
+    def leases() -> dict[uuid.UUID, dict[str, Any]]:
+        with engine.connect() as conn:
+            rows = conn.execute(text("SELECT to_jsonb(l) AS row, l.task_id FROM task_leases l"))
+            return {r.task_id: r.row for r in rows}
+
+    as_owner(text("DELETE FROM task_moves WHERE kind = 'take' AND task_id = :t"), {"t": unrecorded})
+    as_owner(
+        text("UPDATE task_moves SET mover_class = 'mediated' WHERE kind = 'take' AND task_id = :t"),
+        {"t": mediated},
+    )
+    # The live leases are written before the ended ones, by a statement apart.
+    as_owner(
+        text(
+            "UPDATE task_leases SET released_at = now(), release_reason = 'handoff'"
+            " WHERE task_id = :t"
+        ),
+        {"t": given_back},
+    )
+    before = leases()
+    assert len(before) == 6
+    config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+    for _ in range(2):
+        command.downgrade(config, "0133")
+        assert "by_model" not in leases()[unrecorded]
+        command.upgrade(config, "0134")
+        after = leases()
+        for who, task_id in by_model.items():
+            assert after[task_id]["by_model"] is True, who
+        for who, task_id in by_person.items():
+            assert after[task_id]["by_model"] is False, who
+        assert after[unrecorded]["by_model"] is True
+        for task_id, row in after.items():
+            assert row | {"by_model": None} == before[task_id] | {"by_model": None}
+
+
+@contextlib.contextmanager
+def _before_the_rows_are_written(act: Callable[[], None]) -> Iterator[None]:
+    """Run ``act`` as the upgrade is about to write the leases already there:
+    what it still locks then, it locks for as long as that takes."""
+
+    def seen(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        if statement.lstrip().startswith("UPDATE task_leases"):
+            act()
+
+    event.listen(Engine, "before_cursor_execute", seen)
+    try:
+        yield
+    finally:
+        event.remove(Engine, "before_cursor_execute", seen)
+
+
+async def test_the_upgrade_fills_the_column_while_the_leases_are_read(
+    own_migrated_database: str, _embedder: None
+) -> None:
+    """The exclusive lock the column needs is gone by then: a reader that will
+    not wait reads the table. Under it, 300,015 leases kept every reader out
+    for 56.9 s."""
+    o = await _org()
+    await _took(o, PERSON, worker=False)
+    config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+    command.downgrade(config, "0133")
+    reader = create_engine(own_migrated_database, poolclass=NullPool)
+    read: list[int] = []
+
+    def look() -> None:
+        with reader.connect() as conn:
+            conn.execute(text("SET lock_timeout = '1s'"))
+            read.append(conn.execute(text("SELECT count(*) FROM task_leases")).scalar_one())
+
+    with _before_the_rows_are_written(look):
+        command.upgrade(config, "0134")
+    assert set(read) == {1}
+
+
+async def test_an_upgrade_stopped_as_it_fills_the_column_is_finished_by_the_next(
+    own_migrated_database: str, _embedder: None
+) -> None:
+    """The column is committed before the rows are written, so a failure there
+    leaves a schema at 0133 with the column in it."""
+    o = await _org()
+    agents, persons = await _took(o, AGENT, worker=True), await _took(o, PERSON, worker=True)
+    config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
+    command.downgrade(config, "0133")
+    engine = create_engine(own_migrated_database, poolclass=NullPool)
+
+    def stop() -> None:
+        raise RuntimeError("stopped")
+
+    with _before_the_rows_are_written(stop), pytest.raises(RuntimeError, match="stopped"):
+        command.upgrade(config, "0134")
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0133"
+    command.upgrade(config, "0134")
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT task_id, by_model FROM task_leases")).tuples().all()
+    assert dict(rows) == {agents: True, persons: False}
 
 
 async def test_the_weekly_measure_counts_a_task_once(_embedder: None) -> None:
