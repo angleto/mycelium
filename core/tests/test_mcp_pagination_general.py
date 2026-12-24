@@ -160,7 +160,9 @@ async def test_search_and_memory_offset(_fake_embedder: None) -> None:
 
     # search() offset likewise slices its ranked hits disjointly.
     async def _sids(**kw: object) -> list[str]:
-        r = await search(token=token, org_id=org, q="zeta", kinds=["blob"], project_id=proj, **kw)  # type: ignore[arg-type]
+        r = await search(
+            token=token, org_id=org, query="zeta", kinds=["blob"], project_id=proj, **kw
+        )  # type: ignore[arg-type]
         return [h["blob_id"] for h in r["hits"]]
 
     sfull = await _sids(limit=5)
