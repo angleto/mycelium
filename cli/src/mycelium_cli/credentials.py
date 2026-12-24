@@ -44,8 +44,10 @@ def _load_raw() -> dict[str, Any]:
 
 
 def load_credential(profile: str) -> Credential | None:
-    raw = _load_raw()
-    body = (raw.get("credentials") or {}).get(profile)
+    stored = _load_raw().get("credentials")
+    # A file of another shape holds no credential of ours: logging in again
+    # writes one (``save_credential`` replaces what is not a table).
+    body = stored.get(profile) if isinstance(stored, dict) else None
     if not isinstance(body, dict):
         return None
     token = body.get("token")

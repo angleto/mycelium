@@ -7,6 +7,7 @@ command, so async buys us nothing and complicates ergonomics
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -14,15 +15,20 @@ from typing import Any
 import httpx
 
 from mycelium_cli import __version__
+from mycelium_cli.config import config_path
 from mycelium_cli.credentials import Credential
 
 
 class CLIError(RuntimeError):
-    """User-facing error: rendered without a traceback at the top level."""
+    """User-facing error: rendered without a traceback at the top level.
 
-    def __init__(self, message: str, *, hint: str | None = None) -> None:
+    ``status`` is the HTTP status of the answer it tells, None when it tells
+    none."""
+
+    def __init__(self, message: str, *, hint: str | None = None, status: int | None = None) -> None:
         super().__init__(message)
         self.hint = hint
+        self.status = status
 
 
 class AuthRequired(CLIError):
@@ -37,6 +43,13 @@ class Unreachable(CLIError):
     """The server gave no answer at all, so nothing about it is known."""
 
 
+def refuses_credential(exc: CLIError) -> bool:
+    """Whether the server read the credential and said no: 401 is the token,
+    403 the workspace, 422 a stored credential that names none. A server that
+    errs, is busy or has no such route says nothing about it."""
+    return isinstance(exc, AuthRequired) or exc.status in (403, 422)
+
+
 #: The header that names the working session a write is made as
 #: (docs/adr/0115), the REST form of the MCP ``worker_id`` argument.
 WORKER_HEADER = "X-Mycelium-Worker"
@@ -44,6 +57,28 @@ WORKER_HEADER = "X-Mycelium-Worker"
 #: the one a create's own key uses.
 STEP_KEY_HEADER = "Idempotency-Key"
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+#: What a header can carry: printable ASCII that does not end in a space.
+_HEADER_VALUE = re.compile(r"[\x20-\x7e]*[\x21-\x7e]")
+#: How much of a refusal is shown: a proxy answers with a whole page.
+_REFUSAL_CHARS = 300
+
+
+def address(base_url: str | httpx.URL) -> str:
+    """The server's address as it may be shown, without the user, the
+    password and the query a URL can carry; Unreachable when it is not the
+    address of a web server."""
+    try:
+        url = httpx.URL(base_url)
+    except httpx.InvalidURL:
+        url = httpx.URL("")
+    if url.scheme not in ("http", "https") or not url.host:
+        raise Unreachable(
+            "base_url is not the address of a server",
+            hint=f"write the API's address in {config_path()}: "
+            "it starts with https:// and ends in /api",
+        )
+    return str(url.copy_with(userinfo=b"", query=None, fragment=None)).rstrip("/")
 
 
 class Client(httpx.Client):
@@ -102,6 +137,10 @@ def _build_client(
     admin_mode: bool = False,
     timeout: float = 30.0,
 ) -> Client:
+    """The one place a client is made, so the one place that says what no
+    request can be made of. Left to httpx, both end in a traceback or in an
+    error whose text quotes the header, token included."""
+    address(base_url)
     headers: dict[str, str] = {
         "Accept": "application/json",
         "User-Agent": f"mycelium-cli/{__version__}",
@@ -114,6 +153,11 @@ def _build_client(
         headers["X-Workspace-Role"] = role
     if admin_mode:
         headers["X-Admin-Mode"] = "1"
+    if not all(_HEADER_VALUE.fullmatch(v) for v in headers.values()):
+        raise AuthRequired(
+            "the stored credential holds a character that no request can carry",
+            hint="Run: mycelium auth login",
+        )
     return Client(
         base_url=base_url.rstrip("/"),
         headers=headers,
@@ -208,32 +252,52 @@ def raise_for_response(resp: httpx.Response) -> None:
         label = f"{resp.status_code} {code}"
     msg = f"{label}: {text}" if text else label
     if code == "auth.mfa_required":
-        raise MfaRequired(msg)
+        raise MfaRequired(msg, status=resp.status_code)
     if resp.status_code == 401:
-        raise AuthRequired(msg, hint="Run: mycelium auth login")
+        raise AuthRequired(msg, hint="Run: mycelium auth login", status=resp.status_code)
     # A 403 is not a login problem: the credential is valid and the server
     # refused this act to it. Logging in again stores the same kind of token
     # and gets the same answer, so the hint would send the user in a circle.
     # The server's message says why (an act reserved to a person, a scope,
     # a role) and where to go instead.
-    raise CLIError(msg)
+    raise CLIError(msg, status=resp.status_code)
+
+
+def _kinds(exc: BaseException) -> str:
+    """What failed and what caused it, by name and never by text: httpx
+    quotes in the text the header it could not send. The names tell a refused
+    connection from a name that does not resolve and from a bad certificate."""
+    names: list[str] = []
+    cause: BaseException | None = exc
+    while cause is not None:
+        names.append(type(cause).__name__)
+        cause = cause.__cause__
+    return ", ".join(dict.fromkeys(names))
 
 
 def read_object(client: httpx.Client, path: str) -> dict[str, Any]:
     """The JSON object ``path`` answers, or the CLIError that says why there
     is none. The web app answers its page, with a 200, at any address that is
-    not the API's, so an answer that is no object is refused here."""
+    not the API's, so an answer that is no object is refused here.
+
+    What it raises can be shown: it holds no credential, neither the
+    client's nor one in the address."""
     try:
         resp = client.get(path)
-    except httpx.HTTPError as exc:
-        raise Unreachable(
-            f"{client.base_url} did not answer ({type(exc).__name__}: {exc})"
-        ) from exc
-    raise_for_response(resp)
+    except (httpx.HTTPError, UnicodeError) as exc:  # the second for a name DNS cannot hold
+        raise Unreachable(f"{address(client.base_url)} did not answer ({_kinds(exc)})") from exc
+    try:
+        raise_for_response(resp)
+    except CLIError as exc:
+        # The server's words, or a proxy's, which may quote the request back.
+        sent = resp.request.headers.get("Authorization", "").rpartition(" ")[2]
+        said = str(exc).replace(sent, "[credential]") if sent else str(exc)
+        exc.args = (said[:_REFUSAL_CHARS],)
+        raise
     body = _body(resp)
     if not isinstance(body, dict):
         raise CLIError(
-            f"{client.base_url} answers, but not as Mycelium's API",
+            f"{address(client.base_url)} answers, but not as Mycelium's API",
             hint="the profile's base_url is the API's address, which ends in /api",
         )
     return body

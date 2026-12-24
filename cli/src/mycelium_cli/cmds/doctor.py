@@ -1,25 +1,33 @@
 """``mycelium doctor``: what is wrong between this CLI, the server, the agent
 hosts' hooks and the relay, and what to do about each.
 
-Three properties decide its shape.
+Four properties decide its shape.
 
 **It writes nothing.** There is no ``--fix``: a fix text names the command
 or the step, and the person runs it. Whether the hooks are current is asked
 by running what ``install-hooks --apply`` runs on a copy of the settings, so
 the two cannot disagree.
 
-**A check that could not look does not pass.** A server that gives no answer
-leaves the credential unknown, a registry that does not answer leaves the
-relay unknown, and both say so as a warning.
+**A check that could not look does not pass.** A server that gives no answer,
+or errs, leaves the credential unknown; a hook written in a form this CLI
+does not write leaves unknown what it runs; a registry that does not answer
+leaves the relay unknown. Each says so as a warning.
+
+**What it prints holds no secret.** The text of an exception is never
+printed, only its name: a library quotes in it what it was given, the header
+with the token included. An address is printed without the user and the
+password a URL can carry, and of an entry of ``hooks.log`` only which part of
+the CLI wrote it.
 
 **Only a failure sets the exit code.** ``fail`` is something that does not
 work now; ``warn`` is something that will not, or that could not be checked,
 or a choice the person may have made (no hooks installed).
 
 What it does not cover: the Mycelium entries of the MCP clients on this
-machine, and whether a session shows on the sessions page, which the server
-alone knows. An error it reads in ``hooks.log`` may already be over: the log
-says when a hook failed, never that it has worked since.
+machine; whether a session shows on the sessions page, which the server
+alone knows; and the hooks a host reads from another file than the one
+``install-hooks`` writes. An error it reads in ``hooks.log`` may already be
+over: the log says when a hook failed, never that it has worked since.
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ import enum
 import os
 import re
 import shutil
+import traceback
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -45,14 +54,15 @@ from mycelium_cli import __version__, agent_host, hook_entry, session_relay
 from mycelium_cli.agent_host import AgentHostAdapter
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.config import Profile, config_path, load_config
-from mycelium_cli.credentials import Credential, load_credential
+from mycelium_cli.credentials import Credential, credentials_path, load_credential
 from mycelium_cli.http import (
-    AuthRequired,
     CLIError,
     Unreachable,
+    address,
     anon_client,
     authed_client,
     read_object,
+    refuses_credential,
 )
 from mycelium_cli.ui import emit_json, json_mode, out, set_json_mode
 
@@ -94,23 +104,26 @@ class Check:
 
 
 def check_server(c: httpx.Client) -> Check:
+    """Asked without the credential: the readiness answer is public, and with
+    a token the server looks the token up first, so one whose database is gone
+    errs before it can say so."""
     try:
         ready = read_object(c, "/readyz").get("status")
     except CLIError as exc:
-        fix = exc.hint or (
-            f"check the network and base_url in {config_path()}"
-            if isinstance(exc, Unreachable)
-            else "wait and run this again; if it lasts, look at the server's logs"
-        )
+        fix = f"check the network and base_url in {config_path()}"
+        if exc.status is None:
+            fix = exc.hint or fix
+        elif exc.status == 429 or exc.status >= 500:
+            fix = "wait and run this again; if it lasts, look at the server's logs"
         return Check("server", Status.FAIL, str(exc), fix)
     if ready != "ready":
         return Check(
             "server",
             Status.FAIL,
-            f"{c.base_url} answers, but not as Mycelium's API",
+            f"{address(c.base_url)} answers, but not as Mycelium's API",
             f"check base_url in {config_path()}: it is the API's address, which ends in /api",
         )
-    return Check("server", Status.PASS, f"{c.base_url} is ready")
+    return Check("server", Status.PASS, f"{address(c.base_url)} is ready")
 
 
 def check_version(c: httpx.Client, cli: str = __version__) -> Check:
@@ -150,26 +163,41 @@ def check_version(c: httpx.Client, cli: str = __version__) -> Check:
     )
 
 
-def check_credential(c: httpx.Client, cred: Credential | None, now: dt.datetime) -> Check:
-    if cred is None:
-        return Check("credential", Status.FAIL, "this profile is not logged in", _LOGIN)
-    try:
-        me = read_object(c, "/agent/self")
-    except Unreachable as exc:
-        return Check("credential", Status.WARN, f"not checked: {exc}", "see the server check")
-    except AuthRequired as exc:
-        return Check("credential", Status.FAIL, f"the server refuses it: {exc}", _LOGIN)
-    except CLIError as exc:
+def _not_accepted(exc: CLIError) -> Check:
+    """What a question asked with the credential says when it has no answer."""
+    if refuses_credential(exc):
         return Check(
             "credential",
             Status.FAIL,
-            f"the server does not answer for it: {exc}",
-            exc.hint or f"{_LOGIN}, and pick a workspace you are a member of",
+            f"not accepted: {exc}",
+            f"{_LOGIN}, and pick a workspace you are a member of",
         )
-    workspace = me.get("workspace") or {}
+    return Check(
+        "credential",
+        Status.WARN,
+        f"not checked: {exc}",
+        "see the server check"
+        if isinstance(exc, Unreachable)
+        else "run this again in a minute; if it lasts, see the server and version checks",
+    )
+
+
+def check_credential(c: httpx.Client, cred: Credential, now: dt.datetime) -> Check:
+    try:
+        me = read_object(c, "/agent/self")
+    except CLIError as exc:
+        return _not_accepted(exc)
+    workspace = me.get("workspace")
+    if not isinstance(workspace, dict) or not workspace.get("name"):
+        return Check(
+            "credential",
+            Status.WARN,
+            f"not checked: {address(c.base_url)} answers, but not as Mycelium's API",
+            f"check base_url in {config_path()}: it is the API's address, which ends in /api",
+        )
     message = (
         f"{cred.email or 'the stored token'} works in workspace "
-        f"{workspace.get('name')} as {workspace.get('role')}"
+        f"{workspace['name']} as {workspace.get('role')}"
     )
     ends = (me.get("token") or {}).get("expires_at")
     if ends:
@@ -378,46 +406,72 @@ def _guarded(name: str, check: Callable[[], Check]) -> Check:
     try:
         return check()
     except agent_host.ADAPTER_FAULTS as exc:
+        *_, last = traceback.extract_tb(exc.__traceback__)
         return Check(
             name,
             Status.FAIL,
-            f"the check itself failed: {type(exc).__name__}: {exc}",
+            f"the check itself failed: {type(exc).__name__} at "
+            f"{Path(last.filename).name}:{last.lineno}",
             "report it with the output of: mycelium --version",
         )
+
+
+def _check_server_and_version(base_url: str) -> list[Check]:
+    try:
+        with anon_client(base_url, timeout=TIMEOUT_S) as c:
+            return [
+                _guarded("server", partial(check_server, c)),
+                _guarded("version", partial(check_version, c)),
+            ]
+    except CLIError as exc:  # an address no client can be made for
+        return [
+            Check("server", Status.FAIL, str(exc), exc.hint),
+            Check("version", Status.WARN, "not checked: no server to ask", "see the server check"),
+        ]
+
+
+def _check_stored_credential(base_url: str, profile: str, now: dt.datetime) -> Check:
+    path = credentials_path()
+    try:
+        cred = load_credential(profile)
+    except (OSError, ValueError) as exc:  # tomllib's error is a ValueError
+        return Check(
+            "credential",
+            Status.FAIL,
+            f"{path} could not be read ({type(exc).__name__})",
+            f"repair or delete {path}, then run: mycelium auth login",
+        )
+    if cred is None:
+        return Check("credential", Status.FAIL, "this profile is not logged in", _LOGIN)
+    try:
+        with authed_client(base_url, cred, timeout=TIMEOUT_S) as c:
+            return check_credential(c, cred, now)
+    except CLIError as exc:  # a credential, or an address, no client can be made with
+        return _not_accepted(exc)
 
 
 def examine() -> list[Check]:
     now = dt.datetime.now(dt.UTC)
     try:
         cfg = load_config()
-        prof = cfg.profiles.get(cfg.current_profile, Profile())
-        cred = load_credential(cfg.current_profile)
-    except (OSError, ValueError) as exc:
-        # tomllib's error is a ValueError. Without it there is no address to
-        # ask; the checks of this machine still run.
+    except (OSError, ValueError) as exc:  # tomllib's error is a ValueError
+        # Without it there is no address to ask; the checks of this machine
+        # still run.
         checks = [
             Check(
                 "configuration",
                 Status.FAIL,
-                f"could not be read: {exc}",
-                f"repair the files in {config_path().parent}, or log in again",
+                f"{config_path()} could not be read ({type(exc).__name__})",
+                f"repair or delete {config_path()}, then run: mycelium auth login",
             )
         ]
     else:
-
-        def ask(c: httpx.Client) -> list[Check]:
-            return [
-                _guarded("server", partial(check_server, c)),
-                _guarded("credential", partial(check_credential, c, cred, now)),
-                _guarded("version", partial(check_version, c)),
-            ]
-
-        if cred is None:
-            with anon_client(prof.base_url, timeout=TIMEOUT_S) as anon:
-                checks = ask(anon)
-        else:
-            with authed_client(prof.base_url, cred, timeout=TIMEOUT_S) as authed:
-                checks = ask(authed)
+        base_url = cfg.profiles.get(cfg.current_profile, Profile()).base_url
+        credential = partial(_check_stored_credential, base_url, cfg.current_profile, now)
+        checks = [
+            *_check_server_and_version(base_url),
+            _guarded("credential", credential),
+        ]
 
     found = agent_host.discover_hosts()
     for error in found.errors:
@@ -425,7 +479,7 @@ def examine() -> list[Check]:
             Check(
                 f"hooks: {error.source}",
                 Status.FAIL,
-                f"its adapter did not load: {error.error}",
+                f"its adapter did not load ({error.error.partition(':')[0]})",
                 "reinstall mycelium-cli, or remove the package that provides the adapter",
             )
         )

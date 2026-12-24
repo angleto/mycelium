@@ -28,7 +28,9 @@ import os
 import shlex
 import stat
 import subprocess
+import threading
 from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,10 @@ def _json(body: Any, status: int = 200) -> Answer:
     return lambda _r: httpx.Response(status, json=body)
 
 
+def _as(answer: Answer, status: int) -> Answer:
+    return lambda r: httpx.Response(status, content=answer(r).content)
+
+
 def _down(_r: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("connection refused")
 
@@ -136,7 +142,6 @@ def _self(expires_at: str | None = None) -> Answer:
 
 
 def test_the_credential_is_the_servers_answer_never_the_file_alone() -> None:
-    _said(doctor.check_credential(_client(_self()), None, NOW), Status.FAIL, "auth login")
     _said(
         doctor.check_credential(_client(_self()), CRED, NOW),
         Status.PASS,
@@ -147,7 +152,29 @@ def test_the_credential_is_the_servers_answer_never_the_file_alone() -> None:
     refused = _json({"code": "auth.token_invalid", "detail": "revoked"}, status=401)
     _said(doctor.check_credential(_client(refused), CRED, NOW), Status.FAIL, "auth login")
     outside = _json({"code": "org.not_a_member", "detail": "not a member"}, status=403)
-    _said(doctor.check_credential(_client(outside), CRED, NOW), Status.FAIL, "not a member")
+    _said(
+        doctor.check_credential(_client(outside), CRED, NOW),
+        Status.FAIL,
+        "not a member",
+        "pick a workspace",
+    )
+    unnamed = _json({"detail": [{"loc": ["header", "x-workspace-id"], "msg": "Field required"}]})
+    _said(doctor.check_credential(_client(_as(unnamed, 422)), CRED, NOW), Status.FAIL, "auth login")
+
+
+@pytest.mark.parametrize("status", [404, 429, 500, 502, 503])
+def test_a_server_that_errs_says_nothing_of_the_credential(status: int) -> None:
+    """Seen failing on 05d75ab6: it failed the credential and said to log in
+    again and pick a workspace."""
+    check = doctor.check_credential(_client(_json({"detail": "x"}, status)), CRED, NOW)
+    _said(check, Status.WARN, "not checked", str(status))
+    assert "auth login" not in str(check.fix)
+
+
+def test_an_answer_that_names_no_workspace_does_not_pass() -> None:
+    """Seen failing on 05d75ab6: "works in workspace None as None"."""
+    for body in ({"status": "ready"}, {"workspace": None}, {"workspace": "w"}):
+        _said(doctor.check_credential(_client(_json(body)), CRED, NOW), Status.WARN, "not checked")
 
 
 def test_a_token_about_to_end_is_said_before_it_does() -> None:
@@ -160,6 +187,32 @@ def test_a_token_about_to_end_is_said_before_it_does() -> None:
 def test_what_a_silent_server_leaves_unknown_does_not_pass() -> None:
     _said(doctor.check_credential(_client(_down), CRED, NOW), Status.WARN, "not checked")
     _said(doctor.check_version(_client(_down), "2.6.16"), Status.WARN, "not checked")
+
+    def slow(_r: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    _said(doctor.check_credential(_client(slow), CRED, NOW), Status.WARN, "not checked")
+
+
+def test_a_server_that_does_not_answer_is_told_by_the_kind_of_the_failure() -> None:
+    """The names tell a refused connection from a name that does not resolve;
+    the text is not printed, because it can quote the request."""
+
+    def refused(_r: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("to 10.0.0.1") from ConnectionRefusedError(111, "refused")
+
+    check = doctor.check_server(_client(refused))
+    _said(check, Status.FAIL, "ConnectError, ConnectionRefusedError", "base_url")
+    assert "10.0.0.1" not in check.message
+
+
+@pytest.mark.parametrize(
+    ("status", "step"), [(301, "base_url"), (401, "base_url"), (404, "base_url"), (429, "wait")]
+)
+def test_the_fix_of_a_server_that_refuses_fits_the_answer(status: int, step: str) -> None:
+    """Seen failing on 05d75ab6, the first three: a wrong address was to be
+    waited out, and a proxy that wants a login was Mycelium's."""
+    _said(doctor.check_server(_client(_json({}, status))), Status.FAIL, str(status), step)
 
 
 @pytest.mark.parametrize(
@@ -720,6 +773,203 @@ def test_a_server_that_is_not_there_fails_without_a_traceback(machine: Path) -> 
     assert json.loads(status.output)["credential_accepted"] is None
 
 
+SECRET = "mycelium_at_SECRETSECRET"  # made up, and searched for in the output
+PASSWORD = "hunter2hunter2"  # the same
+
+
+@pytest.fixture
+def hub() -> Iterator[str]:
+    """A server that answers by the first part of the address: ``/api`` as
+    Mycelium does, ``/busy`` with a 500 for whoever sends a credential,
+    ``/echo`` and ``/page`` with a refusal, as JSON and as a page, that quotes
+    the request's headers."""
+
+    class Hub(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            kind = self.path.split("/")[1]
+            sent = "Authorization" in self.headers
+            body: Any = {"status": "ready", "version": "2.6.16"}
+            if self.path == "/api/agent/self":
+                body = {"workspace": {"name": "Personal", "role": "member"}, "token": {}}
+            status = {"busy": 500 if sent else 200, "echo": 403, "page": 502}.get(kind, 200)
+            if self.path == "/busy/readyz" and not sent:
+                status, body = 503, {"status": "not-ready", "dependency": "database"}
+            if kind == "echo":
+                body = {"detail": str(self.headers)}
+            data = json.dumps(body) if kind != "page" else f"<html>{self.headers}</html>"
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(data.encode())
+
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"127.0.0.1:{srv.server_port}"
+    srv.shutdown()
+    srv.server_close()
+
+
+def _login(home: Path, base_url: str, token: str = SECRET) -> None:
+    _configure(home, base_url)
+    (home / "config" / "credentials.toml").write_text(
+        f"[credentials.default]\ntoken = {json.dumps(token, ensure_ascii=False)}\n",
+        encoding="utf-8",
+    )
+
+
+ASKED = [["doctor"], ["doctor", "--json"], ["auth", "status"], ["--json", "auth", "status"]]
+
+
+def _ask(argv: list[str]) -> tuple[int, str]:
+    r = runner.invoke(app, argv)
+    # Neither a traceback nor an error left to the top level, which has no
+    # JSON to print.
+    assert r.exception is None or isinstance(r.exception, SystemExit), repr(r.exception)
+    return r.exit_code, r.output
+
+
+@pytest.mark.parametrize("argv", ASKED)
+@pytest.mark.parametrize("tail", [" ", "\n", "\t", "è", "\x00"])
+def test_a_token_no_request_can_carry_is_said_and_not_printed(
+    argv: list[str], tail: str, machine: Path, hub: str
+) -> None:
+    """Seen failing on 05d75ab6: ``Illegal header value b'Bearer ...'``, the
+    token whole, and the advice to check the network."""
+    _login(machine, f"http://{hub}/api", SECRET + tail)
+    code, output = _ask(argv)
+    assert code == 1
+    assert SECRET not in output
+    assert "no request can carry" in " ".join(output.split())
+    assert "auth login" in output or argv[0] == "--json"
+
+
+@pytest.mark.parametrize("argv", ASKED)
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://me:{password}@{hub}/api",
+        "http://me:{password}@{hub}/echo",
+        "http://me:{password}@{hub}/page",
+        "http://me:{password}@{hub}/nothing-of-ours",
+        "http://me:{password}@127.0.0.1:9/api",
+        "http://me:{password}@host:abc/api",
+        "me:{password}@host/api",
+        "http://{hub}/echo",
+        "http://{hub}/page",
+    ],
+)
+def test_no_secret_is_printed_whatever_the_server_does(
+    argv: list[str], base_url: str, machine: Path, hub: str
+) -> None:
+    """Seen failing on 05d75ab6 wherever the address holds a password, and
+    where the server quotes the request back. The log holds an error an
+    earlier release wrote with the token in it."""
+    _login(machine, base_url.format(password=PASSWORD, hub=hub))
+    session_hook.log(f"LocalProtocolError: Illegal header value b'Bearer {SECRET} '")
+    _, output = _ask(argv)
+    assert SECRET not in output
+    assert PASSWORD not in output
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    ["http://host:abc/api", "http://[::1/api", f"http://{'a' * 70}.test/api", "host/api", ""],
+)
+def test_an_address_that_is_no_address_fails_and_the_other_checks_run(
+    base_url: str, machine: Path
+) -> None:
+    """Seen failing on 05d75ab6, the first three: a traceback, and no JSON."""
+    _login(machine, base_url)
+    code, output = _ask(["doctor", "--json"])
+    checks = _checks(output)
+    assert code == 1
+    assert (checks["server"]["status"], checks["credential"]["status"]) == ("fail", "warn")
+    assert "config.toml" in checks["server"]["fix"]
+    assert "hooks log" in checks
+    code, output = _ask(["--json", "auth", "status"])
+    said = json.loads(output)
+    assert (code, said["reachable"], said["credential_accepted"]) == (1, False, None)
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ('credentials = "x"\n', "not logged in"),
+        ("[credentials]\ndefault = 3\n", "not logged in"),
+        (f"token = {SECRET}\n", "could not be read"),
+        ("\udcff", "could not be read"),
+    ],
+)
+def test_a_credentials_file_of_another_shape_fails_and_the_server_is_still_asked(
+    text: str, word: str, machine: Path, hub: str
+) -> None:
+    """Seen failing on 05d75ab6, all but the second: a traceback, or no
+    question to the server."""
+    _configure(machine, f"http://{hub}/api")
+    path = machine / "config" / "credentials.toml"
+    path.write_bytes(text.encode("utf-8", "surrogateescape"))
+    code, output = _ask(["doctor", "--json"])
+    checks = _checks(output)
+    assert code == 1
+    assert word in checks["credential"]["message"]
+    assert "mycelium auth login" in checks["credential"]["fix"]
+    assert checks["server"]["status"] == "pass"
+    assert SECRET not in output
+
+
+def test_readiness_is_asked_without_the_credential(machine: Path, hub: str) -> None:
+    """Seen failing on 05d75ab6: with the token the server looks the token up
+    first, and with its database gone answers 500 and not which dependency."""
+    _login(machine, f"http://{hub}/busy")
+    code, output = _ask(["doctor", "--json"])
+    checks = _checks(output)
+    assert code == 1
+    assert checks["server"]["status"] == "fail"
+    assert "database" in checks["server"]["message"]
+    assert "wait" in checks["server"]["fix"]
+    assert checks["credential"]["status"] == "warn"
+
+
+def test_auth_status_does_not_blame_the_credential_for_the_server(machine: Path, hub: str) -> None:
+    """Seen failing on 05d75ab6: "the server refuses the credential", run
+    auth login."""
+    _login(machine, f"http://{hub}/busy")
+    code, output = _ask(["--json", "auth", "status"])
+    said = json.loads(output)
+    assert (code, said["reachable"], said["credential_accepted"]) == (1, True, None)
+    assert "500" in said["credential_error"]
+    code, output = _ask(["auth", "status"])
+    assert code == 1
+    assert "could not be checked" in output
+    assert "auth login" not in output
+    _login(machine, f"http://{hub}/api")
+    assert _ask(["auth", "status"])[0] == 0
+
+
+def test_the_current_profiles_credential_is_the_one_asked(machine: Path) -> None:
+    _login(machine, "http://127.0.0.1:9")
+    path = machine / "config" / "config.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace('"default"', '"work"'))
+    _, output = _ask(["doctor", "--json"])
+    assert "not logged in" in _checks(output)["credential"]["message"]
+
+
+def test_an_adapter_that_did_not_load_is_a_failure(
+    machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = agent_host.AdapterLoadError("x", f"ValueError: {SECRET}")
+    broken = agent_host.DiscoveryResult(errors=[error])
+    monkeypatch.setattr(agent_host, "discover_hosts", lambda: broken)
+    _configure(machine, "http://127.0.0.1:9")
+    _, output = _ask(["doctor", "--json"])
+    check = _checks(output)["hooks: x"]
+    assert check["status"] == "fail"
+    assert "ValueError" in check["message"]
+    assert SECRET not in output
+
+
 def test_the_checks_of_this_machine_run_without_a_login_or_a_configuration(machine: Path) -> None:
     _configure(machine, "http://127.0.0.1:9")
     r = runner.invoke(app, ["doctor", "--json"])
@@ -731,6 +981,7 @@ def test_the_checks_of_this_machine_run_without_a_login_or_a_configuration(machi
     r = runner.invoke(app, ["doctor", "--json"])
     assert r.exit_code == 1
     assert _checks(r.output)["configuration"]["status"] == "fail"
+    assert "config.toml" in _checks(r.output)["configuration"]["fix"]
     assert "hooks log" in _checks(r.output)
 
 
@@ -743,6 +994,7 @@ def test_one_checks_fault_is_its_own_result(machine: Path, monkeypatch: pytest.M
     checks = _checks(r.output)
     assert checks["relay"]["status"] == "fail"
     assert "the check itself failed" in checks["relay"]["message"]
+    assert "claude_code.py:" in checks["relay"]["message"]  # where, and not the row it read
     assert "hooks log" in checks
 
 

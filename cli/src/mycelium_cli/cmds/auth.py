@@ -21,10 +21,13 @@ from mycelium_cli.credentials import (
 )
 from mycelium_cli.http import (
     CLIError,
+    address,
+    anon_client,
     authed_client,
     jwt_client,
     raise_for_response,
     read_object,
+    refuses_credential,
 )
 from mycelium_cli.ui import emit_json, fail, info, json_mode, out, success, warn
 
@@ -271,38 +274,43 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
     if cred is None:
         fail(f"profile '{profile}' is not logged in.", hint="Run: mycelium auth login")
         raise typer.Exit(1)
-    reachable, refused = True, None
+    base_url: str | None = None
     buildinfo: dict[str, Any] = {}
-    with authed_client(prof.base_url, cred) as c:
-        try:
+    reachable = False
+    #: None while the server has not said: it did not answer, or it errs.
+    accepted: bool | None = None
+    error: CLIError | None = None
+    try:
+        base_url = address(prof.base_url)
+        with anon_client(prof.base_url) as c:
             buildinfo = read_object(c, "/buildinfo")
-        except CLIError as exc:
-            reachable, buildinfo = False, {"error": str(exc)}
-        else:
-            # /buildinfo is public: it answers a revoked token too.
-            try:
-                read_object(c, "/agent/self")
-            except CLIError as exc:
-                refused = str(exc)
-    ok = reachable and refused is None
+        reachable = True
+        # /buildinfo is public, so it says nothing of the credential.
+        with authed_client(prof.base_url, cred) as c:
+            read_object(c, "/agent/self")
+        accepted = True
+    except CLIError as exc:
+        error = exc
+        if reachable and refuses_credential(exc):
+            accepted = False
     unlocked = terminal.current(profile)
     ends_at = unlocked[1].ends_at if unlocked else None
     payload = {
         "profile": profile,
-        "base_url": prof.base_url,
+        "base_url": base_url,
         "workspace_id": prof.workspace_id,
         "workspace_name": prof.workspace_name,
         "email": cred.email,
         "acting_as": "person" if ends_at else "agent",
         "person_until": ends_at,
         "reachable": reachable,
-        "credential_accepted": ok if reachable else None,
-        "credential_error": refused,
-        "server": buildinfo,
+        "credential_accepted": accepted,
+        "credential_error": str(error) if error and reachable else None,
+        "server": buildinfo if reachable else {"error": str(error)},
     }
     if json_mode():
         emit_json(payload)
-        if not ok:
+        if error is not None:
             raise typer.Exit(1)
         return
     acting = (
@@ -312,18 +320,21 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
     )
     info(
         f"profile: [bold]{profile}[/bold]\n"
-        f"base_url: {prof.base_url}\n"
+        f"base_url: {base_url or 'not an address'}\n"
         f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
         f"email: {cred.email}\n"
         f"acting as: {acting}\n"
         f"reachable: {'[green]yes[/green]' if reachable else '[red]no[/red]'}"
     )
-    if refused is not None:
-        fail(f"the server refuses the credential: {refused}", hint="Run: mycelium auth login")
-    elif not reachable:
-        fail(str(buildinfo["error"]))
-    if not ok:
-        raise typer.Exit(1)
+    if error is None:
+        return
+    if accepted is False:
+        fail(f"the credential is not accepted: {error}", hint="Run: mycelium auth login")
+    elif reachable:
+        fail(f"the credential could not be checked: {error}", hint=error.hint)
+    else:
+        fail(str(error), hint=error.hint)
+    raise typer.Exit(1)
 
 
 def _pick_workspace(workspaces: list[dict[str, Any]], hint: str | None) -> dict[str, Any]:
