@@ -263,8 +263,8 @@ async def _link_entity_source(
     """Record that ``source_note_id`` is a provenance of ``entity_id`` (the GDPR
     erase handle for edge-less entities, ``kg_entity_source`` of the baseline
     schema), and so is every note its text came from: the entity's name was
-    read in that text, and the erasure of a distillation's source reaches the
-    entity after the distillation was deleted for good (docs/adr/0106).
+    read in that text, and the entity goes once none of them is left
+    (docs/adr/0106).
     Idempotent on (org, entity, note) so re-extraction never duplicates the
     link."""
     notes, _ = await note_lineage.lineage(session, [source_note_id])
@@ -364,9 +364,8 @@ async def add_fact(
     if source_note_id is not None:
         # Read from that note's text, and so from what that text came from:
         # recorded whole, so that the erasure of a distillation's source
-        # reaches the fact after the distillation was deleted for good and
-        # ``source_note_id`` was emptied (docs/adr/0106). A fact that was
-        # already there keeps the source it was first read from.
+        # names the fact it leaves (docs/adr/0106). A fact that was already
+        # there keeps the source it was first read from.
         notes, messages = await note_lineage.lineage(session, [source_note_id])
         rows = [
             {
@@ -1031,19 +1030,13 @@ async def erase_by_source(
     (baseline schema) permit the deletion (a casual app DELETE is still refused).
     Returns the number of facts erased. The caller owns the authorization."""
     await require_role(session, org_id, actor_id, Role.member)
-    # A fact read from a note written from this one, or holding its text,
-    # records this one too (:func:`add_fact`): it goes after that note was
-    # deleted for good, when ``source_note_id`` no longer names it.
-    read_from = select(GenerationSource.kg_edge_id).where(
-        GenerationSource.source_note_id == source_note_id,
-        GenerationSource.kg_edge_id.is_not(None),
-    )
-    of_this = (KgEdge.source_note_id == source_note_id) | KgEdge.id.in_(read_from)
     await session.execute(text("SELECT set_config('app.kg_allow_erase', 'on', true)"))
     try:
         rows = (
             await session.execute(
-                select(KgEdge.subject_id, KgEdge.object_id).where(KgEdge.org_id == org_id, of_this)
+                select(KgEdge.subject_id, KgEdge.object_id).where(
+                    KgEdge.org_id == org_id, KgEdge.source_note_id == source_note_id
+                )
             )
         ).all()
         erased = len(rows)
@@ -1066,7 +1059,7 @@ async def erase_by_source(
         )
         await session.execute(
             delete(KgEdge)
-            .where(KgEdge.org_id == org_id, of_this)
+            .where(KgEdge.org_id == org_id, KgEdge.source_note_id == source_note_id)
             .execution_options(synchronize_session=False)
         )
         await session.execute(

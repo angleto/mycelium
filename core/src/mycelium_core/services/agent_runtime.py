@@ -394,7 +394,7 @@ async def _write_note(
     """A note the run writes, linked to the task. Written from what the run
     read: the sources are held first (refused if one was erased or changed
     since it was read), and the note records them and the model that wrote
-    it, so the erasure of a source reaches it (docs/adr/0106). A run that
+    it, so the erasure of a source finds it (docs/adr/0106). A run that
     read no note has no source to record, and its note is written as before."""
     await reads.hold(session)
     note = await notes_svc.create_note_for_task(

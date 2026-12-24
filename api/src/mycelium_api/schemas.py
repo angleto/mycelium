@@ -72,6 +72,7 @@ from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
 from mycelium_core.services.economics import Economic
+from mycelium_core.services.note_erasure import KeptKind
 from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 from mycelium_core.services.waits import Hold
@@ -3018,40 +3019,32 @@ class CommandIn(BaseModel):
     text: str = Field(min_length=1)
 
 
+class NoteEraseKeptOut(BaseModel):
+    kind: KeptKind
+    id: uuid.UUID
+
+
 class NoteEraseOut(BaseModel):
-    """What the erasure removed, by kind (docs/adr/0106)."""
+    """What the erasure removed, by kind, and what it left (docs/adr/0106)."""
 
     audio_ref: str | None
     memory_blobs_deleted: int
-    #: The note named, then the notes written from it, directly or not.
+    #: The note named, then the notes a model wrote only from it.
     note_ids: list[uuid.UUID]
-    #: Every part that went, the notes' own and those merged out of them.
     part_ids: list[uuid.UUID]
     memory_blob_ids: list[uuid.UUID]
     attachment_ids: list[uuid.UUID]
     kg_fact_ids: list[uuid.UUID]
-    #: Notes that stay, without the parts merged into them from an erased
-    #: note and without what was generated from them.
-    host_note_ids: list[uuid.UUID]
     #: Connector references the note came from, kept as tombstones so a
     #: re-delivery does not bring it back.
     ingest_item_ids: list[uuid.UUID]
     #: Email messages a note was made from, kept as tombstones with no
     #: content so the next sync does not store them again.
     email_message_ids: list[uuid.UUID]
-    #: Telegram assistant replies written from what went, deleted with the
-    #: conversation turns that held them.
-    assistant_reply_ids: list[uuid.UUID]
-    #: Email replies drafted from what went, kept as tombstones with no draft
-    #: so the message is not drafted again.
-    email_draft_ids: list[uuid.UUID]
-    #: Tasks a model created or rewrote from what went: kept, for what depends
-    #: on them, with no title, no description and no revisions.
-    task_ids: list[uuid.UUID]
-    #: Task comments a model wrote from what went, and the replies to them,
-    #: whoever wrote those, deleted.
-    comment_ids: list[uuid.UUID]
     activity_rows_redacted: int
+    #: What is recorded as written from what went, and stays untouched: words
+    #: of the note may be in it. A memory here lost its citation of the note.
+    kept: list[NoteEraseKeptOut]
 
 
 class AttachmentOut(BaseModel):

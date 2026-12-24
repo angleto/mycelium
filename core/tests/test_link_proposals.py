@@ -213,7 +213,7 @@ async def test_unlinked_mention_proposes_a_title_written_in_another_note() -> No
 
 async def test_an_unlinked_mention_stores_the_part_and_none_of_its_words() -> None:
     """The quote is read from the part each time the queue is shown, so it
-    goes with the part, by whatever path (docs/adr/0106 point 12). Observed
+    goes with the part, by whatever path (docs/adr/0106). Observed
     failing on 575de057: the evidence held the title and the quote."""
     w = await _ws()
     await _note(w, "Mycorrhizal networks", "what the fungus trades")

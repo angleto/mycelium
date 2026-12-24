@@ -26,10 +26,8 @@ What a built-in proposer shows as its evidence is not stored with the
 proposal when it is a note's text. An unlinked mention keeps the part it
 read (``evidence_ref``, ``note_part:<id>``) and nothing of the part's words;
 :func:`queue` reads the passage around the target's title from that part
-each time it is shown. A copy would outlive the part: merge a note into
-another, the proposal is between the host and the target, both stay, and
-the erasure of the merged note took the part and left the quote, readable
-by every member (fifth check of task ef7d062d, docs/adr/0106). Read from
+each time it is shown. A copy would outlive the part: delete the part of a
+note that stays, and the quote is still readable by every member. Read from
 the part, the quote goes when the part goes, by any path. What an outside
 proposer sends as evidence is its own call's text and is kept as sent.
 """

@@ -1154,8 +1154,7 @@ async def write_memory(
         # said about the merge is not stored, so the replay does not repeat it.
         return WriteOutcome(blob=await get_blob(session, org_id=org_id, blob_id=claimed.created_id))
     # A memory written from a note holds text of what that note came from:
-    # cited too, so the erasure of the origin finds it after the note it
-    # names is deleted for good (docs/adr/0106).
+    # cited too, so the erasure of the origin finds it (docs/adr/0106).
     sources = await note_lineage.cited_with_origins(session, sources)
     # Default the authoring identity to the actor's USER identity (migration
     # 0085). The MCP server overrides this with the ai_assistant identity when
@@ -2168,11 +2167,24 @@ async def erase_blobs_for_sources(
     *,
     sources: Sequence[tuple[str, str]],
 ) -> int:
+    """:func:`erase_citations`, for a caller that only counts the blobs
+    deleted."""
+    deleted, _ = await erase_citations(session, sources=sources)
+    return len(deleted)
+
+
+async def erase_citations(
+    session: AsyncSession,
+    *,
+    sources: Sequence[tuple[str, str]],
+) -> tuple[list[uuid.UUID], list[uuid.UUID]]:
     """Bulk provenance erase: drop the ``blob_sources`` rows for every
     ``(source_kind, source_id)`` pair, then delete any blob left with no
-    provenance at all. Returns the number of blobs deleted.
+    provenance at all. Returns the blobs deleted, and those that lost a
+    citation and stay for what else they cite.
 
-    The shared primitive behind :func:`gdpr_erase` AND the SOVEREIGN
+    The shared primitive behind :func:`gdpr_erase`, the erasure of a note
+    (``note_erasure``, docs/adr/0106) AND the SOVEREIGN
     hard-delete path (``trash.empty_trash``, task c5da112c). Rationale:
     the index blobs are cleaned by ORM/mapper listeners on the ORM
     paths, but a bulk ``DELETE`` bypasses them -- without this call a
@@ -2189,7 +2201,7 @@ async def erase_blobs_for_sources(
     large trash purge cannot exceed the driver's bind-parameter cap."""
     pairs = sorted({(k, s) for k, s in sources})
     if not pairs:
-        return 0
+        return [], []
     affected: set[uuid.UUID] = set()
     for i in range(0, len(pairs), _ERASE_CHUNK):
         chunk = pairs[i : i + _ERASE_CHUNK]
@@ -2199,9 +2211,9 @@ async def erase_blobs_for_sources(
         )
         await session.execute(delete(BlobSource).where(pair_cond))
     if not affected:
-        return 0
+        return [], []
     await session.flush()
-    deleted = 0
+    deleted: set[uuid.UUID] = set()
     affected_ids = sorted(affected, key=str)
     for i in range(0, len(affected_ids), _ERASE_CHUNK):
         chunk_ids = affected_ids[i : i + _ERASE_CHUNK]
@@ -2221,52 +2233,9 @@ async def erase_blobs_for_sources(
         )
         if orphaned:
             await session.execute(delete(MemoryBlob).where(MemoryBlob.id.in_(orphaned)))
-            deleted += len(orphaned)
+            deleted.update(orphaned)
     await session.flush()
-    return deleted
-
-
-async def erase_blobs_citing(
-    session: AsyncSession,
-    *,
-    sources: Sequence[tuple[str, str]],
-) -> list[uuid.UUID]:
-    """Delete every blob that names any of these ``(source_kind, source_id)``
-    pairs among its provenance, whatever else it names. Returns their ids.
-
-    The erasure of a note (docs/adr/0106) and not the other deletes: a blob
-    citing an erased note was written from it, and a second source does not
-    make the erased text any less present in it (a consolidated concept
-    carries its members' text; an agent's memory citing two notes carries
-    both). :func:`erase_blobs_for_sources` keeps such a blob, which is right
-    for a person emptying the bin and wrong for an erasure. Internal
-    primitive: no RBAC and no audit. The caller runs it outside the
-    request's project perimeter (``db.index_maintenance_scope``), since a
-    blob takes the project of what it was written from."""
-    pairs = sorted({(k, s) for k, s in sources})
-    if not pairs:
-        return []
-    citing: set[uuid.UUID] = set()
-    for i in range(0, len(pairs), _ERASE_CHUNK):
-        chunk = pairs[i : i + _ERASE_CHUNK]
-        citing.update(
-            (
-                await session.execute(
-                    select(BlobSource.blob_id).where(
-                        tuple_(BlobSource.source_kind, BlobSource.source_id).in_(chunk)
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-    ids = sorted(citing, key=str)
-    for i in range(0, len(ids), _ERASE_CHUNK):
-        await session.execute(
-            delete(MemoryBlob).where(MemoryBlob.id.in_(ids[i : i + _ERASE_CHUNK]))
-        )
-    await session.flush()
-    return ids
+    return sorted(deleted, key=str), sorted(affected - deleted, key=str)
 
 
 async def gdpr_erase(

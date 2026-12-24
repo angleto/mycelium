@@ -99,9 +99,9 @@ class Notification(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
         index=True,
     )
     # The task the notification's text quotes (a coordination offer, claim,
-    # decline or handoff), for the erasure of a note (docs/adr/0106): a task
-    # written from an erased note becomes a tombstone, and the notifications
-    # quoting it go. Dispatch never reads it; ``task_id`` is what it gates on.
+    # decline or handoff): its foreign key takes the notification when the
+    # task is deleted for good. Dispatch never reads it; ``task_id`` is what it
+    # gates on.
     subject_task_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
         ForeignKey("tasks.id", ondelete="CASCADE"),

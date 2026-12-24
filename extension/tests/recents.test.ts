@@ -3,7 +3,7 @@
 //
 // Both lived in chrome.storage.local with the TITLE of what was opened, so
 // the title of a note erased for good stayed in every browser whose panel
-// had opened or pinned it (docs/adr/0106, point 12). They now hold a kind
+// had opened or pinned it (docs/adr/0106). They now hold a kind
 // and an id; the title shown is the one ``GET /lookup`` answers each time,
 // an item the API no longer answers for leaves the list and the store, and
 // what an earlier build stored with its title is rewritten when the worker

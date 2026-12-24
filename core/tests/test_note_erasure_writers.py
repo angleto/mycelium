@@ -212,13 +212,14 @@ async def test_an_unattended_read_of_a_note_edited_meanwhile_writes_nothing_from
     assert named == 0
 
 
-async def test_a_consolidation_embedding_its_members_during_the_erasure_leaves_nothing(
+async def test_a_consolidation_embedding_its_members_during_the_erasure_cites_nothing_gone(
     owner: sa.Engine,  # noqa: F811
 ) -> None:
     """Mutant: ``_hold_what_members_cite`` taken out of ``consolidate``. The
-    erasure deleted the members while the concept was being embedded; the
-    concept was then written with their text and, the members gone, with no
-    provenance an erasure could find it by."""
+    erasure deleted a member while the concept was being embedded; the
+    concept was then written with no provenance at all. Held, the erasure
+    waits, and the concept stays for the other note it was made from, without
+    its citation of the erased one (docs/adr/0106)."""
     org, user = await _org()
     m = _marker()
     async with tenant_session(str(org), str(user)) as s:
@@ -262,7 +263,16 @@ async def test_a_consolidation_embedding_its_members_during_the_erasure_leaves_n
     slow.answer.set()
     await asyncio.wait_for(gen, timeout=30)
     await asyncio.wait_for(era, timeout=30)
-    assert _where(owner, m) == []
+    with owner.connect() as c:
+        cited = c.execute(
+            text(
+                "SELECT s.source_kind, s.source_id FROM blob_sources s"
+                " JOIN memory_blobs b ON b.id = s.blob_id"
+                " WHERE b.org_id = :o AND b.text ILIKE :m"
+            ),
+            {"o": org, "m": f"%{m}%"},
+        ).all()
+    assert [tuple(row) for row in cited] == [("note", str(other))]
 
 
 # --- attachments in object storage ---------------------------------------------
@@ -518,51 +528,3 @@ def test_the_declaration_runs_as_the_owner_with_a_fixed_search_path(
     assert any(x.startswith("search_path=") for x in cfg)
     assert "=X/" not in acl.replace("mycelium_app=X/", "").replace("mycelium=X/", "")
     assert table_acl is None or "mycelium_app" not in table_acl
-
-
-async def test_a_part_merged_into_a_host_and_erased_is_redacted_by_its_id(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """The rows naming an erased part by its id (a quoted uuid in their
-    ``diff``) are redacted; a row naming a uuid that only contains it as a
-    substring is not."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "s", f"source {m}")).id
-        host = (await _note(s, org, user, "h", "host words")).id
-    async with tenant_session(str(org), str(user)) as s:
-        await parts_svc.merge_notes(
-            s, org_id=org, actor_id=user, source_note_id=src, target_note_id=host
-        )
-    async with tenant_session(str(org), str(user)) as s:
-        named = await audit.log(
-            s,
-            org_id=org,
-            actor_id=user,
-            entity="other",
-            entity_id=None,
-            action="mention",
-            diff={"note": str(src), "words": f"said {m}"},
-        )
-        lookalike = await audit.log(
-            s,
-            org_id=org,
-            actor_id=user,
-            entity="other",
-            entity_id=None,
-            action="mention",
-            diff={"ref": f"x{src}x", "words": "kept"},
-        )
-    async with _person(org, user) as s:
-        await note_erasure.gdpr_erase_note(s, org_id=org, actor_id=user, note_id=src)
-    with owner.connect() as c:
-        diffs = dict(
-            c.execute(
-                text("SELECT id, diff FROM activity_log WHERE id IN (:a, :b)"),
-                {"a": named, "b": lookalike},
-            ).all()
-        )
-    assert diffs[named] == {"redacted": "gdpr_erase"}
-    assert diffs[lookalike] == {"ref": f"x{src}x", "words": "kept"}
-    assert _where(owner, m) == []

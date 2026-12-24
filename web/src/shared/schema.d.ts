@@ -17550,6 +17550,12 @@ export interface components {
          * @enum {string}
          */
         ItemKind: "note" | "task";
+        /**
+         * KeptKind
+         * @description What the erasure leaves although it was written from the note.
+         * @enum {string}
+         */
+        KeptKind: "note" | "task" | "comment" | "assistant_reply" | "email_draft" | "memory" | "kg_fact";
         /** KgEntityRef */
         KgEntityRef: {
             /**
@@ -18782,9 +18788,18 @@ export interface components {
             /** Extra Tag Ids */
             extra_tag_ids?: string[];
         };
+        /** NoteEraseKeptOut */
+        NoteEraseKeptOut: {
+            kind: components["schemas"]["KeptKind"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+        };
         /**
          * NoteEraseOut
-         * @description What the erasure removed, by kind (docs/adr/0106).
+         * @description What the erasure removed, by kind, and what it left (docs/adr/0106).
          */
         NoteEraseOut: {
             /** Audio Ref */
@@ -18801,22 +18816,14 @@ export interface components {
             attachment_ids: string[];
             /** Kg Fact Ids */
             kg_fact_ids: string[];
-            /** Host Note Ids */
-            host_note_ids: string[];
             /** Ingest Item Ids */
             ingest_item_ids: string[];
             /** Email Message Ids */
             email_message_ids: string[];
-            /** Assistant Reply Ids */
-            assistant_reply_ids: string[];
-            /** Email Draft Ids */
-            email_draft_ids: string[];
-            /** Task Ids */
-            task_ids: string[];
-            /** Comment Ids */
-            comment_ids: string[];
             /** Activity Rows Redacted */
             activity_rows_redacted: number;
+            /** Kept */
+            kept: components["schemas"]["NoteEraseKeptOut"][];
         };
         /**
          * NoteHistoryEventOut

@@ -42,6 +42,7 @@ from mycelium_api.schemas import (
     NoteAppendIn,
     NoteCreateIn,
     NoteDeriveTaskIn,
+    NoteEraseKeptOut,
     NoteEraseOut,
     NoteLinkIn,
     NoteLinkOut,
@@ -1318,14 +1319,10 @@ async def erase(
         memory_blob_ids=list(res.memory_blob_ids),
         attachment_ids=list(res.attachment_ids),
         kg_fact_ids=list(res.kg_fact_ids),
-        host_note_ids=list(res.host_note_ids),
         ingest_item_ids=list(res.ingest_item_ids),
         email_message_ids=list(res.email_message_ids),
-        assistant_reply_ids=list(res.assistant_reply_ids),
-        email_draft_ids=list(res.email_draft_ids),
-        task_ids=list(res.task_ids),
-        comment_ids=list(res.comment_ids),
         activity_rows_redacted=res.activity_rows_redacted,
+        kept=[NoteEraseKeptOut(kind=kind, id=i) for kind, i in res.kept],
     )
 
 
