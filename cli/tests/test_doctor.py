@@ -16,7 +16,9 @@ faults put one at a time in the code these tests read (each condition of
 An independent check found on 24 December 2026 what those let through. Its
 tests are here under names of their own: the ones that say "Seen failing on
 05d75ab6" are its findings and were run on that commit; the others passed
-there, and each was seen failing on a fault planted in the code.
+there, and each was seen failing on a fault planted in the code. A second
+check, of b1a072a4 on the same day, found what the corrections left: "Seen
+failing on b1a072a4" are its findings and their siblings, run on that commit.
 """
 
 from __future__ import annotations
@@ -871,6 +873,64 @@ def test_no_secret_is_printed_whatever_the_server_does(
     _, output = _ask(argv)
     assert SECRET not in output
     assert PASSWORD not in output
+
+
+@pytest.mark.parametrize("argv", ASKED)
+def test_a_password_with_a_slash_in_it_is_not_printed(argv: list[str], machine: Path) -> None:
+    """Written without escaping, digits and then a slash read as a port and a
+    path. Seen failing on b1a072a4: the path was printed, the rest of the
+    password in it."""
+    _login(machine, f"http://me:12/{PASSWORD}@127.0.0.1:9/api")
+    _, output = _ask(argv)
+    assert PASSWORD not in output
+
+
+@pytest.fixture
+def markup() -> Iterator[str]:
+    """A server whose refusal holds what the terminal's renderer reads as a
+    closing tag."""
+
+    class Refuses(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            known = self.path == "/api/buildinfo"
+            self.send_response(200 if known else 403)
+            self.end_headers()
+            self.wfile.write(json.dumps({"detail": "not on [/this] route"}).encode())
+
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Refuses)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}/api"
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("argv", ASKED)
+def test_the_servers_words_do_not_end_the_command(
+    argv: list[str], machine: Path, markup: str
+) -> None:
+    """Seen failing on b1a072a4, ``auth status``: a ``MarkupError``."""
+    _login(machine, markup)
+    code, output = _ask(argv)
+    assert code == 1
+    assert "[/this]" in output
+
+
+def test_what_a_settings_file_holds_is_printed_as_it_is(tmp_path: Path, machine: Path) -> None:
+    """Its path and its events. Seen failing on b1a072a4: the event ended the
+    command after the file was written, and the path lost its brackets."""
+    path = tmp_path / "[bold]x" / "s.json"
+    path.parent.mkdir()
+    entry = {"type": "command", "command": "/gone/mycelium-hook"}
+    path.write_text(json.dumps({"hooks": {"[/x]": [{"hooks": [entry]}]}}), encoding="utf-8")
+    argv = ["session", "install-hooks", "--apply", "--settings", str(path)]
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 0, result.exception
+    said = "".join(result.output.split())
+    assert "[/x]" in said
+    assert "[bold]x/s.json" in said
 
 
 @pytest.mark.parametrize(

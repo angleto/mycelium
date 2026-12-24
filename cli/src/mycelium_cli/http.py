@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 
-from mycelium_cli import __version__
+from mycelium_cli import __version__, redact
 from mycelium_cli.config import config_path
 from mycelium_cli.credentials import Credential
 
@@ -67,11 +67,23 @@ _REFUSAL_CHARS = 300
 def address(base_url: str | httpx.URL) -> str:
     """The server's address as it may be shown, without the user, the
     password and the query a URL can carry; Unreachable when it is not the
-    address of a web server."""
+    address of a web server, or leaves in doubt which server.
+
+    A password holds a ``/``, a ``?`` or a ``#`` only escaped. Written as it
+    is, it ends the host's part there: ``http://me:12/rest@host/api`` is the
+    server ``me``, port 12, and a path with the rest of the password in it.
+    So an ``@`` after that part is refused, neither shown nor sent a token."""
     try:
         url = httpx.URL(base_url)
     except httpx.InvalidURL:
         url = httpx.URL("")
+    *_, after = re.split(r"[/?#]", str(base_url).partition("://")[2], maxsplit=1)
+    if "@" in after:
+        raise Unreachable(
+            "base_url does not say which server it is: it has an @ after the server's name",
+            hint=f"in {config_path()} write a / of the password as %2F, a ? as %3F, a # as %23, "
+            "and an @ of the path as %40",
+        )
     if url.scheme not in ("http", "https") or not url.host:
         raise Unreachable(
             "base_url is not the address of a server",
@@ -291,8 +303,9 @@ def read_object(client: httpx.Client, path: str) -> dict[str, Any]:
     except CLIError as exc:
         # The server's words, or a proxy's, which may quote the request back.
         sent = resp.request.headers.get("Authorization", "").rpartition(" ")[2]
-        said = str(exc).replace(sent, "[credential]") if sent else str(exc)
-        exc.args = (said[:_REFUSAL_CHARS],)
+        # It may quote it in part, which its shape tells.
+        said = str(exc).replace(sent, redact.MARK) if sent else str(exc)
+        exc.args = (redact.redact(said)[:_REFUSAL_CHARS],)
         raise
     body = _body(resp)
     if not isinstance(body, dict):

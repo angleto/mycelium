@@ -48,7 +48,7 @@ from mycelium_cli import session_sync as sync
 from mycelium_cli.agent_host import HostCapability
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.http import CLIError
-from mycelium_cli.ui import emit_json, err, json_mode, out
+from mycelium_cli.ui import emit_json, err, json_mode, out, plain
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -478,7 +478,7 @@ def sessions(
     pane = view.panes.get(str(row.get("session_id")))
     if pane is None:
         where = row.get("machine") or "another machine"
-        err().print(f"[yellow]{_name(row)} is not in a tmux pane here ({where})[/yellow]")
+        err().print(plain(f"{_name(row)} is not in a tmux pane here ({where})", "yellow"))
         typer.getchar()
         return
     agent_host.switch_to(pane)
@@ -742,7 +742,9 @@ def install_hooks(
     path = settings_path.expanduser() if settings_path else host_settings_path(adapter)
     if not apply:
         block = wanted_hooks(adapter, command, relay=bool(relay))
-        out().print(f"Add to {path} for {adapter.display_name} (or run again with --apply):\n")
+        out().print(
+            plain(f"Add to {path} for {adapter.display_name} (or run again with --apply):\n")
+        )
         out().print_json(json.dumps({adapter.hooks_key: block}))
         out().print(
             f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
@@ -754,17 +756,20 @@ def install_hooks(
     except CLIError as exc:
         raise CLIError(f"{exc}; nothing was changed in {path}.") from exc
     if not changed:
-        out().print(f"The hooks are already in {path}; nothing changed.")
+        out().print(plain(f"The hooks are already in {path}; nothing changed."))
     else:
         if path.exists():
             stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
             backup = path.with_name(f"{path.name}.bak-{stamp}")
             shutil.copy2(path, backup)
-            out().print(f"Previous settings kept in {backup}")
+            out().print(plain(f"Previous settings kept in {backup}"))
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(_settings_bytes(document))
         out().print(
-            f"Wrote the Mycelium hook for {adapter.display_name} on {', '.join(changed)} in {path}."
+            plain(
+                f"Wrote the Mycelium hook for {adapter.display_name} on {', '.join(changed)} "
+                f"in {path}."
+            )
         )
         if adapter.capabilities.live_registry:
             out().print(
@@ -773,9 +778,12 @@ def install_hooks(
             )
     if unread := unread_hooks(document, adapter, command):
         out().print(
-            f"Left as they are: hooks on {', '.join(unread)} that name mycelium-hook in a form "
-            "this command does not write. One of them may run it, so it is not added a second "
-            "time there: if none does, add what this command prints without --apply."
+            plain(
+                f"Left as they are: hooks on {', '.join(unread)} that name mycelium-hook in a form "
+                "this command does not write. One of them may run it, so it is not added a second "
+                "time there: add by hand what they do not run, of what this command prints for the "
+                "event without --apply."
+            )
         )
     out().print(f"\nFor a popup with every session, add to ~/.tmux.conf:\n\n  {_TMUX_BINDING}\n")
 
@@ -826,7 +834,7 @@ def shadow_allow(
     state = (
         "on" if reset_shadow.settings().enabled else "off: run `mycelium session reset-shadow on`"
     )
-    out().print(f"Allowed {root}. Recording is {state}.")
+    out().print(plain(f"Allowed {root}. Recording is {state}."))
     out().print("It takes effect with the hooks installed (`mycelium session install-hooks`).")
 
 
@@ -840,7 +848,7 @@ def shadow_deny(path: Annotated[Path, typer.Argument(help="A root added with all
 
     if not reset_shadow.deny(str(path)):
         raise CLIError(f"{path} is not an allowed root; `mycelium session reset-shadow status`.")
-    out().print(f"No longer recording under {path}.")
+    out().print(plain(f"No longer recording under {path}."))
 
 
 @shadow_app.command("on")
@@ -901,12 +909,12 @@ def shadow_status() -> None:
         )
         return
     out().print(f"recording: {'on' if s.enabled else 'off'}")
-    out().print(f"{reset_shadow.ENV_SWITCH} in this shell: {session_text}")
-    out().print(f"log: {log} ({log.stat().st_size if log.exists() else 0} bytes)")
+    out().print(plain(f"{reset_shadow.ENV_SWITCH} in this shell: {session_text}"))
+    out().print(plain(f"log: {log} ({log.stat().st_size if log.exists() else 0} bytes)"))
     if not s.roots:
         out().print("allowed roots: none")
     for r in s.roots:
-        out().print(f"allowed: {r}")
+        out().print(plain(f"allowed: {r}"))
 
 
 @shadow_app.command("summary")

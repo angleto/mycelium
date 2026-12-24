@@ -7,6 +7,7 @@ import socket
 from typing import Any
 
 import typer
+from rich.text import Text
 
 from mycelium_cli import terminal
 from mycelium_cli.cmds._common import client, get_json, login_jwt, login_session
@@ -29,7 +30,7 @@ from mycelium_cli.http import (
     read_object,
     refuses_credential,
 )
-from mycelium_cli.ui import emit_json, fail, info, json_mode, out, success, warn
+from mycelium_cli.ui import emit_json, fail, info, json_mode, out, plain, success, warn
 
 app = typer.Typer(no_args_is_help=True, help="Authenticate this machine to a Mycelium workspace.")
 app.add_typer(mfa_app, name="mfa")
@@ -86,8 +87,13 @@ def login(
         raise CLIError("No workspaces available for this account.")
     selected = _pick_workspace(workspaces, workspace)
     info(
-        f"Binding profile '[bold]{profile}[/bold]' to workspace "
-        f"[cyan]{selected['name']}[/cyan] ({selected['id']})."
+        Text.assemble(
+            "Binding profile '",
+            plain(profile, "bold"),
+            "' to workspace ",
+            plain(selected["name"], "cyan"),
+            plain(f" ({selected['id']})."),
+        )
     )
 
     # Mint the agent token. Requires owner; we send X-Workspace-Role=owner
@@ -129,8 +135,8 @@ def login(
         ),
     )
 
-    success(f"Logged in as [bold]{me.get('email', email)}[/bold].")
-    info(f"Profile '{profile}' written to {credentials_path()} (mode 0600).")
+    success(Text.assemble("Logged in as ", plain(me.get("email", email), "bold"), "."))
+    info(plain(f"Profile '{profile}' written to {credentials_path()} (mode 0600)."))
 
 
 @app.command()
@@ -157,7 +163,7 @@ def logout(
         except CLIError as exc:
             warn(f"Server-side revoke failed ({exc}); removing local credential anyway.")
     delete_credential(profile)
-    success(f"Profile '{profile}' logged out.")
+    success(plain(f"Profile '{profile}' logged out."))
 
 
 @app.command()
@@ -197,7 +203,7 @@ def unlock(profile: str = typer.Option("default", "--profile")) -> None:
             email=email,
         ),
     )
-    success(f"This shell acts as {email} until {ends_at.astimezone():%H:%M}.")
+    success(plain(f"This shell acts as {email} until {ends_at.astimezone():%H:%M}."))
 
 
 @app.command()
@@ -319,12 +325,18 @@ def status(profile: str = typer.Option("default", "--profile")) -> None:
         else "the agent token (mycelium auth unlock to act as you here)"
     )
     info(
-        f"profile: [bold]{profile}[/bold]\n"
-        f"base_url: {base_url or 'not an address'}\n"
-        f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
-        f"email: {cred.email}\n"
-        f"acting as: {acting}\n"
-        f"reachable: {'[green]yes[/green]' if reachable else '[red]no[/red]'}"
+        Text.assemble(
+            "profile: ",
+            plain(profile, "bold"),
+            plain(
+                f"\nbase_url: {base_url or 'not an address'}\n"
+                f"workspace: {prof.workspace_name} ({prof.workspace_id})\n"
+                f"email: {cred.email}\n"
+                f"acting as: {acting}\n"
+            ),
+            "reachable: ",
+            ("yes", "green") if reachable else ("no", "red"),
+        )
     )
     if error is None:
         return

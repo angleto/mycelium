@@ -64,7 +64,7 @@ from mycelium_cli.http import (
     read_object,
     refuses_credential,
 )
-from mycelium_cli.ui import emit_json, json_mode, out, set_json_mode
+from mycelium_cli.ui import emit_json, json_mode, out, plain, set_json_mode
 
 #: How far back an error in the hooks' log is news.
 LOG_WINDOW = dt.timedelta(hours=24)
@@ -523,10 +523,10 @@ def doctor(
         # names.
         table = Table.grid(padding=(0, 2))
         for c in checks:
-            said = Text(c.message)
+            said = plain(c.message)
             if c.fix:
-                said.append(f"\n{c.fix}", style="dim")
-            table.add_row(Text(c.status.value, style=_COLOUR[c.status]), Text(c.name), said)
+                said.append_text(plain(f"\n{c.fix}", "dim"))
+            table.add_row(Text(c.status.value, style=_COLOUR[c.status]), plain(c.name), said)
         out().print(table)
     if failed:
         raise typer.Exit(1)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json as _json
 import os
+import re
 import sys
 import tempfile
 from collections.abc import Iterable, Sequence
@@ -18,6 +19,7 @@ from typing import Any
 
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 _console: Console | None = None
 _err_console: Console | None = None
@@ -67,32 +69,49 @@ def emit_table(
     out().print(table)
 
 
-def info(msg: str) -> None:
+#: What a terminal obeys: every control character but a new line and a tab.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def plain(words: object, style: str = "") -> Text:
+    """Words this CLI did not write, shown as they are: a server's, a file's
+    name, a session's. A string given to a console is read as markup, so
+    ``[/x]`` in it ends the command in an error, and ``[x]`` is not shown."""
+    return Text(_CONTROL.sub("\N{REPLACEMENT CHARACTER}", str(words)), style=style)
+
+
+def info(msg: str | Text) -> None:
+    """A string is markup: what holds :func:`plain` words is a ``Text``."""
     if _json_mode:
         return
     out().print(msg)
 
 
-def success(msg: str) -> None:
+def success(msg: str | Text) -> None:
+    """As :func:`info`."""
     if _json_mode:
         return
-    out().print(f"[green]{msg}[/green]")
+    out().print(msg, style="green")
 
 
 def warn(msg: str) -> None:
+    """``msg`` is words, not markup: it often quotes the server's."""
     if _json_mode:
-        err().print(f"[yellow]{msg}[/yellow]")
+        err().print(plain(msg, "yellow"))
     else:
-        err().print(f"[yellow]warning:[/yellow] {msg}")
+        err().print(Text.assemble(("warning: ", "yellow"), plain(msg)))
 
 
 def fail(msg: str, *, hint: str | None = None) -> None:
+    """``msg`` and ``hint`` are words, not markup: every command ends here
+    with what the server answered."""
     if _json_mode:
-        err().print(_json.dumps({"error": msg, "hint": hint}))
+        # On one line whatever the width: a new line inside a string is not JSON.
+        err().print(plain(_json.dumps({"error": msg, "hint": hint})), soft_wrap=True)
     else:
-        err().print(f"[red]error:[/red] {msg}")
+        err().print(Text.assemble(("error: ", "red"), plain(msg)))
         if hint:
-            err().print(f"[dim]hint:[/dim] {hint}")
+            err().print(Text.assemble(("hint: ", "dim"), plain(hint)))
 
 
 def body_or_none(raw: str | None) -> str | None:
