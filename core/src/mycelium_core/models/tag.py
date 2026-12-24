@@ -6,7 +6,7 @@ from __future__ import annotations
 import enum
 
 from sqlalchemy import Enum as SAEnum
-from sqlalchemy import String, UniqueConstraint
+from sqlalchemy import String, UniqueConstraint, case
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.models.base import (
@@ -62,3 +62,22 @@ class Tag(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # (migration 0042). Enable/disable reuses ``status`` (active vs
     # archived), no separate flag.
     system_key: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+
+
+# The order the tags of a task or a note come back in, whatever reads them.
+# The structural pair leads (docs/adr/0003: exactly one project and exactly one
+# client), because that is what a reader scanning a list is looking for, and
+# because a surface that shows only the first few chips must not be the thing
+# that decides WHICH few. Ordered here rather than in the SPA so the list, the
+# board, the CLI and MCP agree without four sorts. A query that joins tags and
+# omits it answers in whatever order the plan produces, and two reads of one
+# unchanged note then differ (task 97854641).
+TAG_DISPLAY_ORDER = (
+    case(
+        (Tag.kind == TagKind.project, 0),
+        (Tag.kind == TagKind.client, 1),
+        (Tag.kind == TagKind.generic, 2),
+        else_=3,
+    ),
+    Tag.name,
+)

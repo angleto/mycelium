@@ -58,7 +58,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobTag, Reach
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, billing, idempotency, note_lineage, taxonomy
@@ -577,6 +577,7 @@ async def tags_by_blob(
         select(MemoryBlobTag.blob_id, Tag)
         .join(Tag, Tag.id == MemoryBlobTag.tag_id)
         .where(MemoryBlobTag.blob_id.in_(list(blob_ids)))
+        .order_by(*TAG_DISPLAY_ORDER)
     )
     for bid, tag in rows.all():
         out.setdefault(bid, []).append(tag)

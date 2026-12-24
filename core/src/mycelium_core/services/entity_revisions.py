@@ -41,7 +41,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.entity_revision import EntityRevision, RevisionLabelAuthor
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_tag import NoteTag
-from mycelium_core.models.tag import Tag
+from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import caller
@@ -315,6 +315,7 @@ async def _tags_for_task(session: AsyncSession, *, task_id: uuid.UUID) -> list[d
             select(Tag.id, Tag.kind, Tag.name, Tag.color)
             .join(TaskTag, TaskTag.tag_id == Tag.id)
             .where(TaskTag.task_id == task_id)
+            .order_by(*TAG_DISPLAY_ORDER)
         )
     ).all()
     return [
@@ -334,6 +335,7 @@ async def _tags_for_note(session: AsyncSession, *, note_id: uuid.UUID) -> list[d
             select(Tag.id, Tag.kind, Tag.name, Tag.color)
             .join(NoteTag, NoteTag.tag_id == Tag.id)
             .where(NoteTag.note_id == note_id)
+            .order_by(*TAG_DISPLAY_ORDER)
         )
     ).all()
     return [

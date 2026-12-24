@@ -45,7 +45,7 @@ from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note, NoteKind, NoteStatus, NoteTurn, TurnRole
 from mycelium_core.models.note_tag import NoteTag
-from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import (
@@ -528,6 +528,7 @@ async def tags_by_note(
         select(NoteTag.note_id, Tag)
         .join(Tag, Tag.id == NoteTag.tag_id)
         .where(NoteTag.note_id.in_(note_ids))
+        .order_by(*TAG_DISPLAY_ORDER)
     )
     for nid, tag in rows.all():
         out.setdefault(nid, []).append(tag)
