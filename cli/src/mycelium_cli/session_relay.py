@@ -235,7 +235,7 @@ def _current_session(host_pid: int) -> str | None:
     when its hooks have not opened one."""
     try:
         ref = _pointer(host_pid).read_text(encoding="utf-8").strip()
-    except OSError:
+    except FileNotFoundError:
         return None
     state = agent_host.load_state(ref) if ref else None
     return state.session_id if state else None

@@ -371,11 +371,19 @@ def handle(
     parsed = resolved.parse_hook(payload, state=None)
     if not parsed.host_ref:
         return 0
-    state = agent_host.load_state(parsed.host_ref)
+    is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
+    state, unread = None, False
+    try:
+        state = agent_host.load_state(parsed.host_ref)
+    except agent_host.HookStateError as exc:
+        # The next report opens the session again, which writes the file
+        # anew: with another key for its agent, and without its messages
+        # until it restarts, since whether it takes any was in the file.
+        log(f"state: {exc}; the next report opens the session again, without messages")
+        unread = True
     if state is not None:
         parsed = resolved.parse_hook(payload, state=state)
 
-    is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
     if parsed.kind is HookEventKind.START:
         # The shadow's record of a start comes after the open, which is what
         # writes the arm the server drew into the state file the record reads
@@ -398,7 +406,7 @@ def handle(
             sync.close(parsed.host_ref)
         return 0
     if parsed.kind is HookEventKind.PERSON_IDLE:
-        return _person_idle(parsed.host_ref, parsed.cwd, agent=resolved.host_id)
+        return _person_idle(parsed.host_ref, parsed.cwd, state, agent=resolved.host_id)
     if parsed.kind is not HookEventKind.ATTENTION or parsed.attention is None:
         return 0
 
@@ -420,6 +428,10 @@ def handle(
             **({"prompt_hash": parsed.prompt_hash} if parsed.prompt_hash else {}),
             **({"person_prompt_at": parsed.person_prompt_at} if parsed.person_prompt_at else {}),
         }
+        if unread:
+            sync.open_session(
+                parsed.host_ref, parsed.cwd, agent=resolved.host_id, model=parsed.model
+            )
         sync.report(
             parsed.host_ref,
             parsed.cwd,
@@ -436,11 +448,10 @@ def handle(
     return 0
 
 
-def _person_idle(ref: str, cwd: str, *, agent: str = HostId.CLAUDE_CODE.value) -> int:
+def _person_idle(ref: str, cwd: str, state: agent_host.HookState | None, *, agent: str) -> int:
     """Repeat the wait this machine last sent for the session, saying its
     person is away. Nothing when the last thing sent was not a wait: the
     hook never invents an attention it did not see."""
-    state = agent_host.load_state(ref)
     if state is None or not state.sent:
         return 0
     attention, _, blocked_on = state.sent.partition(":")

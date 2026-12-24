@@ -21,7 +21,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from mycelium_cli import agent_host, session_hook
+from mycelium_cli import agent_host, reset_shadow, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.cmds import worker as worker_cmd
@@ -188,6 +188,29 @@ def test_each_event_sends_what_it_means(
     _run_hook({"hook_event_name": event, "session_id": "s-2", **extra}, monkeypatch)
 
     assert sent == [expected]
+
+
+def test_a_state_that_cannot_be_read_is_logged_and_the_session_opened_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seen failing on b1a072a4: the session was opened again as one no hook
+    had seen, without a word, and the reset shadow recorded it as outside the
+    experiment."""
+    agent_host.save_state(agent_host.HookState("s-3", "sid", "working:", arm="B"))
+    [path] = agent_host.sessions_dir().glob("*.json")
+    path.write_text("{", encoding="utf-8")
+    done: list[str] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "open_session", lambda *_a, **_k: done.append("open"))
+    monkeypatch.setattr(sync, "report", lambda *_a, **_k: done.append("report"))
+
+    code, _ = _run_hook({"hook_event_name": "PostToolUse", "session_id": "s-3"}, monkeypatch)
+
+    assert (code, done) == (0, ["open", "report"])
+    logged = agent_host.log_path().read_text(encoding="utf-8")
+    assert f"state: {path} does not hold a session's state" in logged
+    with pytest.raises(agent_host.HookStateError):
+        reset_shadow._base("s-3", "/w")
 
 
 @pytest.mark.parametrize(

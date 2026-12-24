@@ -188,7 +188,7 @@ def _correct(
             continue
         try:
             sync.report(s.host_ref, s.cwd, want[0], want[1], agent=s.agent, title=s.name)
-        except CLIError as exc:
+        except (CLIError, agent_host.HookStateError) as exc:
             notes.append(f"could not update {agent_host.project_name(s.cwd)}: {exc}")
     for host_id, host_live in by_host.items():
         try:
@@ -201,9 +201,13 @@ def gather(*, correct: bool = True) -> View:
     live, notes = agent_host.collect_live_sessions()
     panes_by_ref = agent_host.panes_of(live)
     logged_in = sync.logged_in()
-    if correct and logged_in and live:
-        _correct(live, agent_host.all_states(), notes)
-    states = agent_host.all_states()
+    states: dict[str, agent_host.HookState] = {}
+    try:
+        if correct and logged_in and live:
+            _correct(live, agent_host.all_states(), notes)
+        states = agent_host.all_states()
+    except agent_host.HookStateError as exc:
+        notes.append(f"{exc}: which pane holds which session is not known")
     by_session = {st.session_id: st.host_ref for st in states.values()}
     if logged_in:
         try:

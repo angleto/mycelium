@@ -581,3 +581,20 @@ def test_a_real_session_receives_what_the_relay_writes(tmp_path: Path) -> None:
         assert found, f"the session never received the message; the sender said: {err!r}"
     finally:
         subprocess.run(["tmux", "kill-session", "-t", name], check=False)  # noqa: S603, S607  # literal arguments
+
+
+def test_a_relay_that_cannot_read_its_session_says_so() -> None:
+    """An error is logged by the loop; None is a session not opened yet, and
+    is waited for in silence. Seen failing on b1a072a4: None in both."""
+    assert session_relay._current_session(103) is None
+    session_relay.point(103, "d")
+    assert session_relay._current_session(103) is None
+    agent_host.save_state(agent_host.HookState("d", "sid", ""))
+    assert session_relay._current_session(103) == "sid"
+    [path] = agent_host.sessions_dir().glob("*.json")
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(agent_host.HookStateError):
+        session_relay._current_session(103)
+    session_relay._pointer(103).chmod(0)
+    with pytest.raises(PermissionError):
+        session_relay._current_session(103)
