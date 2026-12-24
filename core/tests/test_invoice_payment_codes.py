@@ -4,7 +4,8 @@ IBAN it was issued with, whatever becomes of the profiles it took them from
 
 Seen failing on 87541f12: every test here but
 ``test_a_draft_never_issued_still_follows_the_profiles``,
-``test_a_method_of_the_documents_own_is_stated_and_can_be_changed`` and
+``test_a_method_of_the_documents_own_is_stated_and_can_be_changed``,
+``test_a_block_removed_and_opened_again_takes_the_codes_of_that_day`` and
 ``test_removing_the_only_payment_datum_removes_the_block``, which hold what
 must not change.
 """
@@ -228,6 +229,27 @@ async def test_payment_data_given_after_a_failed_send_take_the_codes_of_that_day
     assert await said(desk, draft) == ("TP02", "MP08", IBAN)
 
 
+async def test_a_block_the_terms_open_at_issue_states_the_codes_of_that_day() -> None:
+    desk = await _desk(default_payment_terms_days=30, default_payment_method_code="MP08")
+    draft = await desk.draft(DECEMBER)
+    sent = await desk.send(draft, DECEMBER)
+    assert in_xml(sent.xml) == ("TP02", "MP08", None)
+    await change_every_profile(desk)
+    assert await said(desk, draft) == ("TP02", "MP08", None)
+
+
+async def test_a_block_removed_and_opened_again_takes_the_codes_of_that_day() -> None:
+    desk = await _desk(default_payment_method_code="MP08")
+    draft = await desk.draft(DECEMBER)
+    await edit(desk, draft, payment_iban=IBAN)
+    await fail(desk, draft)
+    await edit(desk, draft, payment_iban=None)
+    assert await said(desk, draft) is None
+    await set_issuer(desk, default_payment_method_code="MP12")
+    await edit(desk, draft, payment_iban=IBAN)
+    assert await said(desk, draft) == ("TP02", "MP12", IBAN)
+
+
 async def test_removing_the_only_payment_datum_removes_the_block() -> None:
     desk = await _desk()
     draft = await desk.draft(DECEMBER)
@@ -242,8 +264,8 @@ async def test_a_method_of_the_documents_own_is_stated_and_can_be_changed() -> N
     draft = await desk.draft(DECEMBER)
     await edit(desk, draft, payment_method_code="MP01")
     await fail(desk, draft)
-    await edit(desk, draft, payment_method_code="MP19")
-    assert in_xml(await desk.xml(draft, JANUARY)) == ("TP02", "MP19", IBAN)
+    await edit(desk, draft, payment_method_code="MP19", payment_conditions_code="TP01")
+    assert in_xml(await desk.xml(draft, JANUARY)) == ("TP01", "MP19", IBAN)
 
 
 async def test_a_draft_never_issued_still_follows_the_profiles() -> None:

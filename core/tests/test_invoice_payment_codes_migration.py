@@ -68,6 +68,14 @@ ROWS: dict[
         True,
         ("TP03", "MP08"),
     ),
+    "sent back, terms alone": (
+        True,
+        None,
+        {"payment_terms_days": 0},
+        False,
+        True,
+        ("TP03", "MP08"),
+    ),
     "sent back, no block": (True, None, {"payment_iban": ""}, True, True, NOTHING),
     "draft": (False, None, IBAN, True, True, NOTHING),
 }
@@ -84,7 +92,7 @@ def test_each_issued_invoice_keeps_the_codes_it_stated(own_migrated_database: st
     command.downgrade(cfg, BEFORE)
     engine = sa.create_engine(own_migrated_database)
     ids = {name: uuid.uuid4() for name in ROWS}
-    org, issuer, default, with_codes, without = (uuid.uuid4() for _ in range(5))
+    org, issuer, default, with_codes, without, alone = (uuid.uuid4() for _ in range(6))
     try:
         with engine.begin() as conn:
             conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
@@ -110,17 +118,20 @@ def test_each_issued_invoice_keeps_the_codes_it_stated(own_migrated_database: st
                     sa.text(
                         "INSERT INTO invoices (id, org_id, client_tag_id, issuer_profile_id, year,"
                         " issued_at, document_date, payment_due_date_from_terms, xml, payment_iban,"
-                        " payment_method_code, payment_conditions_code, payment_due_date, version,"
-                        " updated_at) VALUES (:id, :org, :tag, :issuer, 2026,"
+                        " payment_method_code, payment_conditions_code, payment_due_date,"
+                        " payment_terms_days, version, updated_at)"
+                        " VALUES (:id, :org, :tag, :issuer, 2026,"
                         " CAST(:issued AS timestamptz), CAST(:issued AS date), false, :xml,"
                         " :payment_iban, :payment_method_code, :payment_conditions_code,"
-                        " CAST(:payment_due_date AS date), 7, '2026-08-01 10:00+00')"
+                        " CAST(:payment_due_date AS date), :payment_terms_days, 7,"
+                        " '2026-08-01 10:00+00')"
                     ),
                     {
                         "payment_iban": None,
                         "payment_method_code": None,
                         "payment_conditions_code": None,
                         "payment_due_date": None,
+                        "payment_terms_days": None,
                         **own,
                         "id": ids[name],
                         "org": org,
@@ -130,6 +141,15 @@ def test_each_issued_invoice_keeps_the_codes_it_stated(own_migrated_database: st
                         "xml": xml,
                     },
                 )
+            # In a workspace with no default issuer: another's is not asked.
+            conn.execute(
+                sa.text(
+                    "INSERT INTO invoices (id, org_id, client_tag_id, year, issued_at,"
+                    " document_date, payment_due_date_from_terms, payment_iban)"
+                    " VALUES (:id, :org, :tag, 2026, '2026-07-01', '2026-07-01', false, 'IT60')"
+                ),
+                {"id": alone, "org": uuid.uuid4(), "tag": uuid.uuid4()},
+            )
             before = conn.execute(sa.text(_KEPT)).all()
         command.upgrade(cfg, AFTER)
         with engine.connect() as conn:
@@ -144,6 +164,7 @@ def test_each_issued_invoice_keeps_the_codes_it_stated(own_migrated_database: st
                 )
             }
         assert {name: stored[ids[name]] for name in ROWS} == {n: r[5] for n, r in ROWS.items()}
+        assert stored[alone] == ("TP02", "MP05")
 
         for name, values in (
             (
