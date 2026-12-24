@@ -228,9 +228,11 @@ async def _untouched(session: AsyncSession, note_id: uuid.UUID) -> bool:
             ActivityLog.action.in_(_EDITS),
         ),
         select(ActivityLog.id).where(
-            ActivityLog.entity == "note_part", ActivityLog.entity_id.in_(parts)
+            ActivityLog.entity == "note_part",
+            # A part deleted for good is found only by the note its row names.
+            ActivityLog.entity_id.in_(parts) | (ActivityLog.diff["note_id"].astext == str(note_id)),
         ),
-        # A part in the bin, or gone from the note, was put there by an act.
+        # A part in the bin was put there by an act.
         select(NotePartTrash.id).where(NotePartTrash.note_id == note_id),
         select(Annotation.id).where(Annotation.note_part_id.in_(parts)),
         select(Attachment.id).where(Attachment.note_id == note_id),
@@ -244,12 +246,18 @@ async def _untouched(session: AsyncSession, note_id: uuid.UUID) -> bool:
 async def _all_sources_go(
     session: AsyncSession, note_id: uuid.UUID, going: list[uuid.UUID]
 ) -> bool:
-    """Whether everything recorded as a source of this note goes."""
-    notes = (
-        await session.execute(
-            select(NoteDerivation.source_note_id).where(NoteDerivation.derived_note_id == note_id)
-        )
-    ).scalars()
+    """Whether everything recorded as a source of this note goes. With no
+    source note recorded nothing says where the text came from (the record goes
+    with a note deleted for good), and the answer is no."""
+    notes = set(
+        (
+            await session.execute(
+                select(NoteDerivation.source_note_id).where(
+                    NoteDerivation.derived_note_id == note_id
+                )
+            )
+        ).scalars()
+    )
     messages = (
         await session.execute(
             select(GenerationSource.source_email_message_id).where(
@@ -257,7 +265,9 @@ async def _all_sources_go(
             )
         )
     ).scalars()
-    return set(notes) <= set(going) and set(messages) <= await _messages_of(session, going)
+    return (
+        bool(notes) and notes <= set(going) and set(messages) <= await _messages_of(session, going)
+    )
 
 
 async def _going(session: AsyncSession, source_id: uuid.UUID) -> list[uuid.UUID]:
@@ -283,6 +293,8 @@ async def _going(session: AsyncSession, source_id: uuid.UUID) -> list[uuid.UUID]
                         NoteNoteLink.parent_note_id.in_(frontier),
                         NoteNoteLink.kind == "hypha_of",
                         Note.humus_kind == "distillation",
+                        # Protecting a note is saying that it is to be kept.
+                        Note.protected.is_(False),
                         Note.id.not_in(going),
                     )
                 )

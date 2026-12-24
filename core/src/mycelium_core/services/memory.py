@@ -1392,8 +1392,11 @@ async def _merge_if_duplicate(
             continue
         survivor.text = text_body
         # Who wrote the text that is there now: the erasure of a note deletes
-        # a memory a model derived and not one a person wrote.
-        survivor.origin_model_id = origin_model_id
+        # a memory a model derived and not one a person wrote. One that names
+        # no model stays so: a model repeating a person's memory does not
+        # make it the model's.
+        if survivor.origin_model_id is not None:
+            survivor.origin_model_id = origin_model_id
         survivor.fts_language = fts_lang
         survivor.embedding = result.vector
         survivor.model_id = result.model_id

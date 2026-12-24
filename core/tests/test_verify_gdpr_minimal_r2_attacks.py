@@ -1,6 +1,6 @@
 """What the rule of the erasure of a note keeps, and still went at 07a6a81a.
 
-Observed failing on 07a6a81a, all four.
+Observed failing on 07a6a81a, all of them.
 """
 
 from __future__ import annotations
@@ -113,3 +113,24 @@ async def test_a_memory_a_person_wrote_and_a_model_repeated_stays(
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         left = await s.execute(select(MemoryBlob.text).where(MemoryBlob.id == mine))
         assert left.scalar_one_or_none() == "the office closes at five"
+
+
+async def test_a_distillation_a_person_protected_stays(
+    owner: sa.Engine,  # noqa: F811
+) -> None:
+    """Protecting a note is saying that it is to be kept."""
+    ids, m = await _org(), _marker()
+    src = await _source(ids, m)
+    _, note_id = await _distillation(ids, src, m)
+    async with _person(*ids) as s:
+        note = await nt.get_note(s, org_id=ids[0], note_id=note_id)
+        await nt.protect_note(
+            s,
+            org_id=ids[0],
+            actor_id=ids[1],
+            note_id=note_id,
+            expected_version=note.version,
+            protected=True,
+        )
+    await _erase(ids, src)
+    assert await _exists(ids, note_id)

@@ -47,7 +47,7 @@ the tool proposes the erasure and the person confirms it in their own session.
 - its distillations, and theirs, when every source recorded for them goes too
   and nothing was done to them since: no change of title or text by anybody
   through any surface, no part added, moved or binned, no merge, no handoff, no
-  comment, no attachment, no checklist item;
+  comment, no attachment, no checklist item, and nobody protected them;
 - a memory all of whose citations point to what goes, when a model derived it
   (`memory_blobs.origin_model_id`).
 
