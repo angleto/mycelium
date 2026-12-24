@@ -23,6 +23,7 @@
   --bark: #6a4f33;
   --bloom: #c97b9f;
   --err: #a13322;
+  --pin-client: #a87704;
   --ok: #2f7d3f;
   --violet: #6f4bb0;
   --info: #285a96;
@@ -71,6 +72,7 @@
   --bark: #a98963;
   --bloom: #d99cb8;
   --err: #f08a76;
+  --pin-client: #facc15;
   --ok: #6dc176;
   --violet: #b39ddb;
   --info: #7bb0e8;
@@ -101,6 +103,7 @@
     --bark: #a98963;
     --bloom: #d99cb8;
     --err: #f08a76;
+    --pin-client: #facc15;
     --ok: #6dc176;
     --violet: #b39ddb;
     --info: #7bb0e8;

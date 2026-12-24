@@ -128,3 +128,14 @@ condition = "AND"
 paths = ['''^web/src/components/ReportSourcesAdmin\.test\.tsx$''']
 regexTarget = "secret"
 regexes = ['''^abcd-ef01-2345-6789$''']
+
+[[allowlists]]
+# Inspected on 2026-12-25 (task dbd0d3df, commit a661fbd8): the arguments of a
+# call that compares a task's spend with its budget, read as a key because the
+# first ends in "tokens". Already in the pushed history, so only an allowlist
+# clears the scan.
+description = "Arguments of the comparison of a spend with its budget, not a literal"
+condition = "AND"
+paths = ['''^core/src/mycelium_core/services/escalations\.py$''']
+regexTarget = "line"
+regexes = ['''spend\.tokens, partial=spend\.held or spend\.tokens_undeclared > 0''']
