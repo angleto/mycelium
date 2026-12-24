@@ -52,7 +52,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 
@@ -287,28 +287,34 @@ class Relay:
         self.unsent = None
 
 
-#: A lock file younger than this may belong to a relay that has created it
-#: and not locked it yet.
-_STARTING_S = 5.0
-
-
 def serving(host_pid: int) -> bool:
-    """Whether a relay serves the process, read from the lock it holds.
-
-    The question is asked by trying the lock, and a relay that starts while
-    it is held here would leave, taking this for another relay. So a file
-    just created is answered without trying: its relay is starting."""
+    """Whether a relay serves the process, read from the lock it holds. The
+    question is a shared lock taken for an instant, which :func:`_claim`
+    tells from a relay's."""
     try:
         with _lock(host_pid).open("rb") as lock:
-            if time.time() - os.fstat(lock.fileno()).st_mtime < _STARTING_S:
-                return True
-            try:
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return True
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False  # a relay creates the file and removes it when it ends
+    except BlockingIOError:
+        return True
+    return False  # taken here: its relay was killed
+
+
+def _claim(lock: IO[str]) -> bool:
+    """Take the lock for the life of this relay; False when another relay has
+    it. Whoever only asks (:func:`serving`) shares the lock, so a lock that
+    can be shared is no relay's, and is asked for again."""
+    while True:
+        with contextlib.suppress(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
             return False
-    except OSError:
-        return False
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        time.sleep(0.01)
 
 
 def run(inbox: Inbox) -> None:
@@ -317,9 +323,7 @@ def run(inbox: Inbox) -> None:
     _dir().mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_path = _lock(inbox.host_pid)
     with lock_path.open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _claim(lock):
             return
         last_error = ""
         try:

@@ -16,6 +16,7 @@ Claude Code session is at the bottom and runs only when armed.
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -318,6 +319,36 @@ def test_the_relay_ends_with_its_process_and_leaves_nothing(
     assert not done.is_alive()
     assert seen  # it served while the process lived
     assert list((_state / "relay").iterdir()) == []
+
+
+def test_a_relay_that_starts_while_it_is_asked_about_still_serves(
+    monkeypatch: pytest.MonkeyPatch, _state: Path, short_dir: Path
+) -> None:
+    """``mycelium doctor`` asks who holds the lock by sharing it for an
+    instant, here a long one, over the file a killed relay left.
+
+    Seen failing on 05d75ab6: the relay took the question for another relay
+    and left, and the session had none."""
+    host_pid = os.getpid()
+    lock = _state / "relay" / f"{host_pid}.lock"
+    lock.parent.mkdir(parents=True)
+    ends = time.monotonic() + 1.0
+    monkeypatch.setattr(session_relay, "alive", lambda _pid: time.monotonic() < ends)
+    agent_host.save_state(agent_host.HookState("host-a", "sid-a", "working:"))
+    session_relay.point(host_pid, "host-a")
+    with _idle_server(monkeypatch) as seen, lock.open("a") as asking:
+        fcntl.flock(asking, fcntl.LOCK_SH)
+        relay = threading.Thread(
+            target=session_relay.run, args=(_inbox(short_dir / "x", host_pid),), daemon=True
+        )
+        relay.start()
+        time.sleep(0.2)
+        assert relay.is_alive()
+        assert not seen  # it does not serve beside whoever holds the lock
+        fcntl.flock(asking, fcntl.LOCK_UN)
+        relay.join(timeout=10)
+    assert not relay.is_alive()
+    assert seen
 
 
 def test_a_second_relay_for_the_same_process_exits_at_once(

@@ -68,6 +68,9 @@ TIMEOUT_S = 5.0
 _LOGIN = "Run: mycelium auth login"
 _RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _LOG_LINE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) (.*)")
+#: What an entry of the log begins with: the event or the part of the CLI, or
+#: the name of the exception. What follows is an exception's text.
+_LOG_KIND = re.compile(r"((?:relay: |reset shadow: )?[^:]{1,60}):")
 
 
 class Status(enum.StrEnum):
@@ -275,10 +278,9 @@ def check_relay(adapter: AgentHostAdapter) -> Check:
         document = session_cmd.read_settings(session_cmd.host_settings_path(adapter))
     except CLIError as exc:
         return Check(name, Status.WARN, f"not checked: {exc}", "see the hooks check")
-    on = any(
-        session_cmd.RELAY_FLAG in str(h["command"]).split()
-        for h in _hook_entries(document, adapter)
-    )
+    # By the text: an entry whose form is not read may start the relay too,
+    # and the sessions below say whether it did.
+    on = any(session_cmd.RELAY_FLAG in str(h["command"]) for h in _hook_entries(document, adapter))
     if not on:
         return Check(
             name,
@@ -289,13 +291,27 @@ def check_relay(adapter: AgentHostAdapter) -> Check:
     try:
         live = adapter.live_sessions()
     except agent_host.HostRegistryError as exc:
-        return Check(name, Status.WARN, f"not checked: {exc}", f"Run: {exc.command}")
+        # The error's text holds what the host printed; the command shows it.
+        return Check(
+            name,
+            Status.WARN,
+            f"not checked: {adapter.display_name} does not list its sessions",
+            f"see what it answers: {exc.command}",
+        )
     states = {s.host_ref: agent_host.load_state(s.host_ref) for s in live}
     accepting = [s for s in live if (st := states[s.host_ref]) and st.accepts_messages]
     # The registry gives a background session no process, which is what a
     # relay is known by.
     placed = [s for s in accepting if s.pid is not None]
-    without = [s for s in placed if s.pid is not None and not session_relay.serving(s.pid)]
+    try:
+        without = [s for s in placed if s.pid is not None and not session_relay.serving(s.pid)]
+    except OSError as exc:
+        return Check(
+            name,
+            Status.WARN,
+            f"not checked: the relays' locks could not be read ({exc.strerror})",
+            f"make {agent_host.log_path().parent / 'relay'} readable",
+        )
     unknown = len(accepting) - len(placed)
     aside = f"; {unknown} in the background could not be checked" if unknown else ""
     if without:
@@ -306,6 +322,13 @@ def check_relay(adapter: AgentHostAdapter) -> Check:
             f"messages do not reach {len(without)} of {len(placed)} sessions: {names}{aside}",
             "restart those sessions (claude --resume keeps the conversation): "
             "a session starts its relay when it starts",
+        )
+    if unknown and not placed:
+        return Check(
+            name,
+            Status.WARN,
+            f"not checked: {unknown} sessions in the background, which have no process to look for",
+            "write to one from the sessions page, which says whether the message arrived",
         )
     return Check(name, Status.PASS, f"on, running for {len(placed)} live sessions{aside}")
 
@@ -319,23 +342,28 @@ def check_log(now: dt.datetime) -> Check:
     except FileNotFoundError:
         return Check(name, Status.PASS, "no error was ever written")
     except OSError as exc:
-        return Check(name, Status.WARN, f"not checked: {exc}", f"make {path} readable")
+        return Check(name, Status.WARN, f"not checked ({exc.strerror})", f"make {path} readable")
     recent: list[tuple[dt.datetime, str]] = []
     for line in lines:
         m = _LOG_LINE.fullmatch(line)
         if m is None:
             continue  # a traceback's lines belong to the entry above them
-        at = dt.datetime.fromisoformat(m[1]).astimezone()  # written in local time
+        try:
+            at = dt.datetime.fromisoformat(m[1]).astimezone()  # written in local time
+        except (ValueError, OverflowError):
+            continue  # no date the log wrote: a line of the entry above, too
         if now - at <= LOG_WINDOW:
             recent.append((at, m[2]))
     hours = int(LOG_WINDOW.total_seconds() // 3600)
     if not recent:
         return Check(name, Status.PASS, f"no error in the last {hours} hours")
     at, last = recent[-1]
+    kind = _LOG_KIND.match(last)
     return Check(
         name,
         Status.WARN,
-        f"{len(recent)} errors in the last {hours} hours; the last at {at:%H:%M}: {last[:200]}",
+        f"{len(recent)} errors in the last {hours} hours; the last at {at:%H:%M}"
+        + (f", {kind[1]}" if kind else ""),
         f"read {path}; a timeout that did not come back needs nothing",
     )
 

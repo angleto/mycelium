@@ -525,11 +525,9 @@ def relays(machine: Path) -> Iterator[Callable[[int], None]]:
     held = []
 
     def serve(pid: int) -> None:
-        path = _lock(machine, pid)
-        f = path.open("a")
+        f = _lock(machine, pid).open("a")
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         held.append(f)
-        _age(path)
 
     yield serve
     for f in held:
@@ -540,11 +538,6 @@ def _lock(home: Path, pid: int) -> Path:
     d = home / "state" / "relay"
     d.mkdir(parents=True, exist_ok=True)
     return d / f"{pid}.lock"
-
-
-def _age(path: Path) -> None:
-    """Past the time a relay may take between creating its lock and taking it."""
-    os.utime(path, (1, 1))
 
 
 def test_a_relay_that_is_off_is_the_persons_choice() -> None:
@@ -570,7 +563,6 @@ def test_a_session_with_no_relay_fails_by_name(
     _opened("d")
     _opened("e")
     _lock(machine, 103).touch()
-    _age(_lock(machine, 103))
     check = doctor.check_relay(_claude())
     _said(check, Status.FAIL, "2 of 3", "kiwi", "atlas", "restart")
     assert "humus" not in check.message
@@ -589,13 +581,50 @@ def test_a_registry_that_does_not_answer_leaves_the_relay_unknown(machine: Path)
     _said(doctor.check_relay(_claude()), Status.WARN, "not checked", "claude agents --json")
 
 
-def test_asking_never_takes_the_lock_from_a_relay_that_is_starting(machine: Path) -> None:
-    _lock(machine, 105).touch()
-    assert session_relay.serving(105)  # just created: its relay may not have locked it yet
-    _age(_lock(machine, 105))
+def test_a_relay_none_of_whose_sessions_could_be_checked_does_not_pass(machine: Path) -> None:
+    """Seen failing on 05d75ab6: "on, running for 0 live sessions"."""
+    _install("--relay")
+    _registry(machine, _row("c", None, "nightly"))
+    _opened("c")
+    _said(doctor.check_relay(_claude()), Status.WARN, "not checked", "1 sessions", "sessions page")
+
+
+def test_background_sessions_are_said_beside_a_failure(machine: Path) -> None:
+    _install("--relay")
+    _registry(machine, _row("d", 103, "kiwi"), _row("c", None, "nightly"))
+    _opened("d")
+    _opened("c")
+    _said(doctor.check_relay(_claude()), Status.FAIL, "kiwi", "1 in the background")
+
+
+def test_a_relay_started_by_a_form_that_is_not_read_is_checked(machine: Path) -> None:
+    _write(machine, "env DEBUG=1 mycelium-hook --with-relay")
+    _registry(machine, _row("d", 103, "kiwi"))
+    _opened("d")
+    _said(doctor.check_relay(_claude()), Status.FAIL, "kiwi")
+
+
+def test_a_lock_that_cannot_be_read_leaves_the_relay_unknown(machine: Path) -> None:
+    """Seen failing on 05d75ab6: the session was said to have no relay."""
+    _install("--relay")
+    _registry(machine, _row("d", 103, "kiwi"))
+    _opened("d")
+    _lock(machine, 103).touch(mode=0)
+    _said(doctor.check_relay(_claude()), Status.WARN, "not checked", "readable")
+
+
+def test_a_relay_is_known_by_its_lock_whatever_the_files_date(
+    machine: Path, relays: Callable[[int], None]
+) -> None:
+    """Seen failing on 05d75ab6: a lock file dated later than now, or in the
+    last five seconds, was a relay."""
+    lock = _lock(machine, 105)
+    lock.touch()
     assert not session_relay.serving(105)
-    with _lock(machine, 105).open("a") as relay:  # and the question leaves it free
-        fcntl.flock(relay, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.utime(lock, (4e9, 4e9))
+    assert not session_relay.serving(105)
+    relays(105)
+    assert session_relay.serving(105)
     assert not session_relay.serving(106)
     assert not _lock(machine, 106).exists()
 
@@ -609,9 +638,23 @@ def test_the_log_is_news_for_a_day_and_a_traceback_is_one_error() -> None:
     now = dt.datetime.now(dt.UTC)
     _said(doctor.check_log(now), Status.PASS, "ever")
     session_hook.log("relay: ConnectTimeout: timed out")
-    session_hook.log("ValueError: [red]x\nTraceback (most recent call last):\n  File y")
-    _said(doctor.check_log(now), Status.WARN, "2 errors", "ValueError: [red]x", "hooks.log")
+    _said(doctor.check_log(now), Status.WARN, "1 errors", "relay: ConnectTimeout", "hooks.log")
+    session_hook.log("ValueError: at row 7\nTraceback (most recent call last):\n  File y")
+    _said(doctor.check_log(now), Status.WARN, "2 errors", ", ValueError", "hooks.log")
+    # An exception's text can hold what it was given: it stays in the file.
+    assert "row 7" not in doctor.check_log(now).message
     _said(doctor.check_log(now + dt.timedelta(hours=25)), Status.PASS, "last 24 hours")
+
+
+@pytest.mark.parametrize("date", ["2026-13-45T99:99:99", "0001-01-01T00:00:00"])
+def test_an_impossible_date_in_the_log_is_no_entry(date: str) -> None:
+    """Seen failing on 05d75ab6: the check itself failed, and doctor exited 1."""
+    path = agent_host.log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{date} ValueError: x\n", encoding="utf-8")
+    _said(doctor.check_log(dt.datetime.now(dt.UTC)), Status.PASS, "last 24 hours")
+    session_hook.log("KeyError: 'y'")
+    _said(doctor.check_log(dt.datetime.now(dt.UTC)), Status.WARN, "1 errors", "KeyError")
 
 
 # ---------------------------------------------------------------------------
