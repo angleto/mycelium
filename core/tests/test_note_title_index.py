@@ -357,7 +357,7 @@ async def test_a_hard_delete_erases_the_title(path: str) -> None:
         if path.startswith("erase"):
             told = (await note_erasure.gdpr_erase_note(s, **who, note_id=nid)).memory_blob_ids
         elif path == "project":
-            await taxonomy._purge_project_subgraph(s, project_tag_id=project)
+            await taxonomy._purge_project_subgraph(s, project_ids=[project])
         else:
             await nt.soft_delete_note(
                 s, **who, note_id=nid, expected_version=await _version(s, ids, nid)

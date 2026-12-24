@@ -178,6 +178,13 @@ def content_hash(text: str) -> str:
 # ---------------------------------------------------------------- flush
 
 
+def pending_sources(session: AsyncSession) -> list[tuple[str, str]]:
+    """The provenance of what :func:`flush_comment_search_dirty` will write."""
+    info = session.sync_session.info
+    ids: set[uuid.UUID] = info.get(_DELETED_KEY, set()) | info.get(_DIRTY_KEY, set())
+    return [(SOURCE_KIND, str(i)) for i in ids]
+
+
 async def flush_comment_search_dirty(session: AsyncSession) -> None:
     """Process the marks accumulated in this transaction, before commit, in
     the window that runs without the caller's project perimeter (see

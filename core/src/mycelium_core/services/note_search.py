@@ -231,6 +231,13 @@ async def _safe_embed(
 # ---------------------------------------------------------------- flush
 
 
+def pending_sources(session: AsyncSession) -> list[tuple[str, str]]:
+    """The provenance of what :func:`flush_note_search_dirty` will write."""
+    info = session.sync_session.info
+    ids: set[uuid.UUID] = info.get(_DELETED_KEY, set()) | info.get(_DIRTY_KEY, set())
+    return [("note_part", str(i)) for i in ids]
+
+
 async def flush_note_search_dirty(session: AsyncSession) -> None:
     """Process the dirty/deleted sets accumulated by the listeners.
 

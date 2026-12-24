@@ -45,7 +45,7 @@ from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import STRUCTURAL_TAG_KINDS, Tag, TagKind
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, note_lineage, routing_feedback, taxonomy
+from mycelium_core.services import audit, routing_feedback, row_locks, taxonomy
 
 Entity = Literal["task", "note"]
 
@@ -560,6 +560,12 @@ async def rebind_project_client(
     previous and the new client; one row per dependent task would
     drown the log for a bulk taxonomy edit.
     """
+    # As ``set_structural`` does for one note: an index write that holds a note
+    # (``note_title_search``) read its tags, and its blob is not there for the
+    # sync below to re-tag until it commits.
+    await row_locks.hold_all(
+        session, lambda: row_locks.rows_of_projects(session, [project_tag_id]), retag=True
+    )
     org_clients = select(Tag.id).where(Tag.org_id == org_id, Tag.kind == TagKind.client)
     task_carrier = aliased(TaskTag, name="carrier")
     await session.execute(
@@ -571,19 +577,6 @@ async def rebind_project_client(
         )
     )
     note_carrier = aliased(NoteTag, name="carrier")
-    # As ``set_structural`` does for one note: an index write that holds a note
-    # (``note_title_search``) read its tags, and its blob is not there for the
-    # sync below to re-tag until it commits. In the order every writer holds
-    # several notes (a merge holds the two it joins).
-    await note_lineage.hold_in_order(
-        session,
-        (
-            await session.execute(
-                select(note_carrier.note_id).where(note_carrier.tag_id == project_tag_id)
-            )
-        ).scalars(),
-        key_share=True,
-    )
     await session.execute(
         delete(NoteTag).where(
             NoteTag.note_id.in_(

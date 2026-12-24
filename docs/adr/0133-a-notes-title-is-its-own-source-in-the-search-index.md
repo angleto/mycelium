@@ -55,18 +55,28 @@ bge-m3 are not measured.
    the note before it reads the title. A rename holds that lock already, and a
    move, an erasure and a purge take it first. So does a project that changes
    client, which re-tags its notes in one statement: a title being indexed for
-   the first time has no blob yet for it to re-tag. Whoever locks several notes
-   takes them in the order of `note_lineage.hold_in_order` (ADR-0106).
-4. **Only an index write waits for the row of a blob.** A save of a note now
-   writes two of its blobs, the title's and the text's, up to 2 s of embedding
-   apart. Whoever else wants both never waits for either: the access counter of
-   a search is written after its call has committed, skipping what is locked;
-   the tier decay and the embedding sweep skip it too and find it at the next
-   run. An access to a blob being written is not counted.
+   the first time has no blob yet for it to re-tag.
+4. **Whoever takes many rows never holds some while it waits for others.** A
+   title makes a save write two blobs of a note, up to 2 s of embedding apart,
+   under the lock of the note, so an order that differs between two writers is
+   now a deadlock where it was not.
+   - Tasks and notes: a purge, the emptying of the bin and a change of client
+     take their whole set or none of it (`row_locks.hold_all`), and wait for a
+     busy row with empty hands. No order is asked of the others: an agent's
+     turn writes tasks and notes in the order it reads them.
+   - Blobs: whoever writes several takes them first, all at once, in id order
+     (`blob_locks`): the commit, for all it will index; a consolidation; an
+     erasure.
+   - What can be done later waits for nobody and skips what is locked: the
+     access counter, written after the call has committed; the tier decay; the
+     embedding sweep; the retention sweep. An access to a blob being written
+     is not counted.
 5. **A title is the note's text wherever a provenance is read.** What a model
    wrote after reading a title, and a memory made from one, name the note, as
    for a part. One function answers which notes a provenance names
-   (`note_lineage.notes_named_by`), so a new kind is added in one place.
+   (`note_lineage.notes_named_by`), so a new kind is added in one place. A
+   title that is cleared takes its own blob away and leaves the citations: the
+   memory made from it still holds its words, and is withheld with the note.
 6. **A hit resolves to the note and takes no row of its own.** The unified search
    keeps one row per note. When the title won it, the best part or annotation
    that also matched gives `part_id` and the snippet; when none did, `part_id`

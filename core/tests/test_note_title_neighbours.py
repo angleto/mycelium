@@ -14,7 +14,8 @@ import uuid
 from collections.abc import Awaitable, Callable
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from test_note_title_index import (
     Ids,
     _embedder,  # noqa: F401  (autouse)
@@ -25,10 +26,12 @@ from test_note_title_index import (
     _rename,
     _search,
     _title,
+    _title_tags,
     _version,
 )
 
-from mycelium_core.db import tenant_session
+from mycelium_core import db
+from mycelium_core.db import tenant_checkpoint, tenant_session
 from mycelium_core.embed_dims import EMBED_DIM_HOSTED
 from mycelium_core.embedder import EmbedResult
 from mycelium_core.errors import NotFoundError
@@ -37,15 +40,21 @@ from mycelium_core.models.note import Note
 from mycelium_core.models.note_part_index_pointer import NotePartIndexPointer
 from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.tag import Tag
+from mycelium_core.models.task import Task
 from mycelium_core.services import (
+    blob_locks,
     embedding_migration,
     entity_revisions,
     memory,
     note_derivation,
     note_erasure,
     note_parts,
+    row_locks,
+    tag_assignment,
     task_search,
+    tasks,
     taxonomy,
+    trash,
 )
 from mycelium_core.services import notes as nt
 
@@ -178,8 +187,43 @@ async def test_what_a_search_returned_is_counted_once_the_call_has_committed() -
     with pytest.raises(RuntimeError):
         await twice(fail=True)
     assert await _counted(ids, title) == before
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        score = select(MemoryBlob.access_score).where(MemoryBlob.id == title)
+        was = (await s.execute(score)).scalar_one()
     await twice(fail=False)
     assert await _counted(ids, title) == before + 2
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        assert (await s.execute(score)).scalar_one() == was + 2
+
+
+async def test_a_count_that_fails_does_not_fail_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call has committed: its answer is due whatever becomes of the
+    count."""
+    ids = await _org()
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "heron alpha", "x")
+    title, _ = await _blobs(ids, nid)
+    before = await _counted(ids, title)
+    monkeypatch.setattr(db, "STAMP_LOCK_TIMEOUT_MS", "no time at all, ")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await nt.update_note(
+            s,
+            org_id=ids[0],
+            actor_id=ids[1],
+            note_id=nid,
+            expected_version=await _version(s, ids, nid),
+            title="heron two",
+        )
+        assert await memory.retrieve(
+            s,
+            org_id=ids[0],
+            actor_id=ids[1],
+            project_id=None,
+            query="heron alpha",
+            operation_id=uuid.uuid4().hex,
+        )
+    assert await _title(ids, nid) == ("heron two", None)
+    assert await _counted(ids, title) == before
 
 
 async def test_a_blob_being_written_is_not_counted_and_the_others_are() -> None:
@@ -195,7 +239,7 @@ async def test_a_blob_being_written_is_not_counted_and_the_others_are() -> None:
     assert (await _counted(ids, title), await _counted(ids, part)) == (before[0], before[1] + 1)
 
 
-@pytest.mark.parametrize("what", ["project", "client"])
+@pytest.mark.parametrize("what", ["project", "client", "rows"])
 async def test_a_purge_does_not_deadlock_with_a_rename(what: str) -> None:
     ids = await _org()
     who = {"org_id": ids[0], "actor_id": ids[1]}
@@ -220,8 +264,10 @@ async def test_a_purge_does_not_deadlock_with_a_rename(what: str) -> None:
         async with tenant_session(str(ids[0]), str(ids[1])) as s:
             if what == "project":
                 await taxonomy.purge_project(s, **who, tag_id=project)
-            else:
+            elif what == "client":
                 await taxonomy.purge_client(s, **who, tag_id=client)
+            else:
+                await trash.purge_rows(s, task_ids=[], note_ids=[nid])
 
     await asyncio.wait_for(asyncio.gather(rename(), purge()), 60)
     assert await _title(ids, nid) is None
@@ -301,17 +347,361 @@ async def test_a_project_changing_client_does_not_deadlock_with_a_merge() -> Non
     await asyncio.wait_for(asyncio.gather(*tasks), 60)
 
 
+async def _project(ids: Ids, name: str, client: str | None = None) -> uuid.UUID:
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        held = None
+        if client is not None:
+            profile = taxonomy.ClientInput(legal_name=client)
+            held = (await taxonomy.create_client(s, **who, name=client, profile=profile)).id
+        return (await taxonomy.create_project(s, **who, name=name, client_tag_id=held)).id
+
+
+_ORDERS = ["task first", "note first", "task moved", "nobody"]
+
+
+@pytest.mark.parametrize("order", _ORDERS)
+@pytest.mark.parametrize("taker", ["purge", "reassign"])
+async def test_many_rows_are_taken_whatever_order_a_turn_writes_them_in(
+    taker: str, order: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn holds a task or a note of the project, and writes the other
+    while a purge, or a change of client, waits for the first. With nobody
+    writing, the way out for a project that is never found free."""
+    if order == "nobody":
+        monkeypatch.setattr(row_locks, "_ROUNDS", 0)
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    project, other = await _project(ids, "A", "C"), await _project(ids, "B")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        profile = taxonomy.ClientInput(legal_name="D")
+        new = (await taxonomy.create_client(s, **who, name="D", profile=profile)).id
+        nid = await _note(s, ids, "Oldname", "one", project_id=project)
+        tid = (await tasks.create_task(s, **who, title="t", tag_ids=[project])).id
+    await _archive(ids, project)
+    first, go = asyncio.Event(), asyncio.Event()
+
+    async def on_task(s: AsyncSession) -> None:
+        if order == "task moved":
+            await tag_assignment.move_to_project(
+                s, **who, entity="task", entity_id=tid, project_tag_id=other
+            )
+        else:
+            await s.execute(update(Task).where(Task.id == tid).values(title="t2"))
+
+    async def on_note(s: AsyncSession) -> None:
+        version = await _version(s, ids, nid)
+        await nt.update_note(s, **who, note_id=nid, expected_version=version, title="New")
+
+    async def turn() -> None:
+        one, two = (on_note, on_task) if order == "note first" else (on_task, on_note)
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await one(s)
+            first.set()
+            await go.wait()
+            await two(s)
+
+    async def take() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            if taker == "purge":
+                await taxonomy.purge_project(s, **who, tag_id=project)
+            else:
+                await taxonomy.reassign_project_client(
+                    s, **who, project_tag_id=project, new_client_tag_id=new
+                )
+
+    if order == "nobody":
+        await take()
+    else:
+        writing = asyncio.create_task(turn())
+        await asyncio.wait_for(first.wait(), 30)
+        taking = asyncio.create_task(take())
+        await asyncio.sleep(1)  # it finds the first row held
+        go.set()
+        await asyncio.wait_for(asyncio.gather(writing, taking), 60)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        left = (await s.execute(select(Task.id).where(Task.id == tid))).scalars().all()
+    if taker == "purge":
+        assert await _title(ids, nid) is None
+        assert left == ([tid] if order == "task moved" else [])
+    else:
+        assert new in await _title_tags(ids, nid)
+
+
+async def test_the_retention_leaves_what_a_purge_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    project = await _project(ids, "A")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "Oldname", "one", project_id=project)
+        tid = (await tasks.create_task(s, **who, title="t", tag_ids=[project])).id
+        version = await _version(s, ids, nid)
+        await nt.soft_delete_note(s, **who, note_id=nid, expected_version=version)
+        await s.execute(update(Task).where(Task.id == tid).values(deleted_at=func.now()))
+    await _archive(ids, project)
+    held, go = asyncio.Event(), asyncio.Event()
+    real = taxonomy._purge_attachment_blobs_for
+
+    async def slow(session: AsyncSession, **rows: list[uuid.UUID]) -> None:
+        await real(session, **rows)
+        held.set()
+        await go.wait()
+
+    monkeypatch.setattr(taxonomy, "_purge_attachment_blobs_for", slow)
+
+    async def purge() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await taxonomy.purge_project(s, **who, tag_id=project)
+
+    purging = asyncio.create_task(purge())
+    await asyncio.wait_for(held.wait(), 30)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        swept = entity_revisions.hard_delete_soft_deleted(s, after_days=-1)
+        assert await asyncio.wait_for(swept, 30) == (0, 0)
+    go.set()
+    await purging
+    assert await _title(ids, nid) is None
+
+
+async def test_what_is_restored_while_the_bin_waits_stays() -> None:
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "Kept", "one")
+        version = await _version(s, ids, nid)
+        await nt.soft_delete_note(s, **who, note_id=nid, expected_version=version)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        note = await nt.get_note(s, org_id=ids[0], note_id=nid, include_deleted=True)
+        version = note.version
+    restored = asyncio.Event()
+
+    async def restore() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await nt.restore_note(s, **who, note_id=nid, expected_version=version)
+            restored.set()
+            await asyncio.sleep(1.5)
+
+    async def empty() -> None:
+        await restored.wait()
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await trash.empty_trash(s, **who)
+
+    await asyncio.wait_for(asyncio.gather(restore(), empty()), 60)
+    assert await _title(ids, nid) == ("Kept", None)
+
+
+@pytest.mark.parametrize("what", ["reassign", "purge"])
+async def test_a_note_that_joins_the_project_while_its_rows_are_awaited(
+    what: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One note is being saved, so the project's rows are awaited; another
+    joins the project and is saved in turn, its title before its text."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    project = await _project(ids, "A", "C")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        profile = taxonomy.ClientInput(legal_name="D")
+        new = (await taxonomy.create_client(s, **who, name="D", profile=profile)).id
+        saved = await _note(s, ids, "First", "one", project_id=project)
+    if what == "purge":
+        await _archive(ids, project)
+    held, go = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            version = await _version(s, ids, saved)
+            await nt.update_note(s, **who, note_id=saved, expected_version=version, title="Second")
+            held.set()
+            await go.wait()
+
+    async def take() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            if what == "purge":
+                await taxonomy.purge_project(s, **who, tag_id=project)
+            else:
+                await taxonomy.reassign_project_client(
+                    s, **who, project_tag_id=project, new_client_tag_id=new
+                )
+
+    async def save(nid: uuid.UUID) -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            version = await _version(s, ids, nid)
+            await nt.update_note(
+                s, **who, note_id=nid, expected_version=version, title="Joined", text="NEWBODY"
+            )
+            if what == "purge":  # holding the note, and none of its blobs yet
+                _Gated.entered.set()
+                await _Gated.release.wait()
+
+    holding = asyncio.create_task(hold())
+    await held.wait()
+    taking = asyncio.create_task(take())
+    await asyncio.sleep(1)
+    joined = title = part = uuid.UUID(int=0)
+    while title <= part:  # the blobs are re-tagged in id order
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            joined = await _note(s, ids, "heron", "heron body")
+            await nt.attach_tag(s, **who, note_id=joined, tag_id=project)
+        title, part = await _blobs(ids, joined)
+    _gate("NEWBODY", monkeypatch)
+    saving = asyncio.create_task(save(joined))
+    await asyncio.wait_for(_Gated.entered.wait(), 60)
+    go.set()
+    await asyncio.sleep(1.5)  # the taker reaches the note that joined
+    _Gated.release.set()
+    await asyncio.wait_for(asyncio.gather(holding, taking, saving), 60)
+    if what == "purge":
+        assert await _title(ids, joined) is None
+    else:
+        assert await _title(ids, joined) == ("Joined", project)
+        assert new in await _title_tags(ids, joined)
+
+
+async def test_a_memory_made_from_title_and_text_does_not_deadlock_with_a_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _org()
+    nid = title = part = uuid.UUID(int=0)
+    while title <= part:  # the save writes the title first, the other the text
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            nid = await _note(s, ids, "heron alpha", "heron alpha body")
+        title, part = await _blobs(ids, nid)
+    _gate("NEWBODY", monkeypatch)
+
+    async def save() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await nt.update_note(
+                s,
+                org_id=ids[0],
+                actor_id=ids[1],
+                note_id=nid,
+                expected_version=await _version(s, ids, nid),
+                title="heron alpha two",
+                text="heron alpha NEWBODY",
+            )
+
+    saving = asyncio.create_task(save())
+    await asyncio.wait_for(_Gated.entered.wait(), 60)
+    making = asyncio.create_task(_concept_of(ids, title, part))
+    await asyncio.sleep(1.5)
+    _Gated.release.set()
+    await asyncio.wait_for(asyncio.gather(saving, making), 60)
+    assert await _title(ids, nid) == ("heron alpha two", None)
+
+
+@pytest.mark.parametrize("other", ["consolidate", "erase"])
+async def test_the_blobs_of_a_set_are_taken_in_id_order(other: str) -> None:
+    """Two writers of the same three blobs, let go while a third holds the
+    middle one: had they started from opposite ends, each would now hold what
+    the other wants."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    note, blobs = str(uuid.uuid4()), sorted(uuid.uuid4() for _ in range(3))
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        for blob in reversed(blobs):  # so the order of the table is the opposite
+            row = {"org_id": ids[0], "namespace": "agent", "tier": "hot", "text": "heron"}
+            s.add(MemoryBlob(id=blob, **row))
+            await s.flush()
+            s.add(BlobSource(blob_id=blob, org_id=ids[0], source_kind="note", source_id=note))
+    held, go = asyncio.Event(), asyncio.Event()
+
+    async def middle() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await blob_locks.hold_blobs(s, [blobs[1]])
+            held.set()
+            await go.wait()
+
+    async def in_id_order() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await blob_locks.hold_blobs(s, blobs)
+
+    async def the_other() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            if other == "erase":
+                await memory.erase_blobs_for_sources(s, sources=[("note", note)])
+            else:
+                op = uuid.uuid4().hex
+                await memory.consolidate(s, **who, project_id=None, blob_ids=blobs, operation_id=op)
+
+    holding = asyncio.create_task(middle())
+    await held.wait()
+    pair = [asyncio.create_task(in_id_order()), asyncio.create_task(the_other())]
+    await asyncio.sleep(1.5)
+    go.set()
+    await asyncio.wait_for(asyncio.gather(holding, *pair), 60)
+
+
+async def test_what_is_held_is_all_of_what_is_answered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A note joins the project between the reading of the set and the lock."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    project = await _project(ids, "A")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        there = await _note(s, ids, "There", "one", project_id=project)
+        joins = await _note(s, ids, "Joins", "one")
+    real, joined = row_locks._take, False
+
+    async def take(session: AsyncSession, rows: row_locks.Rows, *, retag: bool) -> object:
+        nonlocal joined
+        if not joined:
+            joined = True
+            async with tenant_session(str(ids[0]), str(ids[1])) as s:
+                await nt.attach_tag(s, **who, note_id=joins, tag_id=project)
+        return await real(session, rows, retag=retag)
+
+    monkeypatch.setattr(row_locks, "_take", take)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        held = await row_locks.hold_all(s, lambda: row_locks.rows_of_projects(s, [project]))
+        assert held.note_ids == {there, joins}
+        async with tenant_session(str(ids[0]), str(ids[1])) as t:
+            free = select(Note.id).with_for_update(skip_locked=True)
+            assert (await t.execute(free)).scalars().all() == []
+
+
+async def test_a_rename_taken_back_does_not_deadlock_with_a_rename() -> None:
+    """The mark of a write a savepoint took back stays, and the lock of the
+    note went with it: the note is taken again before its blob."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "Oldname", "one")
+        version = await _version(s, ids, nid)
+    taken_back, renamed, go = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def tries() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            point = await s.begin_nested()
+            await nt.update_note(s, **who, note_id=nid, expected_version=version, title="Tried")
+            await point.rollback()
+            taken_back.set()
+            await renamed.wait()
+
+    async def renames() -> None:
+        await taken_back.wait()
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await nt.update_note(s, **who, note_id=nid, expected_version=version, title="Newname")
+            renamed.set()
+            await go.wait()
+
+    pair = [asyncio.create_task(tries()), asyncio.create_task(renames())]
+    await renamed.wait()
+    await asyncio.sleep(1.5)  # the first is at its commit
+    go.set()
+    await asyncio.wait_for(asyncio.gather(*pair), 60)
+    assert await _title(ids, nid) == ("Newname", None)
+
+
 # ---------------------------------------------------------------- who reads it
 
 
-async def _concept_of(ids: Ids, blob: uuid.UUID) -> uuid.UUID:
+async def _concept_of(ids: Ids, *blobs: uuid.UUID) -> uuid.UUID:
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         made = await memory.consolidate(
             s,
             org_id=ids[0],
             actor_id=ids[1],
             project_id=None,
-            blob_ids=[blob],
+            blob_ids=list(blobs),
             operation_id=uuid.uuid4().hex,
         )
         return made.id
@@ -418,6 +808,59 @@ async def test_a_withheld_title_is_read_by_no_door_of_the_memory(state: str) -> 
         else:
             await s.execute(update(Note).where(Note.id == nid).values(review_state="proposed"))
     assert await doors() == (False, False, False)
+
+
+@pytest.mark.parametrize("gone", ["cleared", "not indexed"])
+async def test_a_memory_made_from_a_title_is_withheld_with_the_note_after_the_title_goes(
+    gone: str,
+) -> None:
+    """The memory still holds the words the note no longer has."""
+    ids = await _org()
+    who = {"org_id": ids[0], "actor_id": ids[1]}
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "heron alpha", "a body")
+    title, _ = await _blobs(ids, nid)
+    concept = await _concept_of(ids, title)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        what = {"title": ""} if gone == "cleared" else {"index_scope": "none"}
+        version = await _version(s, ids, nid)
+        await nt.update_note(s, **who, note_id=nid, expected_version=version, **what)  # type: ignore[arg-type]
+    assert await _title(ids, nid) is None
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        assert (await memory.get_blob(s, org_id=ids[0], blob_id=concept)).id == concept
+        with pytest.raises(NotFoundError):
+            await memory.get_blob(s, org_id=ids[0], blob_id=title)
+        version = await _version(s, ids, nid)
+        await nt.soft_delete_note(s, **who, note_id=nid, expected_version=version)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        with pytest.raises(NotFoundError):
+            await memory.get_blob(s, org_id=ids[0], blob_id=concept)
+
+
+async def test_a_title_is_found_from_the_checkpoint_on() -> None:
+    ids = await _org()
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "Oldname", "one")
+        await tenant_checkpoint(s)
+        assert await _title(ids, nid) == ("Oldname", None)
+
+
+async def test_a_purge_erases_a_title_that_names_its_project_only_by_a_tag() -> None:
+    """A blob may name its project by the tag and not by the column
+    (ADR-0114), which is what the rest of the purge goes by."""
+    ids = await _org()
+    project = await _project(ids, "A")
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "Oldname", "one", project_id=project)
+    title, _ = await _blobs(ids, nid)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await s.execute(update(MemoryBlob).where(MemoryBlob.id == title).values(project_id=None))
+    await _archive(ids, project)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await taxonomy.purge_project(s, org_id=ids[0], actor_id=ids[1], tag_id=project)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        there = await s.execute(select(MemoryBlob.id).where(MemoryBlob.id == title))
+        assert there.scalars().all() == []
 
 
 async def test_a_rename_asked_from_another_project_reaches_the_title() -> None:

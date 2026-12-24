@@ -63,7 +63,11 @@ from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import audit, billing, idempotency, note_lineage, taxonomy
-from mycelium_core.services.blob_locks import lock_blobs_for_tagging
+from mycelium_core.services.blob_locks import (
+    hold_blobs,
+    hold_blobs_of_sources,
+    lock_blobs_for_tagging,
+)
 from mycelium_core.services.chunker import Chunker
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.retrieval.stages.rerank import RerankOutcome
@@ -2222,6 +2226,7 @@ async def erase_citations(
     pairs = sorted({(k, s) for k, s in sources})
     if not pairs:
         return [], []
+    await hold_blobs_of_sources(session, pairs, outright=True)
     affected: set[uuid.UUID] = set()
     for i in range(0, len(pairs), _ERASE_CHUNK):
         chunk = pairs[i : i + _ERASE_CHUNK]
@@ -2381,6 +2386,7 @@ async def consolidate(
     )
     consolidated.cluster_id = cluster_id
     member_ids = [m.id for m in members]
+    await hold_blobs(session, member_ids)
     await session.execute(
         update(MemoryBlob).where(MemoryBlob.id.in_(member_ids)).values(cluster_id=cluster_id)
     )

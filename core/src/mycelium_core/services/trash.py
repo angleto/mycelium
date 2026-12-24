@@ -27,7 +27,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, comment_search, note_lineage, note_title_search
+from mycelium_core.services import audit, comment_search, note_title_search, row_locks
 from mycelium_core.services.memory import erase_blobs_for_sources
 from mycelium_core.services.rbac import require_role
 
@@ -46,31 +46,17 @@ async def empty_trash(
     """
     await require_role(session, org_id, actor_id, Role.admin)
 
-    task_ids = list(
-        (
-            await session.execute(
-                select(Task.id).where(
-                    Task.org_id == org_id,
-                    Task.deleted_at.is_not(None),
-                )
-            )
+    async def in_the_bin() -> row_locks.Rows:
+        tasks = select(Task.id).where(Task.org_id == org_id, Task.deleted_at.is_not(None))
+        notes = select(Note.id).where(Note.org_id == org_id, Note.deleted_at.is_not(None))
+        return row_locks.Rows(
+            frozenset((await session.execute(tasks)).scalars()),
+            frozenset((await session.execute(notes)).scalars()),
         )
-        .scalars()
-        .all()
-    )
-    note_ids = list(
-        (
-            await session.execute(
-                select(Note.id).where(
-                    Note.org_id == org_id,
-                    Note.deleted_at.is_not(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
 
+    # Read again once held: one restored while this waited stays.
+    held = await row_locks.hold_all(session, in_the_bin)
+    task_ids, note_ids = list(held.task_ids), list(held.note_ids)
     blobs_deleted = await purge_rows(session, task_ids=task_ids, note_ids=note_ids)
     # Trashed note PARTS are in the bin too (migration 0089), so emptying
     # the bin empties them -- including those belonging to notes that are
@@ -120,15 +106,17 @@ async def purge_rows(
     Off-DB attachment bytes go first, then the search blobs by provenance,
     then the row DELETEs whose FK CASCADEs clear the satellites.
 
-    The notes' rows are locked first, before their blobs are erased: the
-    note before its blobs is the order of a move, which re-scopes the blobs
-    of a note it holds (the inbound router's move too), and the erasure of
-    one note deadlocked with the router when it took the blobs first
-    (``note_erasure.gdpr_erase_note``). They are locked in the order a
-    writer holds the notes it read (``note_lineage``), not by id: a writer
-    holding an earlier one and waiting for a later one would otherwise wait
-    for this, which waits for it."""
-    await note_lineage.hold_in_order(session, note_ids)
+    The rows are locked first, before their blobs are erased: the note before
+    its blobs is the order of a move, which re-scopes the blobs of a note it
+    holds (the inbound router's move too), and the erasure of one note
+    deadlocked with the router when it took the blobs first
+    (``note_erasure.gdpr_erase_note``)."""
+    rows = row_locks.Rows(frozenset(task_ids), frozenset(note_ids))
+
+    async def these() -> row_locks.Rows:
+        return rows
+
+    await row_locks.hold_all(session, these)
     if task_ids or note_ids:
         # S3-backed attachments need the bucket cleanup before the row
         # CASCADE drops their metadata (otherwise we orphan objects).
@@ -137,10 +125,10 @@ async def purge_rows(
             conds.append(Attachment.task_id.in_(task_ids))
         if note_ids:
             conds.append(Attachment.note_id.in_(note_ids))
-        rows = await session.execute(
+        stored = await session.execute(
             select(Attachment.storage_key).where(or_(*conds), Attachment.storage_key.is_not(None))
         )
-        keys = [k for k in rows.scalars().all() if k is not None]
+        keys = [k for k in stored.scalars().all() if k is not None]
         if keys:
             store = get_attachment_store(get_settings())
             for key in keys:

@@ -34,7 +34,7 @@ from mycelium_core.models.tag_scope import TagScope
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.sdi_code import is_valid_sdi_code, normalize_sdi_code
-from mycelium_core.services import audit, economics, note_lineage
+from mycelium_core.services import audit, economics, row_locks
 from mycelium_core.services.date_format import validate_date_format
 from mycelium_core.services.rbac import require_role
 from mycelium_core.tax_code import is_valid_tax_code, normalize_tax_code, tax_code_country
@@ -1627,26 +1627,12 @@ async def _purge_attachment_blobs_for(
         await store.delete(key)
 
 
-async def _hold_notes_of_projects(session: AsyncSession, project_ids: Sequence[uuid.UUID]) -> None:
-    """Lock the notes of the projects a purge is about to delete, before
-    anything of theirs goes: the note before its blobs is the order of a
-    rename and of a move, and several notes in the order every writer holds
-    them. The purge reads which notes are the projects' after this, so one
-    moved elsewhere while this waited is not deleted."""
-    await note_lineage.hold_in_order(
-        session,
-        (
-            await session.execute(select(NoteTag.note_id).where(NoteTag.tag_id.in_(project_ids)))
-        ).scalars(),
-    )
-
-
 async def _purge_project_subgraph(
     session: AsyncSession,
     *,
-    project_tag_id: uuid.UUID,
+    project_ids: Sequence[uuid.UUID],
 ) -> None:
-    """Wipe everything semantically owned by a project (tag of kind
+    """Wipe everything semantically owned by these projects (tags of kind
     ``project``): tasks reachable via ``task_tags`` + their CASCADE
     descendants (time entries, comments, attachments, schedules,
     dependencies, handoffs, dispatch requests, agent runs, reminders,
@@ -1658,25 +1644,15 @@ async def _purge_project_subgraph(
     descendants (blob_sources, memory_blob_tags), and events scoped via
     ``events.project_tag_id`` + their event participants.
 
-    Off-DB attachment blobs are deleted from the store first. The
-    project tag row itself is NOT deleted here (the caller does, after
-    this returns, so the ProjectProfile CASCADE fires once)."""
-    task_ids = list(
-        (
-            await session.execute(
-                select(TaskTag.task_id)
-                .join(Tag, Tag.id == TaskTag.tag_id)
-                .where(TaskTag.tag_id == project_tag_id)
-            )
-        )
-        .scalars()
-        .all()
+    The tasks and notes are held first, and what is deleted is what was
+    held: one moved elsewhere while this waited stays. Off-DB attachment
+    blobs are deleted from the store before the rows. The project tag rows
+    themselves are NOT deleted here (the caller does, after this returns, so
+    the ProjectProfile CASCADE fires once)."""
+    held = await row_locks.hold_all(
+        session, lambda: row_locks.rows_of_projects(session, project_ids)
     )
-    note_ids = list(
-        (await session.execute(select(NoteTag.note_id).where(NoteTag.tag_id == project_tag_id)))
-        .scalars()
-        .all()
-    )
+    task_ids, note_ids = list(held.task_ids), list(held.note_ids)
     await _purge_attachment_blobs_for(session, task_ids=task_ids, note_ids=note_ids)
     # The comments of these tasks and notes go in the cascade below, and a
     # task comment's blobs carry no project scalar, so the scalar sweep at
@@ -1700,7 +1676,7 @@ async def _purge_project_subgraph(
         await session.execute(delete(Task).where(Task.id.in_(task_ids)))
     if note_ids:
         await session.execute(delete(Note).where(Note.id.in_(note_ids)))
-    await session.execute(delete(MemoryBlob).where(MemoryBlob.project_id == project_tag_id))
+    await session.execute(delete(MemoryBlob).where(MemoryBlob.project_id.in_(project_ids)))
     # Migration 0097: legacy ``events`` table is gone; appointment-tasks
     # are tasks tagged with the project (cascaded through Task above).
 
@@ -1735,8 +1711,7 @@ async def purge_project(
         session, org_id=org_id, tag_id=tag_id, settings_key="default_project_tag_id"
     ):
         raise DomainError(MessageCode.TAG_DEFAULT_PROTECTED, kind="project")
-    await _hold_notes_of_projects(session, [tag_id])
-    await _purge_project_subgraph(session, project_tag_id=tag_id)
+    await _purge_project_subgraph(session, project_ids=[tag_id])
     await session.execute(delete(Tag).where(Tag.id == tag_id))
     await session.flush()
     await audit.log(
@@ -1941,10 +1916,7 @@ async def purge_client(
         .all()
     )
     if project_ids:
-        await _hold_notes_of_projects(session, project_ids)
-    for project_tag_id in project_ids:
-        await _purge_project_subgraph(session, project_tag_id=project_tag_id)
-    if project_ids:
+        await _purge_project_subgraph(session, project_ids=project_ids)
         await session.execute(delete(Tag).where(Tag.id.in_(project_ids)))
     # Migration 0097: legacy ``events.client_tag_id`` is gone; tasks
     # tagged with this client are already removed by the per-project

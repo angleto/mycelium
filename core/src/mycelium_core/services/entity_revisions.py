@@ -977,7 +977,9 @@ async def hard_delete_soft_deleted(
       ids / pointer ids are collected, so a concurrent transaction
       cannot flip a row's eligibility (restore, humus demote, hypha
       unlink) between the snapshot and the DELETE -- the ids collected
-      and the rows deleted are the same set by construction.
+      and the rows deleted are the same set by construction. A row
+      somebody holds is left for the next run: a timer waits for nobody
+      (docs/adr/0133).
     """
     from mycelium_core.services.memory import erase_blobs_for_sources
 
@@ -990,7 +992,7 @@ async def hard_delete_soft_deleted(
                     SELECT id FROM tasks
                     WHERE deleted_at IS NOT NULL
                       AND deleted_at < now() - make_interval(days => :d)
-                    FOR UPDATE
+                    FOR UPDATE SKIP LOCKED
                     """
                 ),
                 {"d": after_days},
@@ -1014,7 +1016,7 @@ async def hard_delete_soft_deleted(
                       AND NOT EXISTS (
                         SELECT 1 FROM note_derivation d WHERE d.source_note_id = n.id
                       )
-                    FOR UPDATE OF n
+                    FOR UPDATE OF n SKIP LOCKED
                     """
                 ),
                 {"d": after_days},

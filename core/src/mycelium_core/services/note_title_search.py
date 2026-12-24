@@ -33,7 +33,7 @@ import uuid
 from collections.abc import Iterable
 from typing import NamedTuple
 
-from sqlalchemy import event, literal, select, tuple_, update
+from sqlalchemy import delete, event, literal, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, object_session
 
@@ -45,7 +45,6 @@ from mycelium_core.models.note_title_index_pointer import (
     NOTE_TITLE_SOURCE_KIND,
     NoteTitleIndexPointer,
 )
-from mycelium_core.services import note_lineage
 from mycelium_core.services.chunker import Chunk
 from mycelium_core.services.fts_language import detect_fts_language
 
@@ -94,6 +93,11 @@ def sources_of_notes(note_ids: Iterable[uuid.UUID]) -> list[tuple[str, str]]:
 # ---------------------------------------------------------------- flush
 
 
+def pending_notes(session: AsyncSession) -> set[uuid.UUID]:
+    """The notes whose title :func:`flush_note_title_search_dirty` will index."""
+    return set(session.sync_session.info.get(_DIRTY_KEY, set()))
+
+
 async def flush_note_title_search_dirty(session: AsyncSession) -> None:
     """Process the marks accumulated in this transaction, before commit. Same
     contract as the part and comment flushes, including the window without the
@@ -108,10 +112,7 @@ async def flush_note_title_search_dirty(session: AsyncSession) -> None:
 
     try:
         async with index_maintenance_scope(session):
-            # The transaction that wrote a title holds its note already. One
-            # whose write a savepoint took back does not: in the order every
-            # writer holds several notes.
-            for note_id in await note_lineage.in_lock_order(session, dirty_ids):
+            for note_id in dirty_ids:
                 await _resync(session, note_id)
     except InvalidRequestError as exc:
         logger.warning(
@@ -123,16 +124,11 @@ async def flush_note_title_search_dirty(session: AsyncSession) -> None:
 # ---------------------------------------------------------------- resync
 
 
-async def _erase(session: AsyncSession, note_id: uuid.UUID) -> None:
-    from mycelium_core.services.memory import erase_blobs_for_sources
-
-    await erase_blobs_for_sources(session, sources=sources_of_notes([note_id]))
-
-
 async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
     """Bring the title's blob in line with the title.
 
-    - note gone, not indexed, or untitled: erase
+    - note gone: erase what cites the title
+    - not indexed, or untitled: delete its blob
     - same title: nothing
     - otherwise: rewrite the blob in place, or write it
     """
@@ -148,11 +144,22 @@ async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
             .with_for_update(key_share=True)
         )
     ).one_or_none()
-    title = (row.title or "").strip() if row is not None else ""
-    if row is None or not title or IndexScope(row.index_scope) == IndexScope.none:
-        await _erase(session, note_id)
+    if row is None:
+        from mycelium_core.services.memory import erase_blobs_for_sources
+
+        await erase_blobs_for_sources(session, sources=sources_of_notes([note_id]))
         return
     org_id: uuid.UUID = row.org_id
+    title = (row.title or "").strip()
+    if not title or IndexScope(row.index_scope) == IndexScope.none:
+        # The title's own blob, not what cites it: a memory made from the
+        # title still holds its words, and is withheld with the note by that
+        # citation.
+        own = select(NoteTitleIndexPointer.blob_id).where(NoteTitleIndexPointer.note_id == note_id)
+        await session.execute(
+            delete(MemoryBlob).where(MemoryBlob.id.in_(own), MemoryBlob.org_id == org_id)
+        )
+        return
     digest = note_search.content_hash(title)
     pointer = (
         await session.execute(

@@ -28,6 +28,7 @@ Caller GUCs, read by the audit writers and the database's guards:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime
 import logging
 import random
@@ -670,6 +671,52 @@ async def index_maintenance_scope(session: AsyncSession) -> AsyncIterator[None]:
     )
 
 
+async def _flush_indexes(session: AsyncSession) -> None:
+    """Bring the search indexes and the written references in line with what
+    this transaction changed, right before its commit: the words of a source
+    are found the instant it lands, its vector is best-effort within 2 s and
+    the backfill worker writes the rest.
+
+    What will be rewritten is held first, all at once: the notes whose title
+    changed, then every blob in id order. The flushes below write a blob each,
+    with an embedding between one and the next (docs/adr/0133)."""
+    from sqlalchemy.exc import InvalidRequestError
+
+    from mycelium_core.services import (
+        body_references,
+        comment_search,
+        note_lineage,
+        note_search,
+        note_title_search,
+        task_search,
+    )
+    from mycelium_core.services.blob_locks import hold_blobs_of_sources
+
+    titles = note_title_search.pending_notes(session)
+    sources = [
+        *task_search.pending_sources(session),
+        *note_title_search.sources_of_notes(titles),
+        *note_search.pending_sources(session),
+        *comment_search.pending_sources(session),
+    ]
+    if sources:
+        # A session a contained savepoint error left unusable: each flush
+        # below skips it and says so.
+        with contextlib.suppress(InvalidRequestError):
+            async with index_maintenance_scope(session):
+                await note_lineage.hold_in_order(session, titles, key_share=True)
+                await hold_blobs_of_sources(session, sources)
+    await task_search.flush_task_search_dirty(session)
+    await note_title_search.flush_note_title_search_dirty(session)
+    await note_search.flush_note_search_dirty(session)
+    # Comments after both: a comment's blobs inherit its task's or note's
+    # tags, and a note merge marks the annotations it moved (docs/adr/0120).
+    await comment_search.flush_comment_search_dirty(session)
+    # Written references (ADR-0073) after the indexes: a backlink exists
+    # exactly when the body that holds it has committed.
+    await body_references.flush_body_reference_dirty(session)
+
+
 @asynccontextmanager
 async def tenant_session(
     org_id: str,
@@ -706,11 +753,13 @@ async def tenant_session(
     # The side-effect of the import is what matters: it registers the
     # SQLAlchemy mapper-level event listeners that track task/checklist
     # and note-part mutations into ``session.info``.
-    from mycelium_core.services.body_references import flush_body_reference_dirty
-    from mycelium_core.services.comment_search import flush_comment_search_dirty
-    from mycelium_core.services.note_search import flush_note_search_dirty
-    from mycelium_core.services.note_title_search import flush_note_title_search_dirty
-    from mycelium_core.services.task_search import flush_task_search_dirty
+    from mycelium_core.services import (  # noqa: F401
+        body_references,
+        comment_search,
+        note_search,
+        note_title_search,
+        task_search,
+    )
 
     async with _session_on_one_connection() as (session, conn):
         # Explicit begin/commit instead of the ``session.begin()`` context
@@ -769,25 +818,7 @@ async def tenant_session(
                     worker_id=worker_id,
                 )
             yield session
-            # Resync task-search index for any task/checklist row that
-            # mutated inside this transaction. Sits before the commit so
-            # the blob upsert is atomic with the source mutation (FTS is
-            # visible the instant the commit lands; the embedding vector
-            # is best-effort within a 2 s timeout and the backfill worker
-            # fills the rest).
-            await flush_task_search_dirty(session)
-            # Same chokepoint for the note index: the note's title, then one set
-            # of blobs per note PART, resync'd atomically with the mutation.
-            await flush_note_title_search_dirty(session)
-            await flush_note_search_dirty(session)
-            # Comments after both: a comment's blobs inherit its task's or
-            # note's tags, and a note merge marks the annotations it moved
-            # (docs/adr/0120).
-            await flush_comment_search_dirty(session)
-            # Written references (ADR-0073): projected after the indexes, in
-            # the same transaction, so a backlink exists exactly when the
-            # body that holds it has committed.
-            await flush_body_reference_dirty(session)
+            await _flush_indexes(session)
             trans = session.sync_session.get_transaction()
             if trans is not None and not trans.is_active:
                 # A flush error contained by a savepoint pattern (e.g. the
@@ -1055,18 +1086,8 @@ async def tenant_checkpoint(session: AsyncSession) -> None:
     do not checkpoint inside a ``with_actor`` or ``kg_allow_erase`` window
     (any other transaction-local GUC is silently dropped).
     """
-    from mycelium_core.services.body_references import flush_body_reference_dirty
-    from mycelium_core.services.comment_search import flush_comment_search_dirty
-    from mycelium_core.services.note_search import flush_note_search_dirty
-    from mycelium_core.services.note_title_search import flush_note_title_search_dirty
-    from mycelium_core.services.task_search import flush_task_search_dirty
-
     captured = await _capture_gucs(session)
-    await flush_task_search_dirty(session)
-    await flush_note_title_search_dirty(session)
-    await flush_note_search_dirty(session)
-    await flush_comment_search_dirty(session)
-    await flush_body_reference_dirty(session)
+    await _flush_indexes(session)
     await session.commit()
     _rearm_at_next_begin(session, captured)
 
