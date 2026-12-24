@@ -36,8 +36,11 @@ async function login(page: Page) {
 }
 
 // Seed an issuer profile + client + a one-line draft via the API so the
-// /invoices list has a row to open (mirrors the api-test seed).
-async function seedInvoice(): Promise<void> {
+// /invoices list has a row to open (mirrors the api-test seed). Answers the
+// year the server would number it in: a draft is numbered in the year of the
+// day it is issued on, in its issuer's time zone (docs/adr/0132), which is
+// neither a constant nor this machine's to say.
+async function seedInvoice(): Promise<number> {
   // Creating an issuer profile / client / invoice is owner-gated.
   const { ctx, headers } = await authedApi({ 'X-Workspace-Role': 'owner' })
 
@@ -88,7 +91,11 @@ async function seedInvoice(): Promise<void> {
       quantity: '1',
     },
   })
+  const preview = await ctx.get(`/invoices/${inv.id}/preview`, { headers })
+  expect(preview.ok(), await preview.text()).toBe(true)
+  const { year } = await preview.json()
   await ctx.dispose()
+  return year
 }
 
 test('open invoice shows in a modal, not inline; closes via button / Esc / backdrop', async ({
@@ -96,7 +103,7 @@ test('open invoice shows in a modal, not inline; closes via button / Esc / backd
 }) => {
   const errors: string[] = []
   watch(page, errors)
-  await seedInvoice()
+  const year = await seedInvoice()
   await login(page)
   await page.goto('/invoices')
 
@@ -109,7 +116,8 @@ test('open invoice shows in a modal, not inline; closes via button / Esc / backd
   // Open -> the detail is in a modal dialog, NOT an inline card at page bottom.
   await openBtn.click()
   await expect(modal).toBeVisible()
-  await expect(modal.locator('.modal__head')).toContainText('/2026/')
+  // Seen failing on '/2026/' with the server's clock in January 2027.
+  await expect(modal.locator('.modal__head')).toContainText(`/${year}/`)
   await expect(page.locator('.card--running')).toHaveCount(0)
 
   // Dismiss 1: the Close button in the header.
