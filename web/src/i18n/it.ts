@@ -474,7 +474,7 @@ export const it: Catalog = {
     lag: '{{minutes}} min di attesa',
     holding: {
       out: 'ancora in attesa',
-      in: 'la trattiene ancora',
+      in: 'lo trattiene ancora',
     },
     empty: {
       note: 'Questa nota non è collegata a niente.',

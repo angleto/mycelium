@@ -1228,8 +1228,12 @@ button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
-.btn--ghost,
-button.btn--ghost {
+/* One class, not `button.btn--ghost` beside it: it already wins over
+   `button` and `.btn` above, and the element in the selector made it beat
+   every class that gives a ghost button its own colour. Measured in
+   Chromium: the breadth icon of the pinned lists had the text's colour in
+   all three states (e2e/button-colours.spec.ts). */
+.btn--ghost {
   background: transparent;
   color: var(--text);
   border-color: var(--border);

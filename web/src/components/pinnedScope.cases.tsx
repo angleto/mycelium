@@ -13,8 +13,8 @@ import i18n from '../i18n'
 // they share.
 //
 // The workspace: client C1 with projects P1 and P2, client C2 with P3.
-// Four pinned items: one in P1, one tagged with C1 and no project (what the
-// quick add makes under a client focus), one in P2, one in P3.
+// Four pinned items: one in P1, one tagged with C1 and no project (a note
+// can be), one in P2, one in P3.
 //
 // Seen failing, 2026-12-22, on the tree of this change: with the frame's
 // filter removed (every pin shown), 12 of the 29 cases of the two list

@@ -9,10 +9,9 @@ import { clearSession, setSession } from '../auth/session'
 // pinned lists' breadth the focus provider holds.
 //
 // The rule's case that decided it: an item tagged with the client and no
-// project. The quick add on /tasks makes exactly that under a client focus
-// (TasksRoute, "Focus-mode sync"), and before the rule was one, /tasks and
-// the graph hid it under that very focus while /notes and /garden showed
-// a note tagged the same way.
+// project, which a note can be. Before the rule was one, /tasks and the
+// graph hid such an item under that very focus while /notes and /garden
+// showed it.
 //
 // Seen failing, 2026-12-22, on the tree of this change: with the client tag
 // taken out of the client scope (the old /tasks rule), 9 of the 38 cases in
