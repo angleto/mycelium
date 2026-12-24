@@ -2268,7 +2268,9 @@ async def set_task_state(
     nothing, a count of 0 or a pytest that answered "no tests ran" (exit 5),
     is refused (``task.check_counted_nothing``): that check failed.
     ``cost``: {tokens, credits} that your possession of the task, which
-    this move ends, cost you; the time the server measures itself.
+    this move ends, cost you; the time the server measures itself. Leaving
+    one out is not zero: the task's limit on it can no longer be said kept.
+    Spent no credits: say 0.
 
     A send-back that returns the task to a person (the one that reaches its
     workflow's threshold of send-backs, or one with cause spec) carries

@@ -171,7 +171,81 @@ function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   })
 }
 
+const declared = { possessions: 0, tokens_undeclared: 0, credits_undeclared: 0, held: false }
+const noLimit = { tokens: null, credits: null, seconds: null }
+
 describe('TaskEscalation', () => {
+  // A cost no agent declared is unknown, and one an agent has still to declare
+  // is not the whole (docs/adr/0104).
+  // Observed failing on 2026-12-24. On 062028bc, before the change: nine of
+  // the twelve below, all but the declared zero and the two readers without
+  // the grant, who read nothing there either. On be5fda39, which has the first
+  // version of it: the two amounts with a possession still held, read as the
+  // whole.
+  async function spend(spent: Record<string, unknown>, more: Record<string, unknown>) {
+    state = {
+      task_id: 't-1',
+      waiting: false,
+      escalations: [],
+      failures: 0,
+      threshold: 3,
+      budget: { ...noLimit, tokens: 1000 },
+      spent: { ...noLimit, ...declared, possessions: 2, seconds: 60, ...spent },
+      budget_check: { ...noLimit, tokens: 'unknown' },
+      ...more,
+    }
+    act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
+    await flush()
+    await flush()
+    return {
+      said: host.querySelector('[data-testid="escalation-spend"]')?.textContent,
+      warned: host.querySelector('[data-testid="escalation-unchecked"]')?.textContent ?? null,
+    }
+  }
+
+  it.each([
+    [null, 1, false, 'tokens unknown (possessions with no declared cost: 1 of 2)', 'escalation.unchecked'],
+    [600, 1, false, 'at least 600 tokens (possessions with no declared cost: 1 of 2)', 'escalation.unchecked'],
+    [null, 0, true, 'tokens not declared yet', 'escalation.uncheckedYet'],
+    [600, 0, true, 'at least 600 tokens so far', 'escalation.uncheckedYet'],
+    [600, 1, true, 'at least 600 tokens (possessions with no declared cost: 1 of 2)', 'escalation.unchecked'],
+    [0, 0, false, '0 tokens', null],
+  ])('says a spend of %s with %i undeclared (held: %s) as it is known', async (tokens, missing, held, said, warning) => {
+    const check = warning === null ? 'within' : 'unknown'
+    const seen = await spend(
+      { tokens, tokens_undeclared: missing, credits_undeclared: 2, held },
+      { budget_check: { ...noLimit, tokens: check } },
+    )
+    expect(seen.said).toBe(`Spent: ${said} · 1 min. Budget: 1000 tokens.`)
+    expect(seen.warned).toBe(warning === null ? null : i18n.t(warning))
+  })
+
+  it.each([
+    [null, 1, false, 'credits unknown (possessions with no declared cost: 1 of 2)', 'escalation.unchecked'],
+    ['2.5000', 1, false, 'at least 2.5000 credits (possessions with no declared cost: 1 of 2)', 'escalation.unchecked'],
+    [null, 0, true, 'credits not declared yet', 'escalation.uncheckedYet'],
+    ['2.5000', 0, true, 'at least 2.5000 credits so far', 'escalation.uncheckedYet'],
+  ])('says credits of %s with %i undeclared (held: %s) beside a limit on them', async (credits, missing, held, said, warning) => {
+    const seen = await spend(
+      { tokens: 7, credits, credits_undeclared: missing, held },
+      { budget: { ...noLimit, credits: '5.0000' }, budget_check: { ...noLimit, credits: 'unknown' } },
+    )
+    expect(seen.said).toContain(said)
+    expect(seen.said).toContain('Budget: 5.0000 credits.')
+    expect(seen.warned).toBe(i18n.t(warning))
+  })
+
+  // Null to a reader without the grant is an amount withheld (docs/adr/0109),
+  // and says nothing of what was declared; nor does it while the page loads.
+  it.each([false, null])('says nothing of tokens or credits to a reader whose grant is %s', async (grant) => {
+    reads.economics = grant
+    const seen = await spend(
+      { tokens_undeclared: 1, credits_undeclared: 1, held: true },
+      { budget: noLimit, budget_check: noLimit },
+    )
+    expect(seen).toEqual({ said: 'Spent: 1 min. Budget: none.', warned: null })
+  })
+
   it('shows why a waiting task came back, and the person it asks answers there', async () => {
     state = {
       task_id: 't-1',
@@ -180,7 +254,8 @@ describe('TaskEscalation', () => {
       failures: 1,
       threshold: 3,
       budget: { tokens: 5000, credits: null, seconds: null },
-      spent: { tokens: 1200, credits: null, seconds: 600 },
+      spent: { tokens: 1200, credits: null, seconds: 600, ...declared },
+      budget_check: noLimit,
     }
     const changed = vi.fn()
     act(() => root.render(<TaskEscalation taskId="t-1" version={2} onChanged={changed} />))
@@ -232,7 +307,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -256,7 +332,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -276,7 +353,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -291,7 +369,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: null },
+      spent: { tokens: null, credits: null, seconds: null, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
@@ -318,7 +397,8 @@ describe('TaskEscalation', () => {
       failures: 0,
       threshold: 3,
       budget: { tokens: null, credits: null, seconds: null },
-      spent: { tokens: null, credits: null, seconds: 120 },
+      spent: { tokens: null, credits: null, seconds: 120, ...declared },
+      budget_check: noLimit,
     }
     act(() => root.render(<TaskEscalation taskId="t-1" version={1} onChanged={() => {}} />))
     await flush()
