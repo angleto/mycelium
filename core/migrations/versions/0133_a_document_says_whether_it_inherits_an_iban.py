@@ -36,9 +36,11 @@ depends_on: str | Sequence[str] | None = None
 #: Who wrote the invoice ``i``, by the activity log: it is append-only, and has
 #: named the connector since the first document one wrote. The links to the
 #: provider's objects (``payment_object_links``) go with a purged connector.
+#: A count, for the reason migration 0131 gives.
 BY_A_CONNECTOR = (
-    "EXISTS (SELECT 1 FROM activity_log d JOIN activity_log c"
+    "(SELECT count(*) > 0 FROM activity_log d JOIN activity_log c"
     " ON c.org_id = d.org_id AND c.entity = 'payment_connector' AND c.entity_id = d.actor_id"
+    " AND c.action = 'create'"
     " WHERE d.org_id = i.org_id AND d.entity = 'invoice' AND d.entity_id = i.id"
     " AND d.action = 'create_draft')"
 )
