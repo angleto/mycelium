@@ -12,6 +12,11 @@ there; ``auth status`` said "reachable: yes", exit 0, of a revoked token, and
 ended in a ``ConnectError`` traceback when no server answered. Seventeen
 faults put one at a time in the code these tests read (each condition of
 ``doctor.py``, the relay's lock, the repair of a hook) were each caught.
+
+An independent check found on 24 December 2026 what those let through. Its
+tests are here under names of their own: the ones that say "Seen failing on
+05d75ab6" are its findings and were run on that commit; the others passed
+there, and each was seen failing on a fault planted in the code.
 """
 
 from __future__ import annotations
@@ -20,7 +25,9 @@ import datetime as dt
 import fcntl
 import json
 import os
+import shlex
 import stat
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -239,6 +246,231 @@ def test_a_hook_whose_executable_is_gone_fails_and_the_fix_repairs_it(machine: P
     assert theirs in doc["hooks"]["Stop"]
 
 
+def _write(home: Path, command: str, **top: Any) -> None:
+    """Every entry of ours running ``command`` as the person wrote it."""
+    block = _claude().hooks_config("@@")
+    text = json.dumps({"hooks": block} | top).replace('"@@', json.dumps(command)[:-1])
+    _settings(home).parent.mkdir(exist_ok=True)
+    _settings(home).write_text(text, encoding="utf-8")
+
+
+def _read(home: Path) -> dict[str, Any]:
+    document = json.loads(_settings(home).read_text(encoding="utf-8"))
+    assert isinstance(document, dict)
+    return document
+
+
+def _add_to_stop(home: Path, command: str) -> dict[str, Any]:
+    """One more entry on ``Stop``, as the person wrote it."""
+    theirs = {"hooks": [{"type": "command", "command": command}]}
+    document = _read(home)
+    document["hooks"]["Stop"].append(theirs)
+    _settings(home).write_text(json.dumps(document), encoding="utf-8")
+    return theirs
+
+
+def _commands(home: Path) -> list[str]:
+    events = _read(home)["hooks"].values()
+    return [h["command"] for entries in events for h in session_cmd.our_hooks(entries)]
+
+
+@pytest.mark.parametrize("directory", ["my apps", "it's", 'a "b"', "$HOME", "back\\slash", "a;b"])
+def test_the_hooks_run_and_stay_as_they_are_wherever_the_cli_is(
+    directory: str, machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen failing on 05d75ab6: a path with a space was written without
+    quotes, and each apply put the path once more inside itself."""
+    hook = _executable(machine / directory / "mycelium-hook", 'echo "ran $*"')
+    _executable(machine / directory / "claude")
+    monkeypatch.setenv("PATH", str(hook.parent))
+    _install("--relay")
+    first = _settings(machine).read_bytes()
+    for command in _commands(machine):
+        r = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True, check=False)  # noqa: S603  # what this test installed
+        assert r.stdout == f"ran {' '.join(shlex.split(command)[1:])}\n"
+    _said(_hooks(), Status.PASS)
+    for _ in range(2):
+        assert "nothing changed" in _install()
+        assert _settings(machine).read_bytes() == first
+    assert len(list(_settings(machine).parent.glob("settings.json.bak-*"))) == 0
+
+
+def test_the_path_written_does_not_depend_on_where_install_hooks_runs(
+    machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PATH may name a directory relative to this one, which is not the
+    session's. Seen failing on 05d75ab6."""
+    monkeypatch.chdir(machine)
+    monkeypatch.setenv("PATH", "bin")
+    _install()
+    assert shlex.split(_commands(machine)[0]) == [str(machine / "bin" / "mycelium-hook")]
+
+
+def test_a_path_an_earlier_release_wrote_without_quotes_is_repaired(
+    machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen failing on 05d75ab6."""
+    hook = _executable(machine / "my apps" / "mycelium-hook")
+    monkeypatch.setenv("PATH", str(hook.parent))
+    _write(machine, str(hook))
+    _said(_hooks(), Status.FAIL, "no shell finds", "install-hooks --apply")
+    _install()
+    _said(_hooks(), Status.PASS)
+    assert {tuple(shlex.split(c)) for c in _commands(machine)} == {
+        (str(hook),),
+        (str(hook), "--boundary"),
+    }
+
+
+@pytest.mark.parametrize("written", [r"/old\ dir/mycelium-hook", '"$HOME"/old/mycelium-hook'])
+def test_a_deleted_executable_is_repaired_however_it_is_quoted(written: str, machine: Path) -> None:
+    """Seen failing on 05d75ab6: every apply said it wrote the hook, left the
+    command as it was and one more copy of the file."""
+    _write(machine, written)
+    _said(_hooks(), Status.FAIL, "old", "install-hooks --apply")
+    _install()
+    _said(_hooks(), Status.PASS)
+    assert "nothing changed" in _install()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/gone/mycelium-hook.sh",
+        "sh -c '/gone/mycelium-hook --boundary; true'",
+        "'/gone/mycelium-hook",
+        "DEBUG=1 /gone/mycelium-hook",
+    ],
+)
+def test_a_hook_whose_form_is_not_read_is_left_alone_and_does_not_pass(
+    command: str, machine: Path
+) -> None:
+    """Seen failing on 05d75ab6: "current"."""
+    _install()
+    theirs = _add_to_stop(machine, command)
+    before = _settings(machine).read_bytes()
+    _said(_hooks(), Status.WARN, "not checked on Stop", "take it out")
+    said = _install()
+    assert "nothing changed" in said
+    assert "Left as they are: hooks on Stop" in said
+    assert _settings(machine).read_bytes() == before
+    assert theirs in _read(machine)["hooks"]["Stop"]
+
+
+def test_no_hook_that_is_read_does_not_pass_either(machine: Path) -> None:
+    """Seen failing on 05d75ab6: every entry is a wrapper of the person's.
+    None is added beside it: the wrapper may run ours, and twice is worse."""
+    _write(machine, "env DEBUG=1 /gone/mycelium-hook")
+    before = _settings(machine).read_bytes()
+    _said(_hooks(), Status.WARN, "not checked on SessionStart, ")
+    said = _install()
+    assert "nothing changed" in said
+    assert "not added a second time" in " ".join(said.split())
+    assert _settings(machine).read_bytes() == before
+
+
+def test_a_persons_hook_that_names_the_file_as_an_argument_is_left_alone(machine: Path) -> None:
+    """Seen failing on 05d75ab6: the file became our executable, which the
+    next Stop would have written to."""
+    _install()
+    theirs = _add_to_stop(machine, "tee -a /tmp/nowhere/mycelium-hook")
+    _install("--relay")
+    assert theirs in _read(machine)["hooks"]["Stop"]
+
+
+def test_what_is_not_ours_comes_out_of_an_install_as_it_went_in(machine: Path) -> None:
+    """The file as Claude Code writes it, with ours taken out again. Seen
+    failing on 05d75ab6: every letter with an accent was escaped."""
+    theirs = {
+        "env": {"GREETING": "perché “no”", "TAB": "a\tb"},
+        "hooks": {
+            "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "notify 'è ora'"}]}],
+            "TheirOwnEvent": [{"hooks": [{"type": "http", "url": "https://x.test/a?b=c&d"}]}],
+        },
+        "statusLine": {"command": "~/bin/my line.sh \\ $HOME", "padding": 0.5},
+        "permissions": {"deny": [], "allow": ["Bash(ls:*)"]},
+    }
+    text = json.dumps(theirs, indent=2, ensure_ascii=False) + "\n"
+    _settings(machine).parent.mkdir()
+    _settings(machine).write_text(text, encoding="utf-8")
+    _install("--relay")
+    document = _read(machine)
+    for event, entries in list(document["hooks"].items()):
+        kept = [e for e in entries if not list(session_cmd.our_hooks(e))]
+        document["hooks"][event] = kept
+        if not kept:
+            del document["hooks"][event]
+    assert document == theirs
+    for line in text.splitlines():
+        assert line.strip(" ,") in _settings(machine).read_text(encoding="utf-8")
+    [backup] = _settings(machine).parent.glob("settings.json.bak-*")
+    assert backup.read_text(encoding="utf-8") == text
+
+
+def test_half_a_character_does_not_cost_the_settings_file(machine: Path) -> None:
+    """JSON can escape half of a surrogate pair, which UTF-8 cannot hold: the
+    file is then written with escapes, not left empty."""
+    _settings(machine).parent.mkdir()
+    _settings(machine).write_text('{"note": "\\ud83d"}', encoding="utf-8")
+    _install()
+    assert _read(machine)["note"] == "\ud83d"
+    _said(_hooks(), Status.PASS)
+
+
+def test_hooks_the_host_is_told_not_to_run_do_not_pass(machine: Path) -> None:
+    """Seen failing on 05d75ab6: "current"."""
+    _install()
+    document = _read(machine)
+    _settings(machine).write_text(json.dumps(document | {"disableAllHooks": True}))
+    _said(_hooks(), Status.WARN, "disableAllHooks", "take")
+    _settings(machine).write_text(json.dumps(document | {"disableAllHooks": False}))
+    _said(_hooks(), Status.PASS)
+
+
+def test_one_deleted_executable_among_good_ones_fails(machine: Path) -> None:
+    _install()
+    doc = _read(machine)
+    doc["hooks"]["Stop"][0]["hooks"][0]["command"] = "/gone/mycelium-hook"
+    _settings(machine).write_text(json.dumps(doc), encoding="utf-8")
+    _said(_hooks(), Status.FAIL, "/gone/mycelium-hook")
+
+
+def test_a_link_to_this_clis_hook_is_this_installation(machine: Path) -> None:
+    link = machine / "elsewhere" / "mycelium-hook"
+    link.parent.mkdir()
+    link.symlink_to(machine / "bin" / "mycelium-hook")
+    _write(machine, str(link))
+    _said(_hooks(), Status.PASS)
+
+
+def test_no_repair_towards_an_executable_that_is_not_there(
+    machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings: dict[str, Any] = {}
+    session_cmd.merge_hooks(settings, "/gone/mycelium-hook")
+    before = json.dumps(settings)
+    assert session_cmd.merge_hooks(settings, "/nowhere/mycelium-hook") == []
+    assert json.dumps(settings) == before
+    # Nor is the repair the advice: install-hooks could not do it. Seen
+    # failing on 05d75ab6.
+    _write(machine, "/gone/mycelium-hook")
+    (machine / "bin" / "mycelium-hook").unlink()
+    monkeypatch.setattr("sys.argv", [str(machine / "mycelium")])  # none beside the CLI either
+    _said(_hooks(), Status.FAIL, "/gone/mycelium-hook", "reinstall mycelium-cli")
+
+
+def test_files_that_cannot_be_opened_never_pass(machine: Path) -> None:
+    _install("--relay")
+    _settings(machine).chmod(0)
+    _said(_hooks(), Status.FAIL, "Permission denied")
+    _said(doctor.check_relay(_claude()), Status.WARN, "not checked")
+    log = agent_host.log_path()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("x", encoding="utf-8")
+    log.chmod(0)
+    _said(doctor.check_log(dt.datetime.now(dt.UTC)), Status.WARN, "not checked")
+
+
 @pytest.mark.parametrize("host", ["codex", "gemini_cli", "agy"])
 def test_every_host_is_read_by_the_rule_that_installs_it(host: str, machine: Path) -> None:
     adapter = agent_host.get_host(host)
@@ -255,13 +487,18 @@ def test_every_host_is_read_by_the_rule_that_installs_it(host: str, machine: Pat
     _said(doctor.check_hooks(adapter, command), Status.PASS)
 
 
-@pytest.mark.parametrize("text", ["{not json", "[]", '{"hooks": []}'])
+@pytest.mark.parametrize(
+    "text", ["{not json", "[]", '{"hooks": []}', '{"hooks": {"Stop": null}}', '{"hooks": null}']
+)
 def test_a_settings_file_that_cannot_be_read_fails(text: str, machine: Path) -> None:
+    """Seen failing on 05d75ab6 with ``"Stop": null``: install-hooks ended in
+    a traceback."""
     _settings(machine).parent.mkdir()
     _settings(machine).write_text(text, encoding="utf-8")
     _said(_hooks(), Status.FAIL, "repair the file")
     r = runner.invoke(app, ["session", "install-hooks", "--apply"])
-    assert r.exit_code != 0
+    assert isinstance(r.exception, cli_http.CLIError)
+    assert "nothing was changed" in str(r.exception)
     assert _settings(machine).read_text(encoding="utf-8") == text
 
 

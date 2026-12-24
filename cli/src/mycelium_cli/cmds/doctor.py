@@ -29,6 +29,7 @@ import datetime as dt
 import enum
 import os
 import re
+import shutil
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -40,7 +41,7 @@ import typer
 from rich.table import Table
 from rich.text import Text
 
-from mycelium_cli import __version__, agent_host, session_relay
+from mycelium_cli import __version__, agent_host, hook_entry, session_relay
 from mycelium_cli.agent_host import AgentHostAdapter
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.config import Profile, config_path, load_config
@@ -194,49 +195,66 @@ def _hook_entries(document: dict[str, Any], adapter: AgentHostAdapter) -> list[d
     )
 
 
-def check_hooks(adapter: AgentHostAdapter, command: str) -> Check:
+def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
     """Whether the hooks in the host's settings are the ones this CLI would
     install, and run an executable that exists."""
     name = f"hooks: {adapter.display_name}"
     path = session_cmd.host_settings_path(adapter)
-    install = "mycelium session install-hooks --apply" + (
-        ""
-        if adapter.host_id == agent_host.HostId.CLAUDE_CODE.value
-        else f" --host {adapter.host_id}"
+    claude = adapter.host_id == agent_host.HostId.CLAUDE_CODE.value
+    installer = "mycelium session install-hooks" + ("" if claude else f" --host {adapter.host_id}")
+    install = f"{installer} --apply"
+    mine = shutil.which(executable)
+    run = (
+        f"Run: {install}"
+        if mine
+        else f"this CLI has no mycelium-hook: reinstall mycelium-cli, then run: {install}"
     )
     try:
         document = session_cmd.read_settings(path)
         entries = _hook_entries(document, adapter)
-        changed = session_cmd.merge_host_hooks(copy.deepcopy(document), adapter, command)
+        changed = session_cmd.merge_host_hooks(copy.deepcopy(document), adapter, executable)
     except CLIError as exc:
         return Check(name, Status.FAIL, str(exc), f"repair the file, then run: {install}")
     if not entries:
         return Check(
+            name, Status.WARN, f"none in {path}: its sessions do not show in Mycelium", run
+        )
+    if claude and document.get("disableAllHooks") is True:
+        return Check(
             name,
             Status.WARN,
-            f"none in {path}: its sessions do not show in Mycelium",
-            f"Run: {install}",
+            f"{path} tells {adapter.display_name} to run no hook (disableAllHooks): "
+            "its sessions do not show in Mycelium",
+            f'take "disableAllHooks" out of {path}, unless you want no hook to run',
         )
-    written = {session_cmd.hook_executable(str(h["command"])) for h in entries} - {None}
-    found = {w: session_cmd.resolve_executable(str(w)) for w in written}
-    gone = sorted(str(w) for w, at in found.items() if at is None)
+    read = [r for h in entries if (r := hook_entry.read(h, executable)) is not None]
+    gone = sorted({r.executable for r in read if r.found is None})
     if gone:
         return Check(
             name,
             Status.FAIL,
-            f"{path} runs {', '.join(gone)}, which is not there: those hooks report nothing",
-            f"Run: {install}",
+            f"no shell finds {', '.join(gone)} as {path} writes it: those hooks report nothing",
+            run,
         )
     if changed:
         return Check(
             name,
             Status.WARN,
             f"older than this CLI in {path}: {', '.join(changed)} would change",
-            f"Run: {install}",
+            run,
         )
-    mine = session_cmd.resolve_executable(command)
+    if unread := session_cmd.unread_hooks(document, adapter, executable):
+        return Check(
+            name,
+            Status.WARN,
+            f"not checked on {', '.join(unread)}: a hook in {path} names mycelium-hook in a form "
+            "this CLI does not write, so what it runs is not known",
+            f"if it is there to report the session, take it out and run: {install}; if it does "
+            f"something else, leave it, and see that what `{installer}` prints for that event is "
+            "beside it",
+        )
     others = sorted(
-        at for at in found.values() if at and (mine is None or not os.path.samefile(at, mine))
+        {r.found for r in read if r.found and not (mine and os.path.samefile(r.found, mine))}
     )
     if others:
         return Check(
