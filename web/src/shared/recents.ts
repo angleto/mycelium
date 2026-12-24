@@ -10,7 +10,7 @@
 // A STORED ROW IS A KIND AND AN ID, never a title. The list lives on the
 // device, where no erasure reaches: a row that kept the title of a note
 // kept it after the note was erased for good, in every browser that had
-// opened it (docs/adr/0106, point 12). So the title is asked of the API
+// opened it (docs/adr/0106). So the title is asked of the API
 // (``GET /lookup``, ``resolveRecent`` below) each time the list is shown,
 // and an item the API no longer answers for -- erased, or out of the
 // caller's reach -- leaves the list and the store. ``toRecentRefs`` reads
@@ -113,9 +113,9 @@ export function withoutRecents(
 
 export type RecentResolution =
   | { state: 'shown'; match: LookupMatch }
-  /** The API answered and the item is not in the answer, or is a task an
-   *  erasure left as a tombstone with no title: erased, deleted or out of
-   *  the caller's reach. It leaves the list and the store. */
+  /** The API answered and the item is not in the answer, or has no title to
+   *  show: erased, deleted or out of the caller's reach. It
+   *  leaves the list and the store. */
   | { state: 'gone' }
   /** The request failed. Nothing is shown for the item and it is kept:
    *  a failed request says nothing about the item. */

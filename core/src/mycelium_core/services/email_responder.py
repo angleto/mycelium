@@ -17,7 +17,7 @@ What the draft is written from is recorded (docs/adr/0106): every message of
 the thread and every memory blob retrieved for context enter the prompt, so
 they go into the job's ``note_derivation.ReadSet`` (a blob by what it was
 written from); the draft holds them when it is stored and records them, and
-the erasure of a note, or of the message a note was made from, reaches it.
+the erasure of a note, or of the message a note was made from, names it.
 """
 
 from __future__ import annotations

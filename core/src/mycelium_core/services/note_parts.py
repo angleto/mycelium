@@ -1367,7 +1367,7 @@ async def merge_notes(
     target_parts = await list_parts(session, org_id=org_id, note_id=target_note_id)
     next_ord = (target_parts[-1].ord + 1) if target_parts else 0
     # Before the move: an erasure of the source, or of what it came from,
-    # follows the parts by this (docs/adr/0106).
+    # names the target by this (docs/adr/0106).
     await note_derivation.record_moved_parts(
         session, org_id=org_id, from_note_id=source_note_id, into_note_id=target_note_id
     )

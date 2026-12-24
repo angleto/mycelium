@@ -8,22 +8,22 @@ Two questions, answered from the two records of a generation
   note came from. A writer records it whole on what it writes, so the record
   outlives every note in between (a distillation purged, a host purged, a
   part moved on).
-- :func:`ancestors`: every note whose erasure reaches a note, which is what
+- :func:`ancestors`: every note a note's text came through, which is what
   orders the locks. An erasure locks the note it erases and then, round after
-  round, what was written from it and the notes that received its text (the
-  *hosts*); every one of those has the erased note among its ancestors. A
-  writer holds the notes it read and all their ancestors, the ones with fewer
-  ancestors first (:func:`hold_lineage`). So a writer that holds anything an
-  erasure will want has already held, or is waiting for, the note that
-  erasure locked first, and the two never wait for each other.
+  round, the notes written from it; every one of those has the erased note
+  among its ancestors. A writer holds the notes it read and all their
+  ancestors, the ones with fewer ancestors first (:func:`hold_lineage`). So a
+  writer that holds anything an erasure will want has already held, or is
+  waiting for, the note that erasure locked first, and the two never wait for
+  each other. It also means that no row a writer records can name a note an
+  erasure is deleting.
 
 The ancestors of a note are those it was written from, those it received
 text from (``generation_source.host_note_id``, kept after the text moved on
 or was deleted for good: a note that passed a part on is still downstream of
-where the part came from), the notes made from the email messages it was
-written from, and their ancestors, to a fixpoint. The number of a note's
-ancestors orders it: a note reached by an erasure of another has every
-ancestor of that note and that note too, so strictly more.
+where the part came from), and their ancestors, to a fixpoint. The number of
+a note's ancestors orders it: a note written from another has every ancestor
+of that note and that note too, so strictly more.
 
 Measured against the checker's attacks of 21 December 2026 (task ef7d062d):
 ordered by the origins of the *live* parts only, a note that had passed its
@@ -154,8 +154,8 @@ async def lineage(
 async def ancestors(
     session: AsyncSession, note_ids: Iterable[uuid.UUID]
 ) -> dict[uuid.UUID, set[uuid.UUID]]:
-    """For each of these notes and each of their ancestors, every note whose
-    erasure reaches it (module docstring), followed to a fixpoint."""
+    """For each of these notes and each of their ancestors, every note its
+    text came through (module docstring), followed to a fixpoint."""
     direct: dict[uuid.UUID, set[uuid.UUID]] = {}
     frontier = set(note_ids)
     while frontier:
@@ -176,22 +176,6 @@ async def ancestors(
                         GenerationSource.host_note_id.in_(ids),
                         GenerationSource.source_note_id.is_not(None),
                     )
-                )
-            ).tuples(),
-            # A note written from, or holding text of, an email message is
-            # reached by the erasure of the note the message was made into.
-            *(
-                await session.execute(
-                    select(GenerationSource.derived_note_id, EmailMessage.linked_note_id)
-                    .join(EmailMessage, EmailMessage.id == GenerationSource.source_email_message_id)
-                    .where(GenerationSource.derived_note_id.in_(ids))
-                )
-            ).tuples(),
-            *(
-                await session.execute(
-                    select(GenerationSource.host_note_id, EmailMessage.linked_note_id)
-                    .join(EmailMessage, EmailMessage.id == GenerationSource.source_email_message_id)
-                    .where(GenerationSource.host_note_id.in_(ids))
                 )
             ).tuples(),
         ]
@@ -268,10 +252,8 @@ async def cited_with_origins(
 
     A memory citing a note, or a part of one, holds text of what that note's
     text came from too: a distillation's source, the note a merged part left.
-    Cited as well, so that the memory is found by the erasure of those notes
-    after the note it names was deleted for good: the purge of a note drops the
-    memory's citation of it and keeps the memory, which still cites the task
-    or the other notes it was written from."""
+    Cited as well, so that the erasure of the origin of a distillation names
+    the memory, and deletes it when nothing it cites is left."""
     out = list(dict.fromkeys(sources))
     note_ids: set[uuid.UUID] = set()
     part_ids: list[uuid.UUID] = []

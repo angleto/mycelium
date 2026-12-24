@@ -17,8 +17,8 @@
 // and the pinned item keep a kind and an id, and the panel asks the API
 // for the title each time it shows them (find.ts): this store is on the
 // device, where no erasure reaches, and a title kept here outlived the
-// note it named once the note was erased for good (docs/adr/0106, point
-// 12). `forgetStoredTitles` rewrites what an earlier build stored.
+// note it named once the note was erased for good (docs/adr/0106).
+// `forgetStoredTitles` rewrites what an earlier build stored.
 //
 // One exception, and it is deliberate: a token expiry does NOT clear an
 // unsent draft. An expiry is routine on a bad connection; it is not a

@@ -1,9 +1,7 @@
 """The whole lineage of a text is recorded, not its last step (docs/adr/0106).
 
 What a later ordinary act overwrites or deletes (a second merge, a revision
-restored, a note thrown away in between) must not hide from the erasure where a
-text came from. The ordinary cases are in ``test_verify_ef7d062d_r3_attacks``;
-these are the neighbouring ones, and the locks the record takes.
+restored, a note thrown away in between) must not hide where a text came from.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ from test_verify_ef7d062d_r3_attacks import (  # type: ignore[import-not-found]
 from mycelium_core.db import tenant_session
 from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.note_derivation import GenerationSource, NoteDerivation
-from mycelium_core.services import annotations, note_derivation, note_parts, trash
+from mycelium_core.services import annotations, note_derivation, trash
 from mycelium_core.services import notes as nt
 from mycelium_core.services import tasks as tasks_svc
 
@@ -47,69 +45,6 @@ async def _purge(org: uuid.UUID, user: uuid.UUID, note_id: uuid.UUID) -> None:
             )
     async with _person(org, user) as s:
         await trash.empty_trash(s, org_id=org, actor_id=user)
-
-
-async def test_a_task_written_from_a_purged_distillation_is_emptied(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """The same loss for an output that is not a note."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "source", f"diagnosis {m}")).id
-        mid = await _approved_distillation(s, org, user, src, f"distilled {m}")
-        reads = note_derivation.ReadSet()
-        await reads.read_note(s, mid)
-        await reads.hold(s)
-        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title=f"call about {m}")
-        await note_derivation.record_reads(s, org_id=org, reads=reads, task_id=task.id)
-    await _purge(org, user, mid)
-    await _erase(org, user, src)
-    assert _where(owner, m) == []
-
-
-async def test_a_part_merged_twice_goes_when_the_middle_note_was_purged(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    org, user = await _org()
-    m, own = _marker(), _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        ids = [
-            (await _note(s, org, user, "source", f"diagnosis {m}")).id,
-            (await _note(s, org, user, "middle", f"middle {own}")).id,
-            (await _note(s, org, user, "last", "last words")).id,
-            (await _note(s, org, user, "elsewhere", "other")).id,
-        ]
-    # A middle note with a part of its own, which the erasure must leave.
-    await _merge(org, user, ids[0], ids[1])
-    await _merge(org, user, ids[1], ids[2])
-    async with _person(org, user) as s:
-        await nt.get_note(s, org_id=org, note_id=ids[0], include_deleted=True)
-    # Only the middle one leaves the bin: the source stays, to be erased.
-    async with _person(org, user) as s:
-        await trash.purge_rows(s, task_ids=[], note_ids=[ids[1]])
-    await _erase(org, user, ids[0])
-    assert _where(owner, m) == []
-    assert [p.note_id for p in await _parts_with(org, user, own)] == [ids[2]]
-
-
-async def test_a_host_whose_merged_part_was_deleted_for_good_loses_its_revisions(
-    owner: sa.Engine,  # noqa: F811
-) -> None:
-    """The part is in no table; the revisions of the host still show it."""
-    org, user = await _org()
-    m = _marker()
-    async with tenant_session(str(org), str(user)) as s:
-        src = (await _note(s, org, user, "source", f"diagnosis {m}")).id
-        host = (await _note(s, org, user, "host", "own words")).id
-    await _merge(org, user, src, host)
-    part = (await _parts_with(org, user, m))[0]
-    async with _person(org, user) as s:
-        await note_parts.delete_part(s, org_id=org, actor_id=user, part_id=part.id)
-    assert await _parts_with(org, user, m) == []
-    assert "entity_revision.snapshot" in _where(owner, m)
-    await _erase(org, user, src)
-    assert _where(owner, m) == []
 
 
 async def test_the_erasure_leaves_a_note_written_before_the_text_arrived(

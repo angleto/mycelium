@@ -12,10 +12,8 @@ two things from here:
   serialized at the write: either the generation holds first, and the
   erasure waits for it to commit and then finds what it wrote; or the
   erasure holds first, and the generation, once it commits, finds the source
-  gone (``NOTE_NOT_FOUND``) or its text changed (``CONFLICT_STALE_VERSION``)
-  and writes nothing. The second case is the host's: an erasure that removes
-  the parts merged into a note leaves the note, so only the comparison of
-  the text tells the generation that what it read is no longer there.
+  gone (``NOTE_NOT_FOUND``) and writes nothing. A source edited meanwhile is
+  refused too (``CONFLICT_STALE_VERSION``).
 - :func:`record` in the transaction that creates a derived note.
 
 Held at the write, not before the read. A lock taken before the read lasts
@@ -41,9 +39,9 @@ records it (:func:`record_reads`): a note it writes gets ``note_derivation``
 rows for the notes and ``generation_source`` rows for the email messages;
 a Telegram reply and a drafted email reply get ``generation_source`` rows.
 A merge records, before it moves the parts, where each came from and which
-note received them (:func:`record_moved_parts`). The erasure follows both
-tables (``services.note_erasure``: :func:`parts_from`, :func:`hosts_from`,
-:func:`facts_from`).
+note received them (:func:`record_moved_parts`). The erasure reads both
+tables (``services.note_erasure``) to tell whether everything a distillation
+was written from goes, and to name what stays.
 """
 
 from __future__ import annotations
@@ -118,8 +116,8 @@ async def record_moved_parts(
     recorded of it, so a second move, the part bin and a revision that brings
     the part back lose none of it; and by the receiving note, so that after
     the part moved on or was deleted for good the note is still known to have
-    held it (the erasure takes its revisions, and a writer orders its locks
-    by it). ``merged_from_note_id``, which a reader is shown, names the last
+    held it (its revisions do, so the erasure names it, and a writer orders
+    its locks by it). ``merged_from_note_id``, which a reader is shown, names the last
     move only. The caller holds both notes (``note_lineage.hold_lineage``)."""
     # What a model wrote the note from holds for all its parts; what one part
     # came from is that part's, and is recorded of it already.
@@ -439,7 +437,7 @@ async def copy_task_record(
     """A task whose title and description are copied from another task (the
     next occurrence of a recurring one) was written from what that task was
     written from: its record is copied with the text, so the erasure that
-    reaches one reaches both."""
+    names one names both."""
     copied = select(
         GenerationSource.org_id,
         literal(to_task_id, PG_UUID(as_uuid=True)),
@@ -498,39 +496,6 @@ async def outputs_from(
     )
 
 
-async def parts_from(
-    session: AsyncSession,
-    *,
-    note_ids: Iterable[uuid.UUID],
-    message_ids: Iterable[uuid.UUID],
-    host_ids: Iterable[uuid.UUID] = (),
-) -> set[uuid.UUID]:
-    """The parts whose text came from any of these notes or email messages and
-    that sit in another note, live, binned or deleted for good: merged out of
-    one, or written there by a model. From a host, only what a model wrote
-    from it: a part merged out of a host is the host's own text unless it
-    came from one of ``note_ids``, and is found by that."""
-    notes = list(set(note_ids))
-    hosts = list(set(host_ids))
-    messages = list(set(message_ids))
-    by_source = or_(
-        GenerationSource.source_note_id.in_(notes),
-        GenerationSource.source_email_message_id.in_(messages),
-    )
-    rows = (
-        await session.execute(
-            select(GenerationSource.part_id, GenerationSource.moved_part_id).where(
-                or_(
-                    by_source,
-                    (GenerationSource.source_note_id.in_(hosts))
-                    & GenerationSource.part_id.is_not(None),
-                )
-            )
-        )
-    ).tuples()
-    return {p for pair in rows for p in pair if p is not None}
-
-
 async def hosts_from(
     session: AsyncSession,
     *,
@@ -565,7 +530,8 @@ async def hosts_from(
 
 async def facts_from(session: AsyncSession, *, note_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
     """The facts read from any of these notes or from what was written from
-    them (``kg.add_fact`` records the lineage of the note it read)."""
+    them or holds their text (``kg.add_fact`` records the lineage of the note
+    it read)."""
     ids = list(set(note_ids))
     if not ids:
         return set()

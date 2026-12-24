@@ -314,8 +314,8 @@ async def enqueue(
 ) -> Notification:
     """Idempotent by (org, dedupe_key).
 
-    ``subject_task_id`` names the task the text quotes, for the erasure
-    (docs/adr/0106); unlike ``task_id`` it does not gate dispatch.
+    ``subject_task_id`` names the task the text quotes, so the row goes with
+    it; unlike ``task_id`` it does not gate dispatch.
 
     ``fire_at`` is the moment the notification becomes eligible to send
     (``None`` = immediately, for non-reminder notifications). It is

@@ -36,7 +36,8 @@ Governance / safety, by construction:
   goes into the turn's ``note_derivation.ReadSet``, and so does what a task
   it reads (``get_task``, ``list_tasks``, ``search``) was written from; a
   note, a task or a task comment the turn writes, and the reply the worker
-  stores, hold it and record it, so the erasure of a note reaches them.
+  stores, hold it and record it, so the erasure of a note finds the
+  first and names the others.
 """
 
 from __future__ import annotations
