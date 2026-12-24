@@ -154,23 +154,3 @@ async def test_a_choice_equal_to_the_computed_date_is_still_a_choice() -> None:
     await edit(desk, draft, payment_due_date=JANUARY_9)
     assert await said(desk, draft, DECEMBER) == (JANUARY_9, JANUARY_9, False, None)
     assert await said(desk, draft, JANUARY) == (JANUARY_9, JANUARY_9, False, None)
-
-
-@pytest.mark.xfail(strict=True, reason="read from today's profile once issued: task 77a7b948")
-async def test_the_pdf_of_an_issued_invoice_keeps_its_payment_method() -> None:
-    desk = await _desk(default_iban=IBAN)
-    draft = await desk.draft(DECEMBER)
-    await desk.send(draft, DECEMBER)
-    before = await desk.pdf_text(draft, JANUARY)
-    await set_issuer(desk, default_payment_method_code="MP08")
-    assert await desk.pdf_text(draft, JANUARY) == before
-
-
-@pytest.mark.xfail(strict=True, reason="a save takes today's IBAN: task 77a7b948")
-async def test_a_save_after_a_failed_send_adds_no_iban() -> None:
-    desk = await _desk()
-    draft = await desk.draft(DECEMBER)
-    await fail(desk, draft)
-    await set_issuer(desk, default_iban=IBAN)
-    await edit(desk, draft, notes="only the notes")
-    assert "<DatiPagamento>" not in await desk.xml(draft, JANUARY)

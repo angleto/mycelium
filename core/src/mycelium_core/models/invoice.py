@@ -276,6 +276,11 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
             "stated_terms_days IS NULL OR document_date IS NOT NULL",
             name="stated_terms_days_when_issued",
         ),
+        CheckConstraint(
+            "(stated_payment_conditions_code IS NULL) = (stated_payment_method_code IS NULL)"
+            " AND (stated_payment_method_code IS NULL OR document_date IS NOT NULL)",
+            name="stated_payment_codes_when_issued",
+        ),
     )
 
     #: The emitted ``<Numero>`` verbatim, when the document's identity comes
@@ -347,6 +352,12 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     #: which a document with a due date set by hand has and does not state.
     #: Read it through ``payment_methods.resolve_payment`` (docs/adr/0132).
     stated_terms_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: The conditions and the method a document that has its date states, its
+    #: own or the ones it inherited that day; None is "has no payment block".
+    #: Apart from the two columns above because those alone open the block, and
+    #: say what the person set. Read them through ``resolve_payment``.
+    stated_payment_conditions_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    stated_payment_method_code: Mapped[str | None] = mapped_column(String(4), nullable=True)
     taxable: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, server_default="0")
     vat: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, server_default="0")
     # Virtual stamp duty (imposta di stamp_duty): EUR 2.00 on a forfettario

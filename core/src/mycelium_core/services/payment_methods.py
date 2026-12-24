@@ -8,10 +8,12 @@ source for both validation and the UI dropdown so the two never drift.
 
 The resolver is the only entry point used by the XML build: it returns
 the effective (CondizioniPagamento, ModalitaPagamento, GiorniTerminiPagamento)
-triple, applying precedence ``invoice > client > issuer > system default``.
-NULL/empty at one level falls through to the next; ``system default`` is
-TP02 (pagamento completo) + MP05 (bonifico), historically hardcoded in
-``invoice_format._build_xml`` and kept here for backward compatibility.
+triple. On a draft never issued the precedence is ``invoice > client > issuer >
+system default``: NULL/empty at one level falls through to the next, and
+``system default`` is TP02 (pagamento completo) + MP05 (bonifico), historically
+hardcoded in ``invoice_format._build_xml`` and kept here for backward
+compatibility. A document that has its date answers what was recorded on it
+then, and no profile is read for it (docs/adr/0132 points 7 to 9).
 """
 
 from __future__ import annotations
@@ -141,8 +143,8 @@ def validate_terms_days(days: int | None) -> int | None:
 class ResolvedPayment:
     """The values that will actually land in the XML.
 
-    ``terms_days`` are the days the document states: what was stored when it
-    was issued or, on a draft, ``terms_days_to_state``.
+    On a document that has its date all three are what was stored with it. On
+    a draft ``terms_days`` are ``terms_days_to_state``.
     ``DataScadenzaPagamento`` is ``due_date``'s."""
 
     condizioni: str
@@ -155,9 +157,29 @@ def resolve_payment(
     client: ClientProfile | None,
     issuer: IssuerProfile | None,
 ) -> ResolvedPayment:
-    """Apply invoice > client > issuer > system-default precedence,
-    independently per field. An empty string is treated like NULL (the
-    UI may send ``""`` to mean "clear this override")."""
+    """What the payment block says, if the document has one
+    (``states_payment``)."""
+    if inv.document_date is not None:
+        # The two are stored wherever there is a block (``record_payment_codes``).
+        return ResolvedPayment(
+            condizioni=inv.stated_payment_conditions_code or DEFAULT_CONDIZIONI,
+            modalita=inv.stated_payment_method_code or DEFAULT_MODALITA,
+            terms_days=inv.stated_terms_days,
+        )
+    condizioni, modalita = _codes_today(inv, client, issuer)
+    return ResolvedPayment(
+        condizioni=condizioni,
+        modalita=modalita,
+        terms_days=terms_days_to_state(inv, client, issuer),
+    )
+
+
+def _codes_today(
+    inv: Invoice, client: ClientProfile | None, issuer: IssuerProfile | None
+) -> tuple[str, str]:
+    """Conditions and method by invoice > client > issuer > system default,
+    each on its own. An empty string is treated like NULL (the UI may send
+    ``""`` to mean "clear this override")."""
 
     def _pick(*values: str | None, default: str) -> str:
         for v in values:
@@ -165,25 +187,18 @@ def resolve_payment(
                 return v
         return default
 
-    condizioni = _pick(
-        inv.payment_conditions_code,
-        client.default_payment_conditions_code if client is not None else None,
-        issuer.default_payment_conditions_code if issuer is not None else None,
-        default=DEFAULT_CONDIZIONI,
-    )
-    modalita = _pick(
-        inv.payment_method_code,
-        client.default_payment_method_code if client is not None else None,
-        issuer.default_payment_method_code if issuer is not None else None,
-        default=DEFAULT_MODALITA,
-    )
-    return ResolvedPayment(
-        condizioni=condizioni,
-        modalita=modalita,
-        terms_days=(
-            terms_days_to_state(inv, client, issuer)
-            if inv.document_date is None
-            else inv.stated_terms_days
+    return (
+        _pick(
+            inv.payment_conditions_code,
+            client.default_payment_conditions_code if client is not None else None,
+            issuer.default_payment_conditions_code if issuer is not None else None,
+            default=DEFAULT_CONDIZIONI,
+        ),
+        _pick(
+            inv.payment_method_code,
+            client.default_payment_method_code if client is not None else None,
+            issuer.default_payment_method_code if issuer is not None else None,
+            default=DEFAULT_MODALITA,
         ),
     )
 
@@ -273,6 +288,32 @@ def apply_recorded_terms(inv: Invoice) -> None:
     if inv.payment_due_date_from_terms:
         inv.payment_due_date = due_date_from_terms(inv, None, None, inv.document_date)
     inv.stated_terms_days = terms_days_to_state(inv, None, None)
+
+
+def record_payment_codes(
+    inv: Invoice,
+    client: ClientProfile | None,
+    issuer: IssuerProfile | None,
+    *,
+    conditions_emptied: bool = False,
+    method_emptied: bool = False,
+) -> None:
+    """Store the conditions and the method a document that has its date states
+    (docs/adr/0132 point 9). Called when it is issued, once its terms are
+    recorded, and after every edit of one sent back to draft.
+
+    Each is the document's own or, without one, what it already stated; the
+    profiles of today are read only for a code a person just emptied and for a
+    payment block that was not there. A document without a block states
+    neither."""
+    if not states_payment(inv, inv.payment_due_date):
+        inv.stated_payment_conditions_code = inv.stated_payment_method_code = None
+        return
+    condizioni, modalita = _codes_today(inv, client, issuer)
+    if inv.payment_conditions_code or conditions_emptied or not inv.stated_payment_conditions_code:
+        inv.stated_payment_conditions_code = condizioni
+    if inv.payment_method_code or method_emptied or not inv.stated_payment_method_code:
+        inv.stated_payment_method_code = modalita
 
 
 def due_date(

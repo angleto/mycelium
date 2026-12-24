@@ -98,8 +98,10 @@ from mycelium_core.services.payment_methods import (
     apply_recorded_terms,
     due_date,
     due_date_from_terms,
+    record_payment_codes,
     record_payment_terms,
     resolve_payment,
+    states_payment,
     validate_condizioni,
     validate_modalita,
     validate_terms_days,
@@ -1191,6 +1193,8 @@ async def update_draft(
         del values["payment_due_date"]
     due_before = (inv.payment_due_date_from_terms, inv.payment_due_date)
     days_before = inv.payment_terms_days
+    iban_before = inv.payment_iban
+    codes_before = (inv.payment_conditions_code, inv.payment_method_code)
     for field, value in values.items():
         setattr(inv, field, value)
     if "payment_due_date" in values:
@@ -1208,15 +1212,21 @@ async def update_draft(
     ).scalar_one_or_none()
     # Re-resolve the effective IBAN only while still empty (an explicit
     # invoice IBAN, once set, is never overwritten by client/issuer
-    # defaults). The issuer/client may have changed in this same patch.
-    if inherit_payment_defaults and not inv.payment_iban:
+    # defaults). A document that has its date and no IBAN was issued without
+    # one, and takes today's only where the person just emptied its own.
+    if (
+        inherit_payment_defaults
+        and not inv.payment_iban
+        and (inv.document_date is None or iban_before)
+    ):
         iban, _src = _effective_iban(inv, cp, issuer)
         if iban is not None:
             inv.payment_iban = iban
     # A draft that has its date already (a scarto reopened, a dispatch that
-    # failed) has its terms and its due date too. Only an edit that changes
-    # one of them moves what it states; no edit and no change of a profile
-    # does otherwise. On a draft without a date these wait for the issue.
+    # failed) has its terms, its due date and its payment codes too. Only an
+    # edit that changes one of them moves what it states; no edit and no change
+    # of a profile does otherwise. On a draft without a date these wait for the
+    # issue.
     if inv.document_date is not None:
         if inv.payment_terms_days is None and days_before is not None:
             record_payment_terms(inv, cp, issuer)
@@ -1225,6 +1235,13 @@ async def update_draft(
             *due_before,
         ):
             apply_recorded_terms(inv)
+        record_payment_codes(
+            inv,
+            cp,
+            issuer,
+            conditions_emptied=bool(codes_before[0]) and not inv.payment_conditions_code,
+            method_emptied=bool(codes_before[1]) and not inv.payment_method_code,
+        )
     # The issuer (hence regime, stamp_duty and forfettario-ness) may have
     # changed: keep taxable/vat/stamp_duty/total consistent.
     await _persist_totals(session, grant=grant, org_id=org_id, inv=inv)
@@ -2145,8 +2162,8 @@ async def _issue(
     clock: Clock,
 ) -> None:
     """Give a document, once, its date, the year that date falls in, its
-    number in the sequence of that year, and the due date its payment terms
-    give from that date (docs/adr/0132).
+    number in the sequence of that year, the due date its payment terms give
+    from that date, and the payment codes it states (docs/adr/0132).
 
     The date comes first because it chooses the counter, and it is read again
     once the counter is held. Without that, a wait for the lock that crosses
@@ -2176,6 +2193,7 @@ async def _issue(
     inv.document_date = on
     inv.year = on.year
     record_payment_terms(inv, client, issuer)
+    record_payment_codes(inv, client, issuer)
 
 
 async def _allocate_transmission_seq(session: AsyncSession, *, intermediary_id: str) -> int:
@@ -3436,6 +3454,10 @@ class InvoicePreview:
     # The days of the payment terms it states, or would state: none beside a
     # due date chosen by hand.
     stated_terms_days: int | None
+    # The payment conditions and method it states, or would state; None where
+    # it has no payment block.
+    stated_payment_conditions_code: str | None
+    stated_payment_method_code: str | None
 
 
 async def _would_be_number(
@@ -3478,7 +3500,13 @@ async def _gather_preview(
     # draft was written.
     year = on.year if inv.document_date is None else inv.year
     totals = _compute_totals(lines, issuer)
-    iban, src = _effective_iban(inv, client, issuer)
+    # A document that has its date and no IBAN states none: the profiles are no
+    # longer asked.
+    iban, src = (
+        (None, None)
+        if inv.document_date is not None and not inv.payment_iban
+        else _effective_iban(inv, client, issuer)
+    )
     if inv.number_label:
         # A number this system did not mint: there is no sequence to peek and
         # nothing to assemble. Showing a would-be counter position here would
@@ -3497,6 +3525,9 @@ async def _gather_preview(
                 else 1
             )
         display_number = f"{inv.series}-{n}"
+    due = due_date(inv, client, issuer, on)
+    payment = resolve_payment(inv, client, issuer)
+    has_payment = states_payment(inv, due)
     return InvoicePreview(
         issuer=issuer,
         client=client,
@@ -3517,9 +3548,11 @@ async def _gather_preview(
         number=display_number,
         document_date=on,
         year=year,
-        payment_due_date=due_date(inv, client, issuer, on),
+        payment_due_date=due,
         computed_payment_due_date=due_date_from_terms(inv, client, issuer, on),
-        stated_terms_days=resolve_payment(inv, client, issuer).terms_days,
+        stated_terms_days=payment.terms_days,
+        stated_payment_conditions_code=payment.condizioni if has_payment else None,
+        stated_payment_method_code=payment.modalita if has_payment else None,
     )
 
 

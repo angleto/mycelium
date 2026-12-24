@@ -72,6 +72,8 @@ function draft(over: Record<string, unknown>) {
     payment_due_date_from_terms: h.invoice.payment_due_date_from_terms,
     computed_payment_due_date: COMPUTED,
     stated_terms_days: h.invoice.payment_due_date_from_terms ? 30 : null,
+    stated_payment_conditions_code: 'TP03',
+    stated_payment_method_code: 'MP19',
     issuer: null,
     client: null,
     lines: [],
@@ -229,6 +231,27 @@ describe('the due date of a draft', () => {
     root = createRoot(host)
     await open({ document_date: '2026-12-10' })
     expect(days().placeholder).toBe('')
+  })
+
+  it.each([
+    ['a draft', {}, 'TP02', 'MP05'],
+    ['a document that has its date', { document_date: '2026-12-10' }, 'TP03', 'MP19'],
+    [
+      'codes of its own, which would be inherited anew once emptied',
+      {
+        document_date: '2026-12-10',
+        payment_conditions_code: 'TP03',
+        payment_method_code: 'MP19',
+      },
+      'TP02',
+      'MP05',
+    ],
+  ])('the empty choice of %s names what it would state', async (_, over, cond, method) => {
+    await open(over)
+    const empty = (key: string) =>
+      labelled<HTMLSelectElement>(i18n.t(key), 'select').options[0].text
+    expect(empty('invoices.condizioni')).toContain(cond)
+    expect(empty('invoices.modalita')).toContain(method)
   })
 
   it.each(['cleared', 'given back'])('%s sends null', async (how) => {
