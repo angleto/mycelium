@@ -73,7 +73,7 @@ async def _setup(s, org: uuid.UUID, user: uuid.UUID) -> uuid.UUID:
 
 
 async def _draft(s, org: uuid.UUID, user: uuid.UUID, client_id: uuid.UUID) -> uuid.UUID:
-    d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+    d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
     await inv.add_line(
         s,
         org_id=org,

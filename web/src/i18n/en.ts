@@ -3359,6 +3359,10 @@ export const en = {
     showPec: 'Show PEC',
     defaultCondizioni: 'Payment condition (default)',
     defaultModalita: 'Payment method (default)',
+    timezone: 'Time zone of the invoices',
+    timezonePlaceholder: 'e.g. Europe/Rome',
+    timezoneHint:
+      'Invoices take their date and numbering year in this zone (an IANA name). Empty: Europe/Rome for an Italian issuer, UTC for any other. Invoices already issued keep their date.',
     defaultTermsDays: 'Net days (default)',
     counters: 'Invoice counters',
     countersHint:

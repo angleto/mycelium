@@ -96,7 +96,7 @@ async def _draft(org: uuid.UUID, user: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]
                 province="MI",
             ),
         )
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client.id)
         ln = await inv.add_line(
             s,
             org_id=org,

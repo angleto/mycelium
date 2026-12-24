@@ -95,7 +95,14 @@ def _xml(
         vat_rate=Decimal(22),
         vat_nature=None,
     )
-    return _build_xml(invoice, _issuer(regime), _client(client_name), [line], "202600001")
+    return _build_xml(
+        invoice,
+        _issuer(regime),
+        _client(client_name),
+        [line],
+        "202600001",
+        document_date=dt.date(2026, 3, 1),
+    )
 
 
 def _causali(xml: str) -> list[str]:

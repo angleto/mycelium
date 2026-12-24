@@ -806,7 +806,7 @@ export function ClientsProjectsRoute() {
 }
 
 // Per-client starting-number widget on the client form. Sets the
-// (default_issuer, client.invoice_series, current_year) counter so the
+// (default_issuer, client.invoice_series, numbering_year) counter so the
 // next invoice for this client gets the chosen N (sets last_number =
 // N - 1). Used when migrating from another system: e.g. you already
 // emitted #1 elsewhere, you want Mycelium to start from #2.
@@ -826,7 +826,9 @@ function ClientStartingNumber({ client }: { client: Client }) {
   const [next, setNext] = useState<string>('')
   const [err, setErr] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
-  const year = new Date().getFullYear()
+  // The server's answer, in the issuer's time zone: this browser's year is not
+  // the one the next invoice is numbered in.
+  const [year, setYear] = useState<number | null>(null)
   const series = client.invoice_series ?? null
 
   useEffect(() => {
@@ -840,14 +842,16 @@ function ClientStartingNumber({ client }: { client: Client }) {
       const def = data?.find((p) => p.is_default) ?? data?.[0]
       const iid = def?.id ?? null
       setIssuerId(iid)
-      if (iid && series) {
+      setYear(def?.numbering_year ?? null)
+      if (def && series) {
         const cnt = await api.GET('/issuer-profiles/{profile_id}/counters', {
-          params: { header: h, path: { profile_id: iid } },
+          params: { header: h, path: { profile_id: def.id } },
         })
         if (!active) return
         const row =
-          cnt.data?.find((r) => r.series === series && r.year === year) ??
-          null
+          cnt.data?.find(
+            (r) => r.series === series && r.year === def.numbering_year,
+          ) ?? null
         setCounter(row)
         // Pre-fill with "next allocation": last_number + 1, defaulting
         // to 1 when no counter exists yet.
@@ -857,7 +861,7 @@ function ClientStartingNumber({ client }: { client: Client }) {
     return () => {
       active = false
     }
-  }, [client.id, series, year])
+  }, [client.id, series])
 
   if (!series) {
     return (
@@ -866,7 +870,7 @@ function ClientStartingNumber({ client }: { client: Client }) {
       </p>
     )
   }
-  if (!issuerId) {
+  if (!issuerId || year === null) {
     return (
       <p className="hint">
         {t('cp.startingNumberNoIssuer')}
@@ -887,8 +891,8 @@ function ClientStartingNumber({ client }: { client: Client }) {
       {
         params: {
           header: workspaceHeader(),
-          // issuerId and series guaranteed non-null by the guards above.
-          path: { profile_id: issuerId!, series: series!, year },
+          // issuerId, series and year guaranteed non-null by the guards above.
+          path: { profile_id: issuerId!, series: series!, year: year! },
         },
         // last_number = N - 1 so the next allocated number is N.
         body: { last_number: n - 1 },

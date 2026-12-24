@@ -574,6 +574,7 @@ def build_pdf(
     lines: Sequence[InvoiceLine],
     totals: Totals,
     *,
+    document_date: dt.date,
     number: str | None = None,
     is_draft: bool = False,
     logo: bytes | None = None,
@@ -588,6 +589,10 @@ def build_pdf(
     sees the prospective code instead of a bare "BOZZA" placeholder.
     ``is_draft`` adds a small DRAFT/BOZZA marker next to it so the
     page is still visibly non-emitted.
+
+    ``document_date`` is the date the document carries, resolved by the
+    caller (``issuer_calendar.document_date``): the page prints it and
+    derives none.
 
     ``altri_dati`` maps an InvoiceLine id to its AltriDatiGestionali
     rows (invoice_line_altri_dati); a line absent from it renders
@@ -639,7 +644,7 @@ def build_pdf(
         # short and unambiguous.
         display_number = invoice.series
     date_fmt = client.invoice_date_format if client is not None else None
-    issued = format_date((invoice.issued_at or dt.datetime.now(tz=dt.UTC)).date(), date_fmt)
+    issued = format_date(document_date, date_fmt)
 
     # Header: the logo sits left/right of the FATTURA title block, or (top)
     # above the letterhead band with the title below. See _header_flow.

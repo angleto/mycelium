@@ -16794,8 +16794,6 @@ export interface components {
             client_tag_id: string;
             /** Issuer Profile Id */
             issuer_profile_id?: string | null;
-            /** Year */
-            year?: number | null;
             /** Series */
             series?: string | null;
             /** Purpose */
@@ -17388,6 +17386,8 @@ export interface components {
             default_payment_terms_days?: number | null;
             /** Letterhead */
             letterhead?: string | null;
+            /** Timezone */
+            timezone?: string | null;
             /**
              * Is Default
              * @default false
@@ -17471,6 +17471,10 @@ export interface components {
             logo_qr_fields: string;
             /** Logo Qr Ecc */
             logo_qr_ecc: string;
+            /** Timezone */
+            timezone: string;
+            /** Numbering Year */
+            numbering_year: number;
             /** Is Default */
             is_default: boolean;
             /** Conservation Adhesion */
@@ -17542,6 +17546,8 @@ export interface components {
             logo_kind?: string | null;
             /** Logo Position */
             logo_position?: string | null;
+            /** Timezone */
+            timezone?: string | null;
             /** Is Default */
             is_default?: boolean | null;
         };

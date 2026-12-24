@@ -114,7 +114,7 @@ async def test_transmit_via_intermediary_requires_mandate(_intermediary_channel:
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
         issuer_id, client_id = await _issuer_and_client(s, org, user)
-        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id, year=2026)
+        d = await inv.create_draft(s, org_id=org, actor_id=user, client_tag_id=client_id)
         await inv.add_line(
             s,
             org_id=org,

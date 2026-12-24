@@ -212,6 +212,10 @@ org-scoped entity. Memory is partitioned by `org_id`.
   paid_amount?, xml_ref, version)`
   - immutable after emission; the number is allocated concurrency-safe
     only at the draft -> transmitted transition
+  - `document_date` is the calendar date of `issued_at` in the issuer's zone
+    (`issuer_profiles.timezone`, an IANA name), written with it and never
+    recomputed; `year` is the year of that date, and on a draft not issued yet
+    only the year it was written in. ADR-0132, migration 0130.
 - `invoice_lines(invoice_id, ..., natura?, esigibilita_iva?, ritenuta?,
   cassa?, bollo?)`
   - `quantity` / `unit_price` are `Numeric(_,4)` and the XML emits them

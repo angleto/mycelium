@@ -225,6 +225,10 @@ single GUI/REST/MCP choke point).
   into the counters; a retry re-sends the same file under the same name
   (SdI dedupes by file name) and the inbound reconcile correlates by
   `NomeFile`.
+- Dates: `Data`, the numbering year, the filled due date and the PDF are the
+  calendar date in the issuer's time zone on the day of issue, stored then and
+  not recomputed (ADR-0132). A December draft issued in January is numbered in
+  the new year.
 - History search; mark paid (manual reconciliation in v1); TD04 credit
   note.
 - Implemented (F7b, config-gated on `MYCELIUM_SDI_CHANNEL=sdicoop`): official

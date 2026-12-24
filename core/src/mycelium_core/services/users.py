@@ -35,6 +35,10 @@ from mycelium_core.timewindow import resolve_tz
 # reset the day start to its default).
 _UNSET: Any = object()
 
+#: Entries of a system's zone database that load and name no place: the first
+#: two follow whatever the machine is set to, the third is the unset clock.
+_NOT_A_ZONE = frozenset({"localtime", "posixrules", "Factory"})
+
 
 def normalize_timezone(value: str | None) -> str | None:
     """Validate an IANA timezone name. Empty / None clears the preference
@@ -50,6 +54,8 @@ def normalize_timezone(value: str | None) -> str | None:
         ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise DomainError(MessageCode.USER_TIMEZONE_INVALID, detail=name) from exc
+    if name in _NOT_A_ZONE:
+        raise DomainError(MessageCode.USER_TIMEZONE_INVALID, detail=name)
     return name
 
 
