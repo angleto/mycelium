@@ -8,7 +8,7 @@
 //
 // Two shapes arrive on the wire and a caller has to survive both:
 //
-//   our domain errors   {"code": "conflict.stale_version", "detail": "..."}
+//   our domain errors   {"code": "concurrency.stale_version", "detail": "..."}
 //   FastAPI's own 422   {"detail": [{"loc": [...], "msg": "...", ...}]}
 //
 // The second one is an ARRAY, it bypasses the domain handler entirely,

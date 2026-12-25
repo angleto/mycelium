@@ -172,7 +172,7 @@ export function moveRefusal(error: unknown, status: number): string {
       ? i18n.t('tasks.heldConflict', { holder, until: fmtDateTime(until) })
       : i18n.t('tasks.heldConflictNoDetail')
   }
-  if (errCode(error) === 'conflict.stale_version' || (status === 409 && !errCode(error))) {
+  if (errCode(error) === 'concurrency.stale_version' || (status === 409 && !errCode(error))) {
     return i18n.t('tasks.conflict')
   }
   const worded =

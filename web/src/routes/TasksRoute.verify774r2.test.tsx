@@ -84,7 +84,7 @@ function answerAll(): void {
       if (a === 'throw') throw new TypeError('Failed to fetch')
       if (a === 'empty502') return new Response('', { status: 502 })
       if (a === 'refuse409')
-        return json({ code: 'conflict.stale_version', detail: 'stale' }, 409)
+        return json({ code: 'concurrency.stale_version', detail: 'stale' }, 409)
       return json({ ...TASKS.find((t) => t.id === m[1]), state_id: 's-doing', state: 'doing', version: 2 })
     }
     if (req.method === 'POST' && path === '/tasks/decisions/close') {

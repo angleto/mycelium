@@ -18,6 +18,9 @@ check in this file.**
    it with ``SKIP LOCKED`` and passes over a task it cannot lock at once.
    The ``FOR UPDATE`` is what makes the two paths serialise against each
    other on one lock rather than against the index from two directions.
+   A move (``tasks.set_state``) takes the same row before it reads the
+   lease, FOR NO KEY UPDATE, which the two wait for: task first, lease
+   after, whoever comes.
 
 The second is load-bearing and was not obvious. Without it, ``pull``
 picking a task whose expired-but-unreleased lease row still occupies the

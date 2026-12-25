@@ -78,12 +78,12 @@ describe('the typed client gives every refusal an error body', () => {
 
   it("leaves the server's own envelope untouched", async () => {
     answer = () =>
-      new Response(JSON.stringify({ code: 'conflict.stale_version', detail: 'stale' }), {
+      new Response(JSON.stringify({ code: 'concurrency.stale_version', detail: 'stale' }), {
         status: 409,
         headers: { 'Content-Type': 'application/json' },
       })
     const { error } = await archive()
-    expect(errCode(error)).toBe('conflict.stale_version')
+    expect(errCode(error)).toBe('concurrency.stale_version')
     expect(errMessage(error)).toBe('stale')
   })
 

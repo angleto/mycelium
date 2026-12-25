@@ -102,7 +102,7 @@ function answer(): void {
       const body = (await req.json()) as Record<string, unknown>
       writes.push({ path, body })
       if (body.expected_version !== version) {
-        return json({ code: 'conflict.stale_version', detail: 'stale' }, 409)
+        return json({ code: 'concurrency.stale_version', detail: 'stale' }, 409)
       }
       const verb = path.split('/').pop()
       if (verb === 'remove') {

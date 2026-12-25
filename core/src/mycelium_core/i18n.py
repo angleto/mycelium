@@ -1058,7 +1058,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.USER_NOT_FOUND: "User not found",
         MessageCode.ORG_NOT_FOUND: "Workspace not found",
-        MessageCode.CONFLICT_STALE_VERSION: "Stale version write",
+        MessageCode.CONFLICT_STALE_VERSION: (
+            "It has changed since you read it: read it again before writing."
+        ),
         MessageCode.REVIEW_STATE_CONFLICT: (
             "This proposal is {state}, and the action does not apply to it in that state. "
             "Re-reading will not change this: act on the state it is in."
@@ -2969,6 +2971,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.CONFLICT_STALE_VERSION: (
+            "È cambiato da quando è stato letto: rileggilo prima di scrivere."
+        ),
         MessageCode.LLM_NO_PROVIDER: (
             "Questo workspace non ha un modello linguistico, quindi nessuno può "
             "generare la risposta. Un amministratore può sceglierne uno nelle "

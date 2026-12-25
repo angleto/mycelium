@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 
-from mycelium_core.concurrency import optimistic_update
+from mycelium_core.concurrency import optimistic_update, raise_stale_version
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
@@ -161,6 +161,38 @@ async def get_task(
     task = (await session.execute(select(Task).where(Task.id == task_id))).scalar_one_or_none()
     if task is None or (task.deleted_at is not None and not include_deleted):
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    return task
+
+
+async def _hold_at_version(
+    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID, expected_version: int
+) -> Task:
+    """The task at ``expected_version``, its row held until the transaction
+    ends; the stale-version conflict if it has moved on.
+
+    Held, because what is checked next reads the task's state, its lease and
+    its round in statements of their own: another move committed between two
+    of them would have this one refused for what that move did. Whoever
+    comes second waits here and is told the task changed. The lock is the one
+    the write at the end takes anyway (FOR NO KEY UPDATE, so a comment or a
+    link being written on the task is not in its way), and it is taken
+    before the lease's, in the order ``task_leases`` takes the two.
+
+    The row, not the instance the session may hold: a session that read the
+    task before somebody else's write compared the version it remembered,
+    which refuses the version the caller was just given and lets the stale
+    one through."""
+    stmt = (
+        select(Task)
+        .where(Task.id == task_id)
+        .with_for_update(of=Task, key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    task = (await session.execute(stmt)).scalar_one_or_none()
+    if task is None or task.deleted_at is not None:
+        raise NotFoundError(MessageCode.TASK_NOT_FOUND)
+    if task.version != expected_version:
+        raise_stale_version(task.version)
     return task
 
 
@@ -1611,11 +1643,17 @@ async def set_state(
     worker_id = await workers_svc.call_worker(
         session, org_id=org_id, actor_id=actor_id, worker_id=worker_id
     )
+    # A version somebody else's move left behind is said first, before what
+    # the task is now is asked about the move: who sent it chose from a
+    # state the task is no longer in, and "not allowed from here" or "take
+    # it first" would be true of a move nobody asked for (task cb21b16d).
+    task = await _hold_at_version(
+        session, org_id=org_id, task_id=task_id, expected_version=expected_version
+    )
     if not _lease_checked:
         await _leases.assert_may_move(
             session, org_id=org_id, actor_id=actor_id, task_id=task_id, worker_id=worker_id
         )
-    task = await get_task(session, org_id=org_id, task_id=task_id)
     workflow = await wf.effective_workflow_for_task(session, org_id, task_id)
     old_state_id = task.state_id
     if not await wf.state_in_workflow(session, workflow.id, state_id):

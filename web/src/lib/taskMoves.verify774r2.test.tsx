@@ -295,7 +295,7 @@ describe('r2 c: concurrency on one task', () => {
     expect(box.moves!.get('t-1').busy).toBe(true)
     await act(async () => {
       deferred[1]({
-        error: { code: 'conflict.stale_version', detail: 'stale' },
+        error: { code: 'concurrency.stale_version', detail: 'stale' },
         response: new Response(null, { status: 409 }),
       })
     })

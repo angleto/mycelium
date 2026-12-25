@@ -13,7 +13,7 @@ const FALLBACK = 'fallback-sentence'
 
 describe('errCode', () => {
   it('reads the stable domain code', () => {
-    expect(errCode({ code: 'conflict.stale_version' })).toBe('conflict.stale_version')
+    expect(errCode({ code: 'concurrency.stale_version' })).toBe('concurrency.stale_version')
   })
 
   it('is undefined rather than throwing on anything else', () => {
