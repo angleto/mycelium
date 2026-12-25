@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import uuid
+from collections.abc import Sequence
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
@@ -727,25 +728,38 @@ async def list_tasks(
 # ---------------------------------------------------------------------------
 
 
-def _lease_out(x: TaskLease, holder_label: str, *, held_back_by: list[Hold]) -> LeaseOut:
-    return LeaseOut(
-        id=x.id,
-        task_id=x.task_id,
-        state_id=x.state_id,
-        holder_worker_id=x.holder_worker_id,
-        holder_label=holder_label,
-        holder_identity_id=x.holder_identity_id,
-        acquired_at=x.acquired_at,
-        expires_at=x.expires_at,
-        renewed_at=x.renewed_at,
-        released_at=x.released_at,
-        release_reason=x.release_reason,
-        fence=x.fence,
-        version=x.version,
-        touched_at=x.touched_at,
-        idle_since=lease_svc.idle_since(x),
-        held_back_by=held_back_by,
-    )
+async def _leases_out(ctx: TenantCtx, rows: Sequence[TaskLease]) -> list[LeaseOut]:
+    """Leases as every read and write here answers them: the holder by name,
+    with the session it can be reached in, and what holds the task back."""
+    labels = await lease_svc.labels_for(ctx.session, rows)
+    sessions = await lease_svc.sessions_for(ctx.session, rows)
+    held = await _held_back(ctx, {x.task_id for x in rows})
+    return [
+        LeaseOut(
+            id=x.id,
+            task_id=x.task_id,
+            state_id=x.state_id,
+            holder_worker_id=x.holder_worker_id,
+            holder_session_id=sessions.get(x.id),
+            holder_label=labels[x.id],
+            holder_identity_id=x.holder_identity_id,
+            acquired_at=x.acquired_at,
+            expires_at=x.expires_at,
+            renewed_at=x.renewed_at,
+            released_at=x.released_at,
+            release_reason=x.release_reason,
+            fence=x.fence,
+            version=x.version,
+            touched_at=x.touched_at,
+            idle_since=lease_svc.idle_since(x),
+            held_back_by=held.get(x.task_id, []),
+        )
+        for x in rows
+    ]
+
+
+async def _lease_out(ctx: TenantCtx, lease: TaskLease) -> LeaseOut:
+    return (await _leases_out(ctx, [lease]))[0]
 
 
 async def _context_of_take(
@@ -886,9 +900,7 @@ async def list_leases(
         ),
         limit=limit,
     )
-    labels = await lease_svc.labels_for(ctx.session, rows)
-    held = await _held_back(ctx, {x.task_id for x in rows})
-    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
+    return await _leases_out(ctx, rows)
 
 
 @router.get("/leases/last-handoff", response_model=list[LeaseOut])
@@ -904,9 +916,7 @@ async def list_last_handoffs(
     should. Only releases with reason ``handoff`` -- work finished and
     sessions that died answer a different question."""
     rows = await lease_svc.last_handoffs(ctx.session, org_id=ctx.org_id, limit=limit)
-    labels = await lease_svc.labels_for(ctx.session, rows)
-    held = await _held_back(ctx, {x.task_id for x in rows})
-    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
+    return await _leases_out(ctx, rows)
 
 
 @router.post("/leases/pull", response_model=LeasePullOut)
@@ -938,11 +948,7 @@ async def pull_task(
     context = await _context_of_take(ctx, lease, body.include_context)
     return LeasePullOut(
         task=await _task_out(ctx, task),
-        lease=_lease_out(
-            lease,
-            await lease_svc.held_by(ctx.session, lease),
-            held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
-        ),
+        lease=await _lease_out(ctx, lease),
         context=context,
     )
 
@@ -964,9 +970,7 @@ async def list_task_leases(
         include_released=include_released,
         since=since,
     )
-    labels = await lease_svc.labels_for(ctx.session, rows)
-    held = await _held_back(ctx, {x.task_id for x in rows})
-    return [_lease_out(x, labels[x.id], held_back_by=held.get(x.task_id, [])) for x in rows]
+    return await _leases_out(ctx, rows)
 
 
 @router.post("/{task_id}/leases", response_model=LeaseTakenOut)
@@ -998,11 +1002,7 @@ async def acquire_lease(
         repository=body.repository,
         decision_id=body.decision_id,
     )
-    out = _lease_out(
-        lease,
-        await lease_svc.held_by(ctx.session, lease),
-        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
-    )
+    out = await _lease_out(ctx, lease)
     return LeaseTakenOut(
         **out.model_dump(), context=await _context_of_take(ctx, lease, body.include_context)
     )
@@ -1024,11 +1024,7 @@ async def preempt_lease(
     )
     if lease is None:
         raise NotFoundError(MessageCode.LEASE_NOT_HELD)
-    return _lease_out(
-        lease,
-        await lease_svc.held_by(ctx.session, lease),
-        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
-    )
+    return await _lease_out(ctx, lease)
 
 
 @router.post("/{task_id}/leases/renew", response_model=LeaseOut)
@@ -1052,11 +1048,7 @@ async def renew_lease(
         ttl_seconds=body.ttl_seconds,
         fence=body.fence,
     )
-    return _lease_out(
-        lease,
-        await lease_svc.held_by(ctx.session, lease),
-        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
-    )
+    return await _lease_out(ctx, lease)
 
 
 @router.post("/{task_id}/leases/release", response_model=LeaseOut)
@@ -1079,11 +1071,7 @@ async def release_lease(
     )
     if lease is None:
         raise NotFoundError(MessageCode.LEASE_NOT_HELD)
-    return _lease_out(
-        lease,
-        await lease_svc.held_by(ctx.session, lease),
-        held_back_by=(await _held_back(ctx, {lease.task_id})).get(lease.task_id, []),
-    )
+    return await _lease_out(ctx, lease)
 
 
 @router.get("/{task_id}", response_model=TaskOut)

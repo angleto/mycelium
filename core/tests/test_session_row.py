@@ -22,6 +22,7 @@ no subject.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
 from collections.abc import Iterator
 
@@ -38,7 +39,7 @@ from mycelium_core.models.agent_session import Attention
 from mycelium_core.models.agent_session_exchange import AgentSessionExchange, AgentSessionSeen
 from mycelium_core.models.agent_session_message import MessageKind
 from mycelium_core.models.agent_worker import AgentWorker
-from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.operations import OpCtx
@@ -838,6 +839,132 @@ async def test_a_close_the_relay_could_not_carry_out_closes_nothing(_embedder: N
         )
     assert out.status == "failed"
     assert await _row(org, user, sid) is not None
+
+
+async def _closes(
+    org: uuid.UUID, user: uuid.UUID, *, later: dt.timedelta = dt.timedelta()
+) -> list[messages_svc.CloseView]:
+    async with _person(org, user) as s:
+        return await messages_svc.closes(
+            s, org_id=org, actor_id=user, now=dt.datetime.now(dt.UTC) + later
+        )
+
+
+async def _held_session(org: uuid.UUID, user: uuid.UUID) -> tuple[uuid.UUID, str, uuid.UUID]:
+    """A session whose agent holds one task: its id, its hooks' credential,
+    the task."""
+    hooks, agent = str(uuid.uuid4()), str(uuid.uuid4())
+    sid, key = await _open(org, user, hooks)
+    async with _token(org, user, agent) as s:
+        w = await workers_svc.open_worker(s, org_id=org, actor_id=user, label="cc", join_key=key)
+    async with tenant_session(str(org), str(user)) as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Held")
+    async with _agent(org, user, agent, w.id) as s:
+        await leases_svc.acquire(s, org_id=org, actor_id=user, task_id=task.id, worker_id=w.id)
+    return sid, hooks, task.id
+
+
+async def _carry_out(
+    org: uuid.UUID, user: uuid.UUID, hooks: str, sid: uuid.UUID, failure: str | None = None
+) -> None:
+    async with _token(org, user, hooks) as s:
+        claimed = await messages_svc.claim(
+            s,
+            org_id=org,
+            actor_id=user,
+            session_id=sid,
+            kinds=frozenset({MessageKind.TEXT, MessageKind.CLOSE}),
+        )
+    assert claimed is not None and claimed.kind is MessageKind.CLOSE
+    async with _token(org, user, hooks) as s:
+        await messages_svc.record_outcome(
+            s,
+            org_id=org,
+            actor_id=user,
+            message_id=claimed.id,
+            delivered=failure is None,
+            failure=failure,
+        )
+
+
+async def test_the_page_says_what_became_of_a_close_and_which_tasks_it_freed(
+    _embedder: None,
+) -> None:
+    # Until task 32f751d7 the row went and nothing said why: a person who had
+    # closed their session read another one's row and believed it had failed.
+    org, user = await _org()
+    sid, hooks, task = await _held_session(org, user)
+    assert await _closes(org, user) == []
+
+    async with _person(org, user) as s:
+        await messages_svc.request_close(s, org_id=org, actor_id=user, session_id=sid)
+    [c] = await _closes(org, user)
+    assert (c.session.id, c.status, c.closed_at) == (sid, "queued", None)
+    assert ([t.task_id for t in c.held], c.freed) == ([task], [])
+
+    await _carry_out(org, user, hooks, sid)
+    assert await _row(org, user, sid) is None
+    # On the page itself, in the read that no longer has the row.
+    async with _person(org, user) as s:
+        page = await ops.list_(OpCtx(session=s, org_id=org, actor_id=user), ops.SessionsListIn())
+    [out] = page.closes
+    assert (out.session_id, out.project, out.machine) == (sid, "humus", "lab")
+    assert out.closed_at is not None
+    assert ([t.title for t in out.freed], out.held) == (["Held"], [])
+
+    assert len(await _closes(org, user, later=dt.timedelta(minutes=14))) == 1
+    assert await _closes(org, user, later=dt.timedelta(minutes=16)) == []
+
+
+async def test_a_session_that_ended_first_is_closed_and_says_what_it_still_holds(
+    _embedder: None,
+) -> None:
+    org, user = await _org()
+    sid, hooks, task = await _held_session(org, user)
+    async with _person(org, user) as s:
+        await messages_svc.request_close(s, org_id=org, actor_id=user, session_id=sid)
+    # The host's own end arrives before its relay takes the request: its
+    # agents' tasks are left to their deadlines, and the request is given up.
+    async with _token(org, user, hooks) as s:
+        await svc.close_session(s, org_id=org, actor_id=user, session_id=sid)
+    [c] = await _closes(org, user)
+    assert c.closed_at is not None and c.status == "not_delivered"
+    assert ([t.task_id for t in c.held], c.freed) == ([task], [])
+
+
+async def test_a_close_that_failed_says_why_and_a_task_passed_on_was_not_freed(
+    _embedder: None,
+) -> None:
+    org, user = await _org()
+    sid, hooks, task = await _held_session(org, user)
+    async with _person(org, user) as s:
+        await messages_svc.request_close(s, org_id=org, actor_id=user, session_id=sid)
+    await _carry_out(org, user, hooks, sid, failure="still_running")
+    [c] = await _closes(org, user)
+    assert (c.status, c.failure, c.closed_at) == ("failed", "still_running", None)
+
+    async with _person(org, user) as s:
+        await messages_svc.request_close(s, org_id=org, actor_id=user, session_id=sid)
+    # The agent's work on the task ends on its own before the close arrives.
+    async with tenant_session(str(org), str(user)) as s:
+        lease = await leases_svc.live_lease(s, task_id=task)
+        assert lease is not None
+        lease.released_at = dt.datetime.now(dt.UTC)
+        lease.release_reason = LeaseRelease.done.value
+    await _carry_out(org, user, hooks, sid)
+    [c] = await _closes(org, user)
+    assert c.closed_at is not None and (c.freed, c.held) == ([], [])
+
+
+async def test_a_close_is_told_to_the_person_who_asked_for_it_only(_embedder: None) -> None:
+    org, user = await _org()
+    other = await _member_of(org, user)
+    sid, hooks, _ = await _held_session(org, user)
+    async with _person(org, user) as s:
+        await messages_svc.request_close(s, org_id=org, actor_id=user, session_id=sid)
+    assert await _closes(org, other) == []
+    async with _token(org, user, hooks) as s:
+        assert await messages_svc.closes(s, org_id=org, actor_id=user) == []
 
 
 async def test_only_the_person_who_opened_a_session_asks_to_close_it(_embedder: None) -> None:

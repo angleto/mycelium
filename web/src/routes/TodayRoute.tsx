@@ -5,6 +5,7 @@ import { api, errMessage, workspaceHeader } from '../api/client'
 import { DecisionById, DecisionRequest } from '../components/DecisionRequest'
 import { DecisionAsks } from '../components/DecisionWords'
 import { SessionItem } from '../components/SessionItem'
+import { ClosedSessions } from '../components/SessionCloses'
 import { useInbox } from '../lib/useInbox'
 import { act } from '../lib/annotationsApi'
 import { searchWith, searchWithComment, type OpenTarget } from '../lib/open'
@@ -33,6 +34,7 @@ export function TodayRoute() {
   const location = useLocation()
   const now = serverNow(s, s.nowMs)
   const page = s.page
+  const closes = page?.closes ?? []
   const sessionRows = (page?.groups ?? []).flatMap((g) => g.items).filter((i) => i.session)
   const inbox = useInbox(
     sessionRows.some((i) => i.session?.can_send),
@@ -71,6 +73,7 @@ export function TodayRoute() {
         </p>
       )}
       {!s.known && !s.failed && <p className="muted">{t('common.loading')}</p>}
+      <ClosedSessions closes={closes} />
       {s.known && page && shown.length === 0 && <p className="hint">{page.empty}</p>}
 
       {shown.map((g) => (
@@ -88,6 +91,7 @@ export function TodayRoute() {
                 <SessionItem
                   key={`session:${i.session_id}`}
                   row={i.session}
+                  close={closes.find((c) => c.session_id === i.session_id)}
                   now={now}
                   inbox={inbox}
                   onChanged={() => void refreshToday()}

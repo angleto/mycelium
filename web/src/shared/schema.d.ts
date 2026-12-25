@@ -14890,6 +14890,16 @@ export interface components {
             /** Idempotency Key */
             idempotency_key?: string | null;
         };
+        /** FreedTaskOut */
+        FreedTaskOut: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Title */
+            title: string;
+        };
         /**
          * GardenAcceptRatioOut
          * @description Per-model reliability of AUTONOMOUSLY-generated proposals (ADR-0043
@@ -17840,6 +17850,8 @@ export interface components {
             state_id: string | null;
             /** Holder Worker Id */
             holder_worker_id: string | null;
+            /** Holder Session Id */
+            holder_session_id?: string | null;
             /** Holder Label */
             holder_label: string;
             /** Holder Identity Id */
@@ -17950,6 +17962,8 @@ export interface components {
             state_id: string | null;
             /** Holder Worker Id */
             holder_worker_id: string | null;
+            /** Holder Session Id */
+            holder_session_id?: string | null;
             /** Holder Label */
             holder_label: string;
             /** Holder Identity Id */
@@ -22436,6 +22450,59 @@ export interface components {
             session_id: string;
         };
         /**
+         * SessionCloseOut
+         * @description What became of a close the caller asked for.
+         */
+        SessionCloseOut: {
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            /** Agent */
+            agent: string;
+            /** Agent Name */
+            agent_name: string | null;
+            /** Project */
+            project: string | null;
+            /** Machine */
+            machine: string | null;
+            /** Title */
+            title: string | null;
+            /** Label */
+            label: string | null;
+            /**
+             * Asked At
+             * Format: date-time
+             */
+            asked_at: string;
+            /**
+             * Status
+             * @description Of the request, as on a message; the session itself is closed when closed_at is set.
+             * @enum {string}
+             */
+            status: "queued" | "claimed" | "uncertain" | "delivered" | "failed" | "not_delivered";
+            /**
+             * Status Since
+             * Format: date-time
+             */
+            status_since: string;
+            /** Failure */
+            failure: string | null;
+            /** Closed At */
+            closed_at: string | null;
+            /**
+             * Freed
+             * @description What its agents held when the close was asked and hold no more.
+             */
+            freed: components["schemas"]["FreedTaskOut"][];
+            /**
+             * Held
+             * @description What they still hold.
+             */
+            held: components["schemas"]["HeldTaskOut"][];
+        };
+        /**
          * SessionCloseReason
          * @enum {string}
          */
@@ -23095,6 +23162,11 @@ export interface components {
              * @default all
              */
             alerts?: components["schemas"]["SessionAlertLevel"];
+            /**
+             * Closes
+             * @description The closes the caller asked for, a person only: each until its session closes, and for fifteen minutes after it closed or could not be closed.
+             */
+            closes?: components["schemas"]["SessionCloseOut"][];
         };
         /** SetBudgetIn */
         SetBudgetIn: {
@@ -24955,6 +25027,11 @@ export interface components {
              * @description The server's clock, to measure every 'since' against.
              */
             now: string;
+            /**
+             * Closes
+             * @description What became of the sessions the caller asked to close, as on sessions.list.
+             */
+            closes?: components["schemas"]["SessionCloseOut"][];
         };
         /** TodayTimer */
         TodayTimer: {

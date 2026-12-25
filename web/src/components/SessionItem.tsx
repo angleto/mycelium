@@ -12,6 +12,8 @@ import {
 } from '../lib/sessionView'
 import { refreshSessions } from '../lib/useSessions'
 import type { Inbox } from '../lib/useInbox'
+import { CloseProgress } from './SessionCloses'
+import type { SessionClose } from '../lib/sessionClose'
 import { SessionActions, SessionTasks, SessionTurn } from './SessionTurn'
 
 // One session as a row a person can act on: its state in words, its last
@@ -21,12 +23,14 @@ import { SessionActions, SessionTasks, SessionTurn } from './SessionTurn'
 
 export function SessionList({
   rows,
+  closes,
   now,
   inbox,
   focusId,
   onLinked,
 }: {
   rows: SessionRow[]
+  closes: SessionClose[]
   now: number
   inbox: Inbox
   /** The session a link opened the page on: its row is brought into view. */
@@ -40,6 +44,7 @@ export function SessionList({
         <SessionItem
           key={r.session_id ?? r.worker_ids.join(',')}
           row={r}
+          close={closes.find((c) => c.session_id === r.session_id)}
           now={now}
           inbox={inbox}
           focused={!!focusId && r.session_id === focusId}
@@ -52,6 +57,7 @@ export function SessionList({
 
 export function SessionItem({
   row,
+  close,
   now,
   inbox,
   onChanged,
@@ -59,6 +65,8 @@ export function SessionItem({
   onLinked,
 }: {
   row: SessionRow
+  /** The close the person asked for of this session, while it says something. */
+  close?: SessionClose
   now: number
   inbox: Inbox
   /** Called after an act on the session (seen, closed, written to), so a
@@ -77,6 +85,7 @@ export function SessionItem({
   const tone = sessionTone(row)
   const name = sessionName(row, t)
   const ref = useRef<HTMLLIElement>(null)
+  const progress = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (focused && ref.current) onLinked?.(ref.current)
   }, [focused, onLinked])
@@ -103,16 +112,20 @@ export function SessionItem({
             sessionId={row.session_id}
             name={name}
             blocked={row.attention === 'blocked' && row.blocked_on === 'permission'}
-            messages={inbox.bySession.get(row.session_id) ?? []}
+            messages={(inbox.bySession.get(row.session_id) ?? []).filter((m) => m.kind !== 'close')}
             onSent={() => {
               inbox.reload()
               onChanged?.()
             }}
           />
         )}
+        <CloseProgress close={close} now={now} ref={progress} />
         <SessionActions
           row={row}
           name={name}
+          closing={!!close && close.status !== 'failed'}
+          // The button that was pressed is gone: the focus goes to the answer.
+          onCloseAsked={() => progress.current?.focus()}
           onDone={() => {
             inbox.reload()
             void refreshSessions()
@@ -188,9 +201,7 @@ function Composer({
         <ul className="sessioncompose__mine" aria-label={t('sessions.compose.mine', { name })}>
           {messages.map((m) => (
             <li key={m.id} className={`sessionmsg sessionmsg--${m.status}`}>
-              <span className="sessionmsg__body">
-                {m.kind === 'close' ? t('sessions.close.message') : m.body}
-              </span>
+              <span className="sessionmsg__body">{m.body}</span>
               <span className="sessionmsg__state">{messageState(m, t)}</span>
             </li>
           ))}

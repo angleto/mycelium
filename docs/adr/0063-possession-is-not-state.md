@@ -175,6 +175,12 @@ it is — visible, pullable, honest.
   to the caller. A browser tab must never do the second: it holds nothing
   reliably, closing without releasing, so it would trade one stuck task for
   another.
+  Taking back is an owner's act, and the page acts as a member until its person
+  raises the role: an owner who acts as a member asks for the owner's role in
+  that one request, and the button says so (2026-12-25, task 32f751d7). Refused
+  before it, an owner was told so at the foot of the page and the lease ended
+  only with its session. The server clamps the role to the membership
+  (docs/adr/0100), so nobody else gains the act.
 - **Recovery needs nobody, on both paths, and they differ only in speed.** A
   session that is shut down calls `worker_close`, which gives back every task
   it holds in the same call: free immediately, because that is the one case

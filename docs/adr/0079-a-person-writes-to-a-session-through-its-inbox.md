@@ -19,7 +19,9 @@ rejected, and what the design does not cover. Its amendment of 2026-12-08
 keeps each session's last prompt and answer on its row, and lets the person
 close the session through the same inbox. Its amendment of 2026-12-17 adds a
 `wake` message with no text, enqueued only by the server, never to a session
-waiting for its person or one the person is using.
+waiting for its person or one the person is using. Its amendment of
+2026-12-25 says what became of a close, after the row it was asked from has
+gone.
 
 ## Context
 
@@ -658,3 +660,34 @@ relay carries it out without reading anything.
 today (`cli/src/mycelium_cli/hosts/claude_code.py`), so only its sessions can
 be woken. The Gemini CLI adapter maps an idle notification too, but declares
 no `wake`; whether that host sends the notification was not measured.
+
+## Amendment (2026-12-25, task 32f751d7): what became of a close is read with the rows
+
+A person closed a session from the page; it closed, its row went, and they
+read another session's row and believed the close had failed (3 minutes,
+2026-12-23). A row that goes says nothing.
+
+**Decision.** `sessions.list` and `attention.today` answer, beside the rows,
+`closes`: the caller's last close of each session. While the session is open:
+queued, claimed, uncertain, or failed with its reason (for fifteen minutes).
+For fifteen minutes after the session closed: when, which tasks its agents
+held and lost since the request (released `explicit`, `expired` or
+`preempted`, not those they finished or passed on), and which they still
+hold until a deadline, which is what a session that ended by itself leaves
+(`close_session`). It is read from the messages and the leases, so nothing new
+is stored, and it comes in the same answer as the rows, so no read lacks the
+row without saying why. Only the person who asked reads it.
+
+**Alternatives rejected.**
+
+- **Keeping the closed row on the page for a while.** The row's groups say
+  what each session needs from its person, and a closed one needs nothing; it
+  would also have to be taken out of every count.
+- **A message on the page that asked, kept in the browser.** A close takes
+  from seconds to never, and a reload or the phone would show the row gone
+  and nothing else.
+
+**Limits.** A person who does not open the page within fifteen minutes finds
+neither the row nor the line. That a relay is not running cannot be known: the
+page says after a minute that nobody took the request and that this may be
+why.

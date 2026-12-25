@@ -4,7 +4,6 @@ import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { takeSeed } from '../lib/open'
 import { useTaskMoves, useTransitionGraph } from '../lib/taskMoves'
 import { TaskStateControl } from '../components/TaskStateControl'
-import { fmtDateTime } from '../lib/tz'
 import { AnnotationsPanel } from '../components/AnnotationsPanel'
 import { RefreshHint } from '../components/RefreshHint'
 import { RichEditor, type AnnotationViewHandle } from '../components/RichEditor'
@@ -13,6 +12,7 @@ import { useStaleWatch } from '../lib/useStaleWatch'
 import { AssigneePicker } from '../components/AssigneePicker'
 import { OwnerPicker } from '../components/OwnerPicker'
 import { ParticipantsSection } from '../components/ParticipantsSection'
+import { TaskHold } from '../components/TaskHold'
 import { TagPicker } from '../components/TagPicker'
 import { PriorityChip } from '../components/PriorityChip'
 import { IdentityBadge } from '../components/IdentityBadge'
@@ -846,31 +846,6 @@ export function TaskDetailRoute({
     return t('tasks.remBefore', { v: `${m}m` })
   }
 
-  /** The owner's lever, which the service already had and the interface
-   *  did not: free a task held by a session that is not coming back,
-   *  instead of waiting out its deadline.
-   *
-   *  It frees the task rather than taking it. Acquiring it here would
-   *  assign the task to a browser tab, and a tab holds nothing reliably
-   *  -- it closes without releasing -- so that would trade one stuck
-   *  task for another. Deliberately a separate, labelled action and not
-   *  something the state control retries into: it interrupts a worker
-   *  that may still be running, so it is pressed on purpose or not at
-   *  all. */
-  async function onTakeBack() {
-    if (!task) return
-    setErr(null)
-    const { error } = await api.POST('/tasks/{task_id}/leases/preempt', {
-      params: { header: workspaceHeader(), path: { task_id: id } },
-    })
-    if (error) {
-      setErr(errMessage(error))
-      return
-    }
-    setErr(t('tasks.heldTakenBack'))
-    await reload()
-  }
-
   // Free-form facets only: the structural pair moves through PATCH
   // (see the TagPicker below), and detaching either of the two is
   // refused by the API anyway (TAG_STRUCTURAL_REQUIRED).
@@ -971,34 +946,7 @@ export function TaskDetailRoute({
         <DecidedNotice decision={task.decided_against} />
         <WaitNotice title={task.title} holds={task.held_back_by ?? []} ask={endWait} />
         {endedWaits}
-        {possession?.kind === 'held' && (
-          <div className="taskdetail__held" role="status">
-            <span>
-              {possession.lease.idle_since
-                ? t('tasks.heldIdle', {
-                    holder: possession.lease.holder_label,
-                    since: fmtDateTime(possession.lease.idle_since),
-                  })
-                : t('tasks.heldBy', {
-                    holder: possession.lease.holder_label,
-                    until: fmtDateTime(possession.lease.expires_at),
-                  })}
-            </span>
-            <button type="button" className="btn--sm" onClick={() => void onTakeBack()}>
-              {t('tasks.heldTakeBack')}
-            </button>
-          </div>
-        )}
-        {possession?.kind === 'stale' && (
-          <div className="taskdetail__held" role="status">
-            <span>
-              {t('tasks.heldLapsedTitle', {
-                holder: possession.lease.holder_label,
-                until: fmtDateTime(possession.lease.expires_at),
-              })}
-            </span>
-          </div>
-        )}
+        <TaskHold key={id} taskId={id} possession={possession} onChanged={reload} />
         {/* Two groups that wrap as units. The work controls (state, clock)
             lead, because they are what the page is opened for; the tools
             follow: quiet icons, the one structural action used often (new

@@ -26,7 +26,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from sqlalchemy import and_, delete, func, not_, select
+from sqlalchemy import and_, delete, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
@@ -39,7 +39,10 @@ from mycelium_core.models.agent_session_message import (
     MessageKind,
     MessageState,
 )
+from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.membership import Role
+from mycelium_core.models.task import Task
+from mycelium_core.models.task_lease import LeaseRelease, TaskLease
 from mycelium_core.models.user import User
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import audit
@@ -59,6 +62,10 @@ RETAIN_AFTER_CLOSE = dt.timedelta(days=30)
 #: The messages the page shows per session.
 PER_SESSION = 5
 
+#: How long the outcome of a close stays on the page after the fact: long
+#: enough to be read by who asked and looked away, and no list to clear.
+CLOSE_SHOWN = dt.timedelta(minutes=15)
+
 #: What a person reads. ``uncertain`` is the one status not stored.
 Status = Literal["queued", "claimed", "uncertain", "delivered", "failed", "not_delivered"]
 
@@ -73,6 +80,32 @@ class MessageView:
     status_since: dt.datetime
     created_at: dt.datetime
     failure: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class FreedTask:
+    task_id: uuid.UUID
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
+class CloseView:
+    """What became of a close a person asked for: the request while its
+    session is open, and then what the session left (task 32f751d7)."""
+
+    session: AgentSession
+    label: str | None
+    asked_at: dt.datetime
+    status: Status
+    status_since: dt.datetime
+    failure: str | None
+    #: None while the session is open.
+    closed_at: dt.datetime | None
+    #: Held by the session's agents when the close was asked, and free since.
+    freed: list[FreedTask]
+    #: Still held by them. A session that ended before its relay answered
+    #: leaves its tasks to their deadlines (``agent_sessions.close_session``).
+    held: list[sessions_svc.HeldTask]
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +342,119 @@ async def mine(
         .all()
     )
     return [view(m, at) for m in rows]
+
+
+async def closes(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    now: dt.datetime | None = None,
+) -> list[CloseView]:
+    """The caller's last close of each session, latest first, while it says
+    something: until the session closes, and for :data:`CLOSE_SHOWN` after it
+    closed or the close failed.
+
+    A row that disappears says nothing: a person who had closed a session read
+    another row and believed the close had failed. Read from the messages and
+    the leases, so a reload, or another device, shows the same."""
+    if not (await caller_svc.current(session)).is_person:
+        return []
+    await require_role(session, org_id, actor_id, Role.member)
+    at = now or _now()
+    recent = at - CLOSE_SHOWN
+    # From the sessions still open or just closed, not from every close ever
+    # asked: this is read at each poll of an open page.
+    last = (
+        select(AgentSessionMessage.id)
+        .join(AgentSession, AgentSession.id == AgentSessionMessage.session_id)
+        .where(
+            AgentSessionMessage.org_id == org_id,
+            AgentSessionMessage.author_user_id == actor_id,
+            AgentSessionMessage.kind == MessageKind.CLOSE.value,
+            or_(AgentSession.closed_at.is_(None), AgentSession.closed_at > recent),
+        )
+        .distinct(AgentSessionMessage.session_id)
+        .order_by(AgentSessionMessage.session_id, AgentSessionMessage.created_at.desc())
+    )
+    rows = (
+        await session.execute(
+            select(AgentSessionMessage, AgentSession)
+            .join(AgentSession, AgentSession.id == AgentSessionMessage.session_id)
+            .where(
+                AgentSessionMessage.id.in_(last),
+                or_(
+                    AgentSession.closed_at.is_not(None),
+                    AgentSessionMessage.state.in_(
+                        [MessageState.QUEUED.value, MessageState.CLAIMED.value]
+                    ),
+                    and_(
+                        AgentSessionMessage.state == MessageState.FAILED.value,
+                        AgentSessionMessage.state_since > recent,
+                    ),
+                ),
+            )
+            .order_by(AgentSessionMessage.created_at.desc())
+        )
+    ).all()
+    if not rows:
+        return []
+    workers = (
+        (
+            await session.execute(
+                select(AgentWorker)
+                .where(AgentWorker.session_id.in_([s.id for _, s in rows]))
+                .order_by(AgentWorker.opened_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    held = await sessions_svc.held_tasks(session, [w.id for w in workers], at)
+    freed = (
+        await session.execute(
+            select(AgentWorker.session_id, TaskLease.released_at, Task.id, Task.title)
+            .join(AgentWorker, AgentWorker.id == TaskLease.holder_worker_id)
+            .join(Task, Task.id == TaskLease.task_id)
+            .where(
+                AgentWorker.id.in_([w.id for w in workers]),
+                TaskLease.released_at >= min(m.created_at for m, _ in rows),
+                # Not the tasks the agent finished or passed on in the meantime.
+                TaskLease.release_reason.in_(
+                    [
+                        LeaseRelease.explicit.value,
+                        LeaseRelease.expired.value,
+                        LeaseRelease.preempted.value,
+                    ]
+                ),
+                Task.deleted_at.is_(None),
+            )
+            .order_by(TaskLease.released_at)
+        )
+    ).all()
+    out: list[CloseView] = []
+    for m, s in rows:
+        mine = [w for w in workers if w.session_id == s.id]
+        still = [t for w in mine for t in held.get(w.id, [])]
+        gone = {
+            task_id: FreedTask(task_id=task_id, title=title)
+            for sid, released_at, task_id, title in freed
+            if sid == s.id and released_at is not None and released_at >= m.created_at
+        }
+        out.append(
+            CloseView(
+                session=s,
+                label=next((w.label for w in mine if w.label), None),
+                asked_at=m.created_at,
+                status=status_of(m, at),
+                status_since=m.state_since,
+                failure=m.failure,
+                closed_at=s.closed_at,
+                freed=list(gone.values()),
+                held=still,
+            )
+        )
+    return out
 
 
 def _compose(author: str, message_id: uuid.UUID, body: str) -> str:

@@ -128,6 +128,43 @@ async def test_a_persons_browser_cannot_open_or_report_a_session() -> None:
         assert r.json()["code"] == "session.needs_credential"
 
 
+async def test_the_owner_takes_a_task_back_as_owner_and_finds_the_session_that_held_it() -> None:
+    """What "Take it back" on the task page does (task 32f751d7). A person's
+    requests act as a member until they ask for more, so their own workspace
+    refused them, and the lease ended only with its session.
+    ``holder_session_id`` is the way from the task to that session."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        owner = await _owner(c)
+        hooks, _ = await _token(c, owner, "cli")
+        agent, _ = await _token(c, owner, "cli")
+        opened = await _open(c, hooks, "cc-held")
+        tasks = {}
+        for name, key in (("in", {"join_key": opened["join_key"]}), ("alone", {})):
+            w = await c.post("/tasks/workers", headers=agent, json={"label": name, **key})
+            t = (await c.post("/tasks", headers=owner, json={"title": name})).json()
+            r = await c.post(
+                f"/tasks/{t['id']}/leases", headers=agent, json={"worker_id": w.json()["id"]}
+            )
+            assert r.status_code == 200, r.text
+            tasks[name] = f"/tasks/{t['id']}/leases"
+        [held] = (await c.get(tasks["in"], headers=owner)).json()
+        assert held["holder_session_id"] == opened["session"]["id"]
+        [alone] = (await c.get(tasks["alone"], headers=owner)).json()
+        assert alone["holder_session_id"] is None
+
+        as_member = {k: v for k, v in owner.items() if k != "X-Workspace-Role"}
+        refused = await c.post(f"{tasks['in']}/preempt", headers=as_member)
+        assert (refused.status_code, refused.json()["code"]) == (403, "rbac.role_insufficient")
+        assert len((await c.get(tasks["in"], headers=owner)).json()) == 1
+
+        taken = await c.post(
+            f"{tasks['in']}/preempt", headers={**owner, "X-Workspace-Role": "owner"}
+        )
+        assert taken.status_code == 200, taken.text
+        assert taken.json()["release_reason"] == "preempted"
+        assert (await c.get(tasks["in"], headers=owner)).json() == []
+
+
 async def test_the_mcp_worker_joins_by_key_and_the_read_reaches_mcp() -> None:
     from mycelium_mcp import server as mcp_server
     from mycelium_mcp import tools_sessions

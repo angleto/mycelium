@@ -39,7 +39,12 @@ from mycelium_core.models.membership import Role
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.operations.decisions import DecisionOut, decision_out
 from mycelium_core.operations.proposals import ProposalOut, proposal_out
-from mycelium_core.operations.sessions import SessionRowOut, session_row
+from mycelium_core.operations.sessions import (
+    SessionCloseOut,
+    SessionRowOut,
+    session_closes,
+    session_row,
+)
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import caller as caller_svc
@@ -206,6 +211,10 @@ class TodayOut(BaseModel):
     language: str = Field(description="The language the words are in (users.language).")
     empty: str = Field(description="What to say when every group is empty.")
     now: dt.datetime = Field(description="The server's clock, to measure every 'since' against.")
+    closes: list[SessionCloseOut] = Field(
+        default_factory=list,
+        description="What became of the sessions the caller asked to close, as on sessions.list.",
+    )
 
 
 class TodayIn(BaseModel):
@@ -682,4 +691,5 @@ async def today(ctx: OpCtx, p: TodayIn) -> TodayOut:
         language=who.language,
         empty=rows.word(MessageCode.TODAY_EMPTY),
         now=now,
+        closes=await session_closes(ctx, now),
     )

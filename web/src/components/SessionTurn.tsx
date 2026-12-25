@@ -104,10 +104,15 @@ export function SessionTasks({ row, name, now }: { row: SessionRow; name: string
 export function SessionActions({
   row,
   name,
+  closing = false,
+  onCloseAsked,
   onDone,
 }: {
   row: SessionRow
   name: string
+  /** A close was asked for and stands: it is not offered again. */
+  closing?: boolean
+  onCloseAsked?: () => void
   onDone: () => void
 }) {
   const { t } = useTranslation()
@@ -118,7 +123,7 @@ export function SessionActions({
   if (!sid) return null
   const canSee =
     (row.group === 'asks_you' || row.group === 'finished_unseen') && row.attention === 'your_turn'
-  const canClose = row.can_send
+  const canClose = row.can_send && !closing
   const muted = row.muted ?? false
 
   async function seen() {
@@ -154,8 +159,12 @@ export function SessionActions({
     })
     setBusy(false)
     setConfirming(false)
-    if (error) setErr(errMessage(error))
-    else onDone()
+    if (error) {
+      setErr(errMessage(error))
+      return
+    }
+    onCloseAsked?.()
+    onDone()
   }
 
   return (

@@ -6032,6 +6032,16 @@ button.btn--danger:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
 }
+.taskdetail__heldtext {
+  margin: 0;
+  flex: 1 1 20rem;
+}
+.taskdetail__heldacts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+}
 /* A wait, at the top of the held task and wherever one was just ended. */
 .waitnotice {
   display: flex;
@@ -9014,6 +9024,14 @@ button.btn--danger:hover {
   align-items: center;
   gap: var(--sp-8);
   margin-top: var(--sp-4);
+}
+.sessioncloses ul {
+  list-style: none;
+  margin: 0 0 var(--sp-12);
+  padding: var(--sp-8) var(--sp-12);
+  background: var(--accent-weak);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
 }
 .sessionactions__confirm {
   display: flex;

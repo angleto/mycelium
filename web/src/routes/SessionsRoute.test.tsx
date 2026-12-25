@@ -440,6 +440,135 @@ describe('the restart experiment', () => {
   })
 })
 
+describe('closing a session', () => {
+  type Close = components['schemas']['SessionCloseOut']
+  const ID = '00000000-0000-4000-8000-0000000000a3'
+  const open = () => row('a3', { project: 'humus', can_send: true })
+  const close = (over: Partial<Close>): Close => ({
+    session_id: ID,
+    agent: 'claude_code',
+    agent_name: 'Claude Code',
+    project: 'humus',
+    machine: 'lab',
+    title: null,
+    label: null,
+    asked_at: ago(5),
+    status: 'queued',
+    status_since: ago(5),
+    failure: null,
+    closed_at: null,
+    freed: [],
+    held: [],
+    ...over,
+  })
+  const shown = async (rows: Row[], closes: Close[]) => {
+    answer = ok({ ...page(rows), closes })
+    await act(async () => {
+      await refreshSessions()
+    })
+  }
+  const progress = () => host.querySelector('li.sessionrow [role="status"]')
+  const offered = () =>
+    [...host.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Close humus')
+
+  beforeEach(() => {
+    fetchMock.mockImplementation((input: unknown) => {
+      const url = input instanceof Request ? input.url : String(input)
+      if (!new URL(url).pathname.endsWith('/sessions/messages')) return answer()
+      return Promise.resolve(
+        new Response('{"messages": []}', { headers: { 'content-type': 'application/json' } }),
+      )
+    })
+  })
+
+  // Seen failing before task 32f751d7: nothing on the row said a close had
+  // been asked, and once closed the page said nothing at all.
+  it('says on the row where the close stands, in the region that was there before', async () => {
+    answer = ok(page([open()]))
+    await mount(<SessionsRoute />)
+    const region = progress()
+    expect(region?.textContent).toBe('')
+    expect(offered()).toBe(true)
+
+    await shown([open()], [close({})])
+    expect(progress()).toBe(region)
+    expect(region?.textContent).toMatch(
+      /^Close requested at \d\d:\d\d [AP]M\. lab has not taken it yet\.$/,
+    )
+    expect(offered()).toBe(false)
+
+    await shown([open()], [close({ status: 'claimed' })])
+    expect(region?.textContent).toBe('lab is ending the session.')
+    await shown([open()], [close({ status: 'uncertain', status_since: ago(180) })])
+    expect(region?.textContent).toContain('has not said how it ended')
+  })
+
+  it('says after a minute that nobody took the request, and what else can be done', async () => {
+    answer = ok({ ...page([open()]), closes: [close({ status_since: ago(120) })] })
+    await mount(<SessionsRoute />)
+    expect(progress()?.textContent).toMatch(/2 min.* ago and lab has not taken it/)
+    expect(progress()?.textContent).toContain('take its tasks back one by one')
+  })
+
+  it('says why a close failed, and offers it again', async () => {
+    answer = ok({
+      ...page([open()]),
+      closes: [close({ status: 'failed', failure: 'still_running' })],
+    })
+    await mount(<SessionsRoute />)
+    expect(progress()?.textContent).toBe('Not closed: its process did not stop when asked.')
+    expect(offered()).toBe(true)
+    await shown([open()], [close({ status: 'failed', failure: 'no permission' })])
+    expect(progress()?.textContent).toBe('Not closed: no permission')
+    await shown([open()], [close({ status: 'failed' })])
+    expect(progress()?.textContent).toBe('Not closed, and the machine did not say why.')
+  })
+
+  it('says it is closed and which tasks it freed, when the row is no longer there', async () => {
+    answer = ok({ ...page([open()]), closes: [close({ status: 'claimed' })] })
+    await mount(<SessionsRoute />)
+    await shown(
+      [],
+      [
+        close({
+          status: 'delivered',
+          closed_at: ago(1),
+          freed: [{ task_id: '00000000-0000-4000-8000-00000000f001', title: 'Fix the lease sweep' }],
+        }),
+      ],
+    )
+    const said = host.querySelector('ul[aria-label="Sessions just closed"]')
+    expect(said?.closest('[role="status"]')).not.toBeNull()
+    expect(said?.textContent).toMatch(/^humus closed at \d\d:\d\d [AP]M\. It freed one task: Fix the lease sweep/)
+    expect(said?.querySelector('a')?.getAttribute('href')).toBe(
+      '/tasks/00000000-0000-4000-8000-00000000f001',
+    )
+    expect(said?.textContent).not.toContain('stays held')
+
+    await shown(
+      [],
+      [
+        close({
+          status: 'not_delivered',
+          closed_at: ago(1),
+          held: [
+            {
+              task_id: '00000000-0000-4000-8000-00000000f001',
+              title: 'Fix the lease sweep',
+              expires_at: ago(-600),
+              idle_since: ago(20),
+              stale: false,
+            },
+          ],
+        }),
+      ],
+    )
+    expect(host.textContent).toContain('One task stays held until its deadline: Fix the lease sweep')
+    await shown([], [close({ status: 'delivered', closed_at: ago(1) })])
+    expect(host.textContent).toContain('It held no task.')
+  })
+})
+
 describe('SessionsRoute multi-harness rows', () => {
   it('shows host, model, and missing capabilities on each session row', async () => {
     answer = ok(

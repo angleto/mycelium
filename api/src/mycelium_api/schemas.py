@@ -1765,6 +1765,9 @@ class LeaseOut(BaseModel):
     # and as a take (migration 0063).
     state_id: uuid.UUID | None
     holder_worker_id: uuid.UUID | None
+    # The open session the holder joined, where a person can read what it is
+    # doing and close it. None for a worker that joined none.
+    holder_session_id: uuid.UUID | None = None
     # The holder's NAME, resolved server-side: the worker's own label, or
     # its id when it gave none, or the user's handle for a lease nobody
     # took under a worker. Present because an id is not an answer to "who

@@ -7,6 +7,8 @@ import { relTime } from '../lib/time'
 import { type SessionRow } from '../lib/sessionView'
 import { refreshSessions, serverNowMs, useSessions } from '../lib/useSessions'
 import { SessionList } from '../components/SessionItem'
+import { ClosedSessions } from '../components/SessionCloses'
+import type { SessionClose } from '../lib/sessionClose'
 import { useInbox, type Inbox } from '../lib/useInbox'
 
 // The sessions a person runs, read top to bottom in the order the
@@ -32,6 +34,7 @@ export function SessionsRoute() {
   const working = byGroup('working')
   const seen = byGroup('seen')
   const quiet = byGroup('quiet')
+  const closes = s.page?.closes ?? []
   const inbox = useInbox(rows.some((r) => r.can_send), s.receivedAtMs)
   const [search] = useSearchParams()
   const focusId = search.get('session')
@@ -55,6 +58,8 @@ export function SessionsRoute() {
 
       {!s.known && !s.failed && <p className="muted">{t('sessions.loading')}</p>}
 
+      <ClosedSessions closes={closes} />
+
       {s.known && rows.length === 0 && <EmptyState />}
 
       {s.known && rows.length > 0 && (
@@ -64,6 +69,7 @@ export function SessionsRoute() {
             title={t('sessions.group.asksYou', { count: asksYou.length })}
             empty={t('sessions.group.asksYouEmpty')}
             rows={asksYou}
+            closes={closes}
             now={now}
             inbox={inbox}
             focusId={focusId}
@@ -74,6 +80,7 @@ export function SessionsRoute() {
               id="finished"
               title={t('sessions.group.finishedUnseen', { count: finished.length })}
               rows={finished}
+              closes={closes}
               now={now}
               inbox={inbox}
               focusId={focusId}
@@ -85,6 +92,7 @@ export function SessionsRoute() {
               id="working"
               title={t('sessions.group.working', { count: working.length })}
               rows={working}
+              closes={closes}
               now={now}
               inbox={inbox}
               focusId={focusId}
@@ -96,6 +104,7 @@ export function SessionsRoute() {
               id="seen"
               title={t('sessions.group.seen', { count: seen.length })}
               rows={seen}
+              closes={closes}
               now={now}
               inbox={inbox}
               focusId={focusId}
@@ -113,7 +122,7 @@ export function SessionsRoute() {
                   min: Math.round((s.page?.quiet_after_seconds ?? 900) / 60),
                 })}
               </p>
-              <SessionList rows={quiet} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
+              <SessionList rows={quiet} closes={closes} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
             </details>
           )}
         </>
@@ -321,6 +330,7 @@ function Group({
   title,
   empty,
   rows,
+  closes,
   now,
   inbox,
   focusId,
@@ -330,6 +340,7 @@ function Group({
   title: string
   empty?: string
   rows: SessionRow[]
+  closes: SessionClose[]
   now: number
   inbox: Inbox
   focusId: string | null
@@ -344,7 +355,7 @@ function Group({
       {rows.length === 0 ? (
         <p className="muted">{empty}</p>
       ) : (
-        <SessionList rows={rows} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
+        <SessionList rows={rows} closes={closes} now={now} inbox={inbox} focusId={focusId} onLinked={onLinked} />
       )}
     </section>
   )

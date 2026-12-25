@@ -638,6 +638,35 @@ class SessionCounts(BaseModel):
     quiet: int
 
 
+class FreedTaskOut(BaseModel):
+    task_id: uuid.UUID
+    title: str
+
+
+class SessionCloseOut(BaseModel):
+    """What became of a close the caller asked for."""
+
+    session_id: uuid.UUID
+    agent: str
+    agent_name: str | None
+    project: str | None
+    machine: str | None
+    title: str | None
+    label: str | None
+    asked_at: dt.datetime
+    status: Status = Field(
+        description="Of the request, as on a message; the session itself is closed when "
+        "closed_at is set."
+    )
+    status_since: dt.datetime
+    failure: str | None
+    closed_at: dt.datetime | None
+    freed: list[FreedTaskOut] = Field(
+        description="What its agents held when the close was asked and hold no more."
+    )
+    held: list[HeldTaskOut] = Field(description="What they still hold.")
+
+
 class SessionsPage(BaseModel):
     sessions: list[SessionRowOut] = Field(description="Ordered: who needs the person first.")
     counts: SessionCounts
@@ -649,10 +678,57 @@ class SessionsPage(BaseModel):
         description="Which waiting sessions of this workspace are told to the caller "
         "(sessions.set_alerts): all, blocked (only those that cannot go on) or none.",
     )
+    closes: list[SessionCloseOut] = Field(
+        default_factory=list,
+        description="The closes the caller asked for, a person only: each until its session "
+        "closes, and for fifteen minutes after it closed or could not be closed.",
+    )
 
 
 class SessionsListIn(BaseModel):
     limit: int = Field(default=200, ge=1, le=500)
+
+
+def _held_out(t: svc.HeldTask) -> HeldTaskOut:
+    return HeldTaskOut(
+        task_id=t.task_id,
+        title=t.title,
+        expires_at=t.expires_at,
+        idle_since=t.idle_since,
+        stale=t.stale,
+    )
+
+
+def _close_out(c: messages_svc.CloseView) -> SessionCloseOut:
+    s = c.session
+    return SessionCloseOut(
+        session_id=s.id,
+        agent=s.agent,
+        agent_name=s.agent_name,
+        project=s.project,
+        machine=s.machine,
+        title=s.title,
+        label=c.label,
+        asked_at=c.asked_at,
+        status=c.status,
+        status_since=c.status_since,
+        failure=c.failure,
+        closed_at=c.closed_at,
+        freed=[FreedTaskOut(task_id=t.task_id, title=t.title) for t in c.freed],
+        held=[_held_out(t) for t in c.held],
+    )
+
+
+async def session_closes(ctx: OpCtx, now: dt.datetime) -> list[SessionCloseOut]:
+    """Read with the rows by every surface that shows them (``sessions.list``,
+    ``attention.today``), so that a row that went and what became of it come
+    in one answer."""
+    return [
+        _close_out(c)
+        for c in await messages_svc.closes(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, now=now
+        )
+    ]
 
 
 def session_row(v: svc.SessionView, *, is_person: bool) -> SessionRowOut:
@@ -676,16 +752,7 @@ def session_row(v: svc.SessionView, *, is_person: bool) -> SessionRowOut:
         opened_at=v.opened_at,
         heard_at=v.heard_at,
         group=v.group,
-        held=[
-            HeldTaskOut(
-                task_id=t.task_id,
-                title=t.title,
-                expires_at=t.expires_at,
-                idle_since=t.idle_since,
-                stale=t.stale,
-            )
-            for t in v.held
-        ],
+        held=[_held_out(t) for t in v.held],
         turn=None
         if v.turn is None
         else TurnOut(
@@ -748,6 +815,7 @@ async def list_(ctx: OpCtx, p: SessionsListIn) -> SessionsPage:
         stale_hold_after_seconds=int(svc.STALE_HOLD_AFTER.total_seconds()),
         now=now,
         alerts=await svc.alert_level(ctx.session, org_id=ctx.org_id, user_id=ctx.actor_id),
+        closes=await session_closes(ctx, now),
     )
 
 

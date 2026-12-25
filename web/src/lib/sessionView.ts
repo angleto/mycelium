@@ -33,7 +33,10 @@ function since(iso: string | null | undefined, nowMs: number): number {
 /** What the row is called. Never an id: a session is named by the project
  * it works on, then by what its host or its worker calls it, then by the
  * machine, and only then by what it is not ("a session"). */
-export function sessionName(r: SessionRow, t: TFunction): string {
+export function sessionName(
+  r: Pick<SessionRow, 'project' | 'title' | 'label' | 'machine'>,
+  t: TFunction,
+): string {
   return r.project || r.title || r.label || r.machine || t('sessions.unnamed')
 }
 

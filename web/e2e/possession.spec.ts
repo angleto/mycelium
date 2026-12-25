@@ -19,10 +19,10 @@ import { authedApi } from './api'
 // interface (nor should there be -- it is what an agent session does at
 // startup).
 
-async function login(page: Page) {
+async function login(page: Page, email = EMAIL, password = PASSWORD) {
   await page.goto('/login')
-  await page.locator('input[type=email]').fill(EMAIL)
-  await page.locator('input[type=password]').fill(PASSWORD)
+  await page.locator('input[type=email]').fill(email)
+  await page.locator('input[type=password]').fill(password)
   await page.locator('button[type=submit]').click()
   await page.waitForURL('**/today', { timeout: 15_000 })
 }
@@ -224,6 +224,73 @@ test('the board says which cards are taken, and by which session', async ({ page
         headers: api.headers,
         data: { expected_version: freeVersion },
       })
+    }
+    await api.ctx.dispose()
+  }
+})
+
+// A refusal is said beside the button and announced, with its reason (task
+// 32f751d7). The person is an owner when the page opens and no longer when they
+// press: the page cannot know, so the server's answer is what they read.
+// Reloaded, the page knows, and names who can do it instead of offering it.
+test('a refused take back says why beside the button', async ({ page }) => {
+  const api = await authedApi()
+  const run = Date.now()
+  const email = `e2e-owner-${run}@example.com`
+  const password = 'E2eOwnerPw12345'
+  const asOwner = { ...api.headers, 'X-Workspace-Role': 'owner' }
+  const label = `held-${run}`
+  let workerId = ''
+  try {
+    const up = await api.ctx.post('/auth/signup', { data: { email, password } })
+    expect(up.ok(), await up.text()).toBeTruthy()
+    const added = await api.ctx.post('/workspaces/me/members', {
+      headers: asOwner,
+      data: { email, role: 'owner' },
+    })
+    expect(added.ok(), await added.text()).toBeTruthy()
+    const member = ((await added.json()) as { user_id: string; email: string }[]).find(
+      (m) => m.email === email,
+    )!
+    const worker = await api.ctx.post('/tasks/workers', { headers: api.headers, data: { label } })
+    workerId = ((await worker.json()) as { id: string }).id
+    const task = await api.ctx.post('/tasks', {
+      headers: api.headers,
+      data: { title: `refused-e2e-${run}` },
+    })
+    const taskId = ((await task.json()) as { id: string }).id
+    const lease = await api.ctx.post(`/tasks/${taskId}/leases`, {
+      headers: api.headers,
+      data: { worker_id: workerId },
+    })
+    expect(lease.ok(), await lease.text()).toBeTruthy()
+
+    await login(page, email, password)
+    // The link names the workspace, as the one in a message does.
+    await page.goto(`/tasks/${taskId}?workspace=${api.workspaceId}`)
+    const back = page.getByRole('button', { name: /^(Take it back|Riprendilo)/ })
+    await expect(back).toBeVisible({ timeout: 30_000 })
+
+    const demoted = await api.ctx.patch(`/workspaces/me/members/${member.user_id}`, {
+      headers: asOwner,
+      data: { role: 'member' },
+    })
+    expect(demoted.ok(), await demoted.text()).toBeTruthy()
+    const [answer] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(`/tasks/${taskId}/leases/preempt`)),
+      back.click(),
+    ])
+    expect(answer.status()).toBe(403)
+    const why = /^(Only an owner of the workspace can|Solo un proprietario del workspace può)/
+    await expect(back.locator('..').getByRole('alert')).toContainText(why)
+    await expect(page.getByRole('status').filter({ hasText: label })).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByText(why)).toBeVisible({ timeout: 30_000 })
+    await expect(back).toHaveCount(0)
+  } finally {
+    if (workerId) {
+      await api.ctx.post(`/tasks/workers/${workerId}/close`, { headers: api.headers, data: {} })
     }
     await api.ctx.dispose()
   }

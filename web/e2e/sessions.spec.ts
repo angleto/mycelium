@@ -32,13 +32,13 @@ interface Host {
    *  your_turn. */
   turn: (exchange: { prompt?: string; reply?: string }) => Promise<void>
   /** What a relay that can end its session does with a close: take it,
-   *  end the process (nothing to end here), say it is done. */
-  carryOutClose: () => Promise<boolean>
+   *  end the process (nothing to end here), say it is done, or why not. */
+  carryOutClose: (failure?: string) => Promise<boolean>
   /** What a relay does (docs/adr/0079): take the next message, say it arrived. */
   deliver: () => Promise<string | null>
   /** What the agent inside the session does: open its worker with the
    *  session's key, then take a task it creates under that title. */
-  hold: (title: string) => Promise<void>
+  hold: (title: string) => Promise<string>
   close: () => Promise<void>
 }
 
@@ -95,6 +95,7 @@ async function hostSession(
         data: { worker_id: workerId },
       })
       expect(lease.ok(), await lease.text()).toBeTruthy()
+      return taskId
     },
     report: async (attention, blockedOn) => {
       const r = await ctx.post('/sessions/report', {
@@ -115,7 +116,7 @@ async function hostSession(
       })
       expect(r.ok(), await r.text()).toBeTruthy()
     },
-    carryOutClose: async () => {
+    carryOutClose: async (failure) => {
       const claimed = await ctx.post('/sessions/messages/claim', {
         headers: hooks,
         data: { session_id: id, kinds: ['text', 'close'] },
@@ -126,7 +127,7 @@ async function hostSession(
       if (message === null || message.kind !== 'close') return false
       const settled = await ctx.post('/sessions/messages/outcome', {
         headers: hooks,
-        data: { message_id: message.id, delivered: true },
+        data: { message_id: message.id, delivered: !failure, failure: failure ?? null },
       })
       expect(settled.ok(), await settled.text()).toBeTruthy()
       return true
@@ -288,13 +289,84 @@ test('the row shows what the last turn asked and answered, and a close from the 
     await expect(turn).not.toContainText('Shall I start CI now')
     await expect(turn).not.toContainText('Deliver the task.')
 
-    // Close, confirmed; the relay carries it out, and the row leaves the page.
+    // Close, confirmed. The row says it was asked; the relay cannot, and the
+    // row says why; asked again, the relay carries it out, and the page says
+    // that the session is closed and which task that freed (task 32f751d7).
+    const title = `Held by ${project}`
+    await host.hold(title)
+    const said = row.getByRole('status')
     await row.getByRole('button', { name: new RegExp(`^(Close|Chiudi) ${project}$`) }).click()
     const confirm = row.getByRole('group', { name: new RegExp(`^(Close|Chiudi) ${project}$`) })
     await expect(confirm).toContainText('e2e-box')
     await confirm.getByRole('button', { name: /^(Close it|Chiudila)$/ }).click()
-    await expect.poll(() => host.carryOutClose(), { timeout: 20_000 }).toBe(true)
-    await expect(page.getByRole('listitem').filter({ hasText: project })).toHaveCount(0, {
+    await expect(said).toContainText(/(Close requested at|Chiusura richiesta alle)/)
+    await expect(said).toBeFocused()
+    expect(await host.carryOutClose('still_running')).toBe(true)
+    await expect(said).toContainText(/(did not stop when asked|non si è fermato alla richiesta)/, {
+      timeout: 30_000,
+    })
+    await row.getByRole('button', { name: new RegExp(`^(Close|Chiudi) ${project}$`) }).click()
+    await confirm.getByRole('button', { name: /^(Close it|Chiudila)$/ }).click()
+    await expect(said).toContainText(/(Close requested at|Chiusura richiesta alle)/)
+    expect(await host.carryOutClose()).toBe(true)
+    const closed = page
+      .getByRole('list', { name: /^(Sessions just closed|Sessioni appena chiuse)$/ })
+      .getByRole('listitem')
+      .filter({ hasText: project })
+    await expect(closed).toContainText(/(It freed one task|Ha liberato un task)/, {
+      timeout: 30_000,
+    })
+    await expect(closed.getByRole('link', { name: title })).toBeVisible()
+    await expect(page.locator('li.sessionrow').filter({ hasText: project })).toHaveCount(0)
+  } finally {
+    await host.close()
+  }
+})
+
+// The role chip is left as it is after a login: the person acts as a member of
+// the workspace they own (task 32f751d7). On the page of 983e654b the server
+// answered 403 here, and the task stayed held.
+test('the owner takes a held task back, and reads beside the button that it is free', async ({
+  page,
+}) => {
+  const project = `e2e-back-${Date.now()}`
+  const host = await hostSession(project)
+  const { ctx, headers } = await authedApi()
+  try {
+    const taskId = await host.hold(`Held by ${project}`)
+    await login(page)
+    await page.goto(`/tasks/${taskId}`)
+    const said = page.getByRole('status').filter({ hasText: `e2e-${project}` })
+    await expect(said).toContainText(/^(Held by|Tenuto da)/, { timeout: 30_000 })
+
+    const back = page.getByRole('button', { name: /^(Take it back|Riprendilo)/ })
+    const [answer] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith(`/tasks/${taskId}/leases/preempt`)),
+      back.click(),
+    ])
+    expect(answer.status()).toBe(200)
+    expect(((await answer.json()) as { release_reason: string }).release_reason).toBe('preempted')
+    await expect(said).toContainText(/(The task is free|Il task è libero)/)
+    await expect(back).toHaveCount(0)
+    const leases = await ctx.get(`/tasks/${taskId}/leases`, { headers })
+    expect(await leases.json()).toEqual([])
+  } finally {
+    await ctx.dispose()
+    await host.close()
+  }
+})
+
+test('a held task leads to the session that holds it in one step', async ({ page }) => {
+  const project = `e2e-lead-${Date.now()}`
+  const host = await hostSession(project)
+  try {
+    const taskId = await host.hold(`Held by ${project}`)
+    await login(page)
+    await page.goto(`/tasks/${taskId}`)
+    await page
+      .getByRole('link', { name: /^(Open its session|Apri la sua sessione)$/ })
+      .click({ timeout: 30_000 })
+    await expect(page.locator('li.sessionrow').filter({ hasText: project })).toBeFocused({
       timeout: 30_000,
     })
   } finally {

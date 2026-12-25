@@ -65,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.agent_session import AgentSession
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
@@ -1747,6 +1748,29 @@ def idle_since(lease: TaskLease) -> dt.datetime | None:
     """
     after = dt.timedelta(seconds=get_settings().task_lease_idle_seconds)
     return lease.idle_since(dt.datetime.now(dt.UTC), after)
+
+
+async def sessions_for(
+    session: AsyncSession, leases: Sequence[TaskLease]
+) -> dict[uuid.UUID, uuid.UUID]:
+    """The open session each lease's holder joined, by lease id, for the
+    leases whose holder joined one: the way from a held task to what can be
+    done about its holder. One query whatever the page."""
+    holders = {x.holder_worker_id for x in leases if x.holder_worker_id is not None}
+    if not holders:
+        return {}
+    joined: dict[uuid.UUID, uuid.UUID] = dict(
+        (
+            await session.execute(
+                select(AgentWorker.id, AgentSession.id)
+                .join(AgentSession, AgentSession.id == AgentWorker.session_id)
+                .where(AgentWorker.id.in_(holders), AgentSession.closed_at.is_(None))
+            )
+        )
+        .tuples()
+        .all()
+    )
+    return {x.id: joined[x.holder_worker_id] for x in leases if x.holder_worker_id in joined}
 
 
 async def labels_for(session: AsyncSession, leases: Sequence[TaskLease]) -> dict[uuid.UUID, str]:
