@@ -233,13 +233,13 @@ async def test_a_reopened_task_is_other_work() -> None:
 
 
 async def test_the_queue_passes_over_it() -> None:
-    """The decided tasks are the older ones, so the head of the queue, and
-    more than a pull tries again after a refused take: left to the refusal,
-    they would hide the free one behind them."""
+    """The decided tasks are the newest, so the head of the queue, and more
+    than a pull tries again after a refused take: left to the refusal, they
+    would hide the free one behind them."""
     o = await _org()
+    free = await o.task()
     tries = leases_svc._PULL_ATTEMPTS + leases_svc._PULL_REFUSALS
     decided, *others = [await o.task() for _ in range(tries)]
-    free = await o.task()
     decision = await _decide(o, decided)
     await _decide(o, *others)
     assert await _pull(o, await o.worker("one")) == free
