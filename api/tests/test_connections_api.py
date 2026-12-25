@@ -14,6 +14,7 @@ import uuid
 from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
+from mycelium_core.services.connections import READING_ORDER
 
 
 async def _signup(c: AsyncClient) -> dict[str, str]:
@@ -88,6 +89,11 @@ async def test_connect_from_a_note_and_read_from_both_ends_with_scopes() -> None
         }
         assert ("subtask_of", "out", "task") in task_choices
         assert not any(r == "subtask_of" and k == "note" for r, _, k in task_choices)
+        # Offered in the order the rows are read in. Seen failing on 43441f6e,
+        # where "related" came first and each "in" before its "out".
+        offered = [(x["relation"], x["direction"]) for x in from_task["choices"]]
+        order = [(r.value, d.value) for r, d in READING_ORDER]
+        assert offered == sorted(offered, key=order.index)
 
         notes_only = await _assistant(c, h, ["notes:read", "notes:write"])
         refused = await c.get(

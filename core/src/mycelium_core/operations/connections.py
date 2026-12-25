@@ -90,10 +90,11 @@ def _choices(kind: ItemKind) -> list[ConnectionChoice]:
             out.add((relation, Direction.out, dst))
         if dst is kind:
             out.add((relation, Direction.in_, src))
-    order = {r: i for i, r in enumerate(Relation)}
     return [
         ConnectionChoice(relation=r, direction=d, other_kind=k)
-        for r, d, k in sorted(out, key=lambda x: (order[x[0]], x[1].value, x[2].value))
+        for r, d in connections_svc.READING_ORDER
+        for k in sorted(ItemKind, key=lambda k: k.value)
+        if (r, d, k) in out
     ]
 
 

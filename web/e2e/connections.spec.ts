@@ -34,7 +34,7 @@ test('two notes are connected from one page, read from both, and disconnected', 
   const a = await createNote(`conn A ${stamp}`)
   const b = await createNote(`conn B ${stamp}`)
   await login(page)
-  // The interface language follows the browser; the test reads both.
+  // The interface language is a setting of the person; the test reads both.
   await page.goto(`/notes/${a}`)
   const panel = page.locator('.connections')
   await expect(panel).toBeVisible()
