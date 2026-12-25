@@ -417,10 +417,12 @@ async def _meter_io(tool: str, request: Any, result: Any) -> None:
 #: it is the capability tools' id) and ``seed`` (the note the note-graph walk
 #: starts from), which reads like a parameter and is an id. Every other
 #: uuid-parsed argument on this surface -- ``tag_id``, ``part_id``,
-#: ``comment_id``, ``annotation_id``, ``blob_id``, ``revision_id``,
-#: ``worker_id``, ``budget_id``, ``project_id``, ``user_id`` and the rest -- is
-#: a kind ``resolve_prefix`` cannot expand, and those are exactly the ids this
-#: surface never shortens either. The two halves agree by construction.
+#: ``comment_id``, ``annotation_id``, ``revision_id``, ``worker_id``,
+#: ``budget_id``, ``project_id``, ``user_id`` and the rest -- is a kind
+#: ``resolve_prefix`` cannot expand, and this surface never shortens one either.
+#: ``blob_id`` is expanded and never shortened: a memory is cited by its first
+#: eight digits (docs/adr/0135), while a hit of a search may be the index of a
+#: note, which no code names.
 _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
     "task_id": ("task",),
     "parent_task_id": ("task",),
@@ -447,6 +449,11 @@ _PREFIX_ARGS: dict[str, tuple[str, ...]] = {
     # (``garden_classify`` / ``garden_apply``).
     "seed": ("note",),
     "node_id": ("note",),
+    "blob_id": ("memory",),
+    # memory_consolidate, and the memories a handoff rests on: lists, expanded
+    # element by element.
+    "blob_ids": ("memory",),
+    "memory_ids": ("memory",),
 }
 
 #: The same thing for arguments whose kind is decided by a SIBLING argument:
@@ -497,8 +504,9 @@ _ROW_LIST_KEYS: frozenset[str] = frozenset({"items", "hits", "open_tasks"})
 #: the TOP level of the result, or in the rows of a top-level list named by
 #: ``_ROW_LIST_KEYS``. Nothing deeper is touched, which is the rule that keeps
 #: ``get_note``'s ``parts[].id`` (a part) and ``memory_search``'s
-#: ``hits[].blob.id`` (a blob) full -- neither kind can be resolved back from a
-#: prefix, and a short id nobody can expand is data loss rather than economy.
+#: ``hits[].blob.id`` (a blob) full: a part, and a blob that indexes a note or a
+#: task, cannot be resolved back from a prefix, and a short id nobody can expand
+#: is data loss rather than economy.
 #:
 #: A tool missing from this list keeps emitting full uuids, which still work
 #: everywhere. That is the property that makes the list safe to be incomplete:
@@ -626,9 +634,6 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("link", "backlink", "relation", "resolve", "prefix", "suggest", "graph", "dependency"),
     ),
     ("time", ("timer", "time_entry", "report")),
-    # "recompute" intentionally dropped from calendar: recompute_schedule
-    # still matches via "schedule", and keeping it here used to steal
-    # memory_recompute_tiers into the calendar domain.
     ("calendar", ("event", "calendar", "holiday", "schedule")),
     # The workers and sessions agents work in (docs/adr/0078). The session
     # read is registry-bound and declares its domain; the worker tools are

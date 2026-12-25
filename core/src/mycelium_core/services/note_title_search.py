@@ -211,14 +211,11 @@ async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
             org_id=org_id,
             project_id=await note_search.project_of_note(session, note_id=note_id),
             namespace="note",
-            tier="hot",
             text=title,
             fts_language=detect_fts_language(title),
             embedding=chunk.vector,
             model_id=chunk.model_id,
             dim=EMBED_DIM,
-            access_count=1,
-            last_accessed_at=dt.datetime.now(tz=dt.UTC),
         )
     )
     # The blob first, then what points at it: there is no relationship between

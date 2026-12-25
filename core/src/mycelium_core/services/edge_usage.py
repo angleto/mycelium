@@ -43,9 +43,8 @@ older than the window — they can never contribute again and the table
 stays bounded by the org's search rate. Rows inside the window are kept
 and re-folded on every run (full replace ⇒ ageing-out pairs disappear,
 idempotent for a fixed ``now``). ``decay_score`` is the recency-weighted
-magnitude ``Σ 0.5^(age_days/half_life)`` over the window's traversals
-(the ``memory.recompute_tier`` form), so one fresh co-retrieval scores
-1.0 and a window-edge one ~0.13.
+magnitude ``Σ 0.5^(age_days/half_life)`` over the window's traversals,
+so one fresh co-retrieval scores 1.0 and a window-edge one ~0.13.
 
 Probe traffic (the eval harness) writes no trace by construction
 (Fase 0); the aggregation still filters ``is_probe`` so the flagged-not-
@@ -72,8 +71,8 @@ from mycelium_core.services.note_effective import effective_note_clause
 # Rolling lookback, same season framing as COACTIVITY_WINDOW_DAYS: the
 # live weave is shaped by the recent past, not ancient searches.
 EDGE_USAGE_WINDOW_DAYS = 90
-# Half-life of a traversal's contribution to ``decay_score`` (the
-# ``recompute_tier`` default): a month-old co-retrieval counts half.
+# Half-life of a traversal's contribution to ``decay_score``: a month-old
+# co-retrieval counts half.
 EDGE_USAGE_HALF_LIFE_DAYS = 30.0
 # A trace resolving to more distinct notes than this is not a focused
 # search result being worked with (some future stage re-ordering or a

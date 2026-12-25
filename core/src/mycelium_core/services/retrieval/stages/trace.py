@@ -1,9 +1,9 @@
 """Retrieval-trace stage (Fase 0 of the search-informed graph, task
-561c6aca). Side-effect only -- candidates pass through unchanged, like
-``AccessCounterStage`` -- mounted LAST so it sees exactly the hits the
-caller gets. One append-only INSERT per search (ids + ranks, no reads,
-no content): the raw signal the offline Phase-2 aggregation
-(``refresh_edge_usage``) turns into ``note_edge_usage`` pair counters.
+561c6aca). Side-effect only -- candidates pass through unchanged --
+mounted LAST so it sees exactly the hits the caller gets. One append-only
+INSERT per search (ids + ranks, no reads, no content): the raw signal the
+offline Phase-2 aggregation (``refresh_edge_usage``) turns into
+``note_edge_usage`` pair counters.
 
 Not mounted at all for probe traffic (the eval harness) so measurement
 runs never forge search demand, and gated by

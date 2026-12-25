@@ -30,7 +30,7 @@ from mycelium_mcp import tool_scopes
 from mycelium_mcp.op_tools import PROPOSE_NOTE, PROPOSE_SCOPE, TOOL_FIXED, TOOL_OPERATIONS
 from mycelium_mcp.row_pages import CURSOR_ARG
 from mycelium_mcp.step_key_arg import STEP_KEY_ARG
-from mycelium_mcp.worker_arg import WORKER_ARG
+from mycelium_mcp.worker_arg import RECALLS, WORKER_ARG
 
 #: Operations that should be reachable on a surface and are not yet, with
 #: what is missing.
@@ -78,13 +78,14 @@ def _extras(name: str, op: ops.Operation) -> set[str]:
     A write also takes the registry's ``idempotency_key``, an executor's step
     key (task 3aa8edfe), which no REST twin takes yet. A read whose answer can
     hold a list takes the ``cursor`` its cut rows go on by (docs/adr/0064),
-    where the operation has none: REST answers the rows whole."""
+    where the operation has none: REST answers the rows whole. A read that
+    records what it gave takes ``worker_id`` as a write does."""
     extra = _EXTRAS.get(name, set())
     if op.kind is ops.Kind.READ:
         tool = _tools()[name]
-        return extra | (
-            {CURSOR_ARG} if getattr(tool.fn, "__rows_cursor__", None) == "added" else set()
-        )
+        if getattr(tool.fn, "__rows_cursor__", None) == "added":
+            extra = extra | {CURSOR_ARG}
+        return extra | {WORKER_ARG} if name in RECALLS else extra
     if STEP_KEY_ARG not in op.params.model_fields:
         extra = extra | {STEP_KEY_ARG}
     if WORKER_ARG in op.params.model_fields:
@@ -713,7 +714,6 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/memory/migrate-embeddings"),
         ("GET", "/memory/migration-status"),
         ("POST", "/memory/rechunk"),
-        ("POST", "/memory/recompute-tier"),
         ("POST", "/memory/search"),
         ("GET", "/memory/status"),
         ("POST", "/mfa/activate"),
@@ -1084,7 +1084,6 @@ UNBOUND_TOOLS: frozenset[str] = frozenset(
         "memory_get_blob",
         "memory_migrate",
         "memory_migration_status",
-        "memory_recompute_tiers",
         "memory_search",
         "memory_status",
         "memory_write",

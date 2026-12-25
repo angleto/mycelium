@@ -132,7 +132,13 @@ function useBar(
   }
 }
 
-const GLYPH: Record<RefKind, string> = { task: '✓', note: '◆', tag: '#', user: '@' }
+const GLYPH: Record<RefKind, string> = {
+  task: '✓',
+  note: '◆',
+  memory: '❖',
+  tag: '#',
+  user: '@',
+}
 
 function useTarget(code: string, kind: RefKind | null): Resolved {
   const key = `${kind ?? ''}:${code}`
@@ -164,11 +170,11 @@ function useTarget(code: string, kind: RefKind | null): Resolved {
 function copyText(t: Target, written: RefKind | null): string {
   if (t.kind === 'user') return written === 'user' ? `@user:${t.handle}` : `@${t.handle}`
   if (t.kind === 'tag') return formatAtRef(t.id, 'tag')
-  return formatAtRef(t.id, written === 'task' || written === 'note' ? written : null)
+  return formatAtRef(t.id, written === t.kind ? written : null)
 }
 
 export type EntityRefProps = {
-  /** The hex code for a task, a note or a tag; the handle for a person. */
+  /** The hex code for a task, a note, a memory or a tag; the handle for a person. */
   code: string
   /** The type written before the code, or null for the short form. */
   kind?: RefKind | null

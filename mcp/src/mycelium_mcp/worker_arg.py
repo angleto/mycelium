@@ -1,4 +1,5 @@
-"""The ``worker_id`` argument of every MCP tool that writes (docs/adr/0115).
+"""The ``worker_id`` argument of every MCP tool that writes (docs/adr/0115), and
+of the reads that record what they gave (:data:`RECALLS`).
 
 Several sessions share one credential, and the worker the server minted for
 each (``worker_open``) is the only thing that tells them apart. Since the
@@ -62,6 +63,14 @@ WORKER_DOC = (
     "its comments is refused; any other write names no session."
 )
 
+#: The reads that take the argument too: what they give from the memory is
+#: recorded with the session it was given to, and so with the task that session
+#: holds (docs/adr/0135). Left out, the record names no session.
+RECALLS: frozenset[str] = frozenset({"memory_get_blob", "memory_recall", "memory_search", "search"})
+RECALL_WORKER_DOC = (
+    "Your worker_open id: what you are given is recorded as recalled for the task you hold."
+)
+
 #: The worker the current tool call named, for ``server._tenant``.
 _WORKER: ContextVar[uuid.UUID | None] = ContextVar("_WORKER", default=None)
 
@@ -99,7 +108,7 @@ def writes(name: str, annotations: ToolAnnotations | None) -> bool:
     return not all(k.endswith(":read") for k in keys)
 
 
-def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
+def with_worker(fn: Callable[..., Any], doc: str = WORKER_DOC) -> Callable[..., Any]:
     """``fn`` with a keyword-only ``worker_id`` that sets the call's worker.
 
     A tool that declares ``worker_id`` itself keeps its parameter, and its
@@ -122,7 +131,7 @@ def with_worker(fn: Callable[..., Any]) -> Callable[..., Any]:
             # 176,863 bytes before the argument: 40,260 more for that form,
             # 33,000 for this one). Empty is "none named".
             default="",
-            annotation=Annotated[str, Field(description=WORKER_DOC)],
+            annotation=Annotated[str, Field(description=doc)],
         )
         params = list(sig.parameters.values())
         at = len(params)
@@ -229,11 +238,12 @@ class Registry(ClosedArgsFastMCP):
             # The step key inside the worker: the session the keyed call
             # opens must already know the worker it writes as. A read takes
             # the cursor its cut lists go on by instead (``row_pages``).
-            tool_fn = (
-                with_worker(with_step_key(fn, tool_name))
-                if writes(tool_name, annotations)
-                else with_cursor(fn, answer=getattr(fn, "__answer__", None))
-            )
+            if writes(tool_name, annotations):
+                tool_fn = with_worker(with_step_key(fn, tool_name))
+            else:
+                tool_fn = with_cursor(fn, answer=getattr(fn, "__answer__", None))
+                if tool_name in RECALLS:
+                    tool_fn = with_worker(tool_fn, RECALL_WORKER_DOC)
             register(tool_fn)
             # The rendered callable: a Python caller of a tool (a test, an
             # evaluation scenario) reads what a client reads.
@@ -244,6 +254,8 @@ class Registry(ClosedArgsFastMCP):
 
 
 __all__ = [
+    "RECALLS",
+    "RECALL_WORKER_DOC",
     "WORKER_ARG",
     "WORKER_DOC",
     "Registry",

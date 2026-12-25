@@ -1,5 +1,5 @@
 """``GET /lookup/{prefix}`` — resolve a UUID prefix to one or more
-entities (task / note). Powers the markdown prefix chip in the SPA
+entities (task / note / memory). Powers the markdown prefix chip in the SPA
 renderer and the short-URL routes ``/n/<prefix>`` and ``/t/<prefix>``.
 
 Tenant-scoped via ``tenant_ctx``; the resolver inherits RLS so it can
@@ -42,7 +42,7 @@ class LookupOut(BaseModel):
     matches: list[LookupMatchOut]
 
 
-_ROUTE = {"task": "/tasks/{}", "note": "/notes/{}"}
+_ROUTE = {"task": "/tasks/{}", "note": "/notes/{}", "memory": "/memory?blob={}"}
 #: A proposal is not openable on /notes; it is read and decided here.
 _REVIEW_ROUTE = "/garden/review/{}"
 
@@ -54,7 +54,7 @@ def _kinds_csv(value: str | None) -> tuple[str, ...]:
     if not value:
         return ("task", "note")
     out = tuple(k.strip().lower() for k in value.split(",") if k.strip())
-    valid = tuple(k for k in out if k in ("task", "note"))
+    valid = tuple(k for k in out if k in _ROUTE)
     return valid or ("task", "note")
 
 

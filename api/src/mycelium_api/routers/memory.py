@@ -1,5 +1,5 @@
 """Memory router: write, hybrid search (retrieval-as-tool), get, GDPR
-erase, consolidate, tier recompute, tag curation. Thin adapter
+erase, consolidate, tag curation. Thin adapter
 (docs/adr/0001, 0003, 0005, 0016, 0101, FR-8). The workspace is
 the boundary, enforced by the database (ADR-0101); the project is a
 filter applied in the service (ADR-0123) and tags are another; the
@@ -28,13 +28,14 @@ from mycelium_api.schemas import (
     MemoryWriteOut,
     TagBrief,
     TagRefIn,
-    TierCountsOut,
 )
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.embedder import embedder_available
 from mycelium_core.models.memory_blob import MemoryBlob
+from mycelium_core.models.memory_exposure import RecallSurface
 from mycelium_core.models.tag import Tag
 from mycelium_core.services import memory as svc
+from mycelium_core.services import memory_exposures
 from mycelium_core.services.task_search import entities_of_blobs
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/memory", tags=["memory"])
@@ -61,14 +62,12 @@ def _blob_out(
         id=b.id,
         project_id=b.project_id,
         namespace=b.namespace,
-        tier=b.tier,
         text=text[:snippet_chars] if truncated else text,
         text_truncated=truncated,
         text_chars=len(text) if truncated else None,
         summary=b.summary,
         model_id=b.model_id,
         dim=b.dim,
-        access_count=b.access_count,
         cluster_id=b.cluster_id,
         created_by=b.created_by,
         origin_model_id=b.origin_model_id,
@@ -149,6 +148,12 @@ async def search(
         channel_tag_id=body.channel_tag_id,
         channel_key=body.channel_key,
         created_by=body.created_by,
+    )
+    await memory_exposures.served(
+        ctx.session,
+        org_id=ctx.org_id,
+        surface=RecallSurface.memory_search,
+        blob_ids=[h.blob.id for h in hits],
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[h.blob.id for h in hits])
     origins = await svc.origin_project_names(ctx.session, [h.blob for h in hits])
@@ -242,6 +247,7 @@ async def get_blob(
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> MemoryBlobOut:
     blob = await svc.get_blob(ctx.session, org_id=ctx.org_id, blob_id=blob_id)
+    await memory_exposures.opened(ctx.session, org_id=ctx.org_id, blob_id=blob.id)
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
     return _blob_out(blob, tagmap.get(blob.id))
 
@@ -324,17 +330,9 @@ async def detach_blob_tag(
     )
 
 
-@router.post("/recompute-tier", response_model=TierCountsOut)
-async def recompute_tier(
-    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> TierCountsOut:
-    counts = await svc.recompute_tier(ctx.session, org_id=ctx.org_id)
-    return TierCountsOut(hot=counts["hot"], warm=counts["warm"], cold=counts["cold"])
-
-
 # Bound to the operation registry (ADR-0068): the same operations the MCP tools
-# ``memory_recall``, ``memory_reach_set`` and ``memory_history`` serve (task
-# 53d0e70c, ADR-0123).
+# ``memory_recall``, ``memory_reach_set``, ``memory_history`` and
+# ``memory_exposures`` serve (task 53d0e70c, ADR-0123, ADR-0135).
 bind_route(
     router,
     "GET",
@@ -345,3 +343,4 @@ bind_route(
 )
 bind_route(router, "POST", "/reach", "memory.reach.set", name="memory_reach_set")
 bind_route(router, "GET", "/{blob_id}/history", "memory.history", name="memory_history")
+bind_route(router, "GET", "/exposures", "memory.exposures", name="memory_exposures")

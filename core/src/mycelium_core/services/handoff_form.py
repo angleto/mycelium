@@ -150,7 +150,7 @@ class HandoffIn(BaseModel):
     memory_ids: list[uuid.UUID] = Field(
         default_factory=list,
         max_length=50,
-        description="The memories this handoff relies on, by full id. If the work is sent back, "
+        description="The memories this handoff relies on, by id. If the work is sent back, "
         "a new session is given this handoff only together with them and the work note.",
     )
 

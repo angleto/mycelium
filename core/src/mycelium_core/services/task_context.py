@@ -88,6 +88,7 @@ from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.contract import RevisionAuthor
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import MemoryBlob
+from mycelium_core.models.memory_exposure import RecallSurface
 from mycelium_core.models.tag import TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
@@ -102,13 +103,14 @@ from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import memory as memory_svc
+from mycelium_core.services import memory_exposures
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.billing import BYTES_PER_TOKEN, estimate_tokens
 from mycelium_core.services.idempotency import round_claims, step_key_form
-from mycelium_core.services.quoting import frame, short
+from mycelium_core.services.quoting import frame, gives, short
 from mycelium_core.services.rbac import require_role
 from mycelium_core.services.verifications import AssertionOutcome
 from mycelium_core.text_window import TextKind
@@ -282,9 +284,16 @@ class TaskContext(BaseModel):
     # reader that takes one text (the start of a session): what the budget
     # was spent on, so it fits as the answer does.
     _one_text: str = PrivateAttr(default="")
+    # The memories whose text it gives, in the order it gives them, for
+    # whoever hands it to a reader (``memory_exposures``): not the ones it
+    # found and left out for the budget.
+    _memories: tuple[uuid.UUID, ...] = PrivateAttr(default=())
 
     def one_text(self) -> str:
         return self._one_text
+
+    def memories(self) -> tuple[uuid.UUID, ...]:
+        return self._memories
 
     def wire_bound(self) -> int:
         """The most it can take on the wire, in bytes: its budget in the
@@ -313,6 +322,8 @@ class _Quote:
     # the kind: what stands for all of them when they are too many to list
     # one by one. None for the piece's own call.
     rest: tuple[str, str] | None = None
+    # The memory it is, when it is one.
+    memory_id: uuid.UUID | None = None
 
 
 @dataclass(slots=True)
@@ -1121,7 +1132,7 @@ async def _incoming(
 
 def _memory_quote(entry: memory_svc.RecallEntry, blob: MemoryBlob) -> _Quote:
     origin = f"memory {entry.id}" + (f" from {short(entry.origin)}" if entry.origin else "")
-    return _Quote(entry.text, origin, entry.author, blob.created_at)
+    return _Quote(entry.text, origin, entry.author, blob.created_at, memory_id=blob.id)
 
 
 async def _memory(
@@ -1550,6 +1561,17 @@ class _Assembly:
     def sections(self) -> list[ContextSection]:
         return list(dict.fromkeys(self._draft.pieces[i].section for i in self._in_order()))
 
+    def memories(self) -> tuple[uuid.UUID, ...]:
+        """The memories of which some text is given, read from what is given:
+        a piece may be cut before the last of its quotes."""
+        pieces = self._draft.pieces
+        return tuple(
+            q.memory_id
+            for i in self._in_order()
+            for q in pieces[i].quotes
+            if q.memory_id is not None and gives(self._given[i], q.what)
+        )
+
     def incoming(self) -> set[uuid.UUID]:
         ids = (self._draft.pieces[i].incoming_id for i in self._given)
         return {x for x in ids if x is not None}
@@ -1762,7 +1784,9 @@ async def compose_task_context(
 ) -> TaskContext:
     """The context of one task for the worker that asks, taking nothing and
     consuming nothing. ``scopes``: what the credential may read, None for one
-    that is not narrowed; a section it may not read is left out and named."""
+    that is not narrowed; a section it may not read is left out and named.
+    Whoever gives it to a reader notes the memories it gives
+    (``TaskContext.memories``)."""
     context, _given = await _compose(
         session,
         org_id=org_id,
@@ -1812,6 +1836,13 @@ async def on_take(
         await coordination_svc.mark_incoming_consumed(
             session, org_id=org_id, actor_id=actor_id, task_id=lease.task_id, only=given
         )
+    await memory_exposures.served(
+        session,
+        org_id=org_id,
+        surface=RecallSurface.task_context,
+        blob_ids=context.memories(),
+        task_id=lease.task_id,
+    )
     return context
 
 
@@ -1886,6 +1917,7 @@ def _assemble(
         next_step=next_step,
     )
     context._one_text = made.one_text()
+    context._memories = made.memories()
     return context, made.incoming()
 
 

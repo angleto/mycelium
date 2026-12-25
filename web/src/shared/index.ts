@@ -32,8 +32,8 @@ export type { paths, components, operations } from './schema'
 export type { ApiError } from './errors'
 export { errCode, errMessage, errParam } from './errors'
 
-export type { LookupMatch, LookupOut, LookupOpts } from './prefix'
-export { RESOLVE_ID, findAtRefs, findHandleRefs, formatAtRef, isPrefixCandidate, isFullUuid, lookupCacheKey, lookupPath } from './prefix'
+export type { LookupKind, LookupMatch, LookupOut, LookupOpts } from './prefix'
+export { RESOLVE_ID, findAtRefs, findHandleRefs, formatAtRef, isPrefixCandidate, isFullUuid, lookupCacheKey, lookupPath, referenceLookup } from './prefix'
 export type { AtKind, AtRef, HandleRef } from './prefix'
 
 export type { RecentRef, RecentResolution } from './recents'

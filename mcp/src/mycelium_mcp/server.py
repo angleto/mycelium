@@ -54,6 +54,7 @@ from mycelium_core.models.executor import Executor, ExecutorKind
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.invoice import Invoice, InvoiceLine, InvoiceLineAltriDati, InvoiceState
 from mycelium_core.models.memory_blob import MemoryBlob
+from mycelium_core.models.memory_exposure import RecallSurface
 from mycelium_core.models.note import Note, NoteKind, NoteTurn
 from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.notification import NotificationChannelKind, RecurrenceFreq
@@ -94,6 +95,7 @@ from mycelium_core.services import decision_requests as decision_requests_svc
 from mycelium_core.services import decomposition as decomposition_svc
 from mycelium_core.services import (
     dependencies,
+    memory_exposures,
     memory_history,
     scheduler,
     tasks,
@@ -234,11 +236,11 @@ _INSTRUCTION_PARTS: tuple[_Part, ...] = (
     ),
     _Part(
         (
-            "To CITE a task or note, put @ before the first 8 hex digits of "
-            "its id (@7d101690) or name its kind (@task:7d101690, @note:7d101690); a person is "
-            "@ and their handle. Only that form is a link: an id bare or in backticks stays text "
-            "or code, as a commit hash must (ADR-0096). The human steers; agents execute and "
-            "PROPOSE, never impose. "
+            "To CITE a task, note or memory, put @ before the first 8 hex digits of its id "
+            "(@7d101690) or name its kind (@task:7d101690, @memory:7d101690); a person is @ and "
+            "their handle. Only that form is a link: an id bare or in backticks stays text or "
+            "code, as a commit hash must. The human steers; agents execute and PROPOSE, never "
+            "impose. "
         ),
         frozenset(),
     ),
@@ -869,6 +871,12 @@ async def whoami(
                 # bootstrap wire and are fetched via ``memory_get_blob`` or
                 # ``memory_recall(include_tags=True)`` when needed.
                 memory_recall = [e.to_dict() for e in entries]
+                await memory_exposures.served(
+                    s,
+                    org_id=org,
+                    surface=RecallSurface.whoami,
+                    blob_ids=[e.id for e in entries],
+                )
             except Exception:
                 memory_recall = []
 
@@ -5955,7 +5963,6 @@ def _blob(
         "id": str(b.id),
         "project_id": str(b.project_id) if b.project_id else None,
         "namespace": b.namespace,
-        "tier": b.tier,
         "text": text[:snippet_chars] if truncated else text,
         "model_id": b.model_id,
         "cluster_id": str(b.cluster_id) if b.cluster_id else None,
@@ -6186,6 +6193,13 @@ async def memory_search(
             created_by=uuid.UUID(created_by) if created_by else None,
         )
         page = hits[offset : offset + limit] if offset > 0 else hits[:limit]
+        await memory_exposures.served(
+            s,
+            org_id=org,
+            surface=RecallSurface.memory_search,
+            blob_ids=[h.blob.id for h in page],
+            after=max(0, offset),
+        )
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[h.blob.id for h in page])
         origins = await memory_svc.origin_project_names(s, [h.blob for h in page])
         entities = await task_search_svc.entities_of_blobs(s, [h.blob.id for h in page])
@@ -6454,6 +6468,13 @@ async def search(
             task_state_id=uuid.UUID(state_id) if state_id else None,
         )
         page = hits[offset : offset + limit] if offset > 0 else hits[:limit]
+        await memory_exposures.served(
+            s,
+            org_id=org,
+            surface=RecallSurface.search,
+            blob_ids=[h.blob_id for h in page],
+            after=max(0, offset),
+        )
         # A hit is a row the caller will act on, and the cost of this shape is
         # paid on every row of every search. Measured over 83 recorded
         # searches on 2026-09-17, the parts below that no caller ever read
@@ -6600,6 +6621,7 @@ async def memory_get_blob(token: str, org_id: str, blob_id: str) -> dict[str, An
     memory.not_found."""
     async with _tenant(token, org_id) as (s, org, _user):
         blob = await memory_svc.get_blob(s, org_id=org, blob_id=uuid.UUID(blob_id))
+        await memory_exposures.opened(s, org_id=org, blob_id=blob.id)
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[blob.id])
         return _blob(blob, tagmap.get(blob.id))
 
@@ -6624,29 +6646,6 @@ async def memory_detach_tag(token: str, org_id: str, blob_id: str, tag_id: str) 
             s, org_id=org, actor_id=user, blob_id=uuid.UUID(blob_id), tag_id=uuid.UUID(tag_id)
         )
         return {"blob_id": blob_id, "tag_id": tag_id, "removed": True}
-
-
-@mcp.tool()
-async def memory_recompute_tiers(
-    token: str,
-    org_id: str,
-    half_life_days: float = 30.0,
-    hot_threshold: float = 5.0,
-    warm_threshold: float = 1.0,
-) -> dict[str, int]:
-    """Recompute the hot/warm/cold tier of EVERY memory blob in the
-    workspace from a decayed access score + importance (ADR-0016). Never
-    deletes: a rarely-used blob is demoted to cold, still queryable.
-    Returns the per-tier counts. Member-level; normally run by the
-    re-embedding worker, exposed here as an escape hatch."""
-    async with _tenant(token, org_id) as (s, org, _user):
-        return await memory_svc.recompute_tier(
-            s,
-            org_id=org,
-            half_life_days=half_life_days,
-            hot_threshold=hot_threshold,
-            warm_threshold=warm_threshold,
-        )
 
 
 @mcp.tool()
@@ -10701,16 +10700,17 @@ async def resolve_prefix(
     limit: int = 20,
 ) -> list[dict[str, Any]]:
     """Resolve a short UUID prefix (the 8-char id in a roadmap note or a
-    markdown chip, e.g. ``91cf6aaa``) to the task / note it points at
-    (ADR-0038). ``kinds`` defaults to both ['task','note']; tasks rank
-    first, then most-recently-updated. Each match is ``{kind, id, title,
+    markdown chip, e.g. ``91cf6aaa``) to the task / note / memory it
+    points at (ADR-0038). ``kinds`` narrows it to some of ['task','note',
+    'memory']; a memory's ``title`` is its first line. Tasks rank first,
+    then notes, each most-recently-updated first. Each match is ``{kind, id, title,
     state_name, is_terminal, is_archived, is_deleted}``. Use it to jump
     from a referenced id to the live entity in one round-trip."""
     async with _tenant(token, org_id) as (s, _org, _user):
         matches = await lookup_svc.resolve_prefix(
             s,
             prefix=prefix,
-            kinds=tuple(kinds) if kinds else ("task", "note"),
+            kinds=tuple(kinds) if kinds else ("task", "note", "memory"),
             include_archived=include_archived,
             include_deleted=include_deleted,
             limit=limit,

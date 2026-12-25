@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field
 from mycelium_api.deps import TenantCtx, tenant_admin_ctx, tenant_ctx
 from mycelium_api.schemas import SearchClickIn, SearchHit, SearchIn, TagBrief
 from mycelium_api.step_keys import StepKeyRoute
+from mycelium_core.models.memory_exposure import RecallSurface
+from mycelium_core.services import memory_exposures
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import search_clicks as clicks_svc
 from mycelium_core.services import task_search as svc
@@ -70,6 +72,13 @@ async def search(
         assignee_handles=body.assignee_handles,
         task_state_id=body.task_state_id,
         offset=body.offset,
+    )
+    await memory_exposures.served(
+        ctx.session,
+        org_id=ctx.org_id,
+        surface=RecallSurface.search,
+        blob_ids=[h.blob_id for h in hits],
+        after=body.offset,
     )
 
     # Two batched reads for the whole page rather than one per row. The

@@ -4,7 +4,6 @@ their owning task drops them in."""
 
 from __future__ import annotations
 
-from mycelium_core.services.retrieval.stages.access import AccessCounterStage
 from mycelium_core.services.retrieval.stages.dedupe import DedupeBySourceStage
 from mycelium_core.services.retrieval.stages.fusion import RRFFusionStage
 from mycelium_core.services.retrieval.stages.graph_proximity import (
@@ -35,7 +34,6 @@ from mycelium_core.services.retrieval.stages.trace import RetrievalTraceStage
 
 __all__ = [
     "HUMUS_PROVENANCE",
-    "AccessCounterStage",
     "CrossEncoderRerankerStage",
     "DedupeBySourceStage",
     "GraderMinStage",

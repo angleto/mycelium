@@ -62,4 +62,11 @@ def frame(text: str, *, what: str, author: str | None, when: str | None) -> str:
     return "\n".join([f"{_OPEN} {', '.join(head)}>>>", *(PREFIX + x for x in lines), CLOSE])
 
 
-__all__ = ["CLOSE", "PREFIX", "clean", "frame", "short"]
+def gives(text: str, what: str) -> bool:
+    """Whether ``text`` has a frame of ``what``. Nothing quoted can pretend to
+    be one: a line inside a frame starts with its prefix."""
+    lines = text.splitlines()
+    return any(x.startswith((f"{_OPEN} {what},", f"{_OPEN} {what}>>>")) for x in lines)
+
+
+__all__ = ["CLOSE", "PREFIX", "clean", "frame", "gives", "short"]

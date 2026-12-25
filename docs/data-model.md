@@ -183,12 +183,9 @@ org-scoped entity. Memory is partitioned by `org_id`.
 
 ## Memory
 
-- `memory_blobs(id, org_id, project_id?, namespace, tier[hot|warm|
-  cold], text?, summary?, embedding vector, model_id, dim,
-  fts tsvector, trgm, last_accessed_at, access_count, access_score,
-  importance, concept_id?)` (access_score = frequency + recency with
-  decay; tiering driven by score+importance, ADR-0016; cold stays
-  always queryable)
+- `memory_blobs(id, org_id, project_id?, namespace, text?, summary?,
+  embedding vector, model_id, dim, fts tsvector, trgm, importance,
+  concept_id?)`
   - `PARTITION BY org_id`; mandatory RLS on `org_id`: the
     workspace is the reading boundary (ADR-0101). `project_id` is a
     filter: a search that names no project reads the whole workspace, and
@@ -208,6 +205,13 @@ org-scoped entity. Memory is partitioned by `org_id`.
   origin_model_id?, written_at, replaced_at, similarity?, sources[])`: a text
   a merge replaced. Erased with its memory, with the person who wrote it
   (`person_id`) and with any source it names (ADR-0123)
+- `memory_exposure(id, org_id, blob_id, at, event[served|opened|cited],
+  call_id?, rank?, surface?, probability?, source_kind?, source_id?,
+  worker_id?, task_id?, lease_id?)`: what a memory was given and cited for
+  (ADR-0135). `served` has the call, the rank and the surface; `cited` has the
+  text that names the memory. No text is copied. Goes with its memory, loses
+  the session, the task and the hold when those go, pruned after
+  `memory_exposure_retention_days`
 - `blob_sources(blob_id, source_kind, source_id, created_at)`
   (explicit N:1 provenance for GDPR deletion)
 

@@ -13,6 +13,7 @@ export const it: Catalog = {
     tag: 'tag',
     task: 'task',
     note: 'nota',
+    memory: 'ricordo',
     broken: 'Riferimento rotto: non nomina niente in questo workspace',
     others: 'altre {{count}} corrispondenze',
   },
@@ -2907,6 +2908,7 @@ export const it: Catalog = {
     query: 'Query di ricerca',
     search: 'Cerca',
     results: 'Risultati (RRF ibrido, entro questo workspace)',
+    cited: 'Il ricordo citato',
     reach: {
       label: 'Portata',
       project: 'questo progetto',
@@ -2916,7 +2918,6 @@ export const it: Catalog = {
       widen: 'Estendi a tutti i progetti',
       narrow: 'Tieni nel suo progetto',
     },
-    tier: 'tier',
     none: 'Nessuna corrispondenza.',
     eraseTitle: 'Avanzato: cancella tutta la memoria da una sorgente (GDPR)',
     eraseHelp:

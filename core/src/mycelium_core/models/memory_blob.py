@@ -1,11 +1,11 @@
-"""Hierarchical memory (docs/adr/0005, 0016, 0101, FR-8).
+"""Memory (docs/adr/0005, 0101, 0135, FR-8).
 
 ``memory_blobs`` is PARTITION BY HASH (org_id) with mandatory RLS: the
 workspace is the reading boundary, enforced by the database and never by
 relevance (ADR-0101). ``project_id`` is a filter a search may name
-(ADR-0123). The cold tier (embedding) stays always queryable; the tier
-is a latency hint driven by an access score, never retention. FTS is a
-generated column queried via raw SQL in retrieval (not mapped here).
+(ADR-0123). What a memory was served and used for is in a register of its
+own, never on its row (``memory_exposure``, ADR-0135). FTS is a generated
+column queried via raw SQL in retrieval (not mapped here).
 Provenance is N:1 via ``blob_sources`` for GDPR erasure.
 """
 
@@ -52,12 +52,6 @@ from mycelium_core.models.tag import TagKind
 # from ``text`` via the backfill).
 
 
-class Tier(enum.StrEnum):
-    hot = "hot"
-    warm = "warm"
-    cold = "cold"
-
-
 class Reach(enum.StrEnum):
     """Which searches return a memory (docs/adr/0123, migration 0099); never
     who reads it, which is every member of the workspace.
@@ -91,7 +85,6 @@ class MemoryBlob(OrgScopedMixin, TimestampMixin, Base):
         PG_UUID(as_uuid=True), nullable=True, index=True
     )
     namespace: Mapped[str] = mapped_column(String(40), nullable=False, server_default="email")
-    tier: Mapped[str] = mapped_column(String(8), nullable=False, server_default="hot")
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Per-row text-search config driving the stemmed ``fts_lang`` generated
     # column (task b1baaf52): a Postgres regconfig name ('italian',
@@ -104,14 +97,7 @@ class MemoryBlob(OrgScopedMixin, TimestampMixin, Base):
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBED_DIM), nullable=True)
     model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     dim: Mapped[int] = mapped_column(Integer, nullable=False, server_default=str(EMBED_DIM))
-    access_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    last_accessed_at: Mapped[datetime.datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
     importance: Mapped[Decimal] = mapped_column(Numeric(6, 4), nullable=False, server_default="0")
-    access_score: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6), nullable=False, server_default="0"
-    )
     cluster_id: Mapped[uuid.UUID | None] = mapped_column(
         PG_UUID(as_uuid=True), nullable=True, index=True
     )

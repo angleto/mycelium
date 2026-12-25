@@ -487,7 +487,6 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/memory/migrate-embeddings"): "memory:write",
     ("GET", "/memory/migration-status"): "memory:read",
     ("POST", "/memory/rechunk"): "memory:admin",
-    ("POST", "/memory/recompute-tier"): "memory:write",
     ("POST", "/memory/search"): "search:read",
     ("GET", "/memory/status"): "memory:read",
     # --- memory_channels ---

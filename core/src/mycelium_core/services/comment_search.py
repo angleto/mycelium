@@ -401,7 +401,7 @@ async def _write(
         # pointer table refuses a row with neither.
         raise ValueError(f"comment {comment.id} has no parent to index under")
 
-    now = dt.datetime.now(tz=dt.UTC)
+    dt.datetime.now(tz=dt.UTC)
     blob_ids: dict[int, uuid.UUID] = {}
     for chunk in embedded:
         blob_ids[chunk.index] = (blob_id := uuid.uuid4())
@@ -411,14 +411,11 @@ async def _write(
                 org_id=comment.org_id,
                 project_id=project_id,
                 namespace=namespace,
-                tier="hot",
                 text=chunk.text,
                 fts_language=detect_fts_language(chunk.text),
                 embedding=chunk.vector,
                 model_id=chunk.model_id,
                 dim=EMBED_DIM,
-                access_count=1,
-                last_accessed_at=now,
             )
         )
     # Blobs first, then what points at them: there is no relationship

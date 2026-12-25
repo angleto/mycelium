@@ -26,8 +26,9 @@ Resolution (decision 3)
     is carried over like a resolution.
 
     * ``at`` (ADR-0096): resolved against tasks and notes on the same terms
-      as a code, or against the one kind written in a typed reference
-      (``@task:``, ``@note:``, ``@tag:``): a typed code that names an
+      as a code, and against memories (ADR-0135), or against the one kind
+      written in a typed reference (``@task:``, ``@note:``, ``@memory:``,
+      ``@tag:``): a typed code that names an
       entity of another kind does not name it. One match resolves, several
       are ambiguous, none is dangling: the ``@`` says it was written as a
       reference, so it is recorded whatever its shape.
@@ -55,29 +56,44 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from sqlalchemy import ColumnElement, SQLColumnExpression, and_, delete, func, or_, select, text
+from sqlalchemy import (
+    ColumnElement,
+    SQLColumnExpression,
+    and_,
+    delete,
+    event,
+    func,
+    inspect,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, object_session
 
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.body_reference import BodyReference, BodyReferenceSource
+from mycelium_core.models.memory_exposure import CitingKind
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_link import NoteNoteLink, NoteTaskLink
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.tag import Tag
 from mycelium_core.models.task import Task
 from mycelium_core.services import lookup as lookup_svc
+from mycelium_core.services import memory_exposures
 from mycelium_core.services.note_effective import effective_note_clause
 from mycelium_core.services.reference_extract import Reference, extract_references
 from mycelium_core.services.reference_migration import Resolved
 
 SourceKind = Literal["note_part", "task"]
-TargetKind = Literal["note", "task", "tag"]
+TargetKind = Literal["note", "task", "tag", "memory"]
 
 PART_DIRTY_KEY = "body_reference_part_dirty"
 TASK_DIRTY_KEY = "body_reference_task_dirty"
+COMMENT_DIRTY_KEY = "body_reference_comment_dirty"
 
 #: The syntaxes whose dangling occurrences :func:`recheck_dangling` looks
 #: up again: a mention's target is written in full, so only ``at``.
@@ -109,6 +125,18 @@ def record_task(session: Session | None, task_id: uuid.UUID | None) -> None:
     session.info.setdefault(TASK_DIRTY_KEY, set()).add(task_id)
 
 
+@event.listens_for(Annotation, "after_insert")
+@event.listens_for(Annotation, "after_update")
+def _comment_written(  # pyright: ignore[reportUnusedFunction]
+    _mapper: object, _connection: object, target: Annotation
+) -> None:
+    """A comment's words are new: whoever saves them cites what they name. An
+    update that leaves them alone (a status, a decision) cites nothing."""
+    session = object_session(target)
+    if session is not None and inspect(target).attrs.body.history.has_changes():
+        session.info.setdefault(COMMENT_DIRTY_KEY, set()).add(target.id)
+
+
 def body_sha256(body: str | None) -> str:
     """The digest a source row records. Same bytes as the SQL in
     :func:`_drift_sources`: SHA-256 of the UTF-8 body, NULL read as empty."""
@@ -126,7 +154,8 @@ async def flush_body_reference_dirty(session: AsyncSession) -> None:
     info = session.sync_session.info
     part_ids: set[uuid.UUID] = info.pop(PART_DIRTY_KEY, set())
     task_ids: set[uuid.UUID] = info.pop(TASK_DIRTY_KEY, set())
-    if not part_ids and not task_ids:
+    comment_ids: set[uuid.UUID] = info.pop(COMMENT_DIRTY_KEY, set())
+    if not part_ids and not task_ids and not comment_ids:
         return
     try:
         now = (await session.execute(select(func.now()))).scalar_one()
@@ -134,6 +163,7 @@ async def flush_body_reference_dirty(session: AsyncSession) -> None:
             await project_part(session, part_id=part_id, first_seen_at=now)
         for task_id in sorted(task_ids):
             await project_task(session, task_id=task_id, first_seen_at=now)
+        await _cite_from_comments(session, comment_ids)
     except InvalidRequestError:
         return
 
@@ -299,6 +329,90 @@ async def _project(
     if gone:
         await session.execute(delete(BodyReference).where(BodyReference.id.in_(gone)))
     await session.flush()
+    memories = [r.target_id for r in resolved.values() if r.target_kind == "memory" and r.target_id]
+    # Only by the write that put the reference there: a repair, which does not
+    # know when it was written, does not know who wrote it either.
+    if memories and first_seen_at is not None:
+        await memory_exposures.cited(
+            session,
+            org_id=org_id,
+            source_kind=CitingKind(source_kind),
+            source_id=source_value,
+            blob_ids=memories,
+            task_id=source_value
+            if source_kind == "task"
+            else await _task_of_part(session, source_value),
+        )
+
+
+async def _task_of_part(session: AsyncSession, part_id: uuid.UUID) -> uuid.UUID | None:
+    """The task a note part is written for, when its note is of exactly one."""
+    tasks = (
+        await session.execute(
+            select(NoteTaskLink.task_id)
+            .join(NotePart, NotePart.note_id == NoteTaskLink.note_id)
+            .where(NotePart.id == part_id)
+            .distinct()
+            .limit(2)
+        )
+    ).scalars()
+    found = list(tasks)
+    return found[0] if len(found) == 1 else None
+
+
+async def _cite_from_comments(session: AsyncSession, comment_ids: set[uuid.UUID]) -> None:
+    if not comment_ids:
+        return
+    rows = await session.execute(
+        select(
+            Annotation.id,
+            Annotation.org_id,
+            Annotation.body,
+            Annotation.task_id,
+            Annotation.note_part_id,
+        )
+        .where(Annotation.id.in_(comment_ids))
+        .order_by(Annotation.id)
+    )
+    for row in rows.all():
+        await cite_memories(
+            session,
+            org_id=row.org_id,
+            source_kind=CitingKind.comment,
+            source_id=row.id,
+            texts=[row.body],
+            task_id=row.task_id
+            or (row.note_part_id and await _task_of_part(session, row.note_part_id)),
+        )
+
+
+async def cite_memories(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    source_kind: CitingKind,
+    source_id: uuid.UUID,
+    texts: Iterable[str | None],
+    task_id: uuid.UUID | None,
+) -> None:
+    """Record as used the memories that a text with no projection of its own
+    names: a comment, a check report. A code that also names a task or a note
+    is ambiguous and cites nothing; written in backticks it is no reference."""
+    refs = [
+        r
+        for t in texts
+        for r in extract_references(t or "")
+        if r.syntax == "at" and r.mention_kind in (None, "memory")
+    ]
+    found = (await _resolve_all(session, refs)).values()
+    await memory_exposures.cited(
+        session,
+        org_id=org_id,
+        source_kind=source_kind,
+        source_id=source_id,
+        blob_ids=[r.target_id for r in found if r.target_kind == "memory" and r.target_id],
+        task_id=task_id,
+    )
 
 
 async def _resolve_all(
@@ -348,7 +462,8 @@ async def _resolve_one(session: AsyncSession, ref: Reference) -> _Resolution | N
 
 async def _resolve_at(session: AsyncSession, ref: Reference) -> _Resolution:
     """An ``@`` reference: the code after the optional ``kind:`` prefix of
-    its token, looked up in the kind written or in tasks and notes."""
+    its token, looked up in the kind written or in tasks, notes and
+    memories."""
     code = ref.token.split(":", 1)[-1]
     kind = ref.mention_kind
     if kind == "tag":
@@ -368,7 +483,7 @@ async def _resolve_at(session: AsyncSession, ref: Reference) -> _Resolution:
     matches = await lookup_svc.resolve_prefix(
         session,
         prefix=prefix,
-        kinds=(kind,) if kind else ("task", "note"),
+        kinds=(kind,) if kind else ("task", "note", "memory"),
         include_archived=True,
         include_deleted=True,
         limit=2,

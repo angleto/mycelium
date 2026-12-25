@@ -28,8 +28,13 @@
 // package and must import nothing. The transport, the cache and the
 // tenant-change invalidation belong to each client.
 
-export interface LookupMatch {
-  kind: 'task' | 'note'
+/** What the endpoint can name. A memory only for a request that asks for it:
+ *  a list of things to open or to link to is of tasks and notes, and is what
+ *  the types below default to. */
+export type LookupKind = 'task' | 'note' | 'memory'
+
+export interface LookupMatch<K extends LookupKind = 'task' | 'note'> {
+  kind: K
   id: string
   title: string | null
   state_name: string | null
@@ -42,13 +47,13 @@ export interface LookupMatch {
   review_state?: string | null
 }
 
-export interface LookupOut {
+export interface LookupOut<K extends LookupKind = 'task' | 'note'> {
   prefix: string
-  matches: LookupMatch[]
+  matches: LookupMatch<K>[]
 }
 
-export interface LookupOpts {
-  kinds?: readonly ('task' | 'note')[]
+export interface LookupOpts<K extends LookupKind = 'task' | 'note'> {
+  kinds?: readonly K[]
   /** Resolve entities on the archive shelf too. They come back with
    *  ``is_archived: true``, so the caller can (and should) show it. */
   includeArchived?: boolean
@@ -85,7 +90,7 @@ export function isFullUuid(raw: string): boolean {
 /** ``${prefix}|${kinds}|${perimeter}``. Kinds are sorted so that a
  *  caller writing ['note','task'] and one writing ['task','note'] share
  *  an entry instead of paying twice for one answer. */
-export function lookupCacheKey(prefix: string, opts: LookupOpts = {}): string {
+export function lookupCacheKey(prefix: string, opts: LookupOpts<LookupKind> = {}): string {
   const kinds = opts.kinds
   const k = kinds && kinds.length ? [...kinds].sort().join(',') : 'task,note'
   return `${prefix.trim().toLowerCase()}|${k}|${opts.includeArchived ? 'a' : ''}${opts.includeGated ? 'g' : ''}`
@@ -94,7 +99,7 @@ export function lookupCacheKey(prefix: string, opts: LookupOpts = {}): string {
 /** The request path, relative to the API root. Built here so the two
  *  clients cannot disagree about the parameter names, and encoded
  *  because a prefix is user input reaching a URL. */
-export function lookupPath(prefix: string, opts: LookupOpts = {}): string {
+export function lookupPath(prefix: string, opts: LookupOpts<LookupKind> = {}): string {
   const qs = new URLSearchParams()
   if (opts.kinds && opts.kinds.length) qs.set('kinds', [...opts.kinds].join(','))
   if (opts.includeArchived) qs.set('include_archived', 'true')
@@ -106,7 +111,8 @@ export function lookupPath(prefix: string, opts: LookupOpts = {}): string {
 // ------------------------------------------------------------- @ (ADR-0096)
 //
 // The written reference: `@` and an entity code, optionally typed
-// (`@7d101690`, `@task:7d101690`, `@note:<full uuid>`, `@tag:<id>`). The
+// (`@7d101690`, `@task:7d101690`, `@note:<full uuid>`, `@tag:<id>`,
+// `@memory:<id>`). The
 // server's reader is core/src/mycelium_core/services/reference_extract.py
 // (``_AT_RE``); the two read the shared corpus fixtures/body_references.json
 // and a disagreement is a failing test on either side.
@@ -118,7 +124,15 @@ export function lookupPath(prefix: string, opts: LookupOpts = {}): string {
 //     `@` (`name@cafe1234.com` is an address);
 //   * the code must not run on into a longer hex, word or dashed token.
 
-export type AtKind = 'task' | 'note' | 'tag'
+export type AtKind = 'task' | 'note' | 'tag' | 'memory'
+
+/** The question a written reference asks: what its code names, among the kind
+ *  written or, untyped, among all those a code may name. A tag is resolved
+ *  from the workspace's list and not here. */
+export function referenceLookup(kind: AtKind | 'user' | null): LookupOpts<LookupKind> {
+  const typed = kind === 'task' || kind === 'note' || kind === 'memory'
+  return { ...RESOLVE_ID, kinds: typed ? [kind] : ['task', 'note', 'memory'] }
+}
 
 export interface AtRef {
   /** Offset of the `@` in the text. */
@@ -133,7 +147,7 @@ export interface AtRef {
 }
 
 const AT_REF_RE =
-  /(?<![0-9a-zA-Z_./@-])@(?:(task|note|tag):)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3})(?![0-9a-zA-Z_-])/gi
+  /(?<![0-9a-zA-Z_./@-])@(?:(task|note|tag|memory):)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}(?:-[0-9a-f]{4}){0,3})(?![0-9a-zA-Z_-])/gi
 
 /** Every `@` reference in a run of prose, in order. */
 export function findAtRefs(text: string): AtRef[] {

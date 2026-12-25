@@ -716,15 +716,6 @@ class Settings(BaseSettings):
     # ``garden_auto_mature_enabled`` above.
     garden_loop_enabled: bool = False
 
-    # Memory tier recompute inside the garden sweep (task 09007016 / WS-D4;
-    # ADR-0016: tier = latency, NOT retention). When set, each garden tick
-    # also runs the per-workspace access-decay tier recompute, so cold blobs
-    # are demoted (never deleted, always queryable) in autonomy instead of
-    # only on an on-demand API/MCP call. OFF by default and gated by
-    # ``garden_loop_enabled`` above (it rides the same sweep), so a
-    # deployment opts in deliberately. MYCELIUM_GARDEN_TIER_RECOMPUTE_ENABLED=true.
-    garden_tier_recompute_enabled: bool = False
-
     # Autonomous classify-on-ingest inside the garden sweep (task b8c60940 /
     # WS-D2, ADR-0032 P4). When set, each garden tick stamps not-yet-seen
     # notes with the structural Leiden community the graph snapshot already
@@ -990,6 +981,12 @@ class Settings(BaseSettings):
     # in ADR-0048).
     retrieval_trace_retention_days: int = 90
     search_click_retention_days: int = 365
+    # The register of the memories served and used (ADR-0135) ties memories to
+    # working sessions, and so to people: personal data, kept for as long as
+    # something reads it. Half a year holds the measures of use by week and a
+    # replay of the tasks of the last two quarters. The same job deletes what
+    # is older.
+    memory_exposure_retention_days: int = Field(default=180, ge=1)
     fuel_retention_interval_seconds: int = 86400
     # ADR-0073: how often the worker compares every body with its
     # written-reference projection and re-projects what differs. Correctness

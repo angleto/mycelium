@@ -404,7 +404,9 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
             arg = raw.strip().split(":")[0].strip()
             if arg in ("token", "org_id"):
                 continue
-            if re.search(rf"uuid\.UUID\({arg}\b", body):
+            one = rf"uuid\.UUID\({arg}\b"
+            each = rf"uuid\.UUID\((\w+)\) for \1 in {arg}\b"
+            if re.search(rf"{one}|{each}", body):
                 out.setdefault(arg, set()).add(tool)
     # A tool generated from a registry operation (ADR-0068) parses no id by
     # hand: its argument model says which fields are uuids.
@@ -415,11 +417,11 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
     return out
 
 
-#: Uuid-carrying arguments that are NOT a task or a note, so a prefix cannot be
-#: expanded into them and this surface never shortens them either. Listed by
-#: hand because the decision is semantic: it is the answer to "can
+#: Uuid-carrying arguments that are NOT a task, a note or a memory, so a prefix
+#: cannot be expanded into them and this surface never shortens them either.
+#: Listed by hand because the decision is semantic: it is the answer to "can
 #: ``resolve_prefix`` turn eight hex digits back into this?", and today it
-#: resolves tasks and notes and nothing else.
+#: resolves tasks, notes and memories and nothing else.
 _NOT_AN_ENTITY_ID = {
     # A decision an assistant took (ADR-0076 phase B), or a question to a
     # person and a person's act proposed over MCP (docs/adr/0122, a row of
@@ -433,9 +435,6 @@ _NOT_AN_ENTITY_ID = {
     "order_id",
     "assignee_id",
     "attachment_id",
-    "blob_id",
-    # Memories, as ``blob_id``: resolve_prefix reaches tasks and notes.
-    "memory_ids",
     "budget_id",
     "calendar_id",
     "channel_id",
@@ -484,6 +483,7 @@ _NOT_AN_ENTITY_ID = {
     "owner_id",
     "parent_invoice_id",
     "part_id",
+    "part_ids",
     "project_id",
     "project_tag_id",
     "relation_id",
@@ -492,6 +492,11 @@ _NOT_AN_ENTITY_ID = {
     "run_id",
     "state_id",
     "tag_id",
+    "tag_ids",
+    "any_tag_ids",
+    "focus_tag_ids",
+    # The tags a tag is scoped to (set_tag_scope).
+    "target_ids",
     "transition_to",
     "user_id",
     "worker_id",

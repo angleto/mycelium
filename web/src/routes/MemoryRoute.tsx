@@ -6,6 +6,7 @@ import {
   type FormEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useSearchParams } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import { useFocus } from '../lib/focus'
@@ -17,6 +18,34 @@ type Hit = components['schemas']['MemoryHitOut']
 type Tag = components['schemas']['TagOut']
 type Channel = components['schemas']['MemoryChannelOut']
 
+/** One memory read whole, by its id. */
+function CitedMemory({ id }: { id: string }) {
+  const { t } = useTranslation()
+  const [text, setText] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    let active = true
+    void api
+      .GET('/memory/blobs/{blob_id}', {
+        params: { header: workspaceHeader(), path: { blob_id: id } },
+      })
+      .then(({ data, error }) => {
+        if (!active) return
+        if (data) setText(data.text ?? '')
+        else setErr(errMessage(error))
+      })
+    return () => {
+      active = false
+    }
+  }, [id])
+  return (
+    <>
+      <h3>{t('memory.cited')}</h3>
+      {err ? <p className="err">{err}</p> : <div>{text ?? '…'}</div>}
+    </>
+  )
+}
+
 // Memory is isolated per workspace, filtered by project, and metered.
 // "Channels" are a controlled, seeded vocabulary (email, telegram,
 // manual, agent, ...) so integrations have a deterministic target;
@@ -26,6 +55,8 @@ type Channel = components['schemas']['MemoryChannelOut']
 // snippets are still saved and found by words.
 export function MemoryRoute() {
   const { t } = useTranslation()
+  // The memory a written reference names (`/memory?blob=<id>`, ADR-0135).
+  const cited = useSearchParams()[0].get('blob')
   const session = useSession()
   const activeId = session?.workspaceId
   const { clientId, projectId } = useFocus()
@@ -395,6 +426,8 @@ export function MemoryRoute() {
 
         {searching && <p className="hint">{t('memory.searching')}…</p>}
 
+        {cited && <CitedMemory key={cited} id={cited} />}
+
         {hits && (
           <>
             <h3>{t('memory.results')}</h3>
@@ -451,8 +484,6 @@ export function MemoryRoute() {
                           <span className="muted">{t('memory.working')}…</span>
                         )}
                         <span className="muted">
-                          {' · '}
-                          {t('memory.tier')} {h.blob.tier}
                           {' · '}
                           {h.origin_project
                             ? t('memory.reach.from', { project: h.origin_project })

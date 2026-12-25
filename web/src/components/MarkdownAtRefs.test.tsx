@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { MarkdownView } from './Markdown'
-import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID } from '../lib/prefixLookup'
+import { _clearCacheForTest, _seedCacheForTest, referenceLookup } from '../lib/prefixLookup'
 
 // The read view draws a written `@` reference (ADR-0096) as the chip of the
 // entity it names, asks only the kind a typed reference names, and leaves
@@ -25,17 +25,9 @@ let root: Root
 
 beforeEach(() => {
   _clearCacheForTest()
-  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [TASK] }, RESOLVE_ID)
-  _seedCacheForTest(
-    '91cf6aaa',
-    { prefix: '91cf6aaa', matches: [] },
-    { ...RESOLVE_ID, kinds: ['note'] },
-  )
-  _seedCacheForTest(
-    '91cf6aaa',
-    { prefix: '91cf6aaa', matches: [TASK] },
-    { ...RESOLVE_ID, kinds: ['task'] },
-  )
+  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [TASK] }, referenceLookup(null))
+  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [] }, referenceLookup('note'))
+  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [TASK] }, referenceLookup('task'))
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)

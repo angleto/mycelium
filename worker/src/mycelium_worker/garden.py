@@ -41,7 +41,6 @@ from mycelium_core.services import (
     garden_learning,
     graph_snapshot,
     kg,
-    memory,
     note_links,
 )
 from mycelium_core.services.economics import system_grant
@@ -257,18 +256,6 @@ async def run_once() -> int:
                     await graph_snapshot.refresh_graph_snapshot(gs, org_id=org_id)
             except Exception:
                 _log.exception("graph snapshot refresh failed for org=%s", org_id)
-            # Memory tier recompute (task 09007016 / WS-D4, ADR-0016: tier =
-            # latency, not retention). Re-tiers blobs on access-decay, demoting
-            # cold ones (never deletes; they stay queryable). Own session + try
-            # for the same failure-isolation reason as the snapshots above, and
-            # sub-flagged so a deployment opts in independently of the maturity
-            # sweep.
-            if get_settings().garden_tier_recompute_enabled:
-                try:
-                    async with tenant_session(str(org_id), str(owner), actor_kind="system") as ts:
-                        await memory.recompute_tier(ts, org_id=org_id)
-                except Exception:
-                    _log.exception("memory tier recompute failed for org=%s", org_id)
             # Autonomous classify-on-ingest (task b8c60940 / WS-D2, ADR-0032
             # P4). Stamps not-yet-seen notes with the structural community the
             # graph snapshot just computed + an auto_classified_at marker, so

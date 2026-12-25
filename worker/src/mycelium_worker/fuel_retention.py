@@ -1,7 +1,7 @@
 """Fuel-path retention sweep (ADR-0048, task 68052297).
 
-Prunes the append-mostly telemetry tables ``retrieval_trace`` and
-``search_clicks`` on fixed windows, per workspace, on a slow cadence
+Prunes the append-mostly telemetry tables ``retrieval_trace``,
+``search_clicks`` and ``memory_exposure`` on fixed windows, per workspace, on a slow cadence
 (daily by default). Registered UNCONDITIONALLY -- unlike the garden
 sweep this is hygiene, not metabolism, so it must not depend on
 ``garden_loop_enabled`` (the historical hole: the only trace pruning
@@ -54,40 +54,34 @@ async def _owner_of(org_id: uuid.UUID) -> uuid.UUID | None:
     return rows[0].user_id
 
 
-async def run_once() -> tuple[int, int]:
-    """One sweep across all workspaces. Returns the cumulative counts
-    ``(traces_deleted, clicks_deleted)`` for the worker log."""
+async def run_once() -> fuel_svc.Pruned:
+    """One sweep across all workspaces. Returns what it deleted in all, for
+    the worker log."""
     settings = get_settings()
-    trace_days = settings.retrieval_trace_retention_days
-    click_days = settings.search_click_retention_days
-    total_traces = 0
-    total_clicks = 0
+    total = fuel_svc.Pruned()
     try:
         org_ids = await _all_workspaces()
     except Exception:
         _log.exception("fuel retention: failed to list workspaces")
-        return (0, 0)
+        return total
     for org_id in org_ids:
         try:
             owner = await _owner_of(org_id)
             if owner is None:
                 continue
             async with tenant_session(str(org_id), str(owner), actor_kind="system") as s:
-                traces, clicks = await fuel_svc.prune(
-                    s, trace_days=trace_days, click_days=click_days
+                pruned = await fuel_svc.prune(
+                    s,
+                    trace_days=settings.retrieval_trace_retention_days,
+                    click_days=settings.search_click_retention_days,
+                    exposure_days=settings.memory_exposure_retention_days,
                 )
-            total_traces += traces
-            total_clicks += clicks
-            if traces or clicks:
-                _log.info(
-                    "fuel retention org=%s traces=%d clicks=%d",
-                    org_id,
-                    traces,
-                    clicks,
-                )
+            total = fuel_svc.Pruned(*(a + b for a, b in zip(total, pruned, strict=True)))
+            if any(pruned):
+                _log.info("fuel retention org=%s %s", org_id, pruned)
         except Exception:
             _log.exception("fuel retention failed for org=%s", org_id)
-    return (total_traces, total_clicks)
+    return total
 
 
 async def run_forever() -> None:

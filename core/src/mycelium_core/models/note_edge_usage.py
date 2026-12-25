@@ -63,8 +63,7 @@ class NoteEdgeUsage(UUIDPKMixin, OrgScopedMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     # Materialised recency-weighted score (sum of 0.5^(age/half_life)
-    # over window traversals, same form as ``memory.recompute_tier``),
-    # so the read side is one cheap SELECT.
+    # over window traversals), so the read side is one cheap SELECT.
     decay_score: Mapped[float] = mapped_column(Float, nullable=False, server_default=text("0"))
     computed_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=text("now()")

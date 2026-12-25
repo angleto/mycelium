@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
-import { getCachedLookup, lookupPrefix, RESOLVE_ID, type LookupOut } from './prefixLookup'
+import { getCachedLookup, lookupPrefix, referenceLookup, type LookupKind, type LookupOut } from './prefixLookup'
 import { openEntity, targetOfPath } from './open'
 
 // One capture-phase interceptor for every click that opens a task or a
@@ -67,9 +67,10 @@ export function useEntityLinks(navigate: NavigateFunction): void {
       e.preventDefault()
       // A typed `@task:` / `@note:` reference names only its kind (ADR-0096).
       const kind = chip?.getAttribute('data-entity-kind')
-      const opts =
-        kind === 'task' || kind === 'note' ? { ...RESOLVE_ID, kinds: [kind] as const } : RESOLVE_ID
-      const go = (res: LookupOut | null) => {
+      const opts = referenceLookup(
+        kind === 'task' || kind === 'note' || kind === 'memory' ? kind : null,
+      )
+      const go = (res: LookupOut<LookupKind> | null) => {
         const m =
           res?.matches.find((x) => x.kind === 'task') ?? res?.matches?.[0]
         const named = m ? targetOfPath(m.route_url) : null

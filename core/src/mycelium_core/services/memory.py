@@ -1,13 +1,13 @@
-"""Hierarchical memory service (docs/adr/0005, 0016, 0101, FR-8).
+"""Memory service (docs/adr/0005, 0101, 0135, FR-8).
 
 The workspace is the reading boundary: every query carries ``org_id`` on
 top of RLS + partitioning, never relevance (ADR-0101). A project is a
 filter a search may name, not a boundary (``_project_pred``, ADR-0123). Retrieval is
 deterministic hybrid RRF (semantic cosine + lexical tsvector),
 oversampled per branch, fused with k=60 and a stable tiebreak. Writing
-an embedding is a metered cost operation (ADR-0019). The cold tier is
-always queryable; the tier is a latency hint, never retention. GDPR
-erasure cascades by provenance. Consolidation never merges
+an embedding is a metered cost operation (ADR-0019). A search writes
+nothing on the memories it finds: whoever gives them to a reader says so to
+``memory_exposures``. GDPR erasure cascades by provenance. Consolidation never merges
 across workspaces or projects (``consolidate`` refuses it).
 """
 
@@ -63,6 +63,7 @@ from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.services import (
+    agent_workers,
     audit,
     billing,
     idempotency,
@@ -1216,7 +1217,7 @@ async def write_memory(
     hosted_emb = hosted[0] if hosted is not None else None
     hosted_basis = hosted[1] if hosted is not None else CostBasis.local
 
-    worker_id = await memory_history.current_worker(session)
+    worker_id = await agent_workers.session_worker(session)
     first_blob: MemoryBlob | None = None
     first_similar: tuple[NearDuplicate, ...] = ()
     for piece in pieces:
@@ -1289,7 +1290,6 @@ async def write_memory(
             org_id=org_id,
             project_id=project_id,
             namespace=namespace,
-            tier="hot",
             text=piece.text,
             fts_language=fts_lang,
             embedding=result.vector if result is not None else None,
@@ -1298,10 +1298,7 @@ async def write_memory(
             embedding_hosted=result_hosted.vector if result_hosted is not None else None,
             model_id_hosted=result_hosted.model_id if result_hosted is not None else None,
             dim_hosted=len(result_hosted.vector) if result_hosted is not None else None,
-            access_count=1,
-            last_accessed_at=now,
             importance=importance,
-            access_score=importance,
             created_by=created_by_identity_id,
             origin_model_id=origin_model_id,
             text_written_by=created_by_identity_id,
@@ -1438,8 +1435,6 @@ async def _merge_if_duplicate(
             survivor.embedding_hosted = result_hosted.vector
             survivor.model_id_hosted = result_hosted.model_id
             survivor.dim_hosted = len(result_hosted.vector)
-        survivor.access_count = (survivor.access_count or 0) + 1
-        survivor.last_accessed_at = now
         await _absorb(
             session,
             org_id=org_id,
@@ -1795,7 +1790,6 @@ async def retrieve_with_meta(
     from mycelium_core.services.retrieval import RetrievalContext, RetrievalPipeline
     from mycelium_core.services.retrieval.stages import (
         HUMUS_PROVENANCE,
-        AccessCounterStage,
         CrossEncoderRerankerStage,
         DedupeBySourceStage,
         GraderMinStage,
@@ -1973,7 +1967,6 @@ async def retrieve_with_meta(
     stages.extend(
         [
             LimitStage(k=limit),
-            AccessCounterStage(),
         ]
     )
     # Fase 0 (task 561c6aca): trace the served top-m for the offline
@@ -2276,50 +2269,6 @@ async def gdpr_erase(
         diff={"source": f"{source_kind}:{source_id}", "deleted": str(deleted)},
     )
     return deleted
-
-
-async def recompute_tier(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    half_life_days: float = 30.0,
-    hot_threshold: float = 5.0,
-    warm_threshold: float = 1.0,
-    now: dt.datetime | None = None,
-) -> dict[str, int]:
-    """Deterministic tier from a decayed access score + importance.
-    Never deletes: a rare blob is demoted to cold, still queryable
-    (ADR-0016 invariant).
-
-    It never waits on a row: a blob an index write holds is left as it is and
-    not counted, and the next run sees it. A save rewrites more than one blob
-    (a note's title and its text), so waiting for one while holding another
-    deadlocked with it."""
-    ref = now or dt.datetime.now(tz=dt.UTC)
-    blobs = list(
-        (
-            await session.execute(
-                select(MemoryBlob)
-                .where(MemoryBlob.org_id == org_id)
-                .with_for_update(key_share=True, skip_locked=True)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    counts = {"hot": 0, "warm": 0, "cold": 0}
-    for b in blobs:
-        age_days = 0.0
-        if b.last_accessed_at is not None:
-            age_days = (ref - b.last_accessed_at).total_seconds() / 86400.0
-        decay = 0.5 ** (age_days / half_life_days)
-        score = float(b.importance) + float(b.access_count) * decay
-        tier = "hot" if score >= hot_threshold else "warm" if score >= warm_threshold else "cold"
-        b.tier = tier
-        b.access_score = Decimal(str(round(score, 6)))
-        counts[tier] += 1
-    await session.flush()
-    return counts
 
 
 async def consolidate(

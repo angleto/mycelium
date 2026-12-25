@@ -72,9 +72,11 @@ Conceptual entities. The physical schema is in
   `remaining_effort` and the invoices.
 - **EmailAccount / EmailMessage**: Gmail OAuth2, Proton Bridge, generic
   IMAP connector; messages for triage with a link to the created Task.
-- **MemoryBlob + BlobSource**: hierarchical memory (hot/warm/cold
-  tiers) with explicit N:1 provenance for GDPR deletion; one
-  workspace, at most one origin project, a reach (ADR-0123).
+- **MemoryBlob + BlobSource**: memory with explicit N:1 provenance for
+  GDPR deletion; one workspace, at most one origin project, a reach
+  (ADR-0123).
+- **MemoryExposure**: a memory given by a recall, asked for by its id or
+  cited by a text, with the session, the task and the hold (ADR-0135).
 - **Invoice**: a state machine (draft, issued/transmitted, SdI
   terminal); immutable after emission; correction only via a TD04
   credit note.

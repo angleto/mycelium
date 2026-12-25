@@ -67,7 +67,7 @@ async def test_f6_api_flow(_embedder: None) -> None:
                 "sources": [["email", "m1"]],
             },
         )
-        assert w.status_code == 200 and w.json()["tier"] == "hot"
+        assert w.status_code == 200, w.text
         blob_id = w.json()["id"]
 
         found = await c.post(

@@ -8,10 +8,9 @@ import {
   getCachedLookup,
   lookupIsFresh,
   lookupPrefix,
-  RESOLVE_ID,
+  referenceLookup,
   type AtKind,
-  type LookupMatch,
-  type LookupOpts,
+  type LookupKind,
   type LookupOut,
   watchLookups,
 } from '../prefixLookup'
@@ -35,7 +34,7 @@ export type Resolution = {
   state: 'loading' | 'resolved' | 'closed' | 'unresolved'
   title: string | null
   /** On the archive shelf. Orthogonal to ``state``: an archived entity
-   *  resolves like any other (``RESOLVE_ID``), it is only SHOWN as shelved
+   *  resolves like any other (``referenceLookup``), it is only SHOWN as shelved
    *  -- hiding it would render the chip identical to a dangling prefix. */
   archived: boolean
 }
@@ -61,10 +60,6 @@ export type Hit = {
 /** The resolution key of a hit, and the lookup it stands for. */
 export function hitKey(h: Pick<Hit, 'prefix' | 'kind'>): string {
   return `${h.kind ?? ''}:${h.prefix}`
-}
-
-export function hitLookupOpts(kind: AtKind | null): LookupOpts {
-  return kind === 'task' || kind === 'note' ? { ...RESOLVE_ID, kinds: [kind] } : RESOLVE_ID
 }
 
 /** Syntax nodes whose text is not prose: an `@` inside one is not a
@@ -136,11 +131,11 @@ export function collectHits(state: EditorState): Hit[] {
   return hits
 }
 
-export function resolutionFromLookup(res: LookupOut | null): Resolution {
+export function resolutionFromLookup(res: LookupOut<LookupKind> | null): Resolution {
   if (!res || res.matches.length === 0) {
     return { state: 'unresolved', title: null, archived: false }
   }
-  const primary: LookupMatch = res.matches.find((m) => m.kind === 'task') ?? res.matches[0]
+  const primary = res.matches.find((m) => m.kind === 'task') ?? res.matches[0]
   const closed = primary.kind === 'task' && primary.is_terminal === true
   return {
     state: closed ? 'closed' : 'resolved',
@@ -268,7 +263,7 @@ const resolverPump = ViewPlugin.fromClass(
         const key = hitKey(h)
         if (this.requested.has(key)) continue
         this.requested.add(key)
-        const deliver = (res: LookupOut | null) => {
+        const deliver = (res: LookupOut<LookupKind> | null) => {
           // The view may be gone by the time a lookup answers; dispatching
           // into a destroyed view throws.
           try {
@@ -279,7 +274,7 @@ const resolverPump = ViewPlugin.fromClass(
             // The editor was destroyed mid-flight. Nothing to update.
           }
         }
-        const opts = hitLookupOpts(h.kind)
+        const opts = referenceLookup(h.kind)
         // Never from here directly: this runs inside an update of the view,
         // which refuses a dispatch, and the answer was lost.
         const known = getCachedLookup(h.prefix, opts)

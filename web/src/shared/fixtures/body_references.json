@@ -396,6 +396,17 @@
       ]
     },
     {
+      "name": "at typed memory",
+      "body": "Learned from @memory:91cf6aaa, not from `@memory:abcd1234`.",
+      "expected": [
+        [
+          "at",
+          "memory:91cf6aaa",
+          0
+        ]
+      ]
+    },
+    {
       "name": "at typed task note tag",
       "body": "@task:91cf6aaa, @note:abcd1234 and @tag:0a1b2c3d",
       "expected": [

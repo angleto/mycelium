@@ -3,7 +3,7 @@ import { act, type ReactElement } from 'react'
 import type { NavigateFunction } from 'react-router-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import i18n from '../i18n'
-import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID, type LookupMatch } from '../lib/prefixLookup'
+import { _clearCacheForTest, _seedCacheForTest, referenceLookup, type LookupMatch } from '../lib/prefixLookup'
 import { resetPinsForTest } from '../api/pins'
 import { useEntityLinks } from '../lib/useEntityLinks'
 import { setOpener } from '../lib/open'
@@ -75,7 +75,7 @@ beforeEach(async () => {
   _clearCacheForTest()
   resetPinsForTest()
   vi.mocked(api.POST).mockClear()
-  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [task()] }, RESOLVE_ID)
+  _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [task()] }, referenceLookup(null))
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -107,8 +107,8 @@ describe('the chip', () => {
   })
 
   it('is struck through when the task is closed, and grey when archived', async () => {
-    _seedCacheForTest('aaaa0001', { prefix: 'aaaa0001', matches: [task({ is_terminal: true, state_name: 'done' })] }, RESOLVE_ID)
-    _seedCacheForTest('aaaa0002', { prefix: 'aaaa0002', matches: [task({ is_archived: true })] }, RESOLVE_ID)
+    _seedCacheForTest('aaaa0001', { prefix: 'aaaa0001', matches: [task({ is_terminal: true, state_name: 'done' })] }, referenceLookup(null))
+    _seedCacheForTest('aaaa0002', { prefix: 'aaaa0002', matches: [task({ is_archived: true })] }, referenceLookup(null))
     await render(
       <>
         <EntityRef code="aaaa0001" written="@aaaa0001" />
@@ -121,8 +121,26 @@ describe('the chip', () => {
     expect(archived.classList.contains('chip--archived')).toBe(true)
   })
 
+  it('to a memory shows its first line and leads to the page that shows it whole', async () => {
+    const id = '7a3c91e0-0000-4000-8000-000000000001'
+    const memory = {
+      ...task({ id, title: 'Tests run on their own database' }),
+      kind: 'memory' as const,
+      state_name: null,
+      is_terminal: null,
+      route_url: `/memory?blob=${id}`,
+    }
+    _seedCacheForTest('7a3c91e0', { prefix: '7a3c91e0', matches: [memory] }, referenceLookup(null))
+    await render(<EntityRef code="7a3c91e0" written="@7a3c91e0" />)
+    const a = host.querySelector('a.eref__chip') as HTMLAnchorElement
+    expect(a.getAttribute('data-entity-route')).toBe(`/memory?blob=${id}`)
+    expect(a.title).toBe('memory: Tests run on their own database (@7a3c91e0)')
+    // No dialog and no pin: those are of a task and a note.
+    expect(host.querySelectorAll('.eref__bar button')).toHaveLength(1)
+  })
+
   it('a reference that names nothing stays the text written, marked broken', async () => {
-    _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, RESOLVE_ID)
+    _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, referenceLookup(null))
     await render(<EntityRef code="deadbeef" written="@deadbeef" />)
     expect(host.querySelector('a')).toBeNull()
     expect(host.querySelector('.md-ref--unresolved')?.textContent).toBe('@deadbeef')
@@ -270,7 +288,7 @@ describe('the bar', () => {
   it('copies the reference as ADR-0096 writes it, typed when it was written typed', async () => {
     const writeText = vi.fn(() => Promise.resolve())
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [task()] }, { ...RESOLVE_ID, kinds: ['task'] })
+    _seedCacheForTest('91cf6aaa', { prefix: '91cf6aaa', matches: [task()] }, referenceLookup('task'))
     await render(<EntityRef code="91cf6aaa" kind="task" written="@task:91cf6aaa" />)
     const copy = host.querySelector('button[aria-label="Copy the reference"]') as HTMLButtonElement
     await act(async () => {

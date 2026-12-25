@@ -317,13 +317,13 @@ over-fetch the org table and filter in its head.
 | `memory_delete_blob` | Delete a single memory entry (hard delete; cascades to its |
 | `memory_detach_tag` | Remove a tag from a memory blob (idempotent). Member-level. |
 | `memory_erase` | GDPR erasure by provenance; cascades to embedding/sources. |
+| `memory_exposures` | The register of the memories served and used, the oldest row first: |
 | `memory_get_blob` | Read one memory blob by id (with its tags), when you already hold |
 | `memory_history` | What one memory says and what it said: each text with who wrote it, |
 | `memory_migrate` | Backfill missing dense embeddings for this workspace's memory blobs |
 | `memory_migration_status` | Embedding-backfill coverage for the workspace: ``{total, migrated, |
 | `memory_reach_set` | Change how far one memory is recalled from, in place (ADR-0123): |
 | `memory_recall` | Compact recall of workspace memories using the shared projection |
-| `memory_recompute_tiers` | Recompute the hot/warm/cold tier of EVERY memory blob in the |
 | `memory_status` | Whether semantic (vector) retrieval is available, or memory is |
 | `memory_write` | Write a memory blob (embedding metered when produced; degrades |
 | `set_email_ingest_to_memory` | Toggle whether this account's synced (non-bulk) messages are |

@@ -6,7 +6,7 @@ import { forceParsing } from '@codemirror/language'
 import { cursorCharLeft, cursorCharRight, deleteCharBackward } from '@codemirror/commands'
 import { markdownSourceExtensions } from './extensions'
 import type { MarkdownMode } from './mode'
-import { _clearCacheForTest, _seedCacheForTest, RESOLVE_ID } from '../prefixLookup'
+import { _clearCacheForTest, _seedCacheForTest, referenceLookup } from '../prefixLookup'
 
 // The visual editor's chip (task dd291bc6): a resolved reference reads as a
 // name, steps as one character, deletes as one, and gives its source back
@@ -62,7 +62,7 @@ beforeEach(() => {
         },
       ],
     },
-    RESOLVE_ID,
+    referenceLookup(null),
   )
 })
 
@@ -118,7 +118,7 @@ describe('the visual editor draws a resolved reference as the chip', () => {
   })
 
   it('a reference that names nothing stays editable text', async () => {
-    _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, RESOLVE_ID)
+    _seedCacheForTest('deadbeef', { prefix: 'deadbeef', matches: [] }, referenceLookup(null))
     const view = await open('vedi @deadbeef ora\n', 5)
     expect(chipIn(view)).toBeNull()
     cursorCharRight(view)

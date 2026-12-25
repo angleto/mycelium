@@ -197,7 +197,6 @@ TOOL_SCOPES: dict[str, str | frozenset[str] | None] = {
     "memory_consolidate": "memory:write",
     "memory_detach_tag": "memory:write",
     "memory_migrate": "memory:write",
-    "memory_recompute_tiers": "memory:write",
     "memory_write": "memory:write",
     "get_note_part": "notes:read",
     "get_note_part_body_capability": "notes:read",

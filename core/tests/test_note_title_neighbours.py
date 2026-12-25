@@ -30,7 +30,6 @@ from test_note_title_index import (  # type: ignore[import-not-found]
     _version,
 )
 
-from mycelium_core import db
 from mycelium_core.db import tenant_checkpoint, tenant_session
 from mycelium_core.embed_dims import EMBED_DIM_HOSTED
 from mycelium_core.embedder import EmbedResult
@@ -67,12 +66,6 @@ async def _blobs(ids: Ids, nid: uuid.UUID) -> tuple[uuid.UUID, uuid.UUID]:
         return (await s.execute(title)).scalar_one(), (await s.execute(part)).scalar_one()
 
 
-async def _counted(ids: Ids, blob_id: uuid.UUID) -> int:
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        stmt = select(MemoryBlob.access_count).where(MemoryBlob.id == blob_id)
-        return (await s.execute(stmt)).scalar_one()
-
-
 async def _archive(ids: Ids, tag_id: uuid.UUID) -> None:
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         await s.execute(update(Tag).where(Tag.id == tag_id).values(status="archived"))
@@ -85,33 +78,24 @@ async def _search_it(ids: Ids) -> None:
     await _search(ids, "heron alpha")
 
 
-async def _tiers(ids: Ids) -> None:
-    async with tenant_session(str(ids[0]), str(ids[1]), actor_kind="system") as s:
-        await memory.recompute_tier(s, org_id=ids[0])
-
-
 async def _vectors(ids: Ids) -> None:
     async with tenant_session(str(ids[0]), str(ids[1]), actor_kind="system") as s:
         await embedding_migration.run_embedding_backfill(s, ids[0])
 
 
-@pytest.mark.parametrize("other", [_search_it, _tiers, _vectors])
+@pytest.mark.parametrize("other", [_search_it, _vectors])
 async def test_a_save_of_title_and_text_does_not_deadlock_with(
     other: Callable[[Ids], Awaitable[None]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The save has written the title's blob and is embedding the text, whose
     blob it writes next. The other one wants both, the text's first."""
     ids = await _org()
-    nid = title = part = uuid.UUID(int=0)
-    while title <= part:  # the tiers are written in id order
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        nid = await _note(s, ids, "heron alpha", "heron alpha body")
+    title, part = await _blobs(ids, nid)
+    for blob in (part, title):  # the others go in the order of the rows
         async with tenant_session(str(ids[0]), str(ids[1])) as s:
-            nid = await _note(s, ids, "heron alpha", "heron alpha body")
-        title, part = await _blobs(ids, nid)
-    for blob in (part, title):  # and the others in the order of the rows
-        async with tenant_session(str(ids[0]), str(ids[1])) as s:
-            await s.execute(
-                update(MemoryBlob).where(MemoryBlob.id == blob).values(embedding=None, tier="warm")
-            )
+            await s.execute(update(MemoryBlob).where(MemoryBlob.id == blob).values(embedding=None))
     _gate("NEWBODY", monkeypatch)
 
     async def save() -> None:
@@ -164,79 +148,6 @@ async def test_a_call_that_searches_and_then_renames_does_not_deadlock_with_a_re
     go.set()
     await t
     assert await _title(ids, nid) == ("by the person", None)
-
-
-async def test_what_a_search_returned_is_counted_once_the_call_has_committed() -> None:
-    ids = await _org()
-    who = {"org_id": ids[0], "actor_id": ids[1]}
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        nid = await _note(s, ids, "heron alpha", "x")
-    title, _ = await _blobs(ids, nid)
-    before = await _counted(ids, title)
-
-    async def twice(*, fail: bool) -> None:
-        async with tenant_session(str(ids[0]), str(ids[1])) as s:
-            for _ in range(2):
-                await memory.retrieve(
-                    s, **who, project_id=None, query="heron alpha", operation_id=uuid.uuid4().hex
-                )
-            assert await _counted(ids, title) == before
-            if fail:
-                raise RuntimeError("the call fails")
-
-    with pytest.raises(RuntimeError):
-        await twice(fail=True)
-    assert await _counted(ids, title) == before
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        score = select(MemoryBlob.access_score).where(MemoryBlob.id == title)
-        was = (await s.execute(score)).scalar_one()
-    await twice(fail=False)
-    assert await _counted(ids, title) == before + 2
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        assert (await s.execute(score)).scalar_one() == was + 2
-
-
-async def test_a_count_that_fails_does_not_fail_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The call has committed: its answer is due whatever becomes of the
-    count."""
-    ids = await _org()
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        nid = await _note(s, ids, "heron alpha", "x")
-    title, _ = await _blobs(ids, nid)
-    before = await _counted(ids, title)
-    monkeypatch.setattr(db, "STAMP_LOCK_TIMEOUT_MS", "no time at all, ")
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        await nt.update_note(
-            s,
-            org_id=ids[0],
-            actor_id=ids[1],
-            note_id=nid,
-            expected_version=await _version(s, ids, nid),
-            title="heron two",
-        )
-        assert await memory.retrieve(
-            s,
-            org_id=ids[0],
-            actor_id=ids[1],
-            project_id=None,
-            query="heron alpha",
-            operation_id=uuid.uuid4().hex,
-        )
-    assert await _title(ids, nid) == ("heron two", None)
-    assert await _counted(ids, title) == before
-
-
-async def test_a_blob_being_written_is_not_counted_and_the_others_are() -> None:
-    ids = await _org()
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        nid = await _note(s, ids, "heron alpha", "heron alpha body")
-    title, part = await _blobs(ids, nid)
-    before = await _counted(ids, title), await _counted(ids, part)
-    async with tenant_session(str(ids[0]), str(ids[1])) as s:
-        held = select(MemoryBlob.id).where(MemoryBlob.id == title)
-        await s.execute(held.with_for_update(key_share=True))
-        await asyncio.wait_for(_search_it(ids), 30)
-    assert (await _counted(ids, title), await _counted(ids, part)) == (before[0], before[1] + 1)
 
 
 @pytest.mark.parametrize("what", ["project", "client", "rows"])
@@ -600,7 +511,7 @@ async def test_the_blobs_of_a_set_are_taken_in_id_order(other: str) -> None:
     note, blobs = str(uuid.uuid4()), sorted(uuid.uuid4() for _ in range(3))
     async with tenant_session(str(ids[0]), str(ids[1])) as s:
         for blob in reversed(blobs):  # so the order of the table is the opposite
-            row = {"org_id": ids[0], "namespace": "agent", "tier": "hot", "text": "heron"}
+            row = {"org_id": ids[0], "namespace": "agent", "text": "heron"}
             s.add(MemoryBlob(id=blob, **row))
             await s.flush()
             s.add(BlobSource(blob_id=blob, org_id=ids[0], source_kind="note", source_id=note))

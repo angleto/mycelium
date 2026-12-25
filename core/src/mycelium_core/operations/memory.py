@@ -1,7 +1,8 @@
 """Memory operations (ADR-0068, ADR-0123).
 
 ``memory.reach.set`` changes how far a memory is recalled from;
-``memory.history`` reads the texts a memory has said; ``memory.recall``
+``memory.history`` reads the texts a memory has said; ``memory.exposures``
+what the memories were served and used for (ADR-0135); ``memory.recall``
 exposes the compact recall projection (task 53d0e70c) used by ``whoami`` and
 ready for task-context composition. Older memory tools and routes are still
 hand-written in ``mycelium_mcp.server`` and ``mycelium_api.routers.memory``;
@@ -13,17 +14,18 @@ from __future__ import annotations
 import datetime
 import uuid
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.identity import Identity
 from mycelium_core.models.memory_blob import Reach
-from mycelium_core.operations import Kind, OpCtx, operation
+from mycelium_core.models.memory_exposure import CitingKind, ExposureEvent, RecallSurface
+from mycelium_core.operations import Kind, OpCtx, operation, paging
 from mycelium_core.operations.notes_views import TagBrief
 from mycelium_core.services import memory as memory_svc
-from mycelium_core.services import memory_history
+from mycelium_core.services import memory_exposures, memory_history
 
 MEMORY = "memory"
 
@@ -83,6 +85,50 @@ class MemoryTextOut(BaseModel):
 class MemoryHistoryOut(BaseModel):
     blob_id: uuid.UUID
     versions: list[MemoryTextOut]
+
+
+class MemoryExposuresIn(BaseModel):
+    event: ExposureEvent | None = Field(
+        default=None,
+        description=(
+            "'served': a recall gave the memory; 'opened': somebody asked for it by "
+            "its id, a weak sign of use; 'cited': a text names it, the sign of use. "
+            "Omitted: all three."
+        ),
+    )
+    blob_id: uuid.UUID | None = Field(default=None, description="Only this memory's rows.")
+    limit: int = Field(default=100, ge=1, le=1000)
+    cursor: str | None = Field(
+        default=None, description="The next_cursor of the previous page, for the next one."
+    )
+
+
+class MemoryExposureOut(BaseModel):
+    """One thing that happened to one memory. Identifiers and numbers: the
+    text of a memory is read with its id."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    blob_id: uuid.UUID
+    at: datetime.datetime
+    event: ExposureEvent
+    call_id: uuid.UUID | None = Field(description="The recall; its other rows share it.")
+    rank: int | None = Field(description="Its place in what the recall gave, from 1.")
+    surface: RecallSurface | None
+    probability: float | None = Field(
+        description="How likely the recall was to give it: 1 while nothing is drawn at random."
+    )
+    source_kind: CitingKind | None = Field(description="What cites it.")
+    source_id: uuid.UUID | None
+    worker_id: uuid.UUID | None = Field(description="The working session; null for a person.")
+    task_id: uuid.UUID | None = Field(description="The task it was on, when that is known.")
+    lease_id: uuid.UUID | None
+
+
+class MemoryExposuresPage(BaseModel):
+    items: list[MemoryExposureOut]
+    next_cursor: str | None = None
 
 
 class MemoryRecallIn(BaseModel):
@@ -221,6 +267,17 @@ async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
     ``include_tags=True``). Without ``query``, runs the same agent-lane
     recall that ``whoami`` returns, so MCP, REST and CLI serve the exact same
     projection from one function. Member-level."""
+    entries = await _recalled(ctx, p)
+    await memory_exposures.served(
+        ctx.session,
+        org_id=ctx.org_id,
+        surface=RecallSurface.memory_recall,
+        blob_ids=[e.id for e in entries],
+    )
+    return [MemoryRecallEntryOut.from_entry(e) for e in entries]
+
+
+async def _recalled(ctx: OpCtx, p: MemoryRecallIn) -> list[memory_svc.RecallEntry]:
     op_id = p.operation_id or f"recall:{uuid.uuid4()}"
     if (
         p.query is None
@@ -231,7 +288,7 @@ async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
         and p.created_by is None
     ):
         handle = await _caller_handle(ctx)
-        entries = await memory_svc.recall_agent_lane(
+        return await memory_svc.recall_agent_lane(
             ctx.session,
             org_id=ctx.org_id,
             actor_id=ctx.actor_id,
@@ -241,7 +298,6 @@ async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
             snippet_chars=p.snippet_chars,
             include_tags=p.include_tags,
         )
-        return [MemoryRecallEntryOut.from_entry(e) for e in entries]
 
     query_text = p.query
     channel_key = p.channel_key
@@ -263,13 +319,43 @@ async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
         channel_key=channel_key,
         created_by=p.created_by,
     )
-    entries = await memory_svc.project_recall(
+    return await memory_svc.project_recall(
         ctx.session,
         [h.blob for h in hits],
         snippet_chars=p.snippet_chars,
         include_tags=p.include_tags,
     )
-    return [MemoryRecallEntryOut.from_entry(e) for e in entries]
+
+
+@operation(
+    "memory.exposures",
+    domain=MEMORY,
+    kind=Kind.READ,
+    access="search:read",
+    params=MemoryExposuresIn,
+    result=MemoryExposuresPage,
+)
+async def exposures(ctx: OpCtx, p: MemoryExposuresIn) -> MemoryExposuresPage:
+    """The register of the memories served and used, the oldest row first:
+    which memory a recall gave, in what place, to which working session, on
+    which task, and which text cited one afterwards. Rows are kept for a
+    limited time and go with their memory. Pass ``next_cursor`` back as
+    ``cursor`` for the next page. A row is dated when its call began: to keep
+    up with the register, leave the last minute for the next round.
+    Member-level."""
+    after = paging.moment_and_id("memory.exposures", p.cursor)
+    rows = await memory_exposures.page(
+        ctx.session,
+        org_id=ctx.org_id,
+        event=p.event,
+        blob_id=p.blob_id,
+        after=after,
+        limit=p.limit + 1,
+    )
+    items, next_cursor, _ = paging.page(list(rows), p.limit, lambda r: [r.at, r.id])
+    return MemoryExposuresPage(
+        items=[MemoryExposureOut.model_validate(r) for r in items], next_cursor=next_cursor
+    )
 
 
 @operation(

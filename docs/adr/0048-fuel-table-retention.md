@@ -41,7 +41,10 @@ destroys nothing the system promised to keep.
      fold could never read again, whether or not the fold ever runs;
    - `search_clicks` rows older than `search_click_retention_days`
      (default 365 — a longer window because clicks feed the recall
-     sensor and a future active-learning loop).
+     sensor and a future active-learning loop);
+   - since [ADR-0135](0135-what-a-memory-was-used-for-is-a-register.md),
+     `memory_exposure` rows older than `memory_exposure_retention_days`
+     (default 180).
 
    The fold's own retention delete stays, and now honours the SAME
    effective window (`max(setting, EDGE_USAGE_WINDOW_DAYS)`), so an

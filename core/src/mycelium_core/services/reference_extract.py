@@ -18,9 +18,9 @@ check an undo:
     ``@`` followed by an entity code: eight hex digits, optionally followed
     by the UUID's further dash-separated groups, up to a full UUID
     (``@7d101690``, ``@7d101690-bd5d-421f-8251-401b1e1ac401``). A type may
-    be written between them to disambiguate, ``@task:``, ``@note:`` or
-    ``@tag:``, and is then the reference's kind; without it the kind is
-    unknown until resolution. Read in prose only: never inside code, a link
+    be written between them to disambiguate, ``@task:``, ``@note:``,
+    ``@memory:`` or ``@tag:``, and is then the reference's kind; without it
+    the kind is unknown until resolution. Read in prose only: never inside code, a link
     label or destination, an autolink or a bare URL. The ``@`` must not
     follow a word character, a dot, a slash or another ``@``, so
     ``name@cafe1234.com`` is an address and not a reference, and the code
@@ -85,7 +85,7 @@ Syntax = Literal["at", "mention", "chip", "bare"]
 #: What the projection records and a backlink carries: the retired forms are
 #: read by the migration only, so no row is ever ``chip`` or ``bare``.
 ProjectedSyntax = Literal["at", "mention"]
-MentionKind = Literal["task", "note", "tag"]
+MentionKind = Literal["task", "note", "tag", "memory"]
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _MENTION_HREF_RE = re.compile(rf"^@(task|note|tag):({_UUID})$", re.IGNORECASE)
@@ -94,7 +94,7 @@ _CHIP_RE = re.compile(r"^[0-9a-f][0-9a-f-]{2,34}[0-9a-f]$", re.IGNORECASE)
 # web/src/shared/prefix.ts AT_REF_SOURCE: the written reference (ADR-0096).
 _AT_CODE = rf"{_UUID}|[0-9a-f]{{8}}(?:-[0-9a-f]{{4}}){{0,3}}"
 _AT_RE = re.compile(
-    r"(?<![0-9a-zA-Z_./@-])@(?:(task|note|tag):)?" rf"({_AT_CODE})" r"(?![0-9a-zA-Z_-])",
+    r"(?<![0-9a-zA-Z_./@-])@(?:(task|note|tag|memory):)?" rf"({_AT_CODE})" r"(?![0-9a-zA-Z_-])",
     re.IGNORECASE,
 )
 # ``@`` with any word as a type, for masking (see :func:`_bare_in_text`).

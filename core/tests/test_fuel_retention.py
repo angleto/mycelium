@@ -6,7 +6,8 @@ an unbounded write-only table. These tests pin the dedicated retention
 service: aged traces and clicks are deleted, fresh ones are kept, the
 trace window is floored at ``EDGE_USAGE_WINDOW_DAYS`` (never undercut
 the aggregation), and the ``trace_backlog`` sensor sees exactly the rows
-the pruner should have removed.
+the pruner should have removed. The register of the memories served
+(ADR-0135) goes by the same sweep on its own window.
 """
 
 from __future__ import annotations
@@ -16,7 +17,10 @@ import uuid
 
 from sqlalchemy import func, select
 
+from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.models.memory_blob import MemoryBlob
+from mycelium_core.models.memory_exposure import ExposureEvent, MemoryExposure
 from mycelium_core.models.retrieval_trace import RetrievalTrace
 from mycelium_core.models.search_click import SearchClick
 from mycelium_core.services import fuel_retention as fuel_svc
@@ -73,10 +77,42 @@ async def test_prune_deletes_aged_keeps_fresh() -> None:
         s.add(_click(org, user, age_days=400))
         s.add(_click(org, user, age_days=1))
     async with tenant_session(str(org), str(user)) as s:
-        traces, clicks = await fuel_svc.prune(s, trace_days=90, click_days=365)
-    assert traces == 1
-    assert clicks == 1
+        pruned = await fuel_svc.prune(s, trace_days=90, click_days=365, exposure_days=180)
+    assert (pruned.traces, pruned.clicks) == (1, 1)
     assert await _counts(org, user) == (1, 1)
+
+
+async def test_a_memory_served_long_ago_leaves_the_register_and_a_recent_one_stays() -> None:
+    """On the window the setting gives, in the caller's workspace only."""
+    days = get_settings().memory_exposure_retention_days
+    now = dt.datetime.now(tz=dt.UTC)
+    ages = {"old": days + 1, "recent": days - 1}
+    orgs = [await _org(), await _org()]
+    for org, user in orgs:
+        async with tenant_session(str(org), str(user)) as s:
+            blob = MemoryBlob(org_id=org, namespace="agent", text="a lesson")
+            s.add(blob)
+            await s.flush()
+            s.add_all(
+                MemoryExposure(
+                    org_id=org,
+                    blob_id=blob.id,
+                    event=ExposureEvent.opened.value,
+                    at=now - dt.timedelta(days=age),
+                )
+                for age in ages.values()
+            )
+    (org, user), other = orgs
+    async with tenant_session(str(org), str(user)) as s:
+        pruned = await fuel_svc.prune(s, trace_days=90, click_days=365, exposure_days=days)
+    assert pruned.exposures == 1
+    kept = []
+    for o, u in ((org, user), other):
+        async with tenant_session(str(o), str(u)) as s:
+            kept.append(
+                [(now - at).days for at in (await s.execute(select(MemoryExposure.at))).scalars()]
+            )
+    assert [sorted(k) for k in kept] == [[ages["recent"]], sorted(ages.values())]
 
 
 async def test_trace_window_floored_at_edge_usage_window() -> None:
@@ -86,8 +122,8 @@ async def test_trace_window_floored_at_edge_usage_window() -> None:
     async with tenant_session(str(org), str(user)) as s:
         s.add(_trace(org, age_days=EDGE_USAGE_WINDOW_DAYS - 5))
     async with tenant_session(str(org), str(user)) as s:
-        traces, _clicks = await fuel_svc.prune(s, trace_days=1, click_days=365)
-    assert traces == 0
+        pruned = await fuel_svc.prune(s, trace_days=1, click_days=365, exposure_days=180)
+    assert pruned.traces == 0
     assert (await _counts(org, user))[0] == 1
 
 
@@ -101,5 +137,5 @@ async def test_trace_backlog_sensor_counts_prunable_rows() -> None:
     now = dt.datetime.now(tz=dt.UTC)
     async with tenant_session(str(org), str(user)) as s:
         assert await _trace_backlog(s, org_id=org, now=now) == 1.0
-        await fuel_svc.prune(s, trace_days=90, click_days=365)
+        await fuel_svc.prune(s, trace_days=90, click_days=365, exposure_days=180)
         assert await _trace_backlog(s, org_id=org, now=now) == 0.0

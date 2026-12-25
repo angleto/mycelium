@@ -4,9 +4,8 @@ import {
   getCachedLookup,
   lookupIsFresh,
   lookupPrefix,
-  RESOLVE_ID,
-  type LookupMatch,
-  type LookupOpts,
+  referenceLookup,
+  type LookupKind,
   type LookupOut,
   watchLookups,
 } from './prefixLookup'
@@ -15,8 +14,8 @@ import { clearOnWorkspaceChange } from './tenantCache'
 // What a written reference names (ADR-0096), resolved for the one chip that
 // shows it everywhere (components/EntityRef.tsx).
 //
-// Four kinds, two ways of resolving:
-//   * a task or a note: `/lookup` by prefix, through the shared lookup cache,
+// Five kinds, two ways of resolving:
+//   * a task, a note or a memory: `/lookup` by prefix, through the shared lookup cache,
 //     so the editor's resolver pump, the read view and a table cell ask the
 //     network once per code between them;
 //   * a tag (`@tag:<code>`) and a person or agent (`@handle`, `@user:handle`):
@@ -24,7 +23,7 @@ import { clearOnWorkspaceChange } from './tenantCache'
 //     workspace and matched here. A page cites a handful of them and both
 //     lists are short; a per-reference endpoint would be a request per chip.
 
-export type RefKind = 'task' | 'note' | 'tag' | 'user'
+export type RefKind = 'task' | 'note' | 'tag' | 'user' | 'memory'
 
 export type Target =
   | {
@@ -38,26 +37,23 @@ export type Target =
       /** Other entities the same code names; the chip shows the first. */
       others: number
     }
+  | { kind: 'memory'; id: string; label: string; route: string; others: number }
   | { kind: 'tag'; id: string; label: string; route: string; color: string | null; others: number }
   | { kind: 'user'; handle: string; label: string; agent: boolean }
 
 /** `undefined` while it is being asked, `null` when it names nothing. */
 export type Resolved = Target | null | undefined
 
-export function lookupOptsFor(kind: RefKind | null): LookupOpts {
-  return kind === 'task' || kind === 'note' ? { ...RESOLVE_ID, kinds: [kind] } : RESOLVE_ID
-}
-
-function fromLookup(out: LookupOut | null): Target | null {
+function fromLookup(out: LookupOut<LookupKind> | null): Target | null {
   const matches = out?.matches ?? []
   if (!matches.length) return null
   // Tasks before notes; the resolver already orders them so.
-  const m: LookupMatch = matches.find((x) => x.kind === 'task') ?? matches[0]
+  const m = matches.find((x) => x.kind === 'task') ?? matches[0]
+  const named = { id: m.id, label: m.title?.trim() || m.id.slice(0, 8), route: m.route_url }
+  if (m.kind === 'memory') return { kind: 'memory', ...named, others: matches.length - 1 }
   return {
     kind: m.kind,
-    id: m.id,
-    label: m.title?.trim() || m.id.slice(0, 8),
-    route: m.route_url,
+    ...named,
     stateName: m.kind === 'task' ? (m.state_name ?? null) : null,
     closed: m.kind === 'task' && m.is_terminal === true,
     archived: m.is_archived,
@@ -146,7 +142,7 @@ function matchTag(list: TagRow[], code: string): Target | null {
 export function cachedTarget(code: string, kind: RefKind | null): Resolved {
   if (kind === 'user') return actorsNow ? matchUser(actorsNow, code) : undefined
   if (kind === 'tag') return tagsNow ? matchTag(tagsNow, code) : undefined
-  const hit = getCachedLookup(code, lookupOptsFor(kind))
+  const hit = getCachedLookup(code, referenceLookup(kind))
   return hit === undefined ? undefined : fromLookup(hit)
 }
 
@@ -158,7 +154,7 @@ export function cachedTarget(code: string, kind: RefKind | null): Resolved {
 export async function resolveTarget(code: string, kind: RefKind | null): Promise<Target | null> {
   if (kind === 'user') return matchUser(await actorList(), code)
   if (kind === 'tag') return matchTag(await tagList(), code)
-  const opts = lookupOptsFor(kind)
+  const opts = referenceLookup(kind)
   const out = await lookupPrefix(code, opts).catch(() => null)
   return fromLookup(out ?? getCachedLookup(code, opts) ?? null)
 }
@@ -173,7 +169,7 @@ export function watchTarget(code: string, kind: RefKind | null, ask: () => void)
     if (cachedTarget(code, kind) === undefined) ask()
     return () => {}
   }
-  const opts = lookupOptsFor(kind)
+  const opts = referenceLookup(kind)
   const askIfStale = () => {
     if (!lookupIsFresh(code, opts)) ask()
   }

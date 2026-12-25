@@ -21,16 +21,20 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
+from sqlalchemy import Row, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.db import index_maintenance_scope
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note
 from mycelium_core.models.task import Task
 from mycelium_core.models.workflow import WorkflowState
+from mycelium_core.services.memory import is_free_memory
 from mycelium_core.services.note_effective import effective_note_clause
 
 # Accept either a raw hex run (``91cf6aaa``) or a partial UUID with
@@ -42,6 +46,8 @@ from mycelium_core.services.note_effective import effective_note_clause
 # past the first dash boundary.
 _PREFIX_RE = re.compile(r"^[0-9a-f][0-9a-f-]{2,34}[0-9a-f]$", re.IGNORECASE)
 MIN_PREFIX_LEN = 4
+#: What a match calls a memory, which has no title: its first line, cut.
+MEMORY_TITLE_CHARS = 80
 MAX_PREFIX_LEN = 36
 
 # A whole query that IS an entity code, for the search surfaces. Searching
@@ -91,7 +97,7 @@ def looks_like_entity_code(raw: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class LookupMatch:
-    kind: str  # "task" | "note"
+    kind: str  # "task" | "note" | "memory"
     id: uuid.UUID
     title: str | None
     state_name: str | None
@@ -246,4 +252,43 @@ async def resolve_prefix(
                 )
             )
 
+    if "memory" in kinds and len(out) < limit:
+        for blob in await _memories_starting(session, p, limit - len(out)):
+            first_line = (blob.text or "").strip().split("\n", 1)[0]
+            out.append(
+                LookupMatch(
+                    kind="memory",
+                    id=blob.id,
+                    title=first_line[:MEMORY_TITLE_CHARS] or None,
+                    state_name=None,
+                    is_terminal=None,
+                    is_archived=False,
+                    is_deleted=False,
+                )
+            )
+
     return out[:limit]
+
+
+async def _memories_starting(
+    session: AsyncSession, prefix: str, limit: int
+) -> Sequence[Row[tuple[uuid.UUID, str | None]]]:
+    """The memories whose id starts with ``prefix``, never the index of a
+    task, a note or a comment: that is a copy of its source, and its id is
+    another at the next edit.
+
+    By a range on the id, which the primary key serves: the table is the
+    largest of the workspace, and the cast to text the other two kinds use
+    would read all of it. Outside the project a request filters on: an id
+    names one memory wherever it is asked from."""
+    digits = prefix.replace("-", "")
+    low, high = (uuid.UUID(digits.ljust(32, fill)) for fill in "0f")
+    async with index_maintenance_scope(session):
+        return (
+            await session.execute(
+                select(MemoryBlob.id, MemoryBlob.text)
+                .where(MemoryBlob.id >= low, MemoryBlob.id <= high, is_free_memory())
+                .order_by(MemoryBlob.updated_at.desc())
+                .limit(limit)
+            )
+        ).all()

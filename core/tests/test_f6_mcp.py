@@ -60,7 +60,7 @@ async def test_mcp_memory(_embedder: None) -> None:
         source_kind="email",
         source_id="m1",
     )
-    assert b["tier"] == "hot"
+    assert b["text"] == "alpha bravo charlie"
 
     hits = await memory_search(token=token, org_id=org, query="bravo", operation_id="q1")
     assert b["id"] in {h["blob"]["id"] for h in hits["hits"]}

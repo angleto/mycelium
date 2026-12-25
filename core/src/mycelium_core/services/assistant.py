@@ -60,10 +60,11 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.billing import CostBasis
+from mycelium_core.models.memory_exposure import RecallSurface
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.telegram import TelegramAssistantJob, TelegramConversation, TelegramLink
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import handoff_form, note_derivation, person_notify
+from mycelium_core.services import handoff_form, memory_exposures, note_derivation, person_notify
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as task_search_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -544,6 +545,12 @@ async def _run_tool(
         # text of the blob that matched, a memory or a task's comment, which
         # is what the blob was written from.
         await reads.read_blobs(session, [h.blob_id for h in hits])
+        await memory_exposures.served(
+            session,
+            org_id=org_id,
+            surface=RecallSurface.assistant,
+            blob_ids=[h.blob_id for h in hits],
+        )
         await reads.read_outputs(
             session, task_ids=[h.task_id for h in hits if h.kind == "task" and h.task_id]
         )

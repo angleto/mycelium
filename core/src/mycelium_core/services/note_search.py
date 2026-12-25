@@ -61,7 +61,6 @@ short-circuit, and fanned out over the note's parts by
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import hashlib
 import logging
 import uuid
@@ -532,14 +531,11 @@ def _new_chunk_blob(
             org_id=part.org_id,
             project_id=project_id,
             namespace="note",
-            tier="hot",
             text=chunk.text,
             fts_language=detect_fts_language(chunk.text),
             embedding=chunk.vector,
             model_id=chunk.model_id,
             dim=EMBED_DIM,
-            access_count=1,
-            last_accessed_at=dt.datetime.now(tz=dt.UTC),
         )
     )
     return blob_id

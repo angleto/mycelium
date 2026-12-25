@@ -34,9 +34,10 @@ from mycelium_core.ai_providers import LLMProvider
 from mycelium_core.errors import NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.email import EmailMessage, EmailResponderJob
+from mycelium_core.models.memory_exposure import RecallSurface
 from mycelium_core.services import email as email_svc
 from mycelium_core.services import memory as memory_svc
-from mycelium_core.services import note_derivation
+from mycelium_core.services import memory_exposures, note_derivation
 from mycelium_core.services.llm_resolver import resolve_llm
 
 _log = logging.getLogger("mycelium.email_responder")
@@ -146,6 +147,9 @@ async def generate_draft(
                     context_texts.append(text)
                     used.append(h.blob.id)
             await reads.read_blobs(session, used)
+            await memory_exposures.served(
+                session, org_id=org_id, surface=RecallSurface.email_draft, blob_ids=used
+            )
         except Exception:  # context is a nicety, not a requirement
             _log.warning("email draft: context retrieval failed for job=%s", job.id)
 

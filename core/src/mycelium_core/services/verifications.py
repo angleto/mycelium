@@ -38,6 +38,7 @@ from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.membership import Role
+from mycelium_core.models.memory_exposure import CitingKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.verification import (
@@ -48,7 +49,7 @@ from mycelium_core.models.verification import (
 )
 from mycelium_core.models.workflow import CloseEvidence
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import authorship
+from mycelium_core.services import authorship, body_references
 from mycelium_core.services.caller import Caller, CallerClass
 from mycelium_core.services.decision_requests import RequestIn
 from mycelium_core.services.rbac import require_role
@@ -513,6 +514,16 @@ async def record(
     )
     session.add(row)
     await session.flush()
+    await body_references.cite_memories(
+        session,
+        org_id=org_id,
+        source_kind=CitingKind.check_report,
+        source_id=row.id,
+        texts=[r.note for r in report.assertions]
+        + [r.note for r in report.attacks]
+        + [r.reason for r in report.criteria],
+        task_id=task_id,
+    )
     return row
 
 

@@ -14,6 +14,7 @@ export const en = {
     tag: 'tag',
     task: 'task',
     note: 'note',
+    memory: 'memory',
     broken: 'Broken reference: it names nothing in this workspace',
     others: '{{count}} other matches',
   },
@@ -2912,6 +2913,7 @@ export const en = {
     query: 'Search query',
     search: 'Search',
     results: 'Results (hybrid RRF, within this workspace)',
+    cited: 'The memory cited',
     reach: {
       label: 'Reach',
       project: 'this project',
@@ -2921,7 +2923,6 @@ export const en = {
       widen: 'Widen to every project',
       narrow: 'Keep to its project',
     },
-    tier: 'tier',
     none: 'No matches.',
     eraseTitle: 'Advanced: erase all memory from a source (GDPR)',
     eraseHelp:

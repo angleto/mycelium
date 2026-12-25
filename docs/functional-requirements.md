@@ -129,17 +129,11 @@ single GUI/REST/MCP choke point).
 - GDPR erasure: deleting a message propagates to embedding, summary,
   the object-storage copy and every consolidated blob that includes it
   (re-consolidation from survivors or a tombstone).
-- Tiers: hot (body in PG on an encrypted volume), warm (LLM summary if
-  enabled, body to object storage), cold (pgvector HNSW embedding).
-  With the LLM disabled: warm = body to object storage + metadata, no
-  summary.
-- Human-like tiering (ADR-0016): the tier is driven by an access score
-  with decay (frequency + recency) and an importance signal, not just
-  age/size. Recurring concepts (consolidated clusters, preserved
-  provenance, within (org, project)) are promoted to a compact pre-warm
-  tier; what does not recur decays and is demoted. **Invariant**:
-  frequency determines only the latency tier, never retention nor
-  visibility; cold stays always retrievable (rare != not important).
+- Register of use (ADR-0135): each memory a recall gives, each one asked
+  for by its id and each citation of one is a row with the session, the
+  task and the hold, kept 180 days. **Invariant**: how often a memory is
+  given or cited decides neither its retention nor its visibility (rare
+  != not important).
 - Corrective grader (adapted CRAG, ADR-0016): every retrieval is graded
   (a deterministic threshold on the fused RRF score + an optional local
   LLM grader). Branches: ok -> use; uncertain -> rewrite/expand the

@@ -58,6 +58,7 @@ from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.entity_revision import EntityRevision
 from mycelium_core.models.memory_blob import MemoryBlob
+from mycelium_core.models.memory_exposure import CitingKind
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.note_part import NotePart
@@ -67,6 +68,7 @@ from mycelium_core.models.user import User
 from mycelium_core.models.work_handoff_basis import WorkHandoffBasis
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import contracts as contracts_svc
+from mycelium_core.services import memory_exposures
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as notes_svc
@@ -513,6 +515,16 @@ async def write(
         )
     )
     await session.flush()
+    # The memories the work rests on, named in a list beside the text: as much
+    # a use of them as an ``@`` in it.
+    await memory_exposures.cited(
+        session,
+        org_id=org_id,
+        source_kind=CitingKind.note_part,
+        source_id=part.id,
+        blob_ids=memory_ids,
+        task_id=task_id,
+    )
     return written
 
 

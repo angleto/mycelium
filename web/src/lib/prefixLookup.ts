@@ -32,20 +32,22 @@
 // resolved in workspace A would otherwise route a chip in workspace B to an
 // entity that is not there.
 
-import { RESOLVE_ID, lookupCacheKey, lookupPath } from '../shared'
-import type { LookupMatch, LookupOpts, LookupOut } from '../shared'
+import { RESOLVE_ID, lookupCacheKey, lookupPath, referenceLookup } from '../shared'
+import type { LookupKind, LookupMatch, LookupOpts, LookupOut } from '../shared'
 import { authFetch } from '../api/client'
 import { clearOnWorkspaceChange } from './tenantCache'
 
-export type { LookupMatch, LookupOpts, LookupOut }
-export { RESOLVE_ID }
+export type { LookupKind, LookupMatch, LookupOpts, LookupOut }
+export { RESOLVE_ID, referenceLookup }
 export { findAtRefs, findHandleRefs, formatAtRef, isFullUuid, isPrefixCandidate } from '../shared'
 export type { AtKind, AtRef, HandleRef } from '../shared'
 
-const cache = new Map<string, LookupOut>()
+// Of every kind: the kinds asked are part of the key, so what is read under a
+// key is of the kinds its caller names, which is what the casts below say.
+const cache = new Map<string, LookupOut<LookupKind>>()
 /** The keys whose answer may be served without asking. */
 const fresh = new Set<string>()
-const inflight = new Map<string, Promise<LookupOut | null>>()
+const inflight = new Map<string, Promise<LookupOut<LookupKind> | null>>()
 const watchers = new Set<() => void>()
 /** Told when the first watcher comes or the last one goes. */
 const watchedListeners = new Set<() => void>()
@@ -61,12 +63,15 @@ function clear(): void {
 clearOnWorkspaceChange(clear)
 
 /** The last answer known, which may be out of date: for drawing. */
-export function getCachedLookup(prefix: string, opts: LookupOpts = {}): LookupOut | undefined {
-  return cache.get(lookupCacheKey(prefix, opts))
+export function getCachedLookup<K extends LookupKind = 'task' | 'note'>(
+  prefix: string,
+  opts: LookupOpts<K> = {},
+): LookupOut<K> | undefined {
+  return cache.get(lookupCacheKey(prefix, opts)) as LookupOut<K> | undefined
 }
 
 /** Whether the answer known may be served without asking again. */
-export function lookupIsFresh(prefix: string, opts: LookupOpts = {}): boolean {
+export function lookupIsFresh(prefix: string, opts: LookupOpts<LookupKind> = {}): boolean {
   return fresh.has(lookupCacheKey(prefix, opts))
 }
 
@@ -111,20 +116,20 @@ export function tasksMoved(): void {
  *  the entry with the new answer. For a caller that must not show from
  *  memory: a person's query in the quick switcher, and the list of recent
  *  items, whose rows outlive the entities they name (see lib/recents.ts). */
-export async function lookupPrefix(
+export async function lookupPrefix<K extends LookupKind = 'task' | 'note'>(
   prefix: string,
-  opts: LookupOpts & { signal?: AbortSignal; refresh?: boolean } = {},
-): Promise<LookupOut | null> {
+  opts: LookupOpts<K> & { signal?: AbortSignal; refresh?: boolean } = {},
+): Promise<LookupOut<K> | null> {
   const key = lookupCacheKey(prefix, opts)
-  const hit = opts.refresh || !fresh.has(key) ? undefined : cache.get(key)
+  const hit = opts.refresh || !fresh.has(key) ? undefined : getCachedLookup(prefix, opts)
   if (hit) return hit
-  const pending = inflight.get(key)
+  const pending = inflight.get(key) as Promise<LookupOut<K> | null> | undefined
   if (pending) return pending
   const asked = moves
   const p = (async () => {
     const res = await authFetch(lookupPath(prefix, opts), { signal: opts.signal })
     if (!res.ok) return null
-    const body = (await res.json()) as LookupOut
+    const body = (await res.json()) as LookupOut<K>
     // Asked before a move and answered after the answer that replaced it.
     if (asked !== moves && fresh.has(key)) return body
     cache.set(key, body)
@@ -143,8 +148,8 @@ export async function lookupPrefix(
 // hitting the network. Not exported to the prod barrel.
 export function _seedCacheForTest(
   prefix: string,
-  payload: LookupOut,
-  opts: LookupOpts = {},
+  payload: LookupOut<LookupKind>,
+  opts: LookupOpts<LookupKind> = {},
 ): void {
   cache.set(lookupCacheKey(prefix, opts), payload)
   fresh.add(lookupCacheKey(prefix, opts))

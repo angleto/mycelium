@@ -33,6 +33,7 @@ def _recall(rows: Any) -> Any:
 
 
 TOOLS: dict[str, Any] = {
+    "memory_exposures": bind_tool(mcp, op_ctx, "memory.exposures", name="memory_exposures"),
     "memory_history": bind_tool(mcp, op_ctx, "memory.history", name="memory_history"),
     "memory_recall": bind_tool(mcp, op_ctx, "memory.recall", name="memory_recall", present=_recall),
     "memory_reach_set": bind_tool(mcp, op_ctx, "memory.reach.set", name="memory_reach_set"),

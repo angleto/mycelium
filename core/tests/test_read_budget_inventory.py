@@ -251,6 +251,7 @@ OF_NO_TASK: dict[str, tuple[str, ...]] = {
         "memory_search",
         "memory_get_blob",
         "memory_history",
+        "memory_exposures",
         "kg_entities",
         "kg_neighbors",
         "kg_review_pending",

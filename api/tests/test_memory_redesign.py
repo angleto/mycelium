@@ -103,7 +103,6 @@ async def test_embedder_missing_write_and_lexical_recall(_broken_embedder: None)
         assert w.status_code == 200, w.text
         body = w.json()
         assert body["model_id"] == "none"
-        assert body["tier"] == "hot"
         blob_id = body["id"]
 
         found = await c.post(

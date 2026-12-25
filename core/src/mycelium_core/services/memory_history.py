@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from sqlalchemy import delete, select
-from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import literal
@@ -32,6 +31,7 @@ from sqlalchemy.types import Text
 
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobRevision
+from mycelium_core.services import agent_workers
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,13 +74,6 @@ def _signature(
     return blob.text_written_by, blob.text_worker_id, blob.text_model_id, blob.text_written_at
 
 
-async def current_worker(session: AsyncSession) -> uuid.UUID | None:
-    """The working session the caller named, as the database stamps it on the
-    activity log (``app.current_worker``, docs/adr/0115)."""
-    raw = await session.scalar(sa_text("SELECT current_setting('app.current_worker', true)"))
-    return uuid.UUID(raw) if raw else None
-
-
 async def replace_text(
     session: AsyncSession,
     *,
@@ -120,7 +113,7 @@ async def replace_text(
     session.add(replaced)
     memory.text = text_body
     memory.text_written_by = written_by
-    memory.text_worker_id = await current_worker(session)
+    memory.text_worker_id = await agent_workers.session_worker(session)
     memory.text_model_id = origin_model_id
     memory.text_written_at = now
     await session.flush()

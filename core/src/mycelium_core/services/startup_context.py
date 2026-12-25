@@ -48,6 +48,7 @@ from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.agent_session import AgentSession
 from mycelium_core.models.agent_worker import AgentWorker
 from mycelium_core.models.membership import Role
+from mycelium_core.models.memory_exposure import RecallSurface
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
@@ -56,7 +57,13 @@ from mycelium_core.models.user import User
 from mycelium_core.models.workflow import WorkflowState
 from mycelium_core.services import agent_sessions as sessions_svc
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import authorship, notes, session_resets, task_context
+from mycelium_core.services import (
+    authorship,
+    memory_exposures,
+    notes,
+    session_resets,
+    task_context,
+)
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import identities as identities_svc
@@ -539,6 +546,14 @@ async def _compose(
         given.append((task_id, context.one_text()))
         if estimate_tokens(text()) > budget:
             given.pop()
+            continue
+        await memory_exposures.served(
+            session,
+            org_id=org_id,
+            surface=RecallSurface.start_context,
+            blob_ids=context.memories(),
+            task_id=task_id,
+        )
 
     whole = text()
     return StartContext(

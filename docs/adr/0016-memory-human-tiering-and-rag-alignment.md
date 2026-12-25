@@ -11,6 +11,11 @@ boundary is the workspace: a project files and filters work, and every
 member of the workspace, guests included, reads it. The text below is
 kept as decided.
 
+Note (2026-12-25): the tier driven by an access score is withdrawn by
+[ADR-0135](0135-what-a-memory-was-used-for-is-a-register.md). No search,
+ranking or storage choice ever read it. The alignment with the RAG
+patterns stands.
+
 ## Context
 
 ADR-0005 defined hot/warm/cold tiering by age/size. Two inputs: (1) the

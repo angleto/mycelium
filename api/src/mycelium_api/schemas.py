@@ -2521,14 +2521,12 @@ class MemoryBlobOut(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID | None
     namespace: str
-    tier: str
     text: str | None
     text_truncated: bool = False
     text_chars: int | None = None
     summary: str | None
     model_id: str | None
     dim: int
-    access_count: int
     cluster_id: uuid.UUID | None
     # Provenance (migration 0085): the authoring identity (user or ai_assistant)
     # and the LLM that produced the text (None for a human author).
@@ -2601,12 +2599,6 @@ class MemoryConsolidateIn(BaseModel):
     project_id: uuid.UUID | None = None
     blob_ids: list[uuid.UUID] = Field(min_length=1)
     operation_id: str = Field(min_length=1, max_length=128)
-
-
-class TierCountsOut(BaseModel):
-    hot: int
-    warm: int
-    cold: int
 
 
 class ErasedOut(BaseModel):

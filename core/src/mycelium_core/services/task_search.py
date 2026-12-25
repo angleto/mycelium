@@ -487,19 +487,16 @@ async def _create_blob_and_pointer(
     ``memory_channel`` tag attached below; ``project_id`` stays NULL
     so the task hit is org-wide (see module docstring 'Project
     scoping')."""
-    now = dt.datetime.now(tz=dt.UTC)
+    dt.datetime.now(tz=dt.UTC)
     blob = MemoryBlob(
         org_id=task.org_id,
         project_id=None,
         namespace="task",
-        tier="hot",
         text=text_body,
         fts_language=detect_fts_language(text_body),
         embedding=vector,
         model_id=model_id,
         dim=EMBED_DIM,
-        access_count=1,
-        last_accessed_at=now,
     )
     session.add(blob)
     await session.flush()

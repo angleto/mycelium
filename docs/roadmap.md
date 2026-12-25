@@ -40,8 +40,8 @@ end-to-end per phase.
   + storage rates (DB vs S3) + enforcement in the service layer +
   admin grant/rate (ADR-0019). Precedes the cost-incurring phases (F6);
   metering hooks added with each metered subsystem.
-- **F6 Memory**: tiering by frequency/recency/importance (ADR-0016,
-  invariant: cold stays always retrievable), summarization, pluggable
+- **F6 Memory**: a register of what each memory was given and cited for
+  (ADR-0135, which withdraws the tiers of ADR-0016), summarization, pluggable
   `Embedder` + pgvector, hybrid RRF retrieval within the workspace, a
   **corrective grader** (no web branch), retrieval exposed as an
   agentic MCP tool, consolidation with provenance, a re-embedding job,

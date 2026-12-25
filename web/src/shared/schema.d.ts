@@ -5306,23 +5306,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/memory/recompute-tier": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Recompute Tier */
-        post: operations["recompute_tier_memory_recompute_tier_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/memory/recall": {
         parameters: {
             query?: never;
@@ -5389,6 +5372,32 @@ export interface paths {
          *     the text of that moment. Member-level.
          */
         get: operations["memory_history_memory__blob_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/exposures": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Memory Exposures
+         * @description The register of the memories served and used, the oldest row first:
+         *     which memory a recall gave, in what place, to which working session, on
+         *     which task, and which text cited one afterwards. Rows are kept for a
+         *     limited time and go with their memory. Pass ``next_cursor`` back as
+         *     ``cursor`` for the next page. A row is dated when its call began: to keep
+         *     up with the register, leave the last minute for the next round.
+         *     Member-level.
+         */
+        get: operations["memory_exposures_memory_exposures_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -12848,6 +12857,12 @@ export interface components {
             label: string;
         };
         /**
+         * CitingKind
+         * @description Where a citation is written.
+         * @enum {string}
+         */
+        CitingKind: "comment" | "check_report" | "note_part" | "task";
+        /**
          * ClaimStatus
          * @enum {string}
          */
@@ -14799,6 +14814,12 @@ export interface components {
             /** Expected Version */
             expected_version: number;
         };
+        /**
+         * ExposureEvent
+         * @description What happened to a memory.
+         * @enum {string}
+         */
+        ExposureEvent: "served" | "opened" | "cited";
         /**
          * FailureCause
          * @description Why a check failed, as the checker classifies it.
@@ -18340,8 +18361,6 @@ export interface components {
             project_id: string | null;
             /** Namespace */
             namespace: string;
-            /** Tier */
-            tier: string;
             /** Text */
             text: string | null;
             /**
@@ -18357,8 +18376,6 @@ export interface components {
             model_id: string | null;
             /** Dim */
             dim: number;
-            /** Access Count */
-            access_count: number;
             /** Cluster Id */
             cluster_id: string | null;
             /** Created By */
@@ -18421,6 +18438,68 @@ export interface components {
             source_kind: string;
             /** Source Id */
             source_id: string;
+        };
+        /**
+         * MemoryExposureOut
+         * @description One thing that happened to one memory. Identifiers and numbers: the
+         *     text of a memory is read with its id.
+         */
+        MemoryExposureOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Blob Id
+             * Format: uuid
+             */
+            blob_id: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            event: components["schemas"]["ExposureEvent"];
+            /**
+             * Call Id
+             * @description The recall; its other rows share it.
+             */
+            call_id: string | null;
+            /**
+             * Rank
+             * @description Its place in what the recall gave, from 1.
+             */
+            rank: number | null;
+            surface: components["schemas"]["RecallSurface"] | null;
+            /**
+             * Probability
+             * @description How likely the recall was to give it: 1 while nothing is drawn at random.
+             */
+            probability: number | null;
+            /** @description What cites it. */
+            source_kind: components["schemas"]["CitingKind"] | null;
+            /** Source Id */
+            source_id: string | null;
+            /**
+             * Worker Id
+             * @description The working session; null for a person.
+             */
+            worker_id: string | null;
+            /**
+             * Task Id
+             * @description The task it was on, when that is known.
+             */
+            task_id: string | null;
+            /** Lease Id */
+            lease_id: string | null;
+        };
+        /** MemoryExposuresPage */
+        MemoryExposuresPage: {
+            /** Items */
+            items: components["schemas"]["MemoryExposureOut"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
         };
         /** MemoryHistoryOut */
         MemoryHistoryOut: {
@@ -18674,8 +18753,6 @@ export interface components {
             project_id: string | null;
             /** Namespace */
             namespace: string;
-            /** Tier */
-            tier: string;
             /** Text */
             text: string | null;
             /**
@@ -18691,8 +18768,6 @@ export interface components {
             model_id: string | null;
             /** Dim */
             dim: number;
-            /** Access Count */
-            access_count: number;
             /** Cluster Id */
             cluster_id: string | null;
             /** Created By */
@@ -21377,6 +21452,14 @@ export interface components {
          * @enum {string}
          */
         Reach: "project" | "workspace";
+        /**
+         * RecallSurface
+         * @description What gave a memory to its reader. A path that recalls memories names
+         *     one of these, or a test says which path does not
+         *     (``core/tests/test_memory_exposures.py``).
+         * @enum {string}
+         */
+        RecallSurface: "whoami" | "memory_recall" | "memory_search" | "search" | "task_context" | "start_context" | "assistant" | "email_draft";
         /** ReceiptIn */
         ReceiptIn: {
             /** Identificativo Sdi */
@@ -24699,15 +24782,6 @@ export interface components {
             /** Failures */
             failures: number;
         };
-        /** TierCountsOut */
-        TierCountsOut: {
-            /** Hot */
-            hot: number;
-            /** Warm */
-            warm: number;
-            /** Cold */
-            cold: number;
-        };
         /** TimeEntryOut */
         TimeEntryOut: {
             /**
@@ -25718,7 +25792,7 @@ export interface components {
             outside: components["schemas"]["OutsideItem"][];
             /**
              * Memory Ids
-             * @description The memories this handoff relies on, by full id. If the work is sent back, a new session is given this handoff only together with them and the work note.
+             * @description The memories this handoff relies on, by id. If the work is sent back, a new session is given this handoff only together with them and the work note.
              */
             memory_ids?: string[];
         };
@@ -38192,42 +38266,6 @@ export interface operations {
             };
         };
     };
-    recompute_tier_memory_recompute_tier_post: {
-        parameters: {
-            query?: never;
-            header: {
-                "x-workspace-id": string;
-                "x-project-id"?: string | null;
-                "x-workspace-role"?: string | null;
-                "x-admin-mode"?: string | null;
-                "x-mycelium-worker"?: string | null;
-                "x-mycelium-lease-fence"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TierCountsOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     memory_recall_memory_recall_get: {
         parameters: {
             query?: {
@@ -38353,6 +38391,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemoryHistoryOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    memory_exposures_memory_exposures_get: {
+        parameters: {
+            query?: {
+                /** @description 'served': a recall gave the memory; 'opened': somebody asked for it by its id, a weak sign of use; 'cited': a text names it, the sign of use. Omitted: all three. */
+                event?: components["schemas"]["ExposureEvent"] | null;
+                /** @description Only this memory's rows. */
+                blob_id?: string | null;
+                limit?: number;
+                /** @description The next_cursor of the previous page, for the next one. */
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryExposuresPage"];
                 };
             };
             /** @description Validation Error */

@@ -34,8 +34,7 @@ import logging
 import random
 import ssl
 import uuid
-from collections import Counter
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
@@ -496,62 +495,20 @@ async def _stamp_seen(conn: AsyncConnection, seen: dict[uuid.UUID, uuid.UUID]) -
             _log.warning("worker %s: last_seen_at not stamped (%r)", worker_id, exc)
 
 
-#: ``session.info`` key: how many times this transaction served each memory
-#: blob to a search, by workspace, to count once it has committed
-#: (:func:`_stamp_served`).
-BLOBS_SERVED = "blobs_served"
+#: What a call leaves to do once it has committed, on its own connection.
+AfterCommit = Callable[[AsyncConnection], Awaitable[None]]
+#: ``session.info`` key: the :data:`AfterCommit` of this transaction, in order.
+AFTER_COMMIT = "after_commit"
 
 
-def note_blobs_served(
-    session: AsyncSession, *, org_id: uuid.UUID, blob_ids: Iterable[uuid.UUID]
-) -> None:
-    """Record that this transaction's call returned these blobs: the session
-    counts the access after the commit (:func:`_stamp_served`)."""
-    session.info.setdefault(BLOBS_SERVED, {}).setdefault(org_id, Counter()).update(blob_ids)
+def after_commit(session: AsyncSession, do: AfterCommit) -> None:
+    """Run ``do`` once this transaction has committed, never if it does not.
 
-
-async def _stamp_served(conn: AsyncConnection, served: dict[uuid.UUID, Counter[uuid.UUID]]) -> None:
-    """Count the access to the blobs a search returned, on the call's own
-    connection, in a short transaction after the call's has committed.
-
-    What the tier decay reads (``memory.recompute_tier``), so, like
-    :func:`_stamp_seen`, it is never written in the call's transaction: an
-    UPDATE there held the row of every blob returned until the call ended. A
-    save that rewrites two blobs of one note then deadlocked with a search
-    returning both, and an assistant's turn that searched and then renamed a
-    note deadlocked with a person renaming it (task c0fe1545).
-
-    It never waits on a row: one an index write holds is skipped, and that
-    access is not counted. Any failure is logged and dropped: the call has
-    already committed."""
-    for org_id, counts in served.items():
-        try:
-            async with conn.begin():
-                await conn.execute(
-                    text(
-                        "SELECT set_config('app.current_org', :org, true),"
-                        "       set_config('lock_timeout', :lt, true)"
-                    ),
-                    {"org": str(org_id), "lt": f"{STAMP_LOCK_TIMEOUT_MS}ms"},
-                )
-                await conn.execute(
-                    text(
-                        "UPDATE memory_blobs b SET access_count = b.access_count + s.n,"
-                        " access_score = b.access_score + s.n, last_accessed_at = now()"
-                        " FROM (SELECT m.id, u.n FROM memory_blobs m"
-                        " JOIN unnest(CAST(:ids AS uuid[]), CAST(:ns AS int[])) AS u(id, n)"
-                        " ON u.id = m.id WHERE m.org_id = CAST(:org AS uuid)"
-                        " FOR NO KEY UPDATE OF m SKIP LOCKED) s"
-                        " WHERE b.id = s.id AND b.org_id = CAST(:org AS uuid)"
-                    ),
-                    {
-                        "org": str(org_id),
-                        "ids": [str(b) for b in counts],
-                        "ns": list(counts.values()),
-                    },
-                )
-        except (SQLAlchemyError, OSError) as exc:
-            _log.warning("%d memory blobs: access not counted (%r)", len(counts), exc)
+    For a record of what the call did that must not cost the call anything:
+    written in its transaction it would hold rows until the call ends, and
+    could undo it (task c0fe1545). ``do`` opens its own transaction, bounds
+    its own wait and keeps its own failures: the answer is already decided."""
+    session.info.setdefault(AFTER_COMMIT, []).append(do)
 
 
 async def _after_commit(session: AsyncSession, conn: AsyncConnection) -> None:
@@ -559,9 +516,8 @@ async def _after_commit(session: AsyncSession, conn: AsyncConnection) -> None:
     seen = session.info.pop(WORKERS_SEEN, None)
     if seen:
         await _stamp_seen(conn, seen)
-    served = session.info.pop(BLOBS_SERVED, None)
-    if served:
-        await _stamp_served(conn, served)
+    for do in session.info.pop(AFTER_COMMIT, []):
+        await do(conn)
 
 
 async def keep_leases_alive(
