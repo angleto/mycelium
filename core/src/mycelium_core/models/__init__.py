@@ -137,7 +137,7 @@ from mycelium_core.models.kg import KG_ENTITY_TYPES, KgEdge, KgEntity
 from mycelium_core.models.link_proposal import LinkProposal, LinkProposalExposure, LinkRejection
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Membership, Role
-from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, Tier
+from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobRevision, Tier
 from mycelium_core.models.note import (
     Note,
     NoteKind,
@@ -361,6 +361,7 @@ __all__ = [
     "McpConnectionStatus",
     "Membership",
     "MemoryBlob",
+    "MemoryBlobRevision",
     "Necessity",
     "Note",
     "NoteCoactivity",

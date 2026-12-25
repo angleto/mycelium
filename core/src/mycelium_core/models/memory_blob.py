@@ -33,11 +33,12 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from mycelium_core.embed_dims import EMBED_DIM, EMBED_DIM_HOSTED
-from mycelium_core.models.base import Base, OrgScopedMixin, TimestampMixin
+from mycelium_core.models.base import Base, OrgScopedMixin, TimestampMixin, UUIDPKMixin
 from mycelium_core.models.tag import TagKind
 
 # Two embedding tiers, each a permanent store fused at search time (RRF):
@@ -139,9 +140,79 @@ class MemoryBlob(OrgScopedMixin, TimestampMixin, Base):
         nullable=True,
     )
     origin_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Who wrote the text the memory has NOW (migration 0138). A write that
+    # repeats a memory replaces its text, and ``created_by`` keeps naming who
+    # began it. ``text_model_id`` is that writer's model as declared, where
+    # ``origin_model_id`` stays null on a memory a person began, which is what
+    # the erasure of a note asks. Null ``text_written_at``: no write signed
+    # the row, and its text is the one it was created with
+    # (``memory_history``).
+    text_written_by: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("identities.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # No foreign key, as on ``activity_log``: a working session is swept, and
+    # looking for its memories at each sweep would read every partition.
+    text_worker_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    text_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    text_written_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # Reach (docs/adr/0123): ``Reach`` values; the check constraint above is
     # the database's copy of the closed set.
     reach: Mapped[str] = mapped_column(String(16), nullable=False, server_default="project")
+
+
+class MemoryBlobRevision(UUIDPKMixin, Base):
+    """A text a merge replaced (migration 0138, ``memory_history``)."""
+
+    __tablename__ = "memory_blob_revision"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["blob_id", "org_id"],
+            ["memory_blobs.id", "memory_blobs.org_id"],
+            ondelete="CASCADE",
+            name="fk_memory_blob_revision_blob_id_memory_blobs",
+        ),
+        Index("ix_memory_blob_revision_blob_id", "blob_id", "replaced_at"),
+        Index(
+            "ix_memory_blob_revision_person_id",
+            "person_id",
+            postgresql_where=text("person_id IS NOT NULL"),
+        ),
+        Index("ix_memory_blob_revision_sources", "sources", postgresql_using="gin"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    blob_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    written_by: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("identities.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    # The writer again when the writer is a person, so that erasing a person
+    # erases what they wrote here, while the text of an assistant that is
+    # deleted stays, unsigned.
+    person_id: Mapped[uuid.UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("identities.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    worker_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
+    origin_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    written_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    replaced_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: Null on a merge made by hand (``memory.merge_duplicate``).
+    similarity: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    #: What the memory cited while it said this, as ``kind:id``.
+    sources: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, server_default="{}")
 
 
 class BlobSource(Base):

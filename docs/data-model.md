@@ -201,6 +201,13 @@ org-scoped entity. Memory is partitioned by `org_id`.
     the blobs it merges as provenance (ADR-0050)
   - per-partition indexes: HNSW on `embedding`, GIN on `fts`, GIN/GiST
     trigram on `trgm`
+  - `text_written_by`, `text_worker_id`, `text_model_id`,
+    `text_written_at` sign the text the memory has now; `created_by` and
+    `created_at` say who began it (ADR-0123)
+- `memory_blob_revision(blob_id, text, written_by?, person_id?, worker_id?,
+  origin_model_id?, written_at, replaced_at, similarity?, sources[])`: a text
+  a merge replaced. Erased with its memory, with the person who wrote it
+  (`person_id`) and with any source it names (ADR-0123)
 - `blob_sources(blob_id, source_kind, source_id, created_at)`
   (explicit N:1 provenance for GDPR deletion)
 

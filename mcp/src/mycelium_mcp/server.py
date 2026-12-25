@@ -91,7 +91,14 @@ from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import decision_requests as decision_requests_svc
 from mycelium_core.services import decomposition as decomposition_svc
-from mycelium_core.services import dependencies, scheduler, tasks, taxonomy, text_patch
+from mycelium_core.services import (
+    dependencies,
+    memory_history,
+    scheduler,
+    tasks,
+    taxonomy,
+    text_patch,
+)
 from mycelium_core.services import dispatch_loop as dispatch_loop_svc
 from mycelium_core.services import economics as economics_svc
 from mycelium_core.services import email as email_svc
@@ -5983,6 +5990,17 @@ def _near(n: memory_svc.NearDuplicate) -> dict[str, Any]:
     }
 
 
+def _merged(
+    n: memory_svc.NearDuplicate, replaced: memory_history.TextVersion | None
+) -> dict[str, Any]:
+    out = _near(n)
+    if replaced is not None:
+        out["replaced_author_id"] = str(replaced.written_by) if replaced.written_by else None
+        out["replaced_author"] = replaced.author
+        out["replaced_written_at"] = replaced.written_at.isoformat()
+    return out
+
+
 @mcp.tool()
 async def memory_write(
     token: str,
@@ -6023,7 +6041,8 @@ async def memory_write(
     A write that is a near-duplicate of a memory anywhere in the workspace
     updates that memory instead of adding a second one, when both come from
     the same project or either reaches the workspace: the reply then carries
-    ``deduplicated`` (the memory updated and the similarity) and ``blob`` is
+    ``deduplicated`` (the memory updated, the similarity, and who wrote the
+    text it replaced and when: ``memory_history`` has it) and ``blob`` is
     that memory, with your text and the wider of the two reaches.
     ``similar_elsewhere`` lists near-duplicates in OTHER projects that stayed
     separate because both are project facts: if they are the same lesson,
@@ -6067,7 +6086,7 @@ async def memory_write(
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[blob.id])
         out = _blob(blob, tagmap.get(blob.id))
         if outcome.merged_into is not None:
-            out["deduplicated"] = _near(outcome.merged_into)
+            out["deduplicated"] = _merged(outcome.merged_into, outcome.replaced)
         if outcome.similar_elsewhere:
             out["similar_elsewhere"] = [_near(n) for n in outcome.similar_elsewhere]
         return out

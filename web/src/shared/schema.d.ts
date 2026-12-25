@@ -5372,6 +5372,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/memory/{blob_id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Memory History
+         * @description What one memory says and what it said: each text with who wrote it,
+         *     in which working session, with which model and when. A write that repeats
+         *     a memory replaces its text (``deduplicated`` in the answer of
+         *     ``memory_write``), and the replaced one is kept here until the memory, a
+         *     source it cited or the person who wrote it is erased. ``at`` answers only
+         *     the text of that moment. Member-level.
+         */
+        get: operations["memory_history_memory__blob_id__history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/memory/channels": {
         parameters: {
             query?: never;
@@ -18363,6 +18388,16 @@ export interface components {
             /** Source Id */
             source_id: string;
         };
+        /** MemoryHistoryOut */
+        MemoryHistoryOut: {
+            /**
+             * Blob Id
+             * Format: uuid
+             */
+            blob_id: string;
+            /** Versions */
+            versions: components["schemas"]["MemoryTextOut"][];
+        };
         /** MemoryHitOut */
         MemoryHitOut: {
             blob: components["schemas"]["MemoryBlobOut"];
@@ -18383,6 +18418,33 @@ export interface components {
             chunk_snippet?: string | null;
             /** Provenance */
             provenance?: string | null;
+        };
+        /**
+         * MemoryMergedOut
+         * @description The memory a write updated, and whose text it replaced: the writer
+         *     (null when unknown or gone) and the date. ``GET /memory/{id}/history``
+         *     has the text.
+         */
+        MemoryMergedOut: {
+            /**
+             * Blob Id
+             * Format: uuid
+             */
+            blob_id: string;
+            /** Origin Project Id */
+            origin_project_id: string | null;
+            reach: components["schemas"]["Reach"];
+            /** Similarity */
+            similarity: number;
+            /** Replaced Author Id */
+            replaced_author_id: string | null;
+            /** Replaced Author */
+            replaced_author: string | null;
+            /**
+             * Replaced Written At
+             * Format: date-time
+             */
+            replaced_written_at: string;
         };
         /**
          * MemoryNearOut
@@ -18485,6 +18547,52 @@ export interface components {
             /** Semantic */
             semantic: boolean;
         };
+        /**
+         * MemoryTextOut
+         * @description One text of a memory: what it said from ``written_at`` until
+         *     ``replaced_at`` (null: what it says now).
+         */
+        MemoryTextOut: {
+            /** Text */
+            text: string;
+            /**
+             * Author Id
+             * @description The identity that wrote it; null when unknown or gone.
+             */
+            author_id: string | null;
+            /**
+             * Author
+             * @description That identity's handle.
+             */
+            author: string | null;
+            /**
+             * Author Kind
+             * @description 'user' or 'ai_assistant'.
+             */
+            author_kind: string | null;
+            /**
+             * Worker Id
+             * @description The working session it was written in.
+             */
+            worker_id: string | null;
+            /**
+             * Origin Model Id
+             * @description The model the writer declared.
+             */
+            origin_model_id: string | null;
+            /**
+             * Written At
+             * Format: date-time
+             */
+            written_at: string;
+            /** Replaced At */
+            replaced_at: string | null;
+            /**
+             * Similarity
+             * @description How close the text that replaced it was.
+             */
+            similarity: number | null;
+        };
         /** MemoryWriteIn */
         MemoryWriteIn: {
             /** Project Id */
@@ -18561,7 +18669,7 @@ export interface components {
             reach?: components["schemas"]["Reach"];
             /** Tags */
             tags?: components["schemas"]["TagBrief"][];
-            deduplicated?: components["schemas"]["MemoryNearOut"] | null;
+            deduplicated?: components["schemas"]["MemoryMergedOut"] | null;
             /** Similar Elsewhere */
             similar_elsewhere?: components["schemas"]["MemoryNearOut"][];
         };
@@ -38099,6 +38207,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MemoryReachOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    memory_history_memory__blob_id__history_get: {
+        parameters: {
+            query?: {
+                /** @description Only the text the memory had at this moment (ISO 8601 with an offset). Omitted: every text, the one it has now first. */
+                at?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path: {
+                blob_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MemoryHistoryOut"];
                 };
             };
             /** @description Validation Error */

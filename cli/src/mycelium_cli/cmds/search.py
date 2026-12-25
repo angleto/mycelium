@@ -12,7 +12,8 @@ from mycelium_cli.cmds.tasks import _pick_tag, _tag_index
 from mycelium_cli.ui import emit_json, emit_table, info, json_mode, success
 
 app = typer.Typer(
-    help="Memory: recall compact memory entries or change how far one memory is recalled from.",
+    help="Memory: recall compact memory entries, read what one memory said, or change how far it is"
+    " recalled from.",
     no_args_is_help=True,
 )
 
@@ -175,6 +176,42 @@ def recall(
         else ["id", "from", "date", "author", "reach", "snippet"]
     )
     emit_table(None, headers, rows)
+
+
+@app.command("history")
+def history(
+    blob_id: str = typer.Argument(..., help="The memory's full id."),
+    at: str | None = typer.Option(
+        None, "--at", help="Only the text it had then: ISO 8601 with an offset."
+    ),
+) -> None:
+    """What a memory says and what it said: each text with who wrote it and
+    when, the one it has now first."""
+    with client() as c:
+        out = get_json(
+            c.get(f"/memory/{blob_id}/history", params={"at": at} if at is not None else {})
+        )
+    if json_mode():
+        emit_json(out)
+        return
+    versions = out.get("versions") or []
+    if not versions:
+        info("[dim]no text at that moment.[/dim]")
+        return
+    emit_table(
+        None,
+        ["written", "replaced", "author", "model", "text"],
+        [
+            (
+                str(v.get("written_at") or ""),
+                str(v.get("replaced_at") or "-"),
+                v.get("author") or "-",
+                v.get("origin_model_id") or "-",
+                str(v.get("text") or ""),
+            )
+            for v in versions
+        ],
+    )
 
 
 @app.command("reach")

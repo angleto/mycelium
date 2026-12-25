@@ -62,7 +62,14 @@ from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.tag import TAG_DISPLAY_ORDER, Tag, TagKind
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit, billing, idempotency, note_lineage, taxonomy
+from mycelium_core.services import (
+    audit,
+    billing,
+    idempotency,
+    memory_history,
+    note_lineage,
+    taxonomy,
+)
 from mycelium_core.services.blob_locks import (
     hold_blobs,
     hold_blobs_of_sources,
@@ -693,12 +700,15 @@ class WriteOutcome:
 
     ``merged_into`` is set when the write was a near-duplicate of an existing
     memory and updated it instead of inserting (``blob`` is then that
-    memory). ``similar_elsewhere`` lists near-duplicates the write could not
-    merge with because both are facts of their own project in two different
-    projects: the writer may widen one of them instead of keeping both."""
+    memory), and ``replaced`` is the text it had, filed with its writer and
+    its date (``memory_history``). ``similar_elsewhere`` lists near-duplicates
+    the write could not merge with because both are facts of their own project
+    in two different projects: the writer may widen one of them instead of
+    keeping both."""
 
     blob: MemoryBlob
     merged_into: NearDuplicate | None = None
+    replaced: memory_history.TextVersion | None = None
     similar_elsewhere: tuple[NearDuplicate, ...] = ()
 
 
@@ -1106,8 +1116,9 @@ async def write_memory(
     at least ``DEDUP_MIN_SIMILARITY`` updates that memory instead of
     inserting a second one, when both share an origin or either has reach
     ``workspace``. The newer text replaces the older: a near-duplicate is
-    most often the same memory restated with a correction, and keeping the
-    older wording would drop the correction. Writes are serialised per
+    most often the same memory restated with a correction, and recalling the
+    older wording would drop the correction. The older is filed with its
+    writer and its date (``memory_history``). Writes are serialised per
     workspace while they look, so two overlapping copies cannot both miss
     each other.
     """
@@ -1205,6 +1216,7 @@ async def write_memory(
     hosted_emb = hosted[0] if hosted is not None else None
     hosted_basis = hosted[1] if hosted is not None else CostBasis.local
 
+    worker_id = await memory_history.current_worker(session)
     first_blob: MemoryBlob | None = None
     first_similar: tuple[NearDuplicate, ...] = ()
     for piece in pieces:
@@ -1261,6 +1273,7 @@ async def write_memory(
                 reach=reach,
                 sources=sources,
                 text_body=piece.text,
+                created_by_identity_id=created_by_identity_id,
                 origin_model_id=origin_model_id,
                 fts_lang=fts_lang,
                 result=result,
@@ -1291,6 +1304,10 @@ async def write_memory(
             access_score=importance,
             created_by=created_by_identity_id,
             origin_model_id=origin_model_id,
+            text_written_by=created_by_identity_id,
+            text_worker_id=worker_id,
+            text_model_id=origin_model_id,
+            text_written_at=now,
             reach=reach.value,
         )
         session.add(blob)
@@ -1341,6 +1358,7 @@ async def _merge_if_duplicate(
     reach: Reach,
     sources: Sequence[tuple[str, str]],
     text_body: str,
+    created_by_identity_id: uuid.UUID | None,
     origin_model_id: str | None,
     fts_lang: str,
     result: EmbedResult,
@@ -1387,7 +1405,25 @@ async def _merge_if_duplicate(
         if not mergeable:
             elsewhere.append(found)
             continue
-        survivor.text = text_body
+        # Held from here to the commit, and read again: an erasure that ran
+        # since the search took the memory, or a source it cited, away.
+        held = await session.scalar(
+            select(MemoryBlob)
+            .where(MemoryBlob.id == survivor.id)
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        if held is None:
+            continue
+        replaced = await memory_history.replace_text(
+            session,
+            memory=survivor,
+            text_body=text_body,
+            written_by=created_by_identity_id,
+            origin_model_id=origin_model_id,
+            now=now,
+            similarity=sim,
+        )
         # Who wrote the text that is there now: the erasure of a note deletes
         # a memory a model derived and not one a person wrote. One that names
         # no model stays so: a model repeating a person's memory does not
@@ -1418,7 +1454,12 @@ async def _merge_if_duplicate(
                 "written_in": str(own_origin) if own_origin is not None else "none",
             },
         )
-        merged = WriteOutcome(blob=survivor, merged_into=found, similar_elsewhere=tuple(elsewhere))
+        merged = WriteOutcome(
+            blob=survivor,
+            merged_into=found,
+            replaced=replaced,
+            similar_elsewhere=tuple(elsewhere),
+        )
         return merged, tuple(elsewhere)
     return None, tuple(elsewhere)
 
@@ -1605,8 +1646,15 @@ async def merge_duplicate(
                 units_in=Decimal(result.tokens),
                 basis=CostBasis.local,
             )
-        survivor.text = text_body
         # The caller does not say who wrote the text it merges into.
+        await memory_history.replace_text(
+            session,
+            memory=survivor,
+            text_body=text_body,
+            written_by=None,
+            origin_model_id=None,
+            now=dt.datetime.now(tz=dt.UTC),
+        )
         survivor.origin_model_id = None
         survivor.fts_language = detect_fts_language(text_body)
         survivor.embedding = result.vector if result is not None else None
@@ -2176,6 +2224,7 @@ async def erase_citations(
             (await session.execute(select(BlobSource.blob_id).where(pair_cond))).scalars().all()
         )
         await session.execute(delete(BlobSource).where(pair_cond))
+        await memory_history.erase_of_sources(session, chunk)
     if not affected:
         return [], []
     await session.flush()

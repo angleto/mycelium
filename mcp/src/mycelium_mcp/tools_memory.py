@@ -1,8 +1,8 @@
 """Memory MCP tools bound to the operation registry (ADR-0068).
 
 Imported at the end of ``server.py``, like the knowledge graph's. Covers the
-compact recall projection (task 53d0e70c) and the reach of a memory (ADR-0123);
-the older memory tools are still hand-written in ``server.py``.
+compact recall projection (task 53d0e70c), the reach of a memory and the texts
+it has said (ADR-0123); the older memory tools are still hand-written in ``server.py``.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ def _recall(rows: Any) -> Any:
 
 
 TOOLS: dict[str, Any] = {
+    "memory_history": bind_tool(mcp, op_ctx, "memory.history", name="memory_history"),
     "memory_recall": bind_tool(mcp, op_ctx, "memory.recall", name="memory_recall", present=_recall),
     "memory_reach_set": bind_tool(mcp, op_ctx, "memory.reach.set", name="memory_reach_set"),
 }

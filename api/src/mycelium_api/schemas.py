@@ -2521,12 +2521,22 @@ class MemoryNearOut(BaseModel):
     similarity: float
 
 
+class MemoryMergedOut(MemoryNearOut):
+    """The memory a write updated, and whose text it replaced: the writer
+    (null when unknown or gone) and the date. ``GET /memory/{id}/history``
+    has the text."""
+
+    replaced_author_id: uuid.UUID | None
+    replaced_author: str | None
+    replaced_written_at: datetime.datetime
+
+
 class MemoryWriteOut(MemoryBlobOut):
     """The memory a write left: a new one, or the existing one it updated
     (``deduplicated``). ``similar_elsewhere``: near-duplicates in other
     projects that stayed separate because both are project facts."""
 
-    deduplicated: MemoryNearOut | None = None
+    deduplicated: MemoryMergedOut | None = None
     similar_elsewhere: list[MemoryNearOut] = Field(default_factory=list)
 
 

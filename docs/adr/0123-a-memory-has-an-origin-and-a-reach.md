@@ -1,7 +1,8 @@
 # ADR-0123: A memory has an origin and a reach
 
 Status: Accepted (2026-12-15, by Angelo; task 56077e57, project mycelium, branch
-memory-reach; analysis in the hub's note fb5c6199). Amends
+memory-reach; analysis in the hub's note fb5c6199). Amended 2026-12-25: a merge keeps the text it
+replaces (item 9, task 5e0b8329). Amends
 [ADR-0114](0114-a-project-filter-admits-the-projects-members.md): a project
 filter admits the project's members and, beyond them, every memory whose reach
 is the workspace. Relates to: [ADR-0101](0101-a-workspace-can-be-marked-personal.md)
@@ -86,6 +87,22 @@ diverge, and nothing joined them: the two found that day differed by a sentence.
    note part or a comment (`memory.index_blob`), since deleting it would
    unindex its source and the survivor would take the source and be erased
    with it.
+9. **What a merge replaces is kept, signed and dated** (2026-12-25, migration
+   0138). A sentence corrected in one value sits just above the threshold (the
+   first class of the table below), so a contradiction written as the same
+   sentence merges in silence, and the memory used to say the new text under
+   the first writer's name, with the old one nowhere. Now each merge files the
+   text it replaces with who wrote it, in which working session, with which
+   model, when, how close the new one was and what the memory cited; the memory
+   says who wrote the text it has, while `created_by` goes on saying who began
+   it; and the reply names the writer and the date of the text replaced.
+   `memory.history` (REST `GET /memory/{id}/history`, MCP `memory_history`, CLI
+   `mycelium memory history`) reads every text, or the one of a given moment.
+   A replaced text goes with its memory, with the person who wrote it, and with
+   any one of the sources the memory cited then: which of them the text came
+   from is not recorded, and nobody recalls it any more, so the doubt is
+   settled by erasing. Texts merged before are gone; those memories say only
+   when their text was written, from the activity log.
 
 ## Consequences
 

@@ -1,6 +1,7 @@
 """Memory operations (ADR-0068, ADR-0123).
 
-``memory.reach.set`` changes how far a memory is recalled from; ``memory.recall``
+``memory.reach.set`` changes how far a memory is recalled from;
+``memory.history`` reads the texts a memory has said; ``memory.recall``
 exposes the compact recall projection (task 53d0e70c) used by ``whoami`` and
 ready for task-context composition. Older memory tools and routes are still
 hand-written in ``mycelium_mcp.server`` and ``mycelium_api.routers.memory``;
@@ -9,9 +10,10 @@ moving them here is a separate step.
 
 from __future__ import annotations
 
+import datetime
 import uuid
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select
 
 from mycelium_core.models.agent_token import AgentToken
@@ -21,6 +23,7 @@ from mycelium_core.models.memory_blob import Reach
 from mycelium_core.operations import Kind, OpCtx, operation
 from mycelium_core.operations.notes_views import TagBrief
 from mycelium_core.services import memory as memory_svc
+from mycelium_core.services import memory_history
 
 MEMORY = "memory"
 
@@ -47,6 +50,39 @@ class MemoryReachOut(BaseModel):
     blob_id: uuid.UUID
     origin_project_id: uuid.UUID | None
     reach: Reach
+
+
+class MemoryHistoryIn(BaseModel):
+    blob_id: uuid.UUID
+    at: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "Only the text the memory had at this moment (ISO 8601 with an offset). "
+            "Omitted: every text, the one it has now first."
+        ),
+    )
+
+
+class MemoryTextOut(BaseModel):
+    """One text of a memory: what it said from ``written_at`` until
+    ``replaced_at`` (null: what it says now)."""
+
+    text: str
+    author_id: uuid.UUID | None = Field(
+        description="The identity that wrote it; null when unknown or gone."
+    )
+    author: str | None = Field(description="That identity's handle.")
+    author_kind: str | None = Field(description="'user' or 'ai_assistant'.")
+    worker_id: uuid.UUID | None = Field(description="The working session it was written in.")
+    origin_model_id: str | None = Field(description="The model the writer declared.")
+    written_at: datetime.datetime
+    replaced_at: datetime.datetime | None
+    similarity: float | None = Field(description="How close the text that replaced it was.")
+
+
+class MemoryHistoryOut(BaseModel):
+    blob_id: uuid.UUID
+    versions: list[MemoryTextOut]
 
 
 class MemoryRecallIn(BaseModel):
@@ -234,6 +270,42 @@ async def recall(ctx: OpCtx, p: MemoryRecallIn) -> list[MemoryRecallEntryOut]:
         include_tags=p.include_tags,
     )
     return [MemoryRecallEntryOut.from_entry(e) for e in entries]
+
+
+@operation(
+    "memory.history",
+    domain=MEMORY,
+    kind=Kind.READ,
+    access="search:read",
+    params=MemoryHistoryIn,
+    result=MemoryHistoryOut,
+)
+async def history(ctx: OpCtx, p: MemoryHistoryIn) -> MemoryHistoryOut:
+    """What one memory says and what it said: each text with who wrote it,
+    in which working session, with which model and when. A write that repeats
+    a memory replaces its text (``deduplicated`` in the answer of
+    ``memory_write``), and the replaced one is kept here until the memory, a
+    source it cited or the person who wrote it is erased. ``at`` answers only
+    the text of that moment. Member-level."""
+    blob = await memory_svc.get_blob(ctx.session, org_id=ctx.org_id, blob_id=p.blob_id)
+    found = await memory_history.versions(ctx.session, memory=blob, at=p.at)
+    return MemoryHistoryOut(
+        blob_id=blob.id,
+        versions=[
+            MemoryTextOut(
+                text=v.text,
+                author_id=v.written_by,
+                author=v.author,
+                author_kind=v.author_kind,
+                worker_id=v.worker_id,
+                origin_model_id=v.origin_model_id,
+                written_at=v.written_at,
+                replaced_at=v.replaced_at,
+                similarity=v.similarity,
+            )
+            for v in found
+        ],
+    )
 
 
 @operation(

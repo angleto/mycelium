@@ -20,6 +20,7 @@ from mycelium_api.schemas import (
     MemoryConsolidateIn,
     MemoryEraseIn,
     MemoryHitOut,
+    MemoryMergedOut,
     MemoryNearOut,
     MemorySearchIn,
     MemoryStatusOut,
@@ -76,6 +77,17 @@ def _blob_out(
     )
 
 
+def _merged_out(outcome: svc.WriteOutcome) -> MemoryMergedOut | None:
+    if outcome.merged_into is None or outcome.replaced is None:
+        return None
+    return MemoryMergedOut(
+        **_near_out(outcome.merged_into).model_dump(),
+        replaced_author_id=outcome.replaced.written_by,
+        replaced_author=outcome.replaced.author,
+        replaced_written_at=outcome.replaced.written_at,
+    )
+
+
 def _near_out(n: svc.NearDuplicate) -> MemoryNearOut:
     return MemoryNearOut(
         blob_id=n.blob_id,
@@ -114,7 +126,7 @@ async def write_blob(
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[blob.id])
     return MemoryWriteOut(
         **_blob_out(blob, tagmap.get(blob.id)).model_dump(),
-        deduplicated=_near_out(outcome.merged_into) if outcome.merged_into else None,
+        deduplicated=_merged_out(outcome),
         similar_elsewhere=[_near_out(n) for n in outcome.similar_elsewhere],
     )
 
@@ -321,7 +333,8 @@ async def recompute_tier(
 
 
 # Bound to the operation registry (ADR-0068): the same operations the MCP tools
-# ``memory_recall`` and ``memory_reach_set`` serve (task 53d0e70c, ADR-0123).
+# ``memory_recall``, ``memory_reach_set`` and ``memory_history`` serve (task
+# 53d0e70c, ADR-0123).
 bind_route(
     router,
     "GET",
@@ -331,3 +344,4 @@ bind_route(
     response_model_exclude_none=True,
 )
 bind_route(router, "POST", "/reach", "memory.reach.set", name="memory_reach_set")
+bind_route(router, "GET", "/{blob_id}/history", "memory.history", name="memory_history")

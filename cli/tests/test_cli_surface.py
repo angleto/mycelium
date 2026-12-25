@@ -45,6 +45,7 @@ _CASES = [
     (["search", "--help"], "query"),
     (["memory", "--help"], "recall"),
     (["memory", "recall", "--help"], "--include-tags"),
+    (["memory", "history", "--help"], "--at"),
     (["what-now", "--help"], "--duration"),
     (["what-now", "--help"], "--min-priority"),
     (["what-now", "--help"], "--narrate"),
