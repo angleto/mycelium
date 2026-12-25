@@ -34,6 +34,7 @@ from mycelium_core.embedder import embedder_available
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.tag import Tag
 from mycelium_core.services import memory as svc
+from mycelium_core.services.task_search import entities_of_blobs
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/memory", tags=["memory"])
 
@@ -139,9 +140,12 @@ async def search(
     )
     tagmap = await svc.tags_by_blob(ctx.session, blob_ids=[h.blob.id for h in hits])
     origins = await svc.origin_project_names(ctx.session, [h.blob for h in hits])
+    entities = await entities_of_blobs(ctx.session, [h.blob.id for h in hits])
     return [
         MemoryHitOut(
             blob=_blob_out(h.blob, tagmap.get(h.blob.id), snippet_chars=_RECALL_SNIPPET_CHARS),
+            entity_kind=e.kind if (e := entities.get(h.blob.id)) else None,
+            entity_id=e.id if e else None,
             origin_project=origins.get(h.blob.id),
             rrf=h.rrf,
             chunk_index=h.chunk_index,

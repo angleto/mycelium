@@ -41,7 +41,9 @@ def search(
 
     Uses ``/memory/search`` with RRF fusion of keyword and semantic
     retrieval. Each call generates a fresh operation_id for telemetry.
-    Each row names the project the memory comes from and its reach.
+    A result of a task or a note shows that task's or note's id, the one
+    ``task show`` and ``note show`` open; a memory of its own shows its id
+    under ``memory``. Each row names the project it comes from and its reach.
     """
     payload: dict[str, object] = {
         "query": query,
@@ -68,16 +70,19 @@ def search(
     for h in hits:
         blob = h.get("blob") or {}
         text = (blob.get("text") or blob.get("summary") or "")[:100]
+        kind = h.get("entity_kind")
         rows.append(
             (
                 f"{h.get('rrf', 0):.3f}",
-                str(blob.get("id", ""))[:8],
+                kind or "memory",
+                str(h["entity_id"])[:8] if kind else "-",
+                "-" if kind else str(blob.get("id", ""))[:8],
                 h.get("origin_project") or "-",
                 blob.get("reach") or "",
                 text,
             )
         )
-    emit_table(None, ["score", "id", "from", "reach", "snippet"], rows)
+    emit_table(None, ["score", "kind", "id", "memory", "from", "reach", "snippet"], rows)
 
 
 @app.command("recall")

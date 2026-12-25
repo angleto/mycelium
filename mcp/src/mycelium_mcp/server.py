@@ -6098,7 +6098,8 @@ async def memory_search(
     task, no note of a project); it cannot be combined with ``project_id``.
     Each hit's ``origin_project`` names the project it comes from, so a
     lesson recalled from elsewhere reads as such; ``blob.reach`` says how
-    far it travels. Degrades to keyword-only without embedder. ``tag_ids``,
+    far it travels. A hit of a task or a note carries ``entity_kind`` and
+    ``entity_id``, the id to open. Degrades to keyword-only without embedder. ``tag_ids``,
     ``channel_tag_id`` and ``channel_key`` narrow within the perimeter
     (facets, never widen it). ``created_by`` is a provenance filter: pass an
     identity id to recall ONLY what that author (a user or ai_assistant, e.g.
@@ -6143,11 +6144,14 @@ async def memory_search(
         page = hits[offset : offset + limit] if offset > 0 else hits[:limit]
         tagmap = await memory_svc.tags_by_blob(s, blob_ids=[h.blob.id for h in page])
         origins = await memory_svc.origin_project_names(s, [h.blob for h in page])
+        entities = await task_search_svc.entities_of_blobs(s, [h.blob.id for h in page])
         return {
             "hits": [
                 _compact(
                     {
                         "blob": _blob(h.blob, tagmap.get(h.blob.id), snippet_chars=snippet_chars),
+                        "entity_kind": e.kind if (e := entities.get(h.blob.id)) else None,
+                        "entity_id": str(e.id) if e else None,
                         "origin_project": origins.get(h.blob.id),
                         "chunk_index": h.chunk_index,
                         "chunk_snippet": _plain_snippet(h.chunk_snippet),

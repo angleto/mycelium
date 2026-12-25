@@ -62,7 +62,7 @@ import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import (
     ColumnElement,
@@ -1696,6 +1696,36 @@ async def _resolve_note_refs(
     for bid, nid, pid in comments:
         if nid is not None and pid is not None:
             out[bid] = (nid, pid)
+    return out
+
+
+@dataclass(frozen=True)
+class BlobEntity:
+    """The task or the note a search blob indexes: what a reader opens."""
+
+    kind: Literal["task", "note"]
+    id: uuid.UUID
+
+
+async def entities_of_blobs(
+    session: AsyncSession, blob_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, BlobEntity]:
+    """Blob id -> the task or note it indexes: its text, a title, a comment on it.
+
+    A blob missing from the answer is a memory of its own. One written FROM a
+    task (``memory_write`` with the task as its source) is among those: the
+    task is where it comes from, and opening the task would not show it."""
+    ids = list(blob_ids)
+    out = {
+        bid: BlobEntity(kind="task", id=tid)
+        for bid, tid in (await _resolve_task_ids(session, ids)).items()
+    }
+    out.update(
+        {
+            bid: BlobEntity(kind="note", id=nid)
+            for bid, (nid, _part) in (await _resolve_note_refs(session, ids)).items()
+        }
+    )
     return out
 
 

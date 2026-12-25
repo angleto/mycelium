@@ -18366,6 +18366,10 @@ export interface components {
         /** MemoryHitOut */
         MemoryHitOut: {
             blob: components["schemas"]["MemoryBlobOut"];
+            /** Entity Kind */
+            entity_kind?: ("task" | "note") | null;
+            /** Entity Id */
+            entity_id?: string | null;
             /** Origin Project */
             origin_project?: string | null;
             /** Rrf */

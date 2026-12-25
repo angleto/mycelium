@@ -25,8 +25,11 @@ from collections.abc import Iterator
 import pytest
 from _fake_embedder import FakeEmbedder
 
-from mycelium_core.db import admin_session
+from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import set_embedder_override
+from mycelium_core.models.note import NoteKind
+from mycelium_core.services import notes as notes_svc
+from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import _PRINCIPAL, memory_search, memory_write, search
 
@@ -137,3 +140,45 @@ async def test_the_unified_surface_does_not_return_an_empty_breakdown(
     branches = {k: v for k, v in top["scores_by_stage"].items() if k != "rrf"}
     assert branches, top
     assert all(v >= 1.0 for v in branches.values()), branches
+
+
+async def test_both_surfaces_name_the_same_task_and_note(_fake_embedder: None) -> None:
+    """A hit of a task or a note carries the id that opens it on both tools.
+
+    Seen failing on 21a98664: ``memory_search`` gave the index row's id alone,
+    which ``get_task`` and ``get_note`` refuse (task 542ef93f)."""
+    org, user = await _seed()
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        task = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="Potare il cotogno")
+        await tasks_svc.add_comment(
+            s, org_id=org, actor_id=user, task_id=task.id, body="Il cotogno va potato a febbraio."
+        )
+        note = await notes_svc.create_note(
+            s,
+            org_id=org,
+            actor_id=user,
+            kind=NoteKind.text,
+            title="Frutteto del cotogno",
+            text="Il cotogno fiorisce tardi.",
+        )
+    reset = _PRINCIPAL.set((user, org, None))
+    try:
+        await memory_write(
+            token="", org_id="", text="Il cotogno vuole un muro a sud.", operation_id="agree-w4"
+        )
+        mem = await memory_search(token="", org_id="", query="cotogno", limit=20)
+        uni = await search(token="", org_id="", query="cotogno", limit=20)
+    finally:
+        _PRINCIPAL.reset(reset)
+
+    named = [(h.get("entity_kind"), h.get("entity_id")) for h in mem["hits"]]
+    unified = {
+        (None, None) if h["kind"] == "blob" else (h["kind"], h.get("task_id") or h.get("note_id"))
+        for h in uni["hits"]
+    }
+    of_task, of_note = ("task", str(task.id)), ("note", str(note.id))
+    assert unified == {of_task, of_note, (None, None)}
+    # The task and its comment, the note's text and its title, the memory.
+    assert sorted(named, key=str) == sorted(
+        [of_task, of_task, of_note, of_note, (None, None)], key=str
+    )

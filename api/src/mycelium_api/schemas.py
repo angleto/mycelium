@@ -2532,6 +2532,11 @@ class MemoryWriteOut(MemoryBlobOut):
 
 class MemoryHitOut(BaseModel):
     blob: MemoryBlobOut
+    # The task or note this result indexes, which is what a reader opens:
+    # ``blob.id`` names the index row and no task or note answers to it.
+    # Both None for a memory of its own.
+    entity_kind: Literal["task", "note"] | None = None
+    entity_id: uuid.UUID | None = None
     # The name of the project the memory comes from; None: no project.
     origin_project: str | None = None
     rrf: float
