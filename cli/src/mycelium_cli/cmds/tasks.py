@@ -326,6 +326,12 @@ def add(
     tag: list[str] = typer.Option(
         [], "--tag", "-t", help="Generic tag name or UUID; pass multiple times."
     ),
+    parent: str | None = typer.Option(
+        None,
+        "--parent",
+        autocompletion=complete_task_id,
+        help="File it under this task: its UUID or a unique prefix.",
+    ),
     no_editor: bool = typer.Option(
         False, "--no-editor", help="Do not open $EDITOR even if description is empty."
     ),
@@ -375,6 +381,8 @@ def add(
             # afterwards, and a --client contradicting --project is
             # refused before any row exists (ADR-0050).
             payload["tag_ids"] = ids
+        if parent is not None:
+            payload["parent_task_id"] = _resolve_task(c, parent)
         created = post_create(c, "/tasks", json=payload, idempotency_key=idempotency_key)
     if json_mode():
         emit_json(created)

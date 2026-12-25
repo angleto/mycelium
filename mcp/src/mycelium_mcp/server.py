@@ -1469,6 +1469,7 @@ async def create_task(
     budget_id: str | None = None,
     assignee_ids: list[str] | None = None,
     assignee_id: str | None = None,
+    parent_task_id: str | None = None,
     start_at: str | None = None,
     duration_minutes: int | None = None,
     recurrence: dict[str, Any] | None = None,
@@ -1483,7 +1484,8 @@ async def create_task(
     out of the ``q=`` filter of ``list_tasks``. ``required_capabilities``
     declare what an executor needs (empty=any). What the task waits for is
     set with ``add_dependency``, never written in the description, where it
-    goes stale. Pass ``start_at``
+    goes stale. ``parent_task_id`` files it under a task, a project's index
+    first of all. Pass ``start_at``
     + ``duration_minutes`` to make it an appointment-task subject to
     no-overlap on assignee and explicit participants.
 
@@ -1529,6 +1531,7 @@ async def create_task(
             tag_ids=[uuid.UUID(t) for t in (tag_ids or [])],
             assignee_ids=[uuid.UUID(u) for u in (assignee_ids or [])],
             assignee_id=uuid.UUID(assignee_id) if assignee_id else None,
+            parent_task_id=uuid.UUID(parent_task_id) if parent_task_id else None,
             created_by_identity_id=creator_identity_id,
             created_by_token_id=creator_token_id,
             start_at=dt.datetime.fromisoformat(start_at) if start_at else None,

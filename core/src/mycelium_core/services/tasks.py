@@ -368,7 +368,7 @@ async def create_task(
     if claimed is not None and claimed.created_id is not None:
         return await get_task(session, org_id=org_id, task_id=claimed.created_id)
     if parent_task_id is not None:
-        await get_task(session, org_id=org_id, task_id=parent_task_id)
+        await _assert_parent_allowed(session, org_id=org_id, task_id=None, parent_id=parent_task_id)
     # Structural tags are resolved by the choke-point (docs/adr/0003,
     # services/tag_assignment): it picks THE project out of the
     # requested bag and derives the client from it, so the task carries
@@ -954,10 +954,11 @@ async def apply_patch_to_description(
 
 
 async def _assert_parent_allowed(
-    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID, parent_id: uuid.UUID
+    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID | None, parent_id: uuid.UUID
 ) -> None:
     """A task's parent must be another live task of the workspace that is
-    not one of its own descendants. Measured on 2026-11-25: ``update_task``
+    not one of its own descendants. ``task_id`` None: the task is being
+    created, so it has no descendant to be found among. Measured on 2026-11-25: ``update_task``
     accepted any value, so a task could be made its own parent, or the
     parent of its parent, and every walk up or down the tree (the subtask
     list, the connections panel of ADR-0077) would loop. The walk up from
@@ -965,6 +966,8 @@ async def _assert_parent_allowed(
     if parent_id == task_id:
         raise DomainError(MessageCode.TASK_PARENT_CYCLE)
     await get_task(session, org_id=org_id, task_id=parent_id)
+    if task_id is None:
+        return
     seen: set[uuid.UUID] = set()
     cursor: uuid.UUID | None = parent_id
     while cursor is not None and cursor not in seen:
