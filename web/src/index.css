@@ -4316,47 +4316,7 @@ button.btn--danger:hover {
 }
 /* Per-metric drill-down overlay: the 90-day trend with the floor line. */
 .ghealth__drill {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: var(--sp-16);
-  z-index: 60;
-}
-.ghealth__drill-panel {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-12);
-  padding: var(--sp-16) var(--sp-16);
-  width: 100%;
   max-width: 640px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
-}
-.ghealth__drill-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--sp-16);
-  margin-bottom: var(--sp-6);
-}
-.ghealth__drill-head h2 {
-  font-size: 1rem;
-  margin: 0;
-  color: var(--text-h);
-}
-.ghealth__drill-close {
-  background: none;
-  border: none;
-  color: var(--muted);
-  font-size: 1.4rem;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0 var(--sp-4);
-}
-.ghealth__drill-close:hover {
-  color: var(--text-h);
 }
 .ghealth__drill-chart {
   display: block;

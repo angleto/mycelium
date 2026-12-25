@@ -27,6 +27,7 @@ import { MarkdownView } from '../components/Markdown'
 import { GardenMindmap } from '../components/GardenMindmap'
 import { CopyIdButton } from '../components/CopyIdButton'
 import { GardenKanban } from '../components/GardenKanban'
+import { ModalShell } from '../components/ModalShell'
 import { columnOf, type GardenColumn } from '../lib/gardenBoard'
 import { Toggle } from '../components/Toggle'
 import { useFocus } from '../lib/focus'
@@ -406,16 +407,6 @@ export function GardenRoute() {
     await openPlant(data.distilled_note_id)
   }
 
-  // Esc closes the modal — same convention as /notes.
-  useEffect(() => {
-    if (!openId) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closePlant()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [openId])
-
   const tabs: { id: Tab; label: string }[] = [
     { id: 'inbox', label: t('garden.tab.inbox') },
     { id: 'garden', label: t('garden.tab.garden') },
@@ -649,22 +640,10 @@ export function GardenRoute() {
       )}
 
       {openId && (
-        <div
-          className="modal__backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('garden.title')}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closePlant()
-          }}
-        >
-          <div className="modal__panel">
-            <div className="modal__head">
-              <strong>
-                {openData
-                  ? openData.note.title || t('notes.untitled')
-                  : t('garden.loading')}
-              </strong>
+        <ModalShell
+          title={openData ? openData.note.title || t('notes.untitled') : t('garden.loading')}
+          headExtra={
+            <>
               {openData && (
                 <span
                   className={`plant__glyph plant__glyph--${openData.note.maturity}`}
@@ -673,44 +652,31 @@ export function GardenRoute() {
                   {MATURITY_GLYPH[openData.note.maturity ?? 'seed'] ?? '🌱'}
                 </span>
               )}
-              {openId && (
-                // Tiny clickable chip exposing the note id so the user
-                // can paste it elsewhere (e.g. share a reference with an
-                // assistant) without leaving the modal. Same affordance
-                // used by /notes edit modal.
-                <CopyIdButton
-                  id={openId}
-                  label={t('notes.copyId')}
-                  copiedLabel={t('notes.idCopied')}
-                />
-              )}
-              <span className="modal__sp" />
-              {openId && (
-                <Link
-                  to={`/notes/${openId}`}
-                  className="btn--ghost btn--sm"
-                  title={t('garden.editNote')}
-                >
-                  {t('garden.editNote')}
-                </Link>
-              )}
-              <button
-                type="button"
+              {/* The note's id, to paste elsewhere without leaving the window. */}
+              <CopyIdButton
+                id={openId}
+                label={t('notes.copyId')}
+                copiedLabel={t('notes.idCopied')}
+              />
+              <Link
+                to={`/notes/${openId}`}
                 className="btn--ghost btn--sm"
-                onClick={closePlant}
+                title={t('garden.editNote')}
               >
-                {t('notes.close')}
-              </button>
-            </div>
-            <div className="modal__body">
-              {openData === null ? (
-                <p className="hint">{t('garden.loading')}</p>
-              ) : (
-                <PlantDetail data={openData} />
-              )}
-            </div>
+                {t('garden.editNote')}
+              </Link>
+            </>
+          }
+          onClose={closePlant}
+        >
+          <div className="modal__body">
+            {openData === null ? (
+              <p className="hint">{t('garden.loading')}</p>
+            ) : (
+              <PlantDetail data={openData} />
+            )}
           </div>
-        </div>
+        </ModalShell>
       )}
     </section>
   )

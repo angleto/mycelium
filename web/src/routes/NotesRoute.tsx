@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { openEntity } from '../lib/open'
@@ -253,8 +253,9 @@ export function NotesRoute() {
     setCAudioSeconds(0)
   }
 
-  // Esc closes the create modal.
-  useEffect(() => {
+  // Esc closes the create modal, from the moment it is on screen: a passive
+  // effect comes some time after when no click opened it (``?action=new``).
+  useLayoutEffect(() => {
     if (!creating) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeCreate()
@@ -547,6 +548,7 @@ export function NotesRoute() {
 
       {creating && (
         <div
+          // eslint-disable-next-line no-restricted-syntax -- a click outside must not drop the note being written
           className="modal__backdrop modal--sheet"
           role="dialog"
           aria-modal="true"

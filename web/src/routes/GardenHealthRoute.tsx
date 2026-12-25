@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, workspaceHeader } from '../api/client'
+import { ModalShell } from '../components/ModalShell'
 import type { components } from '../shared'
 import { formatDate } from '../lib/formatDate'
 
@@ -342,27 +343,12 @@ function MetricDrillDown({
   const now = current.value
 
   return (
-    <div
-      className="ghealth__drill"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t(`gardenHealth.sensor.${keyName}.label`)}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+    <ModalShell
+      title={t(`gardenHealth.sensor.${keyName}.label`)}
+      panelClassName="modal__panel--auto ghealth__drill"
+      onClose={onClose}
     >
-      <div className="ghealth__drill-panel">
-        <header className="ghealth__drill-head">
-          <h2>{t(`gardenHealth.sensor.${keyName}.label`)}</h2>
-          <button
-            type="button"
-            className="ghealth__drill-close"
-            onClick={onClose}
-            aria-label={t('gardenHealth.close')}
-          >
-            ×
-          </button>
-        </header>
+      <div className="modal__body">
         {points == null ? (
           <p className="hint">{t('common.loading')}</p>
         ) : points.length < 2 ? (
@@ -398,7 +384,7 @@ function MetricDrillDown({
         )}
         <p className="ghealth__explain">{t(`gardenHealth.sensor.${keyName}.explain`)}</p>
       </div>
-    </div>
+    </ModalShell>
   )
 }
 

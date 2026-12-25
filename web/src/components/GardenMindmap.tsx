@@ -39,6 +39,7 @@ import { useTranslation } from 'react-i18next'
 
 import { authFetch } from '../api/client'
 import type { components } from '../shared'
+import { ModalShell } from './ModalShell'
 
 type Note = components['schemas']['NoteListOut']
 type TagBrief = components['schemas']['TagBrief']
@@ -1794,83 +1795,67 @@ function GardenMindmapInner({ notes, workspaceId, onOpenNote }: GardenMindmapPro
       )}
 
       {pendingConnect && (
-        <div
-          className="modal__backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setPendingConnect(null)
-          }}
+        <ModalShell
+          title={t('garden.mindmap.createLink')}
+          panelClassName="modal__panel--narrow"
+          onClose={() => setPendingConnect(null)}
         >
-          <div className="modal__panel modal__panel--narrow">
-            <div className="modal__head">
-              <strong>{t('garden.mindmap.createLink')}</strong>
-              <span className="modal__sp" />
-              <button
-                type="button"
-                className="btn--ghost btn--sm"
-                onClick={() => setPendingConnect(null)}
-              >
-                {t('notes.close')}
-              </button>
-            </div>
-            <div className="modal__body">
-              <p className="hint garden__mindmap-linkdir">
-                <strong>
-                  {noteById.get(pendingConnect.source ?? '')?.title || '·'}
-                </strong>
-                {UNDIRECTED_KINDS.has(linkKind) ? ' ↔ ' : ' → '}
-                <strong>
-                  {noteById.get(pendingConnect.target ?? '')?.title || '·'}
-                </strong>
-                {!UNDIRECTED_KINDS.has(linkKind) && (
-                  <button
-                    type="button"
-                    className="btn--ghost btn--sm"
-                    title={t('garden.mindmap.swapDirection')}
-                    onClick={() =>
-                      setPendingConnect((c) =>
-                        c ? { ...c, source: c.target, target: c.source } : c,
-                      )
-                    }
-                  >
-                    ⇄
-                  </button>
-                )}
-              </p>
-              <div className="garden__mindmap-kindlist" role="radiogroup">
-                {LINK_KINDS.map((k) => (
-                  <label key={k} className="garden__mindmap-kindopt">
-                    <input
-                      type="radio"
-                      name="link-kind"
-                      value={k}
-                      checked={linkKind === k}
-                      onChange={() => setLinkKind(k)}
-                    />
-                    <span
-                      className="garden__mindmap-legend-swatch"
-                      style={{ background: LINK_COLOR[k] }}
-                    />
-                    <span>{t(`garden.mindmap.linkKind.${k}`)}</span>
-                  </label>
-                ))}
-              </div>
-              <p className="hint garden__mindmap-kindhint">
-                {t(`garden.mindmap.linkKindHint.${linkKind}`)}
-              </p>
-              <div className="modal__foot">
+          <div className="modal__body">
+            <p className="hint garden__mindmap-linkdir">
+              <strong>
+                {noteById.get(pendingConnect.source ?? '')?.title || '·'}
+              </strong>
+              {UNDIRECTED_KINDS.has(linkKind) ? ' ↔ ' : ' → '}
+              <strong>
+                {noteById.get(pendingConnect.target ?? '')?.title || '·'}
+              </strong>
+              {!UNDIRECTED_KINDS.has(linkKind) && (
                 <button
                   type="button"
-                  className="btn"
-                  onClick={() => void confirmCreateLink()}
+                  className="btn--ghost btn--sm"
+                  title={t('garden.mindmap.swapDirection')}
+                  onClick={() =>
+                    setPendingConnect((c) =>
+                      c ? { ...c, source: c.target, target: c.source } : c,
+                    )
+                  }
                 >
-                  {t('garden.mindmap.createLink')}
+                  ⇄
                 </button>
-              </div>
+              )}
+            </p>
+            <div className="garden__mindmap-kindlist" role="radiogroup">
+              {LINK_KINDS.map((k) => (
+                <label key={k} className="garden__mindmap-kindopt">
+                  <input
+                    type="radio"
+                    name="link-kind"
+                    value={k}
+                    checked={linkKind === k}
+                    onChange={() => setLinkKind(k)}
+                  />
+                  <span
+                    className="garden__mindmap-legend-swatch"
+                    style={{ background: LINK_COLOR[k] }}
+                  />
+                  <span>{t(`garden.mindmap.linkKind.${k}`)}</span>
+                </label>
+              ))}
+            </div>
+            <p className="hint garden__mindmap-kindhint">
+              {t(`garden.mindmap.linkKindHint.${linkKind}`)}
+            </p>
+            <div className="modal__foot">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void confirmCreateLink()}
+              >
+                {t('garden.mindmap.createLink')}
+              </button>
             </div>
           </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   )

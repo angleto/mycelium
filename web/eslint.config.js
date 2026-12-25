@@ -40,6 +40,13 @@ export default defineConfig([
           selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']",
           message: 'Write dates with src/lib/tz.ts or src/lib/formatDate.ts.',
         },
+        // A window made by hand forgets some of what makes it one: of five
+        // found, two did not close on Escape and three lost the key pressed
+        // as they appeared (task f1b33203).
+        {
+          selector: "JSXAttribute[name.name='className'] Literal[value=/modal__backdrop/]",
+          message: 'Use ModalShell: it closes on Escape, holds the focus and stacks.',
+        },
       ],
     },
   },

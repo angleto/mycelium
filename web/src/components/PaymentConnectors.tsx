@@ -4,6 +4,7 @@ import { authFetch, errMessage } from '../api/client'
 import { CopyXmlButton, XmlView } from './XmlView'
 import { mailtoHref } from '../lib/mailto'
 import { fmtDateTime } from '../lib/tz'
+import { ModalShell } from './ModalShell'
 
 // Inbound payment connectors (ADR-0051), org-facing surface. A connector turns
 // a payment provider's webhooks into FatturaPA documents for ONE issuer
@@ -979,23 +980,6 @@ export function ConnectorEvents({
     }
   }
 
-  // Escape closes whichever reader is open. The house modal contract is three
-  // dismissal paths -- the close button, a backdrop click and Escape -- and
-  // this component had only the first two. ``stopPropagation`` because
-  // AppShell listens for Escape at the window to collapse the mobile drawer:
-  // without it, closing this on a phone would also close the sidebar under it.
-  useEffect(() => {
-    if (!payload && !shadow) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return
-      e.stopPropagation()
-      setPayload(null)
-      setShadow(null)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [payload, shadow])
-
   async function copyPayload(body: string) {
     try {
       await navigator.clipboard.writeText(body)
@@ -1410,19 +1394,11 @@ export function ConnectorEvents({
           and inlining it would push every other event off the screen, turning a
           triage list into a scroll. Open on demand, gone on close. */}
       {payload && (
-        <div
-          className="modal__backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setPayload(null)
-          }}
-        >
-          <div className="modal__panel">
-            <div className="modal__head">
-              <strong>{t('paymentConnectors.showPayload')}</strong>
+        <ModalShell
+          title={t('paymentConnectors.showPayload')}
+          headExtra={
+            <>
               <code className="pc-id">{payload.providerId}</code>
-              <span className="modal__sp" />
               <button
                 type="button"
                 className="btn--sm"
@@ -1430,37 +1406,24 @@ export function ConnectorEvents({
               >
                 {copiedPayload ? 'OK' : t('paymentConnectors.copy')}
               </button>
-              <button
-                type="button"
-                className="btn--sm btn--ghost"
-                onClick={() => setPayload(null)}
-              >
-                {t('paymentConnectors.cancel')}
-              </button>
-            </div>
-            <div className="modal__body">
-              <pre className="pc-payload">{payload.body}</pre>
-            </div>
+            </>
+          }
+          onClose={() => setPayload(null)}
+        >
+          <div className="modal__body">
+            <pre className="pc-payload">{payload.body}</pre>
           </div>
-        </div>
+        </ModalShell>
       )}
       {/* The shadow document, read rather than downloaded. Same window as the
           received payload above, deliberately: the two are the before and the
           after of one event, and an operator opens them back to back. */}
       {shadow && (
-        <div
-          className="modal__backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShadow(null)
-          }}
-        >
-          <div className="modal__panel">
-            <div className="modal__head">
-              <strong>{t('paymentConnectors.shadowXml')}</strong>
+        <ModalShell
+          title={t('paymentConnectors.shadowXml')}
+          headExtra={
+            <>
               <code className="pc-id">{shadow.providerId}</code>
-              <span className="modal__sp" />
               <CopyXmlButton source={shadow.xml} />
               <button
                 type="button"
@@ -1469,19 +1432,14 @@ export function ConnectorEvents({
               >
                 {t('paymentConnectors.downloadXml')}
               </button>
-              <button
-                type="button"
-                className="btn--sm btn--ghost"
-                onClick={() => setShadow(null)}
-              >
-                {t('paymentConnectors.cancel')}
-              </button>
-            </div>
-            <div className="modal__body">
-              <XmlView source={shadow.xml} label={t('paymentConnectors.shadowXml')} />
-            </div>
+            </>
+          }
+          onClose={() => setShadow(null)}
+        >
+          <div className="modal__body">
+            <XmlView source={shadow.xml} label={t('paymentConnectors.shadowXml')} />
           </div>
-        </div>
+        </ModalShell>
       )}
     </div>
   )

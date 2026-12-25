@@ -113,6 +113,7 @@ export function ModalShell({
   // the component tree, which is what the callers' handlers expect.
   return createPortal(
     <div
+      // eslint-disable-next-line no-restricted-syntax -- the one place that draws it
       className="modal__backdrop"
       role="dialog"
       aria-modal="true"
