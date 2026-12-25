@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 from mycelium_core.mcp_scopes import HUMAN_ONLY
 from mycelium_core.models.decision_request import DecisionRequest
 from mycelium_core.models.escalation import EscalationReason, TaskEscalation
+from mycelium_core.models.workflow import ESCALATE_AFTER_FAILURES_MAX
 from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation
 from mycelium_core.operations.paging import moment_and_id, page
 from mycelium_core.services import decision_requests as requests_svc
@@ -412,7 +413,9 @@ async def set_budget(ctx: OpCtx, p: SetBudgetIn) -> TaskBudgetOut:
 class ThresholdIn(BaseModel):
     workflow_id: uuid.UUID
     failures: int = Field(
-        ge=1, le=100, description="Send-backs from a checking station that bring a task back."
+        ge=1,
+        le=ESCALATE_AFTER_FAILURES_MAX,
+        description="Send-backs from a checking station that bring a task back.",
     )
 
 

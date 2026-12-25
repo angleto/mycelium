@@ -28,7 +28,7 @@ The mark carries the reason, the agent's proposal, what the server measured
 
 - `rounds`: the send-backs from a checking station (rows of
   `task_verifications` with outcome `todo`) since the task last came back
-  reach `workflow_defs.escalate_after_failures` (3 by default, at least 1,
+  reach `workflow_defs.escalate_after_failures` (3 by default, from 1 to 100,
   set by a person who administers the workflow, exported and imported with
   it). Counted from the latest resolution of an escalation of any reason
   (or, while one is open, from its raising), so a resolved task starts

@@ -68,6 +68,7 @@ from mycelium_core.models.task import Task
 from mycelium_core.models.task_lease import TaskLease
 from mycelium_core.models.task_tag import TaskTag
 from mycelium_core.models.verification import FailureCause, Verification, VerificationOutcome
+from mycelium_core.models.workflow import ESCALATE_AFTER_FAILURES_MAX, WorkflowDefinition
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit, authorship, economics, person_notify
 from mycelium_core.services import caller as caller_svc
@@ -1231,6 +1232,15 @@ async def state_of(
     )
 
 
+def check_threshold(failures: int) -> None:
+    """Refuse a threshold the workflow's row would not hold, in words, before
+    the database does (``ck_workflow_defs_escalate_after_failures_range``).
+    Asked wherever one is given: set by a person, or imported with a
+    workflow."""
+    if not 1 <= failures <= ESCALATE_AFTER_FAILURES_MAX:
+        raise _invalid("threshold_out_of_range")
+
+
 async def set_threshold(
     session: AsyncSession,
     *,
@@ -1242,12 +1252,9 @@ async def set_threshold(
     """Set how many send-backs bring a workflow's task back to a person. The
     workflow governs the agents, so editing it is an admin's and a person's
     act, as every other edit of it (``workflow._require_not_a_model``)."""
-    from mycelium_core.models.workflow import WorkflowDefinition
-
     await require_role(session, org_id, actor_id, Role.admin)
     await _require_person(session)
-    if failures < 1:
-        raise _invalid("threshold_below_one")
+    check_threshold(failures)
     definition = (
         await session.execute(
             select(WorkflowDefinition).where(
@@ -1298,8 +1305,6 @@ async def set_deadlines(
     """Set how long an escalation of a workflow's task stays open before its
     owner is told it is at risk, and then late (task 1aa26d26). Part of the
     workflow, so a person's act, by an admin, as ``set_threshold``."""
-    from mycelium_core.models.workflow import WorkflowDefinition
-
     await require_role(session, org_id, actor_id, Role.admin)
     await _require_person(session)
     check_deadlines(at_risk_hours, overdue_hours)

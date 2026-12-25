@@ -98,7 +98,7 @@ def export(
 @app.command("threshold")
 def threshold(
     workflow: str = typer.Argument(..., help="Workflow id or id prefix."),
-    failures: int = typer.Argument(..., min=1, max=100, help="Send-backs that escalate."),
+    failures: int = typer.Argument(..., help="Send-backs that escalate."),
 ) -> None:
     """How many times a task of this workflow may be sent back from a
     checking station before it comes back to a person (docs/adr/0104). A

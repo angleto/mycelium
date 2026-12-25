@@ -44,6 +44,11 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.workflow import CloseEvidence, WorkflowDefinition
 from mycelium_core.services import audit
 from mycelium_core.services import workflow as wf
+from mycelium_core.services.escalations import (
+    MAX_AT_RISK_HOURS,
+    MAX_OVERDUE_HOURS,
+    check_threshold,
+)
 
 #: Marks the file as ours. A JSON file without it is refused rather than
 #: hopefully coerced.
@@ -207,13 +212,11 @@ def normalize(
         edges.add((src, dst))
         clean_transitions.append(DocTransition(from_state=src, to_state=dst))
 
-    if escalate_after_failures is not None and not 1 <= escalate_after_failures <= 100:
-        raise DomainError(MessageCode.WORKFLOW_INVALID)
+    if escalate_after_failures is not None:
+        check_threshold(escalate_after_failures)
     if (escalation_at_risk_hours is None) != (escalation_overdue_hours is None):
         raise DomainError(MessageCode.WORKFLOW_INVALID)
     if escalation_at_risk_hours is not None and escalation_overdue_hours is not None:
-        from mycelium_core.services.escalations import MAX_AT_RISK_HOURS, MAX_OVERDUE_HOURS
-
         if not (
             1 <= escalation_at_risk_hours <= MAX_AT_RISK_HOURS
             and escalation_at_risk_hours < escalation_overdue_hours <= MAX_OVERDUE_HOURS

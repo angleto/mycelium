@@ -39,11 +39,21 @@ class CloseEvidence(enum.StrEnum):
     person_decision = "person_decision"
 
 
+#: The most send-backs a workflow may ask for before a task comes back to a
+#: person. Past it a threshold is no bound a person would notice, and the
+#: theorem on how long agents work with no person counts on there being one
+#: (theory/README.md, the escalation slice).
+ESCALATE_AFTER_FAILURES_MAX = 100
+
+
 class WorkflowDefinition(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     __tablename__ = "workflow_defs"
     __table_args__ = (
         UniqueConstraint("org_id", "name"),
-        CheckConstraint("escalate_after_failures >= 1", name="escalate_after_failures_positive"),
+        CheckConstraint(
+            f"escalate_after_failures BETWEEN 1 AND {ESCALATE_AFTER_FAILURES_MAX}",
+            name="escalate_after_failures_range",
+        ),
         CheckConstraint(
             "escalation_at_risk_hours >= 1 AND escalation_overdue_hours > escalation_at_risk_hours",
             name="escalation_deadlines_ordered",

@@ -2192,7 +2192,8 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "an agent escalates for scope or spec. not_waiting: the task has no open "
             "escalation. resolution_missing: a resolution says what the person decided. "
             "reason_ambiguous: several reasons are open; name the one decided. "
-            "budget_negative: a budget is zero or more. at_risk_hours_out_of_range: a "
+            "budget_negative: a budget is zero or more. threshold_out_of_range: a workflow "
+            "brings a task back after 1 to 100 send-backs. at_risk_hours_out_of_range: a "
             "workflow's first deadline is 1 to 720 hours. overdue_hours_out_of_range: its "
             "second is longer than the first and at most 2160 hours"
         ),
