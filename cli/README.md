@@ -139,8 +139,8 @@ mycelium schedule list                      # AI-computed plan
 
 # Workflows (states + transitions, portable between workspaces)
 mycelium workflow list
-mycelium workflow export 4a1b -f delivery.json   # portable doc, no database ids
-mycelium workflow export 4a1b -f - | jq .states  # '-' is stdout
+mycelium workflow export 4a1b | jq .states       # portable doc, no database ids, printed
+mycelium workflow export 4a1b -f delivery.json   # written to a file only when you name one
 
 # Browsing
 mycelium client list

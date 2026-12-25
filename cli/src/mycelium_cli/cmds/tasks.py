@@ -39,11 +39,6 @@ from mycelium_cli.ui import (
 app = typer.Typer(no_args_is_help=True, help="Tasks: list, show, create, edit, transition.")
 
 
-# Terminal states are hidden from the default `mycelium task list` (and from
-# the today view). We can't fetch the full workflow per call so the
-# heuristic is name-based: any of these is considered "closed".
-_TERMINAL_NAMES = {"done", "verified", "cancelled", "archived", "rejected"}
-
 # Default sort: due first (nulls last), then priority desc, then most
 # recently updated. Stable so paging looks predictable.
 _SORT_KEYS = {
@@ -134,7 +129,7 @@ def list_(
     all_states: bool = typer.Option(
         False,
         "--all",
-        help="Include terminal states (done/verified/...); off by default.",
+        help="Include the tasks in a terminal state of their workflow; off by default.",
     ),
     sort: str = typer.Option(
         "due", "--sort", help="Sort key: due | priority | updated | title.", show_default=True
@@ -144,18 +139,17 @@ def list_(
 ) -> None:
     """List tasks in the active workspace (open tasks only by default)."""
     params: dict[str, str] = {"include_archived": str(archived).lower()}
-    if state:
-        # When a state name is requested we still need its UUID; tag/state
-        # query goes server-side via tag_id when possible.
-        pass
+    if not state and not all_states:
+        # Which states close a task is written on the workflow, so the server
+        # answers it. A set of names kept here showed wontfix and duplicated
+        # as open: 405 rows where the server counted 385 (task 750e6863).
+        params["open_only"] = "true"
     with client() as c:
         if tag:
             params["tag_id"] = _resolve_tag(c, tag)
         rows = get_json(c.get("/tasks", params=params))
         if state:
             rows = [t for t in rows if str(t.get("state")) == state]
-        elif not all_states:
-            rows = [t for t in rows if str(t.get("state")) not in _TERMINAL_NAMES]
     keyfn = _SORT_KEYS.get(sort)
     if keyfn is None:
         raise CLIError(f"unknown --sort '{sort}'. Valid: {', '.join(_SORT_KEYS)}.")

@@ -65,9 +65,11 @@ def test_export_writes_the_servers_bytes_verbatim(monkeypatch, tmp_path: Path) -
     assert out.read_text(encoding="utf-8") == _EXPORTED
 
 
-def test_export_accepts_an_id_prefix_and_names_the_file_after_the_workflow(
+def test_export_prints_the_document_and_makes_no_file_nobody_named(
     monkeypatch, tmp_path: Path
 ) -> None:
+    """Seen failing on 21a98664: the document went to ``workflow-Delivery.json``
+    in the directory the command ran from, and stdout said only that."""
     cap: dict[str, Any] = {}
     monkeypatch.setattr(wf_cmd, "client", _stub_client(cap))
     monkeypatch.chdir(tmp_path)
@@ -75,7 +77,8 @@ def test_export_accepts_an_id_prefix_and_names_the_file_after_the_workflow(
     assert res.exit_code == 0, res.output
     # The prefix was resolved through the listing before the export.
     assert ("GET", "/workflows") in cap["calls"]
-    assert (tmp_path / "workflow-Delivery.json").read_text(encoding="utf-8") == _EXPORTED
+    assert res.stdout == _EXPORTED
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_export_to_stdout(monkeypatch) -> None:

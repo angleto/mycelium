@@ -1,8 +1,11 @@
 """``mycelium workflow`` -- list and export workflow definitions.
 
-Export writes the interchange document of docs/adr/0052 to a file (or
-stdout), and the rules of that format live in the server: this module
-writes the server's bytes and nothing else.
+Export prints the interchange document of docs/adr/0052, or writes it to
+the file named with ``--file``, and the rules of that format live in the
+server: this module writes the server's bytes and nothing else. No file is
+made unless one is named: export reads, and a reader who only wanted to look
+was left with ``workflow-<name>.json`` in whatever directory it ran from,
+over a file of that name if there was one (task 750e6863).
 
 There is no import. A workflow says which state closes work and so where
 an agent's work needs another worker's check, which makes writing one a
@@ -13,7 +16,6 @@ refuses the write. A document is imported from the web app.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -29,11 +31,6 @@ app = typer.Typer(no_args_is_help=True, help="Workflow definitions (states and t
 # Path convention shared with the rest of the CLI's file arguments: a
 # bare dash means the stream, not a file called "-".
 STDIO = "-"
-
-
-def _slug(name: str) -> str:
-    keep = [ch if ch.isalnum() or ch in "-_" else "-" for ch in name.strip()]
-    return "".join(keep).strip("-")[:120] or "workflow"
 
 
 @app.command("list")
@@ -75,14 +72,14 @@ def export(
         typer.Option(
             "--file",
             "-f",
-            help=f"Write here ('{STDIO}' for stdout). Default: workflow-<name>.json in the cwd.",
+            help=f"Write to this file. Without it, or with '{STDIO}', the document is printed.",
         ),
     ] = None,
 ) -> None:
-    """Write a workflow out as a portable JSON document.
+    """Print a workflow as a portable JSON document.
 
-    The document carries no database identity, so the file can be
-    imported into any workspace.
+    The document carries no database identity, so it can be imported into
+    any workspace.
     """
     with client() as c:
         workflow_id = resolve_id(c, workflow, endpoint="/workflows", kind="workflow")
@@ -91,12 +88,9 @@ def export(
         # The server's bytes, verbatim: re-serialising here would make
         # two exports of the same workflow differ by whitespace.
         payload = resp.text
-    if file == STDIO:
+    if file is None or file == STDIO:
         sys.stdout.write(payload)
         return
-    if file is None:
-        name = json.loads(payload).get("name", "workflow")
-        file = f"workflow-{_slug(str(name))}.json"
     Path(file).write_text(payload, encoding="utf-8")
     success(f"exported to {file}")
 
