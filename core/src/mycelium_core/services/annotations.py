@@ -50,7 +50,7 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
 from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.task import Task
-from mycelium_core.services import audit, comment_search, md_anchor, text_patch
+from mycelium_core.services import audit, comment_search, md_anchor, note_lineage, text_patch
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import identities as identities_svc
@@ -138,7 +138,8 @@ async def _resolve_doc(
     """Validate the markdown-document handle and translate it to the
     typed columns ``(task_id, note_part_id)``. RLS already scopes the
     SELECT to the tenant; the presence check turns a foreign/unknown id
-    into a clean 404."""
+    into a clean 404. The note of a part is held until the commit
+    (``note_lineage.hold_note``)."""
     if doc_kind not in ANNOTATION_DOC_KINDS:
         raise DomainError(MessageCode.ANNOTATION_DOC_KIND_INVALID)
     if doc_kind == "task_description":
@@ -150,15 +151,16 @@ async def _resolve_doc(
         return doc_id, None
     # note_part: and the note it belongs to has to be effective, or the
     # write door would be wider than every read door on the same text.
-    found = (
+    note_id = (
         await session.execute(
-            select(NotePart.id)
+            select(NotePart.note_id)
             .join(Note, Note.id == NotePart.note_id)
             .where(NotePart.id == doc_id, effective_note_clause())
         )
     ).scalar_one_or_none()
-    if found is None:
+    if note_id is None:
         raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+    await note_lineage.hold_note(session, note_id)
     return None, doc_id
 
 

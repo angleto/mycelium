@@ -227,7 +227,8 @@ async def hold_in_order(
     order.
 
     FOR UPDATE; ``key_share`` takes FOR NO KEY UPDATE instead, which lets a
-    part being written go on, since its foreign key locks the note's key."""
+    part being written go on, since its writer holds the note's key
+    (:func:`hold_note`)."""
     order = await in_lock_order(session, note_ids)
     if not order:
         return
@@ -242,6 +243,35 @@ async def hold_in_order(
         .order_by(ranked.c.rank)
         .with_for_update(of=Note, key_share=key_share)
     )
+
+
+async def hold_note(session: AsyncSession, note_id: uuid.UUID) -> None:
+    """Hold one note FOR KEY SHARE until the commit. An act on what a note
+    contains does this before it writes: a change to a part, a comment on one,
+    a file, a checklist item.
+
+    None of those writes the note's own row, and a change to a part or a
+    comment locks the part alone. An erasure locks the note, reads what was
+    done to it (``note_erasure._untouched``) and deletes it, so without this
+    it read past an act that was still open, waited for it at the delete, and
+    took a text the person had been told was saved (task ffd568dd). Held, the
+    note orders the two: the erasure finds the act, or the act finds no note.
+    A new row takes the same lock by its foreign key, and is refused there
+    with the database's words instead of "not found".
+
+    KEY SHARE conflicts with that lock and with a delete, and with no edit of
+    the note or of what it contains: two people writing two parts of one note
+    do not wait for each other. It is the first thing an act locks, so an act
+    that waits for the note keeps nobody waiting, and no trash, merge or
+    generation can wait for it in a circle. The ancestors are not held,
+    because an act on one note takes nothing from another. A transaction that
+    acts on two notes, in the opposite order of an erasure, can still meet the
+    database's deadlock detection, which refuses one of the two whole.
+
+    Refused as absent when the note is gone."""
+    held = select(Note.id).where(Note.id == note_id).with_for_update(read=True, key_share=True)
+    if (await session.execute(held)).scalar_one_or_none() is None:
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
 
 
 async def hold_lineage(

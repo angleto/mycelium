@@ -31,7 +31,7 @@ from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.membership import Role
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
-from mycelium_core.services import audit
+from mycelium_core.services import audit, note_lineage
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services.rbac import require_role
@@ -146,6 +146,8 @@ async def add_item(
     clean = text.strip()
     if not clean:
         raise DomainError(MessageCode.CHECKLIST_ITEM_TEXT_EMPTY)
+    if note_id is not None:
+        await note_lineage.hold_note(session, note_id)
     pos = (
         position
         if position is not None

@@ -47,7 +47,7 @@ from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_tag import TaskTag
-from mycelium_core.services import audit
+from mycelium_core.services import audit, note_lineage
 from mycelium_core.services.rbac import require_role
 
 # Fallback when no content-type is supplied and the sniff is
@@ -387,6 +387,8 @@ async def add_attachment(
     normalised."""
     await require_role(session, org_id, actor_id, Role.member)
     await _assert_parent(session, note_id=note_id, task_id=task_id)
+    if note_id is not None:
+        await note_lineage.hold_note(session, note_id)
     max_bytes = await effective_max_bytes(session, org_id)
     if len(data) > max_bytes:
         raise DomainError(MessageCode.ATTACHMENT_TOO_LARGE)
@@ -514,6 +516,10 @@ async def stream_attachment(
         uploaded_by=actor_id,
     )
     try:
+        # Held here and not at the start: an upload can last minutes, and an
+        # erasure of the note would wait for all of them.
+        if note_id is not None:
+            await note_lineage.hold_note(session, note_id)
         session.add(att)
         await session.flush()
         await audit.log(

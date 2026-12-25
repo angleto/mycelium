@@ -310,18 +310,17 @@ async def _assert_part_writable(
     ``update_part_fields`` directly and never delegate to ``update_part``, so a guard placed
     there would have missed three of them.
 
-    A missing note resolves to nothing here and is left to the mutator's
-    own NOT_FOUND path."""
-    row = (
+    Every mutator passes here before its first write, so this is also where
+    the note is held against an erasure (``note_lineage.hold_note``), which
+    refuses one that is gone."""
+    await note_lineage.hold_note(session, note_id)
+    promoted_at, protected = (
         await session.execute(
             select(Note.promoted_at, Note.protected).where(
                 Note.id == note_id, Note.org_id == org_id
             )
         )
-    ).first()
-    if row is None:
-        return
-    promoted_at, protected = row
+    ).one()
     if promoted_at is not None:
         raise DomainError(MessageCode.NOTE_PROMOTED_READONLY)
     if protected:

@@ -102,6 +102,15 @@ Either the erasure waits for the commit and finds what was written, or the
 generator finds the source gone and writes nothing. The erasure never waits
 for a model that has not written yet.
 
+An act on what a note contains (a part, a comment on one, a file, a checklist
+item) holds that note the same way before it writes (`note_lineage.hold_note`).
+The erasure reads from what is committed whether somebody worked on a
+distillation, so it waits for an act still open and finds it, or the act finds
+no note. The lock is shared: two people write two parts of one note without
+waiting. From 2.6.17 to 2.6.19 the writers of a part and of a comment locked
+the part alone, and an edit answered as saved could go with the note (task
+ffd568dd).
+
 **7. The log is redacted by the database.** The application may only insert
 into the activity log. The erasure declares the ids to
 `activity_log_open_erasure` before deleting them, and

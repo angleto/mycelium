@@ -10,13 +10,16 @@ from typing import Any
 import pytest
 import sqlalchemy as sa
 from sqlalchemy import select
-from sqlalchemy.exc import DBAPIError
 from test_note_erasure_derivatives import (  # type: ignore[import-not-found]
     _marker,
     _org,
     _person,
     _providers,  # noqa: F401  (autouse fixture)
     owner,  # noqa: F401  (fixture)
+)
+from test_note_erasure_open_acts import (  # type: ignore[import-not-found]
+    _backend,
+    _ends_or_waits,
 )
 from test_note_erasure_read_set import _scripted, _turn  # type: ignore[import-not-found]
 from test_note_erasure_rule import (  # type: ignore[import-not-found]
@@ -233,48 +236,39 @@ async def test_an_edit_open_when_the_erasure_starts_is_not_lost(
     surface: str,
 ) -> None:
     """The person edits the distillation; the edit commits while the erasure of
-    the source is waiting. An edit saved is an edit: the note stays, or the edit
-    is refused."""
+    the source is waiting for it. An edit saved is an edit: the note stays."""
     ids, m = await _org(), _marker()
     src = await _source(ids, m)
     _, note_id = await _distillation(ids, src, m)
-    written, commit = asyncio.Event(), asyncio.Event()
-
-    async def edit() -> None:
-        async with _person(*ids) as s:
-            if surface == "part":
-                part = await _part_of(s, note_id)
-                await note_parts.update_part(
-                    s,
-                    org_id=ids[0],
-                    actor_id=ids[1],
-                    part_id=part.id,
-                    expected_version=part.version,
-                    body="my own reading",
-                )
-            else:
-                note = await nt.get_note(s, org_id=ids[0], note_id=note_id)
-                await nt.update_note(
-                    s,
-                    org_id=ids[0],
-                    actor_id=ids[1],
-                    note_id=note_id,
-                    expected_version=note.version,
-                    title="my title",
-                )
-            await s.flush()
-            written.set()
-            await commit.wait()
-
-    editing = asyncio.create_task(edit())
-    await written.wait()
-    erasing = asyncio.create_task(_erase(ids, src))
-    await asyncio.sleep(1.5)
-    commit.set()
-    edited, _ = await asyncio.wait_for(
-        asyncio.gather(editing, erasing, return_exceptions=True), timeout=30
-    )
-    assert isinstance(edited, DBAPIError) or await _exists(ids, note_id)
+    async with _person(*ids) as s:
+        if surface == "part":
+            part = await _part_of(s, note_id)
+            await note_parts.update_part(
+                s,
+                org_id=ids[0],
+                actor_id=ids[1],
+                part_id=part.id,
+                expected_version=part.version,
+                body="my own reading",
+            )
+        else:
+            note = await nt.get_note(s, org_id=ids[0], note_id=note_id)
+            await nt.update_note(
+                s,
+                org_id=ids[0],
+                actor_id=ids[1],
+                note_id=note_id,
+                expected_version=note.version,
+                title="my title",
+            )
+        await s.flush()
+        erasing = asyncio.create_task(_erase(ids, src))
+        # A pause stood here, and under load the erasure had not yet looked
+        # when it ended: the test passed on code that lost the part.
+        await _ends_or_waits(erasing, await _backend(s))
+        assert not erasing.done()
+    await erasing
+    assert await _exists(ids, note_id)
 
 
 async def test_the_ordinary_acts_work_from_a_request_of_one_project(

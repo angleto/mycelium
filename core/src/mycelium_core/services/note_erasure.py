@@ -43,7 +43,7 @@ from sqlalchemy import ColumnElement, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.db import index_maintenance_scope
-from mycelium_core.errors import ForbiddenError
+from mycelium_core.errors import ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.activity_log import ActivityLog
 from mycelium_core.models.annotation import Annotation
@@ -282,6 +282,9 @@ async def _going(session: AsyncSession, source_id: uuid.UUID) -> list[uuid.UUID]
     ``hypha_of`` link names: with it gone too, nothing shows what the text
     came from, and the distillation stays."""
     await _lock(session, [source_id])
+    if (await session.execute(select(Note.id).where(Note.id == source_id))).first() is None:
+        # Another erasure of it, or a purge, held it before.
+        raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
     going = [source_id]
     frontier = going
     while frontier:
