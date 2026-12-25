@@ -139,3 +139,21 @@ condition = "AND"
 paths = ['''^core/src/mycelium_core/services/escalations\.py$''']
 regexTarget = "line"
 regexes = ['''spend\.tokens, partial=spend\.held or spend\.tokens_undeclared > 0''']
+
+[[allowlists]]
+# Inspected on 2026-12-25 (task 79c0f656, commit 253a9c07): the webhook secret
+# the Telegram tests make up. It was in the address the tests call and is now
+# in the header Telegram sends it in, whose name reads as a key's. Already in
+# the pushed history, so only an allowlist clears the scan. Another value in
+# the same files is reported again.
+description = "Made-up webhook secret of the Telegram tests"
+condition = "AND"
+paths = [
+  '''^api/tests/test_notification_destinations\.py$''',
+  '''^api/tests/test_notification_pref_ownership\.py$''',
+  '''^api/tests/test_notify_self\.py$''',
+  '''^api/tests/test_telegram_api\.py$''',
+  '''^api/tests/test_verify_fcdd05c4_attacks\.py$''',
+]
+regexTarget = "secret"
+regexes = ['''^wh-secret-1234$''']
