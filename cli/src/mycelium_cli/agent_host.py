@@ -190,6 +190,7 @@ class HookEvent:
     reply: str | None = None
     turn_key: str | None = None
     model: str | None = None
+    #: The subagent the event comes from. None: the session itself.
     agent_id: str | None = None
     root_host_ref: str | None = None
     transcript_path: str | None = None
@@ -203,6 +204,14 @@ class HookEvent:
     #: so the server takes a prompt as the person's only through it.
     reports_person_prompts: bool = False
     raw_event: str = ""
+
+    def __post_init__(self) -> None:
+        """An empty or blank ``agent_id`` names nobody: the event is the
+        session's own. Decided here, so an adapter passes on what its host
+        sent. Three adapters each held a copy of the rule, and one from
+        another package that held none had every start of its sessions
+        dropped as a subagent's, with nothing in the log."""
+        object.__setattr__(self, "agent_id", str(self.agent_id or "").strip() or None)
 
 
 @dataclass(frozen=True, slots=True)

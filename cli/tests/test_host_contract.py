@@ -538,16 +538,13 @@ _STARTS: dict[HostId, tuple[dict[str, Any], dict[str, Any]]] = {
 }
 
 
-@pytest.mark.parametrize("host", list(HostId))
-def test_a_start_that_names_a_subagent_opens_nothing_on_any_host(
-    host: HostId, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Seen failing on 95126e42 for every host but agy, whose adapter answers
-    no event of a subagent."""
-    opened: list[str] = []
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The sessions the hook opens, on a server that opens every one."""
+    refs: list[str] = []
 
     def fake_open(ref: str, _cwd: str, **_k: Any) -> tuple[dict[str, Any], str, None]:
-        opened.append(ref)
+        refs.append(ref)
         return {"id": "sid", "project": "mycelium"}, "k3y", None
 
     monkeypatch.setattr(sync, "logged_in", lambda: True)
@@ -555,6 +552,15 @@ def test_a_start_that_names_a_subagent_opens_nothing_on_any_host(
     monkeypatch.setattr(sync, "start_context", lambda _sid: "composed")
     monkeypatch.setattr(session_hook, "_detached", lambda *_a, **_k: None)
     monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    return refs
+
+
+@pytest.mark.parametrize("host", list(HostId))
+def test_a_start_that_names_a_subagent_opens_nothing_on_any_host(
+    host: HostId, opened: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen failing on 95126e42 for every host but agy, whose adapter answers
+    no event of a subagent."""
     own, of_a_subagent = _STARTS[host]
 
     _, told = _run_hook(own, monkeypatch, argv=["--host", host.value])
@@ -562,6 +568,29 @@ def test_a_start_that_names_a_subagent_opens_nothing_on_any_host(
 
     code, out = _run_hook({**own, **of_a_subagent}, monkeypatch, argv=["--host", host.value])
     assert (code, out, opened) == (0, "", ["h-1"])
+
+
+#: What a payload can hold where a subagent's id would be, and name nobody.
+_NOBODY = ["", "  ", None]
+
+
+@pytest.mark.parametrize("nobody", _NOBODY)
+@pytest.mark.parametrize("host", [HostId.CLAUDE_CODE, HostId.CODEX, HostId.GEMINI_CLI])
+def test_a_start_whose_agent_id_names_nobody_is_the_sessions_own(
+    host: HostId, nobody: str | None, opened: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropped for a subagent's, it would leave the session without its text
+    and its key, and nothing would say so. agy is not here: it names a
+    subagent by its conversation and reads no ``agent_id``.
+
+    Seen failing for each host, empty and blank, with the guard on the key of
+    the payload in place of the event's id; and with the event keeping a
+    blank id, or an empty one."""
+    own, _ = _STARTS[host]
+
+    _, told = _run_hook({**own, "agent_id": nobody}, monkeypatch, argv=["--host", host.value])
+
+    assert opened == ["h-1"] and "k3y" in told
 
 
 def test_unknown_host_flag_in_hook_logs_and_never_fails_session(
@@ -631,6 +660,7 @@ class FakeAgentHost:
                 host_ref=ref,
                 cwd=str(payload.get("cwd") or ""),
                 model=payload.get("model"),
+                agent_id=payload.get("agent_id"),
                 raw_event=ev,
             )
         if ev == "Wait":
@@ -666,6 +696,21 @@ class FakeAgentHost:
     def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
         del relay
         return {"Start": [{"command": f"{command} --host {self.host_id}"}]}
+
+
+@pytest.mark.parametrize("nobody", _NOBODY)
+def test_an_adapter_may_pass_on_an_agent_id_that_names_nobody(
+    nobody: str | None, opened: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An adapter of another package has no copy of the rule to forget. Seen
+    failing, empty and blank, while each adapter here held its own."""
+    host = FakeAgentHost("fake_ok")
+
+    session_hook.handle({"ev": "Start", "id": "f-1", "agent_id": nobody}, adapter=host)
+    assert opened == ["f-1"] and "k3y" in capsys.readouterr().out
+
+    session_hook.handle({"ev": "Start", "id": "f-1", "agent_id": "a-1"}, adapter=host)
+    assert opened == ["f-1"] and capsys.readouterr().out == ""
 
 
 def test_fake_host_exercises_contract_and_isolated_registry_failures(

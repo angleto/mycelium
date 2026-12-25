@@ -441,9 +441,9 @@ _A_SUBAGENT_COMPACTS = {
 _OF_THE_SUBAGENT = ("agent_id", "agent_type")
 
 
-@pytest.mark.parametrize("source", [s.value for s in agent_host.StartSource])
+@pytest.mark.parametrize("source", [*(s.value for s in agent_host.StartSource), "fork", None])
 def test_a_subagents_start_is_not_a_start_of_its_session(
-    source: str, start: _Start, monkeypatch: pytest.MonkeyPatch
+    source: str | None, start: _Start, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A subagent that compacted was handed the text composed for its
     session, with the session's tasks to go on with and its key; and the
@@ -452,9 +452,12 @@ def test_a_subagents_start_is_not_a_start_of_its_session(
     Seen failing on 95126e42, for every source: two requests (the opening and
     the start context), two processes, the text printed, and four files
     written (the session's state, the shell's variables, the relay's pointer,
-    the reset shadow's log). Only ``compact`` was ever seen from a subagent;
-    the rule does not rest on that."""
+    the reset shadow's log), and for a source the server does not know the
+    hook's log too. Only ``compact`` was ever seen from a subagent; the rule
+    does not rest on that."""
     payload = {**_A_SUBAGENT_COMPACTS, "source": source, "cwd": str(start.cwd)}
+    if source is None:
+        del payload["source"]
 
     code, out = _run_hook(payload, monkeypatch, "--with-relay")
 

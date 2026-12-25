@@ -223,7 +223,7 @@ class ClaudeCodeHost:
         ref = str(payload.get("session_id") or "").strip()
         cwd = str(payload.get("cwd") or "")
         model = str(payload.get("model") or "").strip() or None
-        agent_id = str(payload.get("agent_id") or "").strip() or None
+        agent_id = payload.get("agent_id")
         transcript = str(payload.get("transcript_path") or "").strip() or None
         turn_key = (
             str(payload.get("prompt_id") or "").strip() or None if event in _TURN_EVENTS else None
