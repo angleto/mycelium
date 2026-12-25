@@ -78,7 +78,7 @@ from mycelium_core.models.organization import Organization
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import ExecKind, SchedulePolicy, Task
 from mycelium_core.services import agent_runtime as agent_runtime_svc
-from mycelium_core.services import audit, readiness
+from mycelium_core.services import audit, person_decisions, readiness
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import scheduler as scheduler_svc
 from mycelium_core.services.rbac import require_role
@@ -276,7 +276,8 @@ async def _admitted_agent_rows(
     A task a dependency still holds back (``readiness``) is not admitted:
     the plan places it after its predecessor, but the loop does not wait
     for a planned start, so without this an agent was started on a task
-    whose finish-to-start predecessor was still open."""
+    whose finish-to-start predecessor was still open. Nor is one a person has
+    decided is not to be done (``person_decisions.decided``)."""
     # docs/adr/0028: kind comes from the assignee identity when set,
     # else from the task's ``executor_kind`` hint. The dispatcher
     # picks tasks routed to the llm_agent pool either way.
@@ -292,6 +293,7 @@ async def _admitted_agent_rows(
                 Task.deleted_at.is_(None),
                 Task.is_archived.is_(False),
                 ~readiness.held_back(Task.id),
+                ~person_decisions.decided(),
             )
         )
     ).all()

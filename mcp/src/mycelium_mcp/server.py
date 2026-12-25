@@ -2372,6 +2372,7 @@ def _task_full(
     verifier: tuple[str, str] | None = None,
     grant: EconomicGrant | None,
     held_back_by: list[waits_svc.Hold] | None = None,
+    decided_against: person_decisions_svc.StandingDecision | None = None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
     # (dates, estimate, cost, location, budget, parent, deleted_at) are
@@ -2390,6 +2391,13 @@ def _task_full(
         {
             "id": str(t.id),
             "title": t.title,
+            # Before the description: a reader who stops there has read that
+            # the work is not to be done (task 76a015d2).
+            "decided_against": (
+                decided_against.model_dump(mode="json", exclude_defaults=True)
+                if decided_against is not None
+                else None
+            ),
             "description": read_budget.long(
                 t.description, read_budget.TextKind.task, t.id, cap=head_bytes
             ),
@@ -2482,6 +2490,10 @@ async def get_task(
     ``workflow_states`` / ``workflow_transitions`` for the rest of the
     machine -- no inferring states from other tasks.
 
+    ``decided_against`` is a person's decision that the task is not to be
+    done, while it stands: do no work on it; ``task_lease_acquire`` says how
+    it is brought to its close.
+
     ``held_back_by`` lists what keeps the task from starting: the task waited
     for, why, who set the wait, and its ``dependency_id``; absent when nothing
     does. A held-back task is not started by an agent: wait, or propose ending
@@ -2539,6 +2551,9 @@ async def get_task(
             verifier=(verifier.handle, verifier.kind.value) if verifier is not None else None,
             grant=grant,
             held_back_by=(await waits_svc.holds(s, org_id=org, task_ids=[t.id])).get(t.id),
+            decided_against=(
+                await person_decisions_svc.shown_to(s, org_id=org, actor_id=user, task_ids=[t.id])
+            ).get(t.id),
         )
 
 
@@ -4436,6 +4451,7 @@ async def task_lease_acquire(
     preempt: bool = False,
     base_sha: str | None = None,
     repository: str | None = None,
+    decision_id: str | None = None,
     include_context: bool = True,
 ) -> dict[str, Any]:
     """Take possession of one named task.
@@ -4457,6 +4473,11 @@ async def task_lease_acquire(
     ``base_sha`` and ``repository``, the commit and repository the work
     starts from (``task_contract_get``).
 
+    A task a person decided is not to be done is not taken for work:
+    ``task.decided_against`` gives the decision and their words. To bring it
+    to its close, cite it in ``decision_id``; a checker then closes it citing
+    the same decision.
+
     ``context`` is what you need to work the task, as ``task_pull`` returns
     it; ``include_context=false`` leaves it out."""
     async with _tenant(token, org_id) as (s, org, user):
@@ -4470,6 +4491,7 @@ async def task_lease_acquire(
             preempt=preempt,
             base_sha=base_sha,
             repository=repository,
+            decision_id=uuid.UUID(decision_id) if decision_id is not None else None,
         )
         held = await waits_svc.holds(s, org_id=org, task_ids=[lease.task_id])
         out = _lease(

@@ -232,6 +232,39 @@ models the evidence: a model's close on a decision is taken only on a live
 decision of the current round, a reopen retires every earlier decision,
 and a revocation is never undone (`theory/README.md`, slice 4).
 
+**While a decision stands, the task is not worked** (2026-12-25, task
+76a015d2). It stands while it is not revoked and the task is in the round it
+was taken in (`person_decisions.stands`). Until then it was read only at the
+close. A task decided on 10 December and left in `todo` was taken for work
+eight times and checked seven, and in none of the fifteen takes was the
+decision told; on 22 December its person was asked whether to give it a sixth
+round, in a question that did not say they had already decided. Two answers
+were weighed: to show the decision, or to refuse the take.
+
+- *A model's take for work is refused* (`task.decided_against`, 409, with
+  the decision and the person's words), by `task_leases._insert_lease`,
+  beside the rule that asks for a contract. Showing it alone leaves the task
+  at the head of the queue, and every session that takes it spends a start
+  to read that there is nothing to do.
+- *Unless the take cites the decision* (`decision_id` on
+  `POST /tasks/{id}/leases`, `task_lease_acquire`, `mycelium task take
+  --decision`). A plain refusal would close the way out: from `todo` the
+  default workflow reaches a checking station only through work, and only a
+  checker there closes. The citation is checked as the close checks it.
+- *Nobody is handed it.* The queue (`task_leases.takeable`) and the dispatch
+  loop pass over it with the same clause (`person_decisions.decided`).
+- *Whoever reads it reads the decision first*, in the person's words: the
+  context of a take opens with it, before a send-back; the task carries it on
+  REST, MCP, the CLI and the web (`decided_against`); a question opened on the
+  task begins with it, whoever writes the question. A guest, who does not
+  read decisions, is told that one stands and not why.
+
+Not stopped: a person, whose decision it is; a take inside a checking
+station, which is a check; a model that already held the task when the
+decision was taken, which keeps the possession to write its handoff and reads
+the decision in its next context. Nothing is recorded or revoked by any of
+this, and who may do either is unchanged.
+
 Until the eighth verification the decision was a person's comment, read
 for the `@` naming the task in the person's own words, outside quotes and
 footnotes. Each verification found another way the same words were read
@@ -352,8 +385,8 @@ a model's settings and from a person's.
 - A decision is not edited: a person who changes their mind revokes it,
   and may decide again. A revocation does not undo a close already made
   under the decision; the person reopens that task, which retires every
-  decision about it. A decision nobody cited stays on record and closes
-  nothing by itself.
+  decision about it. A decision nobody cited closes nothing by itself: the
+  task stays open, out of the queue, until somebody takes it to its close.
 - The server tells a person from a model by how the call arrives, and
   `human_api` with no subject is a person: the web, and a token or CLI
   login the person uses themselves. An MCP server over stdio started with

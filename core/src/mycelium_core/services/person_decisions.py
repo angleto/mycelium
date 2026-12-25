@@ -7,18 +7,32 @@ what a model closing a task as ``wontfix`` must pass: the decision it cites
 is a person's, of this workspace, of that kind, and lists the task. Nothing
 is read from any text: which tasks were decided is the list the person
 submitted.
+
+A decision STANDS on a task while nobody revoked it and the task is in the
+round it was taken in (:func:`stands`). While one does, the task is not
+worked: a model does not take it for work unless it cites the decision, which
+is taking it to bring it to its close (:func:`assert_not_decided`), the queue
+and the dispatch loop pass over it (:func:`decided`), and whoever reads the
+task or opens a question on it is given the decision first, in the person's
+words (:func:`standing`). Until then a decision was read only at the close: a
+task decided on 10 December 2026 and left in ``todo`` was taken for work eight
+times and checked seven, and the decision was told in none of the fifteen
+takes (task 76a015d2). A person is not stopped: the decision is theirs.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
-from sqlalchemy import func, select
+from pydantic import BaseModel, Field
+from sqlalchemy import ColumnElement, Select, and_, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import DomainError, ForbiddenError, NotFoundError
+from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.identity import Identity, IdentityKind
 from mycelium_core.models.membership import Role
@@ -32,10 +46,15 @@ from mycelium_core.models.task import Task
 from mycelium_core.services import agent_workers as workers_svc
 from mycelium_core.services import audit
 from mycelium_core.services import caller as caller_svc
-from mycelium_core.services.rbac import require_role
+from mycelium_core.services import identities as identities_svc
+from mycelium_core.services.quoting import short
+from mycelium_core.services.rbac import acting_role, require_role, role_at_least
 
 #: Most tasks one decision lists.
 TASKS_MAX = 200
+#: How much of a standing decision's reason a read of the task carries, in
+#: characters. A reason is up to ``REASON_MAX``; ``tasks.decisions`` has it whole.
+STANDING_REASON_CHARS = 1000
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,6 +286,145 @@ async def revoke(
         action="revoke",
     )
     return Decision(row=row, task_ids=await _tasks_of(session, row.id))
+
+
+class StandingDecision(BaseModel):
+    """A person's decision that a task is not to be done, still in force: what
+    a reader of the task is given before anything else about it."""
+
+    decision_id: uuid.UUID = Field(
+        description="What closing the task citing the decision takes, and taking it to do so."
+    )
+    #: The member and not the enum: the API publishes another closed set under
+    #: this enum's name, and two of one name rename both in the generated types.
+    kind: Literal[DecisionKind.wontfix] = Field(description="wontfix: the task is not to be done.")
+    reason: str = Field(description="Why, in the person's own words.")
+    reason_truncated: bool = Field(
+        default=False, description="Whether the reason goes on: the task's decisions have it whole."
+    )
+    reason_withheld: bool = Field(
+        default=False,
+        description="The reason is left empty because this reader, a guest, does not read "
+        "the decisions about a task.",
+    )
+    decided_at: dt.datetime
+    decided_by: str | None = Field(default=None, description="The handle of who decided.")
+    others: int = Field(
+        default=0, description="How many older decisions stand on the task as well."
+    )
+
+
+def stands() -> ColumnElement[bool]:
+    """Whether a decision is in force on the task it lists, as a clause on
+    :class:`PersonDecision`, :class:`PersonDecisionTask` and ``Task`` joined:
+    not revoked, and of the round the task is in now. A reopen starts other
+    work, which the decision is not about."""
+    return and_(
+        PersonDecision.revoked_at.is_(None),
+        PersonDecisionTask.work_round == Task.work_round,
+    )
+
+
+def decided() -> ColumnElement[bool]:
+    """Whether a decision stands on the task, as a clause correlated on
+    ``Task``: what the queue and the dispatch loop pass over."""
+    return exists(
+        select(PersonDecision.id)
+        .join(PersonDecisionTask, PersonDecisionTask.decision_id == PersonDecision.id)
+        .where(PersonDecisionTask.task_id == Task.id, stands())
+        .correlate(Task)
+    )
+
+
+def _standing(task_ids: Collection[uuid.UUID]) -> Select[tuple[uuid.UUID, PersonDecision]]:
+    """The decisions that stand on each task, newest first."""
+    return (
+        select(Task.id, PersonDecision)
+        .select_from(PersonDecision)
+        .join(PersonDecisionTask, PersonDecisionTask.decision_id == PersonDecision.id)
+        .join(Task, Task.id == PersonDecisionTask.task_id)
+        .where(Task.id.in_(task_ids), stands())
+        .order_by(PersonDecision.created_at.desc(), PersonDecision.id)
+    )
+
+
+async def standing(
+    session: AsyncSession, *, org_id: uuid.UUID, task_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, StandingDecision]:
+    """The newest decision that stands on each task that has one."""
+    if not task_ids:
+        return {}
+    rows = (await session.execute(_standing(task_ids))).all()
+    handles = await identities_svc.handles_for_identities(
+        session,
+        org_id=org_id,
+        identity_ids=[d.decided_by_identity_id for _, d in rows if d.decided_by_identity_id],
+    )
+    found: dict[uuid.UUID, StandingDecision] = {}
+    for task_id, d in rows:
+        if task_id in found:
+            found[task_id].others += 1
+            continue
+        found[task_id] = StandingDecision(
+            decision_id=d.id,
+            kind=DecisionKind(d.kind),
+            reason=d.reason[:STANDING_REASON_CHARS],
+            reason_truncated=len(d.reason) > STANDING_REASON_CHARS,
+            decided_at=d.created_at,
+            decided_by=(
+                handles.get(d.decided_by_identity_id) if d.decided_by_identity_id else None
+            ),
+        )
+    return found
+
+
+async def shown_to(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    task_ids: Collection[uuid.UUID],
+) -> dict[uuid.UUID, StandingDecision]:
+    """:func:`standing` as a read of the task gives it to this reader. A
+    guest reads a task and not the decisions about it (:func:`about_task`
+    asks for a member), so it is told that one stands and by whom, and not
+    the person's words, which may be about tasks of another project."""
+    found = await standing(session, org_id=org_id, task_ids=task_ids)
+    if found and not role_at_least(await acting_role(session, org_id, actor_id), Role.member):
+        for d in found.values():
+            d.reason, d.reason_truncated, d.reason_withheld = "", False, True
+    return found
+
+
+async def assert_not_decided(
+    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID, citing: uuid.UUID | None
+) -> None:
+    """Refuse a model's take, for work, of a task a decision stands on. The
+    refusal carries the decision, so whoever is refused has read it.
+
+    ``citing`` names it, and the take is then to bring the task to its close:
+    from ``todo`` a workflow has no way into a checking station but through
+    work, and only a checker there closes (``task_leases.assert_may_close``).
+    A decision that does not stand on this task is refused as the close
+    refuses it."""
+    if citing is not None:
+        await check_for_close(
+            session,
+            org_id=org_id,
+            task_id=task_id,
+            decision_id=citing,
+            kind=DecisionKind.wontfix,
+            refuse=_invalid,
+        )
+        return
+    d = (await standing(session, org_id=org_id, task_ids=[task_id])).get(task_id)
+    if d is not None:
+        raise ConflictError(
+            MessageCode.TASK_DECIDED_AGAINST,
+            decision_id=str(d.decision_id),
+            decided_at=d.decided_at.isoformat(),
+            reason=short(d.reason, max_chars=STANDING_REASON_CHARS),
+        )
 
 
 async def check_for_close(

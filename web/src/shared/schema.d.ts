@@ -1721,7 +1721,10 @@ export interface paths {
          *     Idempotent for the same ``worker_id`` (re-acquiring extends), so a
          *     call whose reply was lost can be retried. 409 when somebody else
          *     holds it, naming the deadline so the caller can choose between
-         *     waiting and moving on. ``preempt`` is owner-only. An agent's take
+         *     waiting and moving on. ``preempt`` is owner-only. An agent does not
+         *     take for work a task a person decided is not to be done: 409
+         *     ``task.decided_against``, unless ``decision_id`` cites the decision, to
+         *     bring the task to its close. An agent's take
          *     answers with the task's ``context`` unless ``include_context`` is
          *     false.
          */
@@ -13333,7 +13336,7 @@ export interface components {
          * @description The sections, in the order they are written.
          * @enum {string}
          */
-        ContextSection: "send_back" | "description" | "contract" | "parent" | "handoff" | "notes" | "incoming" | "next_step" | "state" | "memory";
+        ContextSection: "decision" | "send_back" | "description" | "contract" | "parent" | "handoff" | "notes" | "incoming" | "next_step" | "state" | "memory";
         /**
          * ContractAssertion
          * @description One numbered assertion of a contract.
@@ -17765,6 +17768,11 @@ export interface components {
             base_sha?: string | null;
             /** Repository */
             repository?: string | null;
+            /**
+             * Decision Id
+             * @description The person's decision that the task is not to be done, cited to take it and bring it to its close: without it an agent's take for work is refused with task.decided_against.
+             */
+            decision_id?: string | null;
             /**
              * Include Context
              * @description Return the task's context with the take. Default: yes for an agent, no for a person.
@@ -23068,6 +23076,58 @@ export interface components {
             suspended: boolean;
         };
         /**
+         * StandingDecision
+         * @description A person's decision that a task is not to be done, still in force: what
+         *     a reader of the task is given before anything else about it.
+         */
+        StandingDecision: {
+            /**
+             * Decision Id
+             * Format: uuid
+             * @description What closing the task citing the decision takes, and taking it to do so.
+             */
+            decision_id: string;
+            /**
+             * Kind
+             * @description wontfix: the task is not to be done.
+             * @constant
+             */
+            kind: "wontfix";
+            /**
+             * Reason
+             * @description Why, in the person's own words.
+             */
+            reason: string;
+            /**
+             * Reason Truncated
+             * @description Whether the reason goes on: the task's decisions have it whole.
+             * @default false
+             */
+            reason_truncated?: boolean;
+            /**
+             * Reason Withheld
+             * @description The reason is left empty because this reader, a guest, does not read the decisions about a task.
+             * @default false
+             */
+            reason_withheld?: boolean;
+            /**
+             * Decided At
+             * Format: date-time
+             */
+            decided_at: string;
+            /**
+             * Decided By
+             * @description The handle of who decided.
+             */
+            decided_by?: string | null;
+            /**
+             * Others
+             * @description How many older decisions stand on the task as well.
+             * @default 0
+             */
+            others?: number;
+        };
+        /**
          * StartContext
          * @description What a session is told at its start, as one text.
          */
@@ -24013,6 +24073,8 @@ export interface components {
              * @description The waits that keep this task from starting, each with its reason; empty when it may be started.
              */
             held_back_by?: components["schemas"]["Hold"][];
+            /** @description A person's decision that this task is not to be done, while it stands: not revoked, and of the round of work the task is in. Null when there is none. */
+            decided_against?: components["schemas"]["StandingDecision"] | null;
         };
         /** TaskPatchIn */
         TaskPatchIn: {

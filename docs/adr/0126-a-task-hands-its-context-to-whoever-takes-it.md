@@ -41,7 +41,10 @@ the rule below is measured again in use.
 2. **The last send-back first, whole, past any budget**: cause, commit, what
    the check ran, what did not pass, the checker's comments, and the sentence
    that the reader's own notes may be out of date. A close that was reopened
-   counts as one.
+   counts as one. One thing comes before it: a person's decision that the task
+   is not to be done, while it stands
+   ([0102](0102-a-model-closes-work-it-did-not-author.md), amendment of
+   2026-12-25), since no send-back is to be answered then.
 3. **The handoff of the failed round depends on the reader.** The session that
    wrote it gets the reason and a pointer. Any other session gets the handoff
    only together with the notes it was written on, both whole, or neither,

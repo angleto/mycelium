@@ -23,6 +23,7 @@ import { ChecklistPanel } from '../components/ChecklistPanel'
 import { CoordinationPanel } from '../components/CoordinationPanel'
 import { GardenSuggestionsPanel } from '../components/GardenSuggestionsPanel'
 import { ConnectionsPanel } from '../components/ConnectionsPanel'
+import { DecidedNotice } from '../components/DecidedNotice'
 import { useEndWait } from '../components/useEndWait'
 import { WaitNotice } from '../components/Waits'
 import { WrittenBacklinksPanel } from '../components/WrittenBacklinksPanel'
@@ -967,6 +968,7 @@ export function TaskDetailRoute({
             to wait for something that had already happened. The verdict
             is the one predicate in shared/leases, the same the board
             badge reads. */}
+        <DecidedNotice decision={task.decided_against} />
         <WaitNotice title={task.title} holds={task.held_back_by ?? []} ask={endWait} />
         {endedWaits}
         {possession?.kind === 'held' && (

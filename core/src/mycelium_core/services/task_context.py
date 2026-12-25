@@ -19,6 +19,10 @@ with no answer is a writer that broke that rule or a write in two
 transactions; what this module does not know is which. A repeat of it is
 answered ``idempotency.in_progress`` by the hub, never applied twice.
 
+**A person's decision that the task is not to be done** comes before
+everything else, in the person's words, while it stands
+(``person_decisions.standing``).
+
 **After a send-back** the reason comes first, with the sentence that the
 reader's notes may be out of date. The handoff of the round that failed
 then depends on who reads:
@@ -99,6 +103,7 @@ from mycelium_core.services import coordination as coordination_svc
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as notes_svc
+from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.billing import BYTES_PER_TOKEN, estimate_tokens
@@ -119,6 +124,9 @@ _MEMORY_LIMIT = 5
 # checks (a 90 kB reason against a 430 kB handoff, task 0fa73a5c). Both are
 # cut with cursors, so neither is lost by sharing.
 _SEND_BACK_SHARE = 2
+# And the decision that the task is not to be done: its reason is carried up to
+# ``STANDING_REASON_CHARS``, which in a small budget is most of it.
+_DECISION_SHARE = 4
 # A piece cut below this says too little to be worth its heading.
 _MIN_CUT_TOKENS = 80
 
@@ -126,6 +134,7 @@ _MIN_CUT_TOKENS = 80
 class ContextSection(enum.StrEnum):
     """The sections, in the order they are written."""
 
+    decision = "decision"
     send_back = "send_back"
     description = "description"
     contract = "contract"
@@ -141,6 +150,7 @@ class ContextSection(enum.StrEnum):
 # Who is served first when the budget does not hold everything: what cannot
 # be had elsewhere or misleads by its absence, before what one call returns.
 _SERVED: tuple[ContextSection, ...] = (
+    ContextSection.decision,
     ContextSection.send_back,
     ContextSection.next_step,
     ContextSection.handoff,
@@ -393,6 +403,7 @@ def _section_calls(task: Task) -> dict[ContextSection, str]:
     handoff)."""
     t = task.id
     return {
+        ContextSection.decision: f"task_decisions(task_id='{t}')",
         ContextSection.send_back: f"task_checks(task_id='{t}'), list_comments(task_id='{t}')",
         ContextSection.description: f"get_task(task_id='{t}', full_description=True)",
         ContextSection.contract: f"task_contract_get(task_id='{t}')",
@@ -414,6 +425,34 @@ def _section_calls(task: Task) -> dict[ContextSection, str]:
 
 def _day(when: dt.datetime | None) -> str | None:
     return when.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M UTC") if when is not None else None
+
+
+# ---------------------------------------------------------------------------
+# What a person decided about the task
+# ---------------------------------------------------------------------------
+
+
+async def _decided(
+    session: AsyncSession, draft: _Draft, reader: _Reader, *, org_id: uuid.UUID, task: Task
+) -> None:
+    """The decision that the task is not to be done, while it stands: before
+    the reason of a send-back, since no send-back is to be answered then."""
+    d = (await decisions_svc.standing(session, org_id=org_id, task_ids=[task.id])).get(task.id)
+    if d is None:
+        return
+    ask = draft.calls[ContextSection.decision]
+    said = [reader.say(MessageCode.TASK_CONTEXT_DECIDED_THEN, decision_id=str(d.decision_id))]
+    if d.reason_truncated or d.others:
+        said.append(reader.say(MessageCode.TASK_CONTEXT_DECIDED_MORE, ask=ask))
+    draft.pieces.append(
+        _Piece(
+            ContextSection.decision,
+            reader.say(MessageCode.TASK_CONTEXT_DECIDED),
+            said=said,
+            quotes=[_Quote(d.reason, what="decision", author=d.decided_by, when=d.decided_at)],
+            ask=ask,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1795,6 +1834,9 @@ async def _compose(
     budget = budget_tokens or get_settings().task_context_budget_tokens
 
     draft = _Draft(calls=_section_calls(task))
+    await _decided(session, draft, reader, org_id=org_id, task=task)
+    if draft.pieces:
+        draft.pieces[-1].max_tokens = budget // _DECISION_SHARE
     sent_back = await _last_send_back(session, task.id)
     if sent_back is not None:
         await _send_back(session, draft, reader, org_id=org_id, v=sent_back)

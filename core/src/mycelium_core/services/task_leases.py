@@ -528,13 +528,16 @@ async def _insert_lease(
     admission: _Admission,
     base_sha: str | None = None,
     repository: str | None = None,
+    decision_id: uuid.UUID | None = None,
 ) -> TaskLease:
     """Insert a possession the admission granted. A take outside a checking
-    station is the take of the work: a model takes only a task with a
-    contract (``contracts.assert_ready``), and the take detaches the
-    attempt's commitment, freezing the contract and the base the work starts
-    from (``contracts.detach``). A take inside a station is a check, and
-    freezes nothing."""
+    station is the take of the work: a model takes only a task no standing
+    decision of a person says is not to be done, or one it cites that
+    decision of, ``decision_id`` (``person_decisions.assert_not_decided``),
+    and one with a contract (``contracts.assert_ready``), and the take
+    detaches the attempt's commitment, freezing the contract and the base the
+    work starts from (``contracts.detach``). A take inside a station is a
+    check, and freezes nothing."""
     if admission.task_id != task_id:
         raise ValueError("an admission is for the task it was asked on")
     checking = bool(
@@ -545,6 +548,9 @@ async def _insert_lease(
         ).scalar_one_or_none()
     )
     if not checking and holder.caller.is_model:
+        await decisions_svc.assert_not_decided(
+            session, org_id=org_id, task_id=task_id, citing=decision_id
+        )
         await contracts_svc.assert_ready(session, task_id=task_id)
     lease = TaskLease(
         org_id=org_id,
@@ -711,12 +717,17 @@ async def acquire(
     preempt: bool = False,
     base_sha: str | None = None,
     repository: str | None = None,
+    decision_id: uuid.UUID | None = None,
 ) -> TaskLease:
     """Take possession of one named task.
 
     ``base_sha`` and ``repository`` name the commit and the repository the
     work starts from, frozen by the take that detaches the attempt
     (``contracts.detach``).
+
+    ``decision_id`` cites the decision of a person that the task is not to be
+    done, and says the take is to bring it to its close: without it a model
+    does not take such a task for work.
 
     Idempotent for the same worker: re-acquiring a lease you already hold
     extends it rather than failing, because a session that lost its reply
@@ -817,6 +828,7 @@ async def acquire(
         admission=admission,
         base_sha=base_sha,
         repository=repository,
+        decision_id=decision_id,
     )
     await audit.log(
         session,
@@ -825,7 +837,11 @@ async def acquire(
         entity="task_lease",
         entity_id=lease.id,
         action="acquire",
-        diff={"task_id": str(task_id), "worker_id": str(holder.worker_id)},
+        diff={
+            "task_id": str(task_id),
+            "worker_id": str(holder.worker_id),
+            **({"decision_id": str(decision_id)} if decision_id is not None else {}),
+        },
     )
     return lease
 
@@ -872,9 +888,10 @@ def takeable(now: dt.datetime, *, starting: bool, needs_ready: bool) -> ColumnEl
     ``Task``: live, held by nobody, waiting for no person's decision and,
     when taking it ``starting`` the work, held back by no dependency.
     ``needs_ready``: a model starts only a task that says what done means
-    (``contracts.ready``, theory/Pull.sym). Read by :func:`pull` and by what
-    a session is told at its start (``startup_context``), so the two cannot
-    disagree about what is next."""
+    (``contracts.ready``, theory/Pull.sym) and that no person has decided is
+    not to be done (``person_decisions.decided``). Read by :func:`pull` and by
+    what a session is told at its start (``startup_context``), so the two
+    cannot disagree about what is next."""
     return and_(
         Task.deleted_at.is_(None),
         Task.is_archived.is_(False),
@@ -883,6 +900,7 @@ def takeable(now: dt.datetime, *, starting: bool, needs_ready: bool) -> ColumnEl
         ~escalations_svc.waiting(),
         ~readiness.held_back(Task.id) if starting else true(),
         contracts_svc.ready() if needs_ready else true(),
+        ~decisions_svc.decided() if needs_ready else true(),
     )
 
 

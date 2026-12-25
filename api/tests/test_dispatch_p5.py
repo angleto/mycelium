@@ -65,6 +65,7 @@ from mycelium_core.models.dispatch_request import (
 from mycelium_core.models.executor import Executor, ExecutorKind
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.organization import Organization
+from mycelium_core.models.person_decision import DecisionKind
 from mycelium_core.models.schedule import Schedule
 from mycelium_core.models.task import Task
 from mycelium_core.security import decode_token
@@ -73,6 +74,7 @@ from mycelium_core.services import calendar as cal_svc
 from mycelium_core.services import dependencies as dep_svc
 from mycelium_core.services import dispatch_loop as loop
 from mycelium_core.services import executors as exec_svc
+from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import scheduler as sch_svc
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services.auth import signup
@@ -1182,3 +1184,39 @@ async def test_a_task_waiting_for_its_predecessor_is_not_admitted(_fake_embedder
             .all()
         )
         assert requested == {first.id}
+
+
+async def test_a_task_a_person_decided_against_is_not_admitted(_fake_embedder: None) -> None:
+    """A person decided that the work is not to be done, and the loop started
+    an agent on it all the same (task 76a015d2; on 983e654b both tasks got a
+    request)."""
+    async with admin_session() as s:
+        a = await signup(s, email=_email(), password="pw-strong-123", org_name="DECIDED")
+    org, user = a.org_id, a.user_id
+    async with tenant_session(str(org), str(user)) as s:
+        await _capable_agent(s, org=org, user=user)
+        wanted = await _llm_task(s, org=org, user=user, title="Wanted")
+        dropped = await _llm_task(s, org=org, user=user, title="Dropped")
+    async with tenant_session(str(org), str(user), actor_kind="human_api") as s:
+        await decisions_svc.decide(
+            s,
+            org_id=org,
+            actor_id=user,
+            kind=DecisionKind.wontfix,
+            task_ids=[dropped.id],
+            reason="not needed",
+        )
+    async with tenant_session(str(org), str(user)) as s:
+        await loop.tick(s, org_id=org, actor_id=user, as_of=_AS_OF)
+        requested = set(
+            (
+                await s.execute(
+                    select(DispatchRequest.task_id).where(
+                        DispatchRequest.status.in_(loop.ACTIVE_DISPATCH_STATUSES)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert requested == {wanted.id}

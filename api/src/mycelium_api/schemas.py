@@ -73,6 +73,7 @@ from mycelium_core.operations.notes_views import (
 )
 from mycelium_core.services.economics import Economic
 from mycelium_core.services.note_erasure import KeptKind
+from mycelium_core.services.person_decisions import StandingDecision
 from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 from mycelium_core.services.waits import Hold
@@ -1115,6 +1116,15 @@ class TaskOut(BaseModel):
             "empty when it may be started."
         ),
     )
+    # Read with the rule that refuses an agent's take with
+    # ``task.decided_against`` (task 76a015d2).
+    decided_against: StandingDecision | None = Field(
+        default=None,
+        description=(
+            "A person's decision that this task is not to be done, while it stands: not "
+            "revoked, and of the round of work the task is in. Null when there is none."
+        ),
+    )
 
 
 class CommentCreateIn(BaseModel):
@@ -1669,6 +1679,12 @@ class LeaseAcquireIn(BaseModel):
     # that detaches the attempt's commitment (``contracts.detach``).
     base_sha: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{7,64}$")
     repository: str | None = Field(default=None, min_length=1, max_length=500)
+    decision_id: uuid.UUID | None = Field(
+        default=None,
+        description="The person's decision that the task is not to be done, cited to take it "
+        "and bring it to its close: without it an agent's take for work is refused with "
+        "task.decided_against.",
+    )
     # Whether the answer carries the task's context and the take marks the
     # handoffs of its finished predecessors as read. Left out, an agent gets
     # it and a person does not (``task_context.on_take``).

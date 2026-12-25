@@ -52,9 +52,11 @@ from mycelium_core.models.decision_request import (
     DecisionSubject,
     OptionKind,
 )
+from mycelium_core.models.escalation import TaskEscalation
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, person_acts, person_notify
+from mycelium_core.services import audit, person_acts, person_decisions, person_notify
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services import identities as identities_svc
 from mycelium_core.services.act_words import Reader, act_label, reader
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.shown_text import (
@@ -200,11 +202,19 @@ async def compose(
     *,
     org_id: uuid.UUID,
     person_id: uuid.UUID,
+    escalation_id: uuid.UUID | None = None,
     check_state: bool = True,
 ) -> Composed:
     """The request as written, or the refusal naming what a person would
     miss. Each refusal has its own code. An act ``person_id`` could not run
     is refused with the act's own (``person_acts.write_down``).
+
+    A question about a task (``escalation_id``) on which a person's decision
+    that it is not to be done stands opens with that decision, in their words
+    (:func:`_decided_already`), whoever writes the question and whatever it
+    says of it: on 2026-12-22 a person was asked whether to give a sixth round
+    to a task they had decided against twelve days before, and nothing in the
+    question said so (task 76a015d2).
 
     ``check_state`` False writes an act down without the state of what it
     touches, for the acts the server itself offers on an escalation
@@ -222,6 +232,12 @@ async def compose(
         raise _unreadable(MessageCode.DECISION_OPTIONS_MISSING)
     if len(req.options) > OPTIONS_MAX:
         raise _unreadable(MessageCode.DECISION_TOO_MANY_OPTIONS, limit=OPTIONS_MAX)
+    # Before the asker's words and outside their limit: it is not theirs.
+    decided = await _decided_already(
+        session, org_id=org_id, person_id=person_id, escalation_id=escalation_id
+    )
+    if decided is not None:
+        context = f"{decided}\n\n{context}"
     options: list[dict[str, Any]] = []
     seen: set[str] = set()
     keys: set[str] = set()
@@ -289,6 +305,40 @@ async def compose(
     )
 
 
+async def _decided_already(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    person_id: uuid.UUID,
+    escalation_id: uuid.UUID | None,
+) -> str | None:
+    """The decision that stands on the task an escalation is of, as the
+    person asked reads it, or None."""
+    if escalation_id is None:
+        return None
+    task_id = (
+        await session.execute(
+            select(TaskEscalation.task_id).where(TaskEscalation.id == escalation_id)
+        )
+    ).scalar_one()
+    d = (await person_decisions.standing(session, org_id=org_id, task_ids=[task_id])).get(task_id)
+    if d is None:
+        return None
+    lang = await person_notify.language_of(session, person_id)
+    mine = d.decided_by is not None and d.decided_by == await identities_svc.handle_for_user(
+        session, user_id=person_id
+    )
+    return plain(
+        compose_said(
+            MessageCode.DECISION_CTX_YOU_DECIDED if mine else MessageCode.DECISION_CTX_DECIDED,
+            lang,
+            when=d.decided_at.date().isoformat(),
+            who=d.decided_by or "?",
+            reason=quote(d.reason, person_decisions.STANDING_REASON_CHARS),
+        )
+    )
+
+
 async def create(
     session: AsyncSession,
     *,
@@ -303,7 +353,14 @@ async def create(
 ) -> DecisionRequest:
     """Write the request down for ``person_id``. Who asked and when, the
     database writes."""
-    c = await compose(session, request, org_id=org_id, person_id=person_id, check_state=check_state)
+    c = await compose(
+        session,
+        request,
+        org_id=org_id,
+        person_id=person_id,
+        escalation_id=escalation_id,
+        check_state=check_state,
+    )
     row = DecisionRequest(
         org_id=org_id,
         person_id=person_id,
@@ -404,7 +461,13 @@ async def revise(
         raise ForbiddenError(MessageCode.DECISION_NOT_YOURS_TO_REVISE)
     if await status(session, row) != "open":
         raise ConflictError(MessageCode.DECISION_CLOSED, state=await status(session, row))
-    c = await compose(session, request, org_id=org_id, person_id=row.person_id)
+    c = await compose(
+        session,
+        request,
+        org_id=org_id,
+        person_id=row.person_id,
+        escalation_id=row.escalation_id,
+    )
     row.context, row.question, row.options = c.context, c.question, c.options
     row.recommended_key, row.recommendation = c.recommended_key, c.recommendation
     row.admits_other, row.digest = c.admits_other, c.digest

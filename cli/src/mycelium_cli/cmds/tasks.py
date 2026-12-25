@@ -201,6 +201,15 @@ def show(
         f"id: {task['id']}  pri: {task['priority']}  ver: {task['version']}"
         f"  assignee: {task.get('assignee_handle') or '-'}"
     )
+    if against := task.get("decided_against"):
+        by = f" by @{escape(against['decided_by'])}" if against.get("decided_by") else ""
+        out().print(
+            f"[bold]Decided not to be done[/bold]{by} on {against['decided_at'][:10]} "
+            f"(decision {against['decision_id']})"
+        )
+        if not against["reason_withheld"]:
+            cut = "..." if against["reason_truncated"] else ""
+            out().print(f"  {escape(against['reason'])}{cut}")
     for hold in task.get("held_back_by") or []:
         out().print(
             f"[bold]Cannot start: it waits for[/bold] {escape(hold['title'])} ({hold['state']}) "
@@ -978,11 +987,18 @@ def take(
     worker: str | None = _WORKER_OPTION,
     base_sha: str | None = _TAKE_BASE_OPTION,
     repository: str | None = _TAKE_REPOSITORY_OPTION,
+    decision: str | None = typer.Option(
+        None,
+        "--decision",
+        help="The person's decision that the task is not to be done (its full id, from "
+        "`task show`), to take it and bring it to its close.",
+    ),
     context: bool = _TAKE_CONTEXT_OPTION,
 ) -> None:
-    """Take a task for this shell's worker, and print its context: why it
-    was last sent back, what it asks for, its contract and plan, the last
-    handoff, where the work is and the step to do first."""
+    """Take a task for this shell's worker, and print its context: a person's
+    decision against it, why it was last sent back, what it asks for, its
+    contract and plan, the last handoff, where the work is and the step to do
+    first."""
     worker_id = _taking_worker(worker)
     with client() as c:
         c.worker = worker_id
@@ -996,6 +1012,7 @@ def take(
                         "include_context": context,
                         **({"base_sha": base_sha} if base_sha is not None else {}),
                         **({"repository": repository} if repository is not None else {}),
+                        **({"decision_id": decision} if decision is not None else {}),
                     },
                 )
             )

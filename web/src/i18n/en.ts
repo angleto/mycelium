@@ -395,6 +395,15 @@ export const en = {
     },
     removed: '“{{title}}” was deleted for good.',
   },
+  decided: {
+    by: '@{{who}} decided on {{when}} that this task is not to be done.',
+    unknown: 'It was decided on {{when}} that this task is not to be done.',
+    reason: 'Why: “{{reason}}”',
+    reasonCut: 'Why: “{{reason}}…”',
+    then: 'While the decision stands no agent works on it. Revoking it makes the task free again.',
+    others_one: 'One older decision stands as well.',
+    others_other: '{{count}} older decisions stand as well.',
+  },
   waits: {
     held: {
       FS: 'Cannot start until this finishes:',

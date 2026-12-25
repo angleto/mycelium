@@ -362,6 +362,9 @@ class MessageCode(enum.StrEnum):
     TASK_CHECK_CONTRACT_EDITOR = "task.check_contract_editor"
     TASK_CONTRACT_INVALID = "task.contract_invalid"
     TASK_CONTRACT_MISSING = "task.contract_missing"
+    # A model takes for work a task a person decided is not to be done
+    # (``services/person_decisions.assert_not_decided``).
+    TASK_DECIDED_AGAINST = "task.decided_against"
     TASK_CONTRACT_FROZEN = "task.contract_frozen"
     TASK_CONTRACT_BASE_CONFLICT = "task.contract_base_conflict"
     # The handoff a model writes before it leaves a task (docs/adr/0125).
@@ -391,6 +394,9 @@ class MessageCode(enum.StrEnum):
     TASK_CONTEXT_NOT_STATED = "task.context.not_stated"
     TASK_CONTEXT_SENT_BACK = "task.context.sent_back"
     TASK_CONTEXT_REOPENED = "task.context.reopened"
+    TASK_CONTEXT_DECIDED = "task.context.decided"
+    TASK_CONTEXT_DECIDED_THEN = "task.context.decided_then"
+    TASK_CONTEXT_DECIDED_MORE = "task.context.decided_more"
     TASK_CONTEXT_NOTES_STALE = "task.context.notes_stale"
     TASK_CONTEXT_CHECK_FACTS = "task.context.check_facts"
     TASK_CONTEXT_CHECK_COMMANDS = "task.context.check_commands"
@@ -670,6 +676,8 @@ class MessageCode(enum.StrEnum):
     DECISION_Q_SCOPE = "decision.text.question.scope"
     DECISION_CTX_ROUNDS = "decision.text.context.rounds"
     DECISION_CTX_REALIGNED = "decision.text.context.realigned"
+    DECISION_CTX_YOU_DECIDED = "decision.text.context.you_decided"
+    DECISION_CTX_DECIDED = "decision.text.context.decided"
     DECISION_OPT_ANOTHER_ROUND = "decision.text.option.another_round"
     DECISION_OPT_ANOTHER_ROUND_THEN = "decision.text.option.another_round.then"
     DECISION_OPT_SET_BUDGET = "decision.text.option.set_budget"
@@ -2011,6 +2019,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_NOT_STATED: "not stated",
         MessageCode.TASK_CONTEXT_SENT_BACK: "The last check sent this work back",
         MessageCode.TASK_CONTEXT_REOPENED: "This work was closed and then reopened",
+        MessageCode.TASK_CONTEXT_DECIDED: "A person decided that this task is not to be done",
+        MessageCode.TASK_CONTEXT_DECIDED_THEN: (
+            "The decision stands: nobody revoked it, and it is about this round of the work. "
+            "Do no work on the task. What is left is its close, which a checker makes from the "
+            "checking station into the state that asks for a person's decision, with "
+            "decision_id={decision_id}. If the facts say the decision should change, ask the "
+            "person."
+        ),
+        MessageCode.TASK_CONTEXT_DECIDED_MORE: (
+            "The whole reason, and any older decision that stands: {ask}."
+        ),
         MessageCode.TASK_CONTEXT_NOTES_STALE: "Your notes may be out of date.",
         MessageCode.TASK_CONTEXT_CHECK_FACTS: (
             "Cause: {cause}. Commit checked: {sha}. Checked by: {checker}. When: {when}."
@@ -2113,6 +2132,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "a part of the task's notes has the form of a handoff and is no task's: "
             "nothing on record says which one it was written for. Read it, and if it is "
             "this task's write it again with task_handoff_write:"
+        ),
+        MessageCode.TASK_DECIDED_AGAINST: (
+            "A person decided that this task is not to be done, and the decision stands "
+            "(decision {decision_id}, {decided_at}). In their words: {reason}. No agent takes "
+            "it for work. To bring it to its close, take it again naming decision_id. If the "
+            "work is wanted after all, ask the person, who alone can revoke the decision"
         ),
         MessageCode.TASK_CONTRACT_MISSING: (
             "This task has no contract, and an agent takes only a task that says what done "
@@ -2633,6 +2658,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.DECISION_CTX_ROUNDS: (
             "The work was sent back {failures} times from a checking station; its workflow "
             "brings a task back to you after {threshold}."
+        ),
+        MessageCode.DECISION_CTX_YOU_DECIDED: (
+            "On {when} you decided that this task is not to be done, and the decision still "
+            "stands. In your words: {reason}"
+        ),
+        MessageCode.DECISION_CTX_DECIDED: (
+            "On {when} @{who} decided that this task is not to be done, and the decision still "
+            "stands. In their words: {reason}"
         ),
         MessageCode.DECISION_CTX_REALIGNED: (
             "A change of project or workflow took the task out of a checking station, which "
@@ -3307,6 +3340,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.TASK_CONTEXT_NOT_STATED: "non indicato",
         MessageCode.TASK_CONTEXT_SENT_BACK: "L'ultima verifica ha rimandato indietro questo lavoro",
         MessageCode.TASK_CONTEXT_REOPENED: "Questo lavoro era chiuso ed è stato riaperto",
+        MessageCode.TASK_CONTEXT_DECIDED: "Una persona ha deciso che questo task non si fa",
+        MessageCode.TASK_CONTEXT_DECIDED_THEN: (
+            "La decisione vale: nessuno l'ha revocata e riguarda questo giro del lavoro. Non "
+            "lavorare al task. Resta da chiuderlo: lo fa chi verifica, dalla stazione di "
+            "verifica verso lo stato che chiede la decisione di una persona, con "
+            "decision_id={decision_id}. Se i fatti dicono che la decisione va cambiata, "
+            "chiedi alla persona."
+        ),
+        MessageCode.TASK_CONTEXT_DECIDED_MORE: (
+            "Il motivo intero, e ogni decisione più vecchia ancora valida: {ask}."
+        ),
         MessageCode.TASK_CONTEXT_NOTES_STALE: "Le tue note potrebbero essere vecchie.",
         MessageCode.TASK_CONTEXT_CHECK_FACTS: (
             "Causa: {cause}. Commit verificato: {sha}. Verificato da: {checker}. Quando: {when}."
@@ -3409,6 +3453,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "una parte delle note del task ha la forma di una consegna e non è di nessun task: "
             "nulla di registrato dice per quale è stata scritta. Leggila, e se è di questo task "
             "riscrivila con task_handoff_write:"
+        ),
+        MessageCode.TASK_DECIDED_AGAINST: (
+            "Una persona ha deciso che questo task non si fa, e la decisione vale ancora "
+            "(decisione {decision_id}, {decided_at}). Con le sue parole: {reason}. Nessun agente "
+            "lo prende per lavorarlo. Per portarlo alla chiusura, prendilo di nuovo indicando "
+            "decision_id. Se il lavoro serve ancora, chiedi alla persona: solo lei può "
+            "revocare la decisione"
         ),
         MessageCode.TASK_CONTRACT_MISSING: (
             "Questo task non ha un contratto, e un agente prende solo un task che dice cosa "
@@ -3542,6 +3593,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.DECISION_CTX_ROUNDS: (
             "Il lavoro è stato rimandato indietro {failures} volte da una stazione di "
             "controllo; il suo workflow riporta un task a te dopo {threshold}."
+        ),
+        MessageCode.DECISION_CTX_YOU_DECIDED: (
+            "Il {when} hai deciso che questo task non si fa, e la decisione vale ancora. Con "
+            "le tue parole: {reason}"
+        ),
+        MessageCode.DECISION_CTX_DECIDED: (
+            "Il {when} @{who} ha deciso che questo task non si fa, e la decisione vale ancora. "
+            "Con le sue parole: {reason}"
         ),
         MessageCode.DECISION_CTX_REALIGNED: (
             "Un cambio di progetto o di workflow ha tolto il task da una stazione di "

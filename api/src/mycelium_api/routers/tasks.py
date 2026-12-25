@@ -101,6 +101,7 @@ from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
+from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as context_svc
 from mycelium_core.services import task_leases as lease_svc
@@ -109,6 +110,7 @@ from mycelium_core.services import tasks as svc
 from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import Economic, EconomicGrant
+from mycelium_core.services.person_decisions import StandingDecision
 from mycelium_core.services.waits import Hold
 from mycelium_core.timewindow import split_due
 
@@ -234,6 +236,7 @@ def _out(
     *,
     grant: EconomicGrant | None,
     held_back_by: list[Hold],
+    decided_against: StandingDecision | None,
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -291,6 +294,7 @@ def _out(
         recurrence=t.recurrence,
         checklist=[_checklist_item_out(it) for it in (checklist or [])],
         held_back_by=held_back_by,
+        decided_against=decided_against,
     )
 
 
@@ -298,6 +302,14 @@ async def _held_back(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID
     """What holds each task back from starting, for every task a response
     carries, in one query (``waits.holds``)."""
     return await waits_svc.holds(ctx.session, org_id=ctx.org_id, task_ids=list(task_ids))
+
+
+async def _decided(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID, StandingDecision]:
+    """The person's decision that stands on each task a response carries, in
+    one query (``person_decisions.shown_to``)."""
+    return await decisions_svc.shown_to(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id, task_ids=task_ids
+    )
 
 
 def _note_out(
@@ -539,6 +551,7 @@ async def create_task(
         verifier=verifiers.get(task.id),
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
+        decided_against=(await _decided(ctx, {task.id})).get(task.id),
     )
     return out
 
@@ -647,6 +660,7 @@ async def list_tasks(
         else {}
     )
     held = await _held_back(ctx, row_ids)
+    decided = await _decided(ctx, row_ids)
     out: list[TaskOut] = []
     grant = await economic_grant(ctx)
     for t in rows:
@@ -667,6 +681,7 @@ async def list_tasks(
                 include_description=False,
                 grant=grant,
                 held_back_by=held.get(t.id, []),
+                decided_against=decided.get(t.id),
             )
         )
     return out
@@ -948,7 +963,10 @@ async def acquire_lease(
     Idempotent for the same ``worker_id`` (re-acquiring extends), so a
     call whose reply was lost can be retried. 409 when somebody else
     holds it, naming the deadline so the caller can choose between
-    waiting and moving on. ``preempt`` is owner-only. An agent's take
+    waiting and moving on. ``preempt`` is owner-only. An agent does not
+    take for work a task a person decided is not to be done: 409
+    ``task.decided_against``, unless ``decision_id`` cites the decision, to
+    bring the task to its close. An agent's take
     answers with the task's ``context`` unless ``include_context`` is
     false."""
     lease = await lease_svc.acquire(
@@ -961,6 +979,7 @@ async def acquire_lease(
         preempt=body.preempt,
         base_sha=body.base_sha.lower() if body.base_sha else None,
         repository=body.repository,
+        decision_id=body.decision_id,
     )
     out = _lease_out(
         lease,
@@ -1080,6 +1099,7 @@ async def get_task(
         checklist=items_map.get(task.id, []),
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
+        decided_against=(await _decided(ctx, {task.id})).get(task.id),
     )
 
 
@@ -1213,6 +1233,7 @@ async def patch_task(
         checklist=items_map.get(task.id, []),
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
+        decided_against=(await _decided(ctx, {task.id})).get(task.id),
     )
 
 
@@ -1910,6 +1931,7 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
         checklist=items_map.get(task.id, []),
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
+        decided_against=(await _decided(ctx, {task.id})).get(task.id),
     )
 
 

@@ -394,6 +394,15 @@ export const it: Catalog = {
     },
     removed: '«{{title}}» è stata eliminata definitivamente.',
   },
+  decided: {
+    by: '@{{who}} ha deciso il {{when}} che questo task non si fa.',
+    unknown: 'Il {{when}} è stato deciso che questo task non si fa.',
+    reason: 'Perché: «{{reason}}»',
+    reasonCut: 'Perché: «{{reason}}…»',
+    then: 'Finché la decisione vale nessun agente ci lavora. Se la revochi, il task torna libero.',
+    others_one: 'Vale anche una decisione più vecchia.',
+    others_other: 'Valgono anche {{count}} decisioni più vecchie.',
+  },
   waits: {
     held: {
       FS: 'Non può iniziare: aspetta che finisca',
