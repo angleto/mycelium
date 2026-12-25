@@ -449,6 +449,8 @@ class MessageCode(enum.StrEnum):
     STARTUP_QUEUE_VERIFY = "startup.queue_verify"
     STARTUP_QUEUE_EMPTY = "startup.queue_empty"
     STARTUP_TAKE = "startup.take"
+    STARTUP_CONTRACTLESS = "startup.contractless"
+    STARTUP_CONTRACTLESS_TASK = "startup.contractless_task"
     STARTUP_DECISIONS = "startup.decisions"
     STARTUP_DECISION = "startup.decision"
     STARTUP_PERSONS_ROUND = "startup.persons_round"
@@ -1985,6 +1987,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "What follows each task is cut to fit. Take the one you work on with "
             "task_lease_acquire or task_pull: the take returns its context whole."
         ),
+        MessageCode.STARTUP_CONTRACTLESS: (
+            "No agent can take these until their contract says what done means: "
+            "write it with task_contract_set where you know it"
+        ),
+        MessageCode.STARTUP_CONTRACTLESS_TASK: "- @{task} {title}, priority {priority}",
         MessageCode.STARTUP_DECISIONS: "Waiting for a person's decision: not to be worked on",
         MessageCode.STARTUP_DECISION: (
             "- @{task} {title}, by {author}, {when}. Why: {reason}. {ask}"
@@ -3307,6 +3314,11 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Ciò che segue ogni task è tagliato per starci. Prendi quello su cui lavori con "
             "task_lease_acquire o task_pull: la presa restituisce il suo contesto intero."
         ),
+        MessageCode.STARTUP_CONTRACTLESS: (
+            "Nessun agente può prendere questi finché il contratto non dice che cosa vuol dire "
+            "finito: scrivilo con task_contract_set dove lo sai"
+        ),
+        MessageCode.STARTUP_CONTRACTLESS_TASK: "- @{task} {title}, priorità {priority}",
         MessageCode.STARTUP_DECISIONS: "Aspettano la decisione di una persona: non ci si lavora",
         MessageCode.STARTUP_DECISION: (
             "- @{task} {title}, di {author}, {when}. Perché: {reason}. {ask}"

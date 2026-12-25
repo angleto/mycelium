@@ -21,6 +21,7 @@ from mycelium_core.concurrency import optimistic_update, raise_stale_version
 from mycelium_core.config import get_settings
 from mycelium_core.errors import ConflictError, DomainError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.classification_job import ClassificationJob
 from mycelium_core.models.identity import Identity, IdentityKind
@@ -51,6 +52,7 @@ from mycelium_core.services import entity_revisions as _revisions
 from mycelium_core.services import escalations as _escalations
 from mycelium_core.services import identities as identities_svc
 from mycelium_core.services import readiness as _readiness
+from mycelium_core.services import takeable as _takeable
 from mycelium_core.services import task_search as _task_search
 from mycelium_core.services import verifications as _verifications
 from mycelium_core.services import work_handoff as _handoffs
@@ -279,17 +281,11 @@ async def create_task(
     budget_id: uuid.UUID | None = None,
     tag_ids: Sequence[uuid.UUID] = (),
     assignee_ids: Sequence[uuid.UUID] = (),
-    # docs/adr/0028 + migration 0091: identity (user | ai_assistant)
-    # that actually created the task. When None we default to the
-    # ``user`` identity of ``actor_id``; the MCP layer overrides this
-    # with the ai_assistant identity when the principal is an agent
-    # token, so AI-created tasks are identifiable.
+    # Who created it: the identity (docs/adr/0028, migration 0091) and the
+    # agent token (migration 0093). Left out, they are the caller's own
+    # (``_calling_agent``, else the actor's user identity); named by the
+    # server when it copies a task for whoever created the first.
     created_by_identity_id: uuid.UUID | None = None,
-    # migration 0093: the agent_token behind the call when the
-    # principal is an mcp_token. Set unconditionally by the MCP layer
-    # for the HTTP transport (regardless of whether the token has an
-    # ``assistant_id`` bound), so a bare token still surfaces AI
-    # authorship through ``agent_tokens.name`` in the serializer.
     created_by_token_id: uuid.UUID | None = None,
     # Appointment unification (migration 0094, ADR-0008 addendum).
     # ``start_at`` + ``duration_minutes`` together promote the task to
@@ -310,6 +306,11 @@ async def create_task(
     # A caller that retries a create whose answer it lost passes the same
     # key and gets the first task back (services/idempotency, task 35f3f3a9).
     idempotency_key: str | None = None,
+    # What done means, written with the task (docs/adr/0124): the first
+    # revision of its contract, attributed to who creates it. A task a model
+    # creates without one is taken by no model until somebody writes it, and
+    # the surfaces say so (``takeable.why_not``).
+    contract: _contracts.ContractIn | None = None,
 ) -> Task:
     # First, before anything is read: a cost or a budget is the owner's to
     # write, and a refusal must not depend on what the task points at.
@@ -363,6 +364,10 @@ async def create_task(
             "start_at": start_at,
             "duration_minutes": duration_minutes,
             "recurrence": recurrence,
+            # Named only when given, so a create without one keeps the digest
+            # it had before the argument, and a retry sent across the upgrade
+            # finds its task.
+            **({"contract": contract.model_dump(mode="json")} if contract is not None else {}),
         },
     )
     if claimed is not None and claimed.created_id is not None:
@@ -419,10 +424,15 @@ async def create_task(
         await identities_svc.require_owner_user(session, org_id=org_id, user_id=owner_id)
     # A date-only due is anchored to end-of-day in the owner's timezone.
     due_date = await _promote_due(session, due_date, owner_id=effective_owner)
-    # Default ``created_by_identity_id`` to the user identity of the
-    # actor. Callers (notably the MCP server) can override this with
-    # the ai_assistant identity when the request came in through an
-    # agent token.
+    # Who created it is read from the credential of the call, here and for
+    # every surface. The MCP adapter resolved it and the others did not, so a
+    # task an agent wrote over REST, or from a note, was recorded as its
+    # person's, and the rule that lets a person's prose stand for a contract
+    # (``contracts.ready``) handed it out with nothing saying what done means
+    # (task 34b9f3e4). A caller that names a creator is copying one
+    # (``recurrence``).
+    if created_by_identity_id is None and created_by_token_id is None:
+        created_by_identity_id, created_by_token_id = await _calling_agent(session, org_id=org_id)
     if created_by_identity_id is None:
         user_ident = (
             await session.execute(
@@ -579,6 +589,10 @@ async def create_task(
     # Workspace webhooks (ADR-0090): after the tags, so the event names the
     # project. Never fails the write.
     await outbound_events.task_created(session, org_id=org_id, task_id=task.id)
+    if contract is not None:
+        await _contracts.revise(
+            session, org_id=org_id, actor_id=actor_id, task_id=task.id, contract=contract
+        )
     await idempotency.record_created(session, claimed, task.id)
     return task
 
@@ -614,6 +628,7 @@ def _apply_task_filters(
     include_archived: bool,
     include_deleted: bool,
     open_only: bool,
+    not_takeable: _takeable.NotTakeable | None,
     q: str | None,
     due_from: dt.datetime | None,
     due_to: dt.datetime | None,
@@ -638,6 +653,8 @@ def _apply_task_filters(
         stmt = stmt.where(
             Task.state_id.in_(select(WorkflowState.id).where(WorkflowState.is_terminal.is_(False)))
         )
+    if not_takeable is not None:
+        stmt = stmt.where(_takeable.is_not_takeable(not_takeable))
     if ids is not None:
         # An explicit set of rows, for a caller that already knows which
         # ones it wants: hydrating N search hits costs one query instead
@@ -730,6 +747,7 @@ async def list_tasks(
     include_archived: bool = False,
     include_deleted: bool = False,
     open_only: bool = False,
+    not_takeable: _takeable.NotTakeable | None = None,
     with_description: bool = True,
     q: str | None = None,
     due_from: dt.datetime | None = None,
@@ -762,6 +780,7 @@ async def list_tasks(
         include_archived=include_archived,
         include_deleted=include_deleted,
         open_only=open_only,
+        not_takeable=not_takeable,
         q=q,
         due_from=due_from,
         due_to=due_to,
@@ -815,6 +834,7 @@ async def count_tasks(
     include_archived: bool = False,
     include_deleted: bool = False,
     open_only: bool = False,
+    not_takeable: _takeable.NotTakeable | None = None,
     q: str | None = None,
     due_from: dt.datetime | None = None,
     due_to: dt.datetime | None = None,
@@ -840,6 +860,7 @@ async def count_tasks(
         include_archived=include_archived,
         include_deleted=include_deleted,
         open_only=open_only,
+        not_takeable=not_takeable,
         q=q,
         due_from=due_from,
         due_to=due_to,
@@ -950,6 +971,22 @@ async def apply_patch_to_description(
         values={"description": new_body},
         channel=channel,
         edit_session_id=edit_session_id,
+    )
+
+
+async def _calling_agent(
+    session: AsyncSession, *, org_id: uuid.UUID
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """The assistant and the agent token this call was made with, each None
+    when there is none. A bare token has no assistant and is an agent all the
+    same: its name is what the interface shows. A subject that is not a token
+    (a capability) names no creator."""
+    token_id = (await caller_svc.current(session)).token_id
+    if token_id is None or await session.get(AgentToken, token_id) is None:
+        return None, None
+    return (
+        await workers_svc.assistant_identity(session, org_id=org_id, token_id=token_id),
+        token_id,
     )
 
 

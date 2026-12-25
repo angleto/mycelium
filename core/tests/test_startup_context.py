@@ -48,7 +48,7 @@ from test_task_close_check import (  # type: ignore[import-not-found]
 
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import DomainError, NotFoundError, UnprocessableError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.dependency import DependencyType
 from mycelium_core.models.escalation import EscalationReason
 from mycelium_core.models.task import Task
@@ -383,6 +383,57 @@ async def test_many_decisions_and_holders_do_not_crowd_out_the_tasks() -> None:
     shown = got.text.count("task_escalations(task_id=")
     assert shown + decisions == 25
     assert _left(got, StartSection.holders)[StartLeftOut.budget] > 0
+
+
+async def test_the_tasks_a_contract_would_free_are_named_the_first_of_the_queue() -> None:
+    """Task 34b9f3e4: 166 of 402 open tasks had no contract and a session was
+    told of none. Seen failing on 21a98664: the text named no such task."""
+    o = await _org()
+    project = await _project(o)
+    w = await o.worker("w" * 100)
+    async with o.session(PERSON) as s:
+        minted = await tokens_svc.mint(s, org_id=o.org, actor_id=o.user, name="writer")
+    writer = {"created_by_token_id": minted.token.id}
+    # Written last to first, so the order given is the queue's and not the
+    # order of creation.
+    wanting = [
+        await _task(o, project, f"no contract {i} " + "x" * 200, importance=i, urgency=1, **writer)
+        for i in (5, 4, 3, 2)
+    ]
+    wanting += [
+        await _task(o, project, f"no contract 1.{i}", importance=1, urgency=1, **writer)
+        for i in range(3)
+    ]
+    wanting.reverse()
+    held = await _task(o, project, "held, no contract", importance=1, urgency=1, **writer)
+    asked = await _task(o, project, "asked, no contract", importance=1, urgency=1, **writer)
+    async with o.session(PERSON) as s:
+        await leases_svc.acquire(s, org_id=o.org, actor_id=o.user, task_id=held)
+    # A crowd of decisions does not push them out.
+    for task_id in [asked, *[await _task(o, project, f"q{i} " + "x" * 200) for i in range(25)]]:
+        async with o.session(AGENT, worker=w) as s:
+            await escalations_svc.escalate(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=task_id,
+                reason=EscalationReason.scope,
+                request=_request(),
+                worker_id=w,
+            )
+
+    got = await _start(o, project)
+    heading = render(MessageCode.STARTUP_CONTRACTLESS, "en")
+    block = got.text.split(heading)[1].split("\n# ")[0]
+    named = [line[3:11] for line in block.splitlines() if line.startswith("- @")]
+    assert named == [str(t)[:8] for t in wanting[:5]]
+    assert got.tokens <= got.budget_tokens
+    [left] = [x for x in got.omitted if x.section is StartSection.contracts]
+    assert (left.reason, left.count) == (StartLeftOut.budget, 2)
+    assert "not_takeable='contract_missing'" in left.ask
+
+    checker = await _start(o, project, StartRole.verify)
+    assert heading not in checker.text
 
 
 def test_the_default_budget_fits_what_a_hook_may_inject() -> None:

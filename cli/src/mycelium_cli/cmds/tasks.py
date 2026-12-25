@@ -117,6 +117,68 @@ def _pick_tag(
     return str(wanted[0]["id"])
 
 
+class _NotTakeable(enum.StrEnum):
+    """Why the server's queue hands a task to no agent. Restated here for the
+    reason ``_IndexScope`` is; ``test_why_a_task_is_not_taken`` holds the two
+    together."""
+
+    held = "held"
+    waiting_for_person = "waiting_for_person"
+    decided_against = "decided_against"
+    waiting_for_task = "waiting_for_task"
+    contract_missing = "contract_missing"
+
+
+_CONTRACT_COMMAND_OPTION = typer.Option(
+    None,
+    "--command",
+    help="A command assertion, as N:STATEMENT::COMMAND (1:the suite passes::make test). Repeat it.",
+)
+_CONTRACT_JUDGMENT_OPTION = typer.Option(
+    None, "--judgment", help="A judgment, as N:STATEMENT. Repeat it."
+)
+_CONTRACT_SECTION_OPTION = typer.Option(
+    None,
+    "--section",
+    help="A section, as NAME=TEXT, NAME one of goal, scope, io, data, edge_cases, constraints, "
+    "non_changes. Repeat it.",
+)
+
+
+def _contract(
+    command: list[str] | None, judgment: list[str] | None, section: list[str] | None
+) -> dict[str, Any]:
+    """What the contract options say, in the shape the server takes."""
+    assertions: list[dict[str, Any]] = []
+    for item in command or []:
+        head, sep, cmd = item.partition("::")
+        number, sep2, statement = head.partition(":")
+        if not sep or not sep2 or not number.strip().isdigit():
+            raise CLIError(f"--command takes N:STATEMENT::COMMAND; got {item!r}.")
+        assertions.append(
+            {
+                "number": int(number),
+                "kind": "command",
+                "statement": statement.strip(),
+                "command": cmd.strip(),
+            }
+        )
+    for item in judgment or []:
+        number, sep, statement = item.partition(":")
+        if not sep or not number.strip().isdigit():
+            raise CLIError(f"--judgment takes N:STATEMENT; got {item!r}.")
+        assertions.append(
+            {"number": int(number), "kind": "judgment", "statement": statement.strip()}
+        )
+    sections: dict[str, str] = {}
+    for item in section or []:
+        name, sep, text = item.partition("=")
+        if not sep:
+            raise CLIError(f"--section takes NAME=TEXT; got {item!r}.")
+        sections[name.strip()] = text.strip()
+    return {"assertions": assertions, "sections": sections}
+
+
 @app.command("list")
 def list_(
     state: str | None = typer.Option(
@@ -131,6 +193,11 @@ def list_(
         "--all",
         help="Include the tasks in a terminal state of their workflow; off by default.",
     ),
+    not_takeable: _NotTakeable | None = typer.Option(
+        None,
+        "--not-takeable",
+        help="Only the tasks the queue hands to no agent for this reason.",
+    ),
     sort: str = typer.Option(
         "due", "--sort", help="Sort key: due | priority | updated | title.", show_default=True
     ),
@@ -144,6 +211,8 @@ def list_(
         # answers it. A set of names kept here showed wontfix and duplicated
         # as open: 405 rows where the server counted 385 (task 750e6863).
         params["open_only"] = "true"
+    if not_takeable is not None:
+        params["not_takeable"] = not_takeable.value
     with client() as c:
         if tag:
             params["tag_id"] = _resolve_tag(c, tag)
@@ -332,6 +401,9 @@ def add(
         autocompletion=complete_task_id,
         help="File it under this task: its UUID or a unique prefix.",
     ),
+    command: list[str] | None = _CONTRACT_COMMAND_OPTION,
+    judgment: list[str] | None = _CONTRACT_JUDGMENT_OPTION,
+    section: list[str] | None = _CONTRACT_SECTION_OPTION,
     no_editor: bool = typer.Option(
         False, "--no-editor", help="Do not open $EDITOR even if description is empty."
     ),
@@ -343,7 +415,10 @@ def add(
     ),
     idempotency_key: str | None = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ) -> None:
-    """Create a task. With no -d/--description, opens $EDITOR for the body."""
+    """Create a task. With no -d/--description, opens $EDITOR for the body.
+
+    --command and --judgment write its contract, what done means: no agent
+    takes a task another agent created without one."""
     if description == "-":
         import sys as _sys
 
@@ -366,6 +441,8 @@ def add(
         payload["due_date"] = due_date.isoformat()
     if index_scope is not None:
         payload["index_scope"] = index_scope.value
+    if command or judgment or section:
+        payload["contract"] = _contract(command, judgment, section)
     with client() as c:
         if client_tag or project_tag or tag:
             rows = _tag_index(c)
@@ -388,6 +465,8 @@ def add(
         emit_json(created)
         return
     success(f"Created task [bold]{short_id(created['id'])}[/bold] — {created['title']}")
+    if _NotTakeable.contract_missing.value in created.get("not_takeable", []):
+        warn("no agent can take it: it has no contract (mycelium task contract-set).")
 
 
 @app.command()
@@ -852,22 +931,6 @@ def contract(
         out().print(f"completeness {done_['score']}/{done_['of']}")
 
 
-_CONTRACT_COMMAND_OPTION = typer.Option(
-    None,
-    "--command",
-    help="A command assertion, as N:STATEMENT::COMMAND (1:the suite passes::make test). Repeat it.",
-)
-_CONTRACT_JUDGMENT_OPTION = typer.Option(
-    None, "--judgment", help="A judgment, as N:STATEMENT. Repeat it."
-)
-_CONTRACT_SECTION_OPTION = typer.Option(
-    None,
-    "--section",
-    help="A section, as NAME=TEXT, NAME one of goal, scope, io, data, edge_cases, constraints, "
-    "non_changes. Repeat it.",
-)
-
-
 @app.command("contract-set")
 def contract_set(
     task_id: str = typer.Argument(..., autocompletion=complete_task_id),
@@ -878,36 +941,10 @@ def contract_set(
 ) -> None:
     """Write a revision of the task's contract. Once the work is taken it is
     frozen: an agent that authored the round does not revise it."""
-    assertions: list[dict[str, Any]] = []
-    for item in command or []:
-        head, sep, cmd = item.partition("::")
-        number, sep2, statement = head.partition(":")
-        if not sep or not sep2 or not number.strip().isdigit():
-            raise CLIError(f"--command takes N:STATEMENT::COMMAND; got {item!r}.")
-        assertions.append(
-            {
-                "number": int(number),
-                "kind": "command",
-                "statement": statement.strip(),
-                "command": cmd.strip(),
-            }
-        )
-    for item in judgment or []:
-        number, sep, statement = item.partition(":")
-        if not sep or not number.strip().isdigit():
-            raise CLIError(f"--judgment takes N:STATEMENT; got {item!r}.")
-        assertions.append(
-            {"number": int(number), "kind": "judgment", "statement": statement.strip()}
-        )
-    sections: dict[str, str] = {}
-    for item in section or []:
-        name, sep, text = item.partition("=")
-        if not sep:
-            raise CLIError(f"--section takes NAME=TEXT; got {item!r}.")
-        sections[name.strip()] = text.strip()
+    contract = _contract(command, judgment, section)
     with client() as c:
         full = _resolve_task(c, task_id)
-        body: dict[str, Any] = {"task_id": full, "assertions": assertions, "sections": sections}
+        body: dict[str, Any] = {"task_id": full, **contract}
         if reason is not None:
             body["reason"] = reason
         got = get_json(c.post("/tasks/contract", json=body))
@@ -1862,6 +1899,21 @@ def rewait(
     )
 
 
+#: What the state column says of a task the queue hands to no agent.
+_WHY_NOT_TAKEN = {
+    _NotTakeable.held.value: "held",
+    _NotTakeable.waiting_for_person.value: "waits for a person",
+    _NotTakeable.decided_against.value: "decided against",
+    _NotTakeable.waiting_for_task.value: "waits",
+    _NotTakeable.contract_missing.value: "no contract",
+}
+
+
+def _state_cell(task: dict[str, Any]) -> str:
+    why = [_WHY_NOT_TAKEN.get(reason, reason) for reason in task.get("not_takeable") or []]
+    return f"{task.get('state')} ({', '.join(why)})" if why else str(task.get("state"))
+
+
 def _render_tasks(rows: list[dict[str, Any]]) -> None:
     if json_mode():
         emit_json(rows)
@@ -1876,7 +1928,7 @@ def _render_tasks(rows: list[dict[str, Any]]) -> None:
             (
                 short_id(t.get("id")),
                 _truncate(t.get("title", ""), 60),
-                f"{t.get('state')} (waits)" if t.get("held_back_by") else t.get("state"),
+                _state_cell(t),
                 t.get("due_date") or "",
                 t.get("priority"),
                 ",".join(tg.get("name", "") for tg in t.get("tags") or []),

@@ -13406,6 +13406,19 @@ export interface components {
             /** Commitments */
             commitments: components["schemas"]["CommitmentOut"][];
         };
+        /**
+         * ContractIn
+         * @description A revision of a task's contract: its assertions and, optionally, the
+         *     sections the completeness score reads.
+         */
+        ContractIn: {
+            /** Assertions */
+            assertions: components["schemas"]["ContractAssertion"][];
+            /** Sections */
+            sections?: {
+                [key: string]: string;
+            };
+        };
         /** ContractOut */
         ContractOut: {
             /**
@@ -13691,6 +13704,11 @@ export interface components {
              */
             task_id: string;
             link: components["schemas"]["NoteTaskLinkOut"];
+            /**
+             * Not Takeable
+             * @description Why the queue hands the task to no agent now, as on the task itself.
+             */
+            not_takeable: components["schemas"]["NotTakeable"][];
         };
         /** DeviceAnswerIn */
         DeviceAnswerIn: {
@@ -18905,6 +18923,12 @@ export interface components {
             started_at: string;
         };
         /**
+         * NotTakeable
+         * @description Why the queue hands a task to no agent now.
+         * @enum {string}
+         */
+        NotTakeable: "held" | "waiting_for_person" | "decided_against" | "waiting_for_task" | "contract_missing";
+        /**
          * NoteAppendIn
          * @description Body for POST /notes/{id}/append (task 4ac39ecf). Context-blind
          *     edit: the caller does NOT need to have read the note body.
@@ -23315,7 +23339,7 @@ export interface components {
          * @description The sections, in the order they are written.
          * @enum {string}
          */
-        StartSection: "held" | "queue" | "decisions" | "holders";
+        StartSection: "held" | "queue" | "contracts" | "decisions" | "holders";
         /** StateOut */
         StateOut: {
             /**
@@ -23816,6 +23840,8 @@ export interface components {
             recurrence?: {
                 [key: string]: unknown;
             } | null;
+            /** @description What done means, written with the task as its first contract; as in ``POST /tasks/contract``. A task an agent creates without one is taken by no agent until somebody writes it. */
+            contract?: components["schemas"]["ContractIn"] | null;
         };
         /**
          * TaskDescriptionAppendIn
@@ -24189,6 +24215,11 @@ export interface components {
             held_back_by?: components["schemas"]["Hold"][];
             /** @description A person's decision that this task is not to be done, while it stands: not revoked, and of the round of work the task is in. Null when there is none. */
             decided_against?: components["schemas"]["StandingDecision"] | null;
+            /**
+             * Not Takeable
+             * @description Why the queue hands this task to no agent now: somebody holds it, it waits for a person or for another task (named in ``held_back_by``), a person decided it is not to be done (``decided_against``), or it has no contract. Empty when it would hand it out.
+             */
+            not_takeable?: components["schemas"]["NotTakeable"][];
         };
         /** TaskPatchIn */
         TaskPatchIn: {
@@ -29144,6 +29175,7 @@ export interface operations {
                 include_checklist?: boolean;
                 q?: string | null;
                 open_only?: boolean;
+                not_takeable?: components["schemas"]["NotTakeable"] | null;
                 due_before?: string | null;
                 due_after?: string | null;
                 updated_since?: string | null;

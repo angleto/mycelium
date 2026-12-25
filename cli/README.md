@@ -109,6 +109,8 @@ mycelium task list                          # open tasks only, sorted by due/pri
 mycelium task list --tag client-acme --all  # include terminal states; filter by tag
 mycelium task add "Write release notes" --due tomorrow --tag client-acme
 mycelium task add "Tag the release" --parent a1b2 --no-editor   # filed under that task
+mycelium task add "Fix the header" --command "1:the suite passes::make test"  # with what done means
+mycelium task list --not-takeable contract_missing   # what no agent takes for want of a contract
 mycelium note add -m "remember to bump cli version" --task a1b2  # link note → task
 mycelium note voice -s 30                   # 30s voice memo (sox/ffmpeg)
 mycelium timer start a1b2 --memo "fixing bug"

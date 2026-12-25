@@ -15,7 +15,7 @@ in which order, and what fits.
 successor of a reset (docs/adr/0119), about the task it takes back. Any other
 session is told about the head of the queue of its role: the tasks
 ``task_pull`` would hand out, by the same clause and in the same order
-(``task_leases.takeable``); for a checker, without those whose work its own
+(``takeable.takeable``); for a checker, without those whose work its own
 identity wrote.
 
 **Order and budget.** The tasks come first, then what changes at every start:
@@ -60,10 +60,12 @@ from mycelium_core.services import authorship, notes, session_resets, task_conte
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import identities as identities_svc
+from mycelium_core.services import takeable as takeable_svc
 from mycelium_core.services import task_leases as leases_svc
 from mycelium_core.services.billing import estimate_tokens
 from mycelium_core.services.quoting import short
 from mycelium_core.services.rbac import require_role
+from mycelium_core.services.takeable import NotTakeable
 
 #: A task's context below this says little more than its title, and the
 #: list of what it left out is held to its share only from here.
@@ -81,6 +83,11 @@ _HELD_ASK = "sessions_list()"
 #: How many tasks waiting for a person are read: more lines than the tail of
 #: the default budget holds. The rest are counted.
 _DECISIONS_READ = 20
+#: How many tasks with no contract are named, the first of the queue's order.
+#: Five lines are about 200 tokens of the tail, so they leave the decisions
+#: and the holders most of it whatever the length of the backlog: measured on
+#: 23 December 2026, 166 of 402 open tasks had none.
+_CONTRACTLESS_NAMED = 5
 _TITLE_CHARS = 120
 
 
@@ -96,6 +103,7 @@ class StartSection(enum.StrEnum):
 
     held = "held"
     queue = "queue"
+    contracts = "contracts"
     decisions = "decisions"
     holders = "holders"
 
@@ -344,10 +352,10 @@ async def _queue(
     ).scalar_one()
     now = (await session.execute(select(func.now()))).scalar_one()
     stmt = of(select(Task.id)).where(
-        leases_svc.takeable(now, starting=not checking, needs_ready=not checking)
+        takeable_svc.takeable(
+            now, starting=not checking, model_starts=not checking, model_checks=checking
+        )
     )
-    if checking:
-        stmt = stmt.where(~authorship.round_needs_person())
     ready = list((await session.execute(stmt.order_by(*leases_svc.QUEUE_ORDER))).scalars().all())
     own: set[uuid.UUID] = set()
     if checking:
@@ -406,6 +414,20 @@ async def _compose(
     queue = _Queue([], 0, 0)
     if project is not None:
         tail_room = budget // _TAIL_PART
+        if role is StartRole.implement:
+            block, shown, total = await _contractless(
+                session, org_id=org_id, project=project, say=say, room=tail_room
+            )
+            if block is not None:
+                tail.append(block)
+                tail_room -= estimate_tokens(block)
+            leave(
+                StartSection.contracts,
+                StartLeftOut.budget,
+                total - shown,
+                f"list_tasks(tag_id='{project.id}', "
+                f"not_takeable='{NotTakeable.contract_missing.value}')",
+            )
         block, shown, total = await _decisions(
             session, org_id=org_id, actor_id=actor_id, project=project, say=say, room=tail_room
         )
@@ -529,6 +551,41 @@ async def _compose(
         task_ids=[t for t, _ in given],
         omitted=left(),
     )
+
+
+async def _contractless(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    project: Tag,
+    say: Callable[..., str],
+    room: int,
+) -> tuple[str | None, int, int]:
+    """The tasks of the project a written contract would let an agent work on,
+    the first of the queue's order, how many are listed and how many there
+    are. Named with what waits for a person because they too stay where they
+    are until somebody writes something, and here an agent can."""
+    stmt = select(Task.id, Task.title, Task.priority).where(
+        Task.org_id == org_id,
+        Task.id.in_(select(TaskTag.task_id).where(TaskTag.tag_id == project.id)),
+        Task.state_id.in_(select(WorkflowState.id).where(WorkflowState.awaits_start.is_(True))),
+        takeable_svc.wants_a_contract(),
+    )
+    total = (await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar_one()
+    if not total:
+        return None, 0, 0
+    first = await session.execute(stmt.order_by(*leases_svc.QUEUE_ORDER).limit(_CONTRACTLESS_NAMED))
+    lines = [
+        say(
+            MessageCode.STARTUP_CONTRACTLESS_TASK,
+            task=str(task_id)[:8],
+            title=short(title, max_chars=_TITLE_CHARS),
+            priority=priority,
+        )
+        for task_id, title, priority in first
+    ]
+    block, shown = _listed(say(MessageCode.STARTUP_CONTRACTLESS), lines, room)
+    return block, shown, total
 
 
 async def _decisions(

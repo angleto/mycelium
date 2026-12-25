@@ -345,7 +345,7 @@ async def test_two_pulls_at_once_do_not_receive_the_same_task(_embedder: None) -
     ``CONCURRENT_PULLS_BREAK`` is what two pulls reading the same rows would
     do: both find the task unheld, both insert. The pull's ``FOR UPDATE ...
     SKIP LOCKED`` is what makes the second read what the first wrote. The
-    pull refuses a held task three times over after that: ``_unheld`` among
+    pull refuses a held task three times over after that: ``takeable._held`` among
     its candidates, the skip of a live row it finds, and the deadline
     re-read in ``_reclaim_expired``. Observed failing on 2026-12-09 with all
     three removed: the pull after the commit ended the first possession and

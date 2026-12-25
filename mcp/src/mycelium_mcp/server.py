@@ -55,6 +55,7 @@ from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.invoice import Invoice, InvoiceLine, InvoiceLineAltriDati, InvoiceState
 from mycelium_core.models.memory_blob import MemoryBlob
 from mycelium_core.models.note import Note, NoteKind, NoteTurn
+from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.notification import NotificationChannelKind, RecurrenceFreq
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.schedule import Schedule
@@ -119,6 +120,7 @@ from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import person_decisions as person_decisions_svc
 from mycelium_core.services import startup_context as startup_context_svc
+from mycelium_core.services import takeable as takeable_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as task_context_svc
 from mycelium_core.services import task_leases as task_leases_svc
@@ -129,8 +131,10 @@ from mycelium_core.services import verifications as verifications_svc
 from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services import workflow as workflow_svc
+from mycelium_core.services.contracts import ContractIn
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import get_role
+from mycelium_core.services.takeable import NotTakeable
 from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.services.verifications import CheckReport, PossessionCost
@@ -1042,6 +1046,7 @@ class TaskRow(TypedDict):
     required_capabilities: list[str]
     offered: bool
     updated_at: str
+    not_takeable: list[NotTakeable]
 
 
 #: Columns a row carries only when ``fields`` names them. The lean row answers
@@ -1059,7 +1064,11 @@ def _task(t: Task, tags: list[Tag] | None = None, **loaded: Any) -> dict[str, An
         {
             k: v
             for k, v in row.items()
-            if k not in _TASK_ON_REQUEST and not (k == "index_scope" and v == IndexScope.org.value)
+            if k not in _TASK_ON_REQUEST
+            and not (k == "index_scope" and v == IndexScope.org.value)
+            # Absent is "the queue hands it out": a reader choosing a task
+            # pays for the reason only where there is one.
+            and not (k == "not_takeable" and not v)
         }
     )
 
@@ -1072,6 +1081,7 @@ def _task_row(
     state: WorkflowState | None = None,
     assignee_handle: str | None = None,
     owner_handle: str | None = None,
+    not_takeable: list[NotTakeable] | None = None,
 ) -> TaskRow:
     # Lean index shape for ``list_tasks`` / ``create_task`` returns: just
     # the fields an LLM needs to pick a row, plus ``version`` for a
@@ -1139,6 +1149,8 @@ def _task_row(
         "required_capabilities": list(t.required_capabilities or []),
         "offered": t.offered,
         "updated_at": t.updated_at.isoformat(),
+        # Why the queue hands it to no agent (``takeable.why_not``).
+        "not_takeable": not_takeable or [],
     }
 
 
@@ -1480,6 +1492,7 @@ async def create_task(
     start_at: str | None = None,
     duration_minutes: int | None = None,
     recurrence: dict[str, Any] | None = None,
+    contract: ContractIn | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Create a task. ``importance``/``urgency`` 1..5 Eisenhower
@@ -1492,7 +1505,9 @@ async def create_task(
     declare what an executor needs (empty=any). What the task waits for is
     set with ``add_dependency``, never written in the description, where it
     goes stale. ``parent_task_id`` files it under a task, a project's index
-    first of all. Pass ``start_at``
+    first of all. ``contract`` says what done means, numbered assertions as in
+    ``task_contract_set``: no agent can take a task you create until it has
+    one, and the answer then says ``not_takeable: ["contract_missing"]``. Pass ``start_at``
     + ``duration_minutes`` to make it an appointment-task subject to
     no-overlap on assignee and explicit participants.
 
@@ -1511,13 +1526,6 @@ async def create_task(
     key of the first call and you get its task back, not a second one; the
     same key with different arguments is refused."""
     async with _tenant(token, org_id) as (s, org, user):
-        # When the MCP call is authenticated with an agent token
-        # (HTTP transport), record the ai_assistant identity (if the
-        # token is bound to one) AND the token id itself, so /tasks
-        # can render an AI badge whether or not the token has been
-        # upgraded to the ai_assistants flow (migrations 0059 / 0091
-        # / 0093 in concert).
-        creator_identity_id, creator_token_id = await _resolve_agent_context(s, org)
         task = await tasks.create_task(
             s,
             org_id=org,
@@ -1539,12 +1547,11 @@ async def create_task(
             assignee_ids=[uuid.UUID(u) for u in (assignee_ids or [])],
             assignee_id=uuid.UUID(assignee_id) if assignee_id else None,
             parent_task_id=uuid.UUID(parent_task_id) if parent_task_id else None,
-            created_by_identity_id=creator_identity_id,
-            created_by_token_id=creator_token_id,
             start_at=dt.datetime.fromisoformat(start_at) if start_at else None,
             duration_minutes=duration_minutes,
             recurrence=recurrence,
             channel="mcp",
+            contract=contract,
             idempotency_key=idempotency_key,
         )
         state = (await workflow_svc.states_by_ids(s, [task.state_id])).get(task.state_id)
@@ -1558,6 +1565,7 @@ async def create_task(
             state=state,
             assignee_handle=amap.get(task.assignee_id) if task.assignee_id else None,
             owner_handle=omap.get(task.owner_id) if task.owner_id else None,
+            not_takeable=(await takeable_svc.why_not(s, task_ids=[task.id])).get(task.id),
         )
 
 
@@ -1655,6 +1663,7 @@ async def list_tasks(
     include_archived: bool = False,
     include_deleted: bool = False,
     open_only: bool = False,
+    not_takeable: NotTakeable | None = None,
     fields: list[str] | None = None,
     limit: int = 50,
     cursor: str | None = None,
@@ -1673,6 +1682,10 @@ async def list_tasks(
     ``q``, or a due/start/updated date window; optional ``order_by`` +
     ``order_desc`` sort. ``open_only=True`` returns only tasks in a
     non-terminal workflow state (no need to resolve a state uuid first).
+    A row's ``not_takeable`` says why ``task_pull`` hands it to no agent: ``held``,
+    ``waiting_for_person``, ``decided_against``, ``waiting_for_task`` or
+    ``contract_missing``; absent when it would. As a filter it keeps the tasks of
+    that one reason.
     ``q`` matches a task's title/description/checklist/tag. ``fields`` keeps
     only the columns it names (``id`` always), empty ones included, and is how
     to get ``required_capabilities``, ``offered`` and ``updated_at``; a name the
@@ -1732,6 +1745,7 @@ async def list_tasks(
             include_archived=include_archived,
             include_deleted=include_deleted,
             open_only=open_only,
+            not_takeable=not_takeable,
             with_description=False,
             q=q,
             order_by=order_by,
@@ -1752,6 +1766,7 @@ async def list_tasks(
         ccounts = await tasks.collaborator_counts(s, org_id=org, task_ids=ids)
         statemap = await workflow_svc.states_by_ids(s, [t.state_id for t in items])
         amap, omap = await _row_handles(s, org_id=org, rows=items)
+        why_not = await takeable_svc.why_not(s, task_ids=ids)
 
         def row(t: Task) -> dict[str, Any]:
             loaded: dict[str, Any] = {
@@ -1759,6 +1774,7 @@ async def list_tasks(
                 "state": statemap.get(t.state_id),
                 "assignee_handle": amap.get(t.assignee_id) if t.assignee_id else None,
                 "owner_handle": omap.get(t.owner_id) if t.owner_id else None,
+                "not_takeable": why_not.get(t.id),
             }
             tags = tagmap.get(t.id, [])
             if fields is None:
@@ -1786,6 +1802,7 @@ async def count_tasks(
     include_archived: bool = False,
     include_deleted: bool = False,
     open_only: bool = False,
+    not_takeable: NotTakeable | None = None,
     q: str | None = None,
     due_on: str | None = None,
     due_before: str | None = None,
@@ -1825,6 +1842,7 @@ async def count_tasks(
             include_archived=include_archived,
             include_deleted=include_deleted,
             open_only=open_only,
+            not_takeable=not_takeable,
             q=q,
             **dates,
         )
@@ -2383,6 +2401,7 @@ def _task_full(
     grant: EconomicGrant | None,
     held_back_by: list[waits_svc.Hold] | None = None,
     decided_against: person_decisions_svc.StandingDecision | None = None,
+    not_takeable: list[NotTakeable] | None = None,
 ) -> dict[str, Any]:
     # Full attribute set for editing one task. Unset nullable columns
     # (dates, estimate, cost, location, budget, parent, deleted_at) are
@@ -2482,6 +2501,7 @@ def _task_full(
             # before a start is refused with ``task.held_back`` (task
             # c0010da1). Absent also where the caller did not ask.
             "held_back_by": _holds(held_back_by, t.id),
+            "not_takeable": not_takeable,
         }
     )
 
@@ -2510,7 +2530,8 @@ async def get_task(
     the hold to the person with ``release_dependency_hold``. When they are too
     many to give whole, ``held_back_by_brief`` says each is only its task and
     title, ``held_back_by_total`` how many there are if not all are named, and
-    ``held_back_by_ask`` the call that has them all.
+    ``held_back_by_ask`` the call that has them all. ``not_takeable`` says why
+    ``task_pull`` would hand it to no agent, as in ``list_tasks``.
 
     The ``description`` comes as its first 1,200 bytes, cut at the end of a
     line, and says so when it is longer: ``description_truncated``, the whole
@@ -2564,6 +2585,7 @@ async def get_task(
             decided_against=(
                 await person_decisions_svc.shown_to(s, org_id=org, actor_id=user, task_ids=[t.id])
             ).get(t.id),
+            not_takeable=(await takeable_svc.why_not(s, task_ids=[t.id])).get(t.id),
         )
 
 
@@ -10456,6 +10478,21 @@ async def unlink_notes(
         return {"removed": removed}
 
 
+async def _task_from_note(
+    s: AsyncSession, task_id: uuid.UUID, link: NoteTaskLink
+) -> dict[str, Any]:
+    """The answer of the two acts that make a task out of a note, with why no
+    agent can take it, as ``create_task`` says it."""
+    return _compact(
+        {
+            "task_id": str(task_id),
+            "link_id": str(link.id),
+            "kind": link.kind,
+            "not_takeable": (await takeable_svc.why_not(s, task_ids=[task_id])).get(task_id),
+        }
+    )
+
+
 @mcp.tool()
 async def derive_task_from_note(
     token: str,
@@ -10480,11 +10517,7 @@ async def derive_task_from_note(
             description=description,
             estimate_effort_h=eff,
         )
-        return {
-            "task_id": str(task.id),
-            "link_id": str(link.id),
-            "kind": link.kind,
-        }
+        return await _task_from_note(s, task.id, link)
 
 
 @mcp.tool()
@@ -10505,11 +10538,7 @@ async def promote_note_to_task(
             note_id=uuid.UUID(note_id),
             title=title,
         )
-        return {
-            "task_id": str(task.id),
-            "link_id": str(link.id),
-            "kind": link.kind,
-        }
+        return await _task_from_note(s, task.id, link)
 
 
 @mcp.tool()

@@ -90,6 +90,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import NoteKind, NoteTurn
+from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
@@ -102,6 +103,7 @@ from mycelium_core.services import note_erasure as erasure_svc
 from mycelium_core.services import note_links as note_links_svc
 from mycelium_core.services import note_parts as parts_svc
 from mycelium_core.services import notes as svc
+from mycelium_core.services import takeable as takeable_svc
 from mycelium_core.services import task_checklist as checklist_svc
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/notes", tags=["notes"])
@@ -1489,6 +1491,13 @@ async def set_note_maturity(
     )
 
 
+async def _derived(ctx: TenantCtx, task_id: uuid.UUID, link: NoteTaskLink) -> DerivedTaskOut:
+    why = await takeable_svc.why_not(ctx.session, task_ids=[task_id])
+    return DerivedTaskOut(
+        task_id=task_id, link=_task_link_out(link), not_takeable=why.get(task_id, [])
+    )
+
+
 @router.post(
     "/{note_id}/promote",
     response_model=DerivedTaskOut,
@@ -1506,7 +1515,7 @@ async def promote_note(
         note_id=note_id,
         title=body.title,
     )
-    return DerivedTaskOut(task_id=task.id, link=_task_link_out(link))
+    return await _derived(ctx, task.id, link)
 
 
 @router.post(
@@ -1529,7 +1538,7 @@ async def derive_task(
         estimate_effort_h=body.estimate_effort_h,
         extra_tag_ids=list(body.extra_tag_ids),
     )
-    return DerivedTaskOut(task_id=task.id, link=_task_link_out(link))
+    return await _derived(ctx, task.id, link)
 
 
 @router.post(

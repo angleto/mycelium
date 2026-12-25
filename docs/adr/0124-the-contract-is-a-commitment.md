@@ -48,6 +48,15 @@ so the task sat in its checking station.
 2. **A model takes only a task with a contract** (`contracts.ready`): one
    with a revision, or a person's prose. The queue does not hand it any
    other, and a take is refused with `task.contract_missing`.
+   A task is created with its contract in the same call (`contract` on
+   `POST /tasks` and `create_task`, `--command` and `--judgment` on
+   `mycelium task add`), and created without one is not refused: its answer,
+   every list and the start of a session say `not_takeable:
+   contract_missing`. Each reason the queue skips a task by is one clause
+   (`services/takeable`) read by the queue and by those readers. Whose prose
+   it is, is read from the credential of the call on every surface (task
+   34b9f3e4: over REST an agent's task was recorded as its person's, and
+   handed out on its prose).
 3. **Each attempt is a commitment** (`task_commitments`, one per
    `tasks.check_round`), after Meneguzzi, Telang and Singh (AAAI 2013):
    conditional from the first revision, detached by the first take outside a

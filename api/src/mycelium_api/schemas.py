@@ -71,9 +71,11 @@ from mycelium_core.operations.notes_views import (
 from mycelium_core.operations.notes_views import (
     TagBrief as TagBrief,
 )
+from mycelium_core.services.contracts import ContractIn
 from mycelium_core.services.economics import Economic
 from mycelium_core.services.note_erasure import KeptKind
 from mycelium_core.services.person_decisions import StandingDecision
+from mycelium_core.services.takeable import NotTakeable
 from mycelium_core.services.task_context import TaskContext
 from mycelium_core.services.verifications import CheckReport, PossessionCost
 from mycelium_core.services.waits import Hold
@@ -807,6 +809,14 @@ class TaskCreateIn(BaseModel):
     duration_minutes: int | None = Field(default=None, ge=1)
     # Recurrence spec consumed by the recurrence engine. Free-form jsonb.
     recurrence: dict[str, Any] | None = None
+    contract: ContractIn | None = Field(
+        default=None,
+        description=(
+            "What done means, written with the task as its first contract; as in "
+            "``POST /tasks/contract``. A task an agent creates without one is taken by no "
+            "agent until somebody writes it."
+        ),
+    )
 
 
 # The sort keys ``GET /tasks`` accepts, as a type rather than a string.
@@ -1126,6 +1136,17 @@ class TaskOut(BaseModel):
         description=(
             "A person's decision that this task is not to be done, while it stands: not "
             "revoked, and of the round of work the task is in. Null when there is none."
+        ),
+    )
+    # Read with the clauses the queue skips a task by (``services/takeable``),
+    # so a list and ``task_pull`` cannot disagree (task 34b9f3e4).
+    not_takeable: list[NotTakeable] = Field(
+        default_factory=list,
+        description=(
+            "Why the queue hands this task to no agent now: somebody holds it, it waits for a "
+            "person or for another task (named in ``held_back_by``), a person decided it is not "
+            "to be done (``decided_against``), or it has no contract. "
+            "Empty when it would hand it out."
         ),
     )
 
@@ -2979,6 +3000,9 @@ class TaskNoteLinksOut(BaseModel):
 class DerivedTaskOut(BaseModel):
     task_id: uuid.UUID
     link: NoteTaskLinkOut
+    not_takeable: list[NotTakeable] = Field(
+        description="Why the queue hands the task to no agent now, as on the task itself."
+    )
 
 
 class NotePatchIn(BaseModel):

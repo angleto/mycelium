@@ -102,6 +102,7 @@ from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import person_decisions as decisions_svc
+from mycelium_core.services import takeable as takeable_svc
 from mycelium_core.services import task_checklist as checklist_svc
 from mycelium_core.services import task_context as context_svc
 from mycelium_core.services import task_leases as lease_svc
@@ -111,6 +112,7 @@ from mycelium_core.services import waits as waits_svc
 from mycelium_core.services import workflow as wf
 from mycelium_core.services.economics import Economic, EconomicGrant
 from mycelium_core.services.person_decisions import StandingDecision
+from mycelium_core.services.takeable import NotTakeable
 from mycelium_core.services.waits import Hold
 from mycelium_core.timewindow import split_due
 
@@ -237,6 +239,7 @@ def _out(
     grant: EconomicGrant | None,
     held_back_by: list[Hold],
     decided_against: StandingDecision | None,
+    not_takeable: list[NotTakeable],
 ) -> TaskOut:
     from mycelium_core.models.task import ExecKind
 
@@ -295,7 +298,13 @@ def _out(
         checklist=[_checklist_item_out(it) for it in (checklist or [])],
         held_back_by=held_back_by,
         decided_against=decided_against,
+        not_takeable=not_takeable,
     )
+
+
+async def _why_not(ctx: TenantCtx, task_id: uuid.UUID) -> list[NotTakeable]:
+    """Why the queue hands this task to no agent now (``takeable.why_not``)."""
+    return (await takeable_svc.why_not(ctx.session, task_ids=[task_id])).get(task_id, [])
 
 
 async def _held_back(ctx: TenantCtx, task_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[Hold]]:
@@ -529,6 +538,7 @@ async def create_task(
         start_at=body.start_at,
         duration_minutes=body.duration_minutes,
         recurrence=body.recurrence,
+        contract=body.contract,
         idempotency_key=idempotency_key,
     )
     names = await _state_names(ctx, {task.state_id})
@@ -552,6 +562,7 @@ async def create_task(
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
         decided_against=(await _decided(ctx, {task.id})).get(task.id),
+        not_takeable=await _why_not(ctx, task.id),
     )
     return out
 
@@ -595,6 +606,9 @@ async def list_tasks(
     # second implementation of an ordering the database already does.
     q: Annotated[str | None, Query(max_length=200)] = None,
     open_only: bool = False,
+    # The tasks the queue hands to no agent for this reason, which each row
+    # gives in the field of the same name.
+    not_takeable: NotTakeable | None = None,
     due_before: datetime.datetime | None = None,
     due_after: datetime.datetime | None = None,
     updated_since: datetime.datetime | None = None,
@@ -627,6 +641,7 @@ async def list_tasks(
         ids=ids,
         q=q,
         open_only=open_only,
+        not_takeable=not_takeable,
         due_from=due_after,
         due_to=due_before,
         updated_since=updated_since,
@@ -661,6 +676,7 @@ async def list_tasks(
     )
     held = await _held_back(ctx, row_ids)
     decided = await _decided(ctx, row_ids)
+    why_not = await takeable_svc.why_not(ctx.session, task_ids=list(row_ids))
     out: list[TaskOut] = []
     grant = await economic_grant(ctx)
     for t in rows:
@@ -682,6 +698,7 @@ async def list_tasks(
                 grant=grant,
                 held_back_by=held.get(t.id, []),
                 decided_against=decided.get(t.id),
+                not_takeable=why_not.get(t.id, []),
             )
         )
     return out
@@ -1100,6 +1117,7 @@ async def get_task(
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
         decided_against=(await _decided(ctx, {task.id})).get(task.id),
+        not_takeable=await _why_not(ctx, task.id),
     )
 
 
@@ -1234,6 +1252,7 @@ async def patch_task(
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
         decided_against=(await _decided(ctx, {task.id})).get(task.id),
+        not_takeable=await _why_not(ctx, task.id),
     )
 
 
@@ -1932,6 +1951,7 @@ async def _task_out(ctx: TenantCtx, task: Task) -> TaskOut:
         grant=await economic_grant(ctx),
         held_back_by=(await _held_back(ctx, {task.id})).get(task.id, []),
         decided_against=(await _decided(ctx, {task.id})).get(task.id),
+        not_takeable=await _why_not(ctx, task.id),
     )
 
 

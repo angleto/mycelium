@@ -75,13 +75,14 @@ from mycelium_core.models.task_move import TaskMove
 from mycelium_core.models.user import User
 from mycelium_core.models.workflow import CloseEvidence, WorkflowState
 from mycelium_core.services import agent_workers as workers_svc
-from mycelium_core.services import audit, authorship, readiness
+from mycelium_core.services import audit, authorship
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services import contracts as contracts_svc
 from mycelium_core.services import escalations as escalations_svc
 from mycelium_core.services import person_decisions as decisions_svc
 from mycelium_core.services import work_handoff as handoff_svc
 from mycelium_core.services.rbac import require_role
+from mycelium_core.services.takeable import takeable
 from mycelium_core.services.verifications import PossessionCost
 
 # How many times ``pull`` re-picks after losing a candidate. It is small
@@ -846,22 +847,6 @@ async def acquire(
     return lease
 
 
-def _unheld(now: dt.datetime) -> Any:
-    """The predicate for "nobody is on this task".
-
-    Expired-and-unreleased counts as unheld, which is why ``pull`` must
-    reclaim before it inserts: the row is still in the unique index even
-    though this predicate has stopped seeing it.
-    """
-    return ~exists().where(
-        and_(
-            TaskLease.task_id == Task.id,
-            TaskLease.released_at.is_(None),
-            TaskLease.expires_at > now,
-        )
-    )
-
-
 def _not_my_round(holder: Holder) -> Any:
     """Tasks whose work of this round this worker did not author
     (``authorship.round_author``), so the queue of a checking station does not hand
@@ -881,27 +866,6 @@ def _not_my_round(holder: Holder) -> Any:
 
 #: The order the queue hands tasks out in, which is ``list_tasks``'s default.
 QUEUE_ORDER = (Task.priority.asc(), Task.created_at.desc(), Task.id.asc())
-
-
-def takeable(now: dt.datetime, *, starting: bool, needs_ready: bool) -> ColumnElement[bool]:
-    """Whether the queue would hand this task out now, as a clause on
-    ``Task``: live, held by nobody, waiting for no person's decision and,
-    when taking it ``starting`` the work, held back by no dependency.
-    ``needs_ready``: a model starts only a task that says what done means
-    (``contracts.ready``, theory/Pull.sym) and that no person has decided is
-    not to be done (``person_decisions.decided``). Read by :func:`pull` and by
-    what a session is told at its start (``startup_context``), so the two
-    cannot disagree about what is next."""
-    return and_(
-        Task.deleted_at.is_(None),
-        Task.is_archived.is_(False),
-        _unheld(now),
-        # Nobody is handed a task waiting for a person's decision.
-        ~escalations_svc.waiting(),
-        ~readiness.held_back(Task.id) if starting else true(),
-        contracts_svc.ready() if needs_ready else true(),
-        ~decisions_svc.decided() if needs_ready else true(),
-    )
 
 
 async def pull(
@@ -986,7 +950,7 @@ async def pull(
                 takeable(
                     now,
                     starting=starting,
-                    needs_ready=not at_station and holder.caller.is_model,
+                    model_starts=not at_station and holder.caller.is_model,
                 ),
             )
             .order_by(*QUEUE_ORDER)

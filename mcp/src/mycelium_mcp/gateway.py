@@ -1050,39 +1050,43 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     props = (tool.parameters or {}).get("properties", {})
     auth = [p for p in AUTH_PARAMS if p in props]
     bound = _PRINCIPAL.get() is not None
-    refusal = argument_error(
-        args,
-        Shape(
-            tool=name,
-            accepted=[p for p in props if p not in AUTH_PARAMS],
-            required=(tool.parameters or {}).get("required", ()),
-            injected=auth if bound else (),
-            tolerated=() if bound else auth,
-            read=partial(read_values, tool, types_only=name in TOOL_OPERATIONS),
-        ),
-        render=lambda fixed: render_call("execute_tool", {"name": name, "arguments": fixed}),
-        hint=f"call describe_tools(['{name}']) for the input schema",
-    )
-    if refusal is not None:
-        return refusal
-    # Short ids are expanded here, AFTER the scope gate on purpose: a caller
-    # that may not run this tool must not learn from the refusal whether an id
-    # exists, which is the same reasoning that puts the gate before argument
-    # validation. A list written as JSON text is read first: its ids are short too.
-    args = tool.fn_metadata.pre_parse_json(args)
-    prefix_error = await _expand_prefixes(args)
-    if prefix_error is not None:
-        return prefix_error
-    for p in auth:
-        args.setdefault(p, "")
-    # The function runs here without FastMCP around it, so its arguments are
-    # read here too, now that a short id is the id it names: ``"5"`` is 5 for an
-    # integer, and a JSON text is the list it holds. An operation's own tool is
-    # given them as written: it parses them itself, bounds included, and a step
-    # key's claim is over what the caller wrote.
-    values = read_values(tool, args)
-    args = values.written if name in TOOL_OPERATIONS else values.read
+    # From here a refusal of the domain is answered as one, whoever makes it:
+    # the function, or a domain model reading its arguments. A contract whose
+    # assertion binds no command is refused by the model, before the function
+    # runs, and used to leave this tool as an exception (task 34b9f3e4).
     try:
+        refusal = argument_error(
+            args,
+            Shape(
+                tool=name,
+                accepted=[p for p in props if p not in AUTH_PARAMS],
+                required=(tool.parameters or {}).get("required", ()),
+                injected=auth if bound else (),
+                tolerated=() if bound else auth,
+                read=partial(read_values, tool, types_only=name in TOOL_OPERATIONS),
+            ),
+            render=lambda fixed: render_call("execute_tool", {"name": name, "arguments": fixed}),
+            hint=f"call describe_tools(['{name}']) for the input schema",
+        )
+        if refusal is not None:
+            return refusal
+        # Short ids are expanded here, AFTER the scope gate on purpose: a caller
+        # that may not run this tool must not learn from the refusal whether an id
+        # exists, which is the same reasoning that puts the gate before argument
+        # validation. A list written as JSON text is read first: its ids are short too.
+        args = tool.fn_metadata.pre_parse_json(args)
+        prefix_error = await _expand_prefixes(args)
+        if prefix_error is not None:
+            return prefix_error
+        for p in auth:
+            args.setdefault(p, "")
+        # The function runs here without FastMCP around it, so its arguments are
+        # read here too, now that a short id is the id it names: ``"5"`` is 5 for an
+        # integer, and a JSON text is the list it holds. An operation's own tool is
+        # given them as written: it parses them itself, bounds included, and a step
+        # key's claim is over what the caller wrote.
+        values = read_values(tool, args)
+        args = values.written if name in TOOL_OPERATIONS else values.read
         result = tool.fn(**args)
         if tool.is_async:
             result = await result
