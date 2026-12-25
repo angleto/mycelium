@@ -63,8 +63,7 @@ async def test_login_returns_refresh_and_persists_hash() -> None:
 
 async def test_refresh_rotates_and_marks_parent_used() -> None:
     user_id, raw = await _signup_login()
-    async with admin_session() as s:
-        new_pair = await refresh_session(s, raw_refresh=raw)
+    new_pair = await refresh_session(raw_refresh=raw)
     assert new_pair.refresh_token != raw
     assert new_pair.access_token  # access JWT is fresh
 
@@ -92,13 +91,11 @@ async def test_refresh_rotates_and_marks_parent_used() -> None:
 
 async def test_replay_revokes_whole_family() -> None:
     user_id, raw = await _signup_login()
-    async with admin_session() as s:
-        await refresh_session(s, raw_refresh=raw)
+    await refresh_session(raw_refresh=raw)
     # Replay the original (now-used) refresh: must fail AND revoke the
     # whole family so the legitimate successor also stops working.
     with pytest.raises(AuthError):
-        async with admin_session() as s:
-            await refresh_session(s, raw_refresh=raw)
+        await refresh_session(raw_refresh=raw)
 
     async with admin_session() as s:
         rows = (
@@ -115,13 +112,11 @@ async def test_replay_revokes_whole_family() -> None:
 
 async def test_revoke_family_kills_successor() -> None:
     _user_id, raw = await _signup_login()
-    async with admin_session() as s:
-        new_pair = await refresh_session(s, raw_refresh=raw)
+    new_pair = await refresh_session(raw_refresh=raw)
     async with admin_session() as s:
         await revoke_refresh_family(s, raw_refresh=new_pair.refresh_token)
     with pytest.raises(AuthError):
-        async with admin_session() as s:
-            await refresh_session(s, raw_refresh=new_pair.refresh_token)
+        await refresh_session(raw_refresh=new_pair.refresh_token)
 
 
 async def test_expired_refresh_rejected() -> None:
@@ -136,8 +131,7 @@ async def test_expired_refresh_rejected() -> None:
         row.expires_at = dt.datetime.now(dt.UTC) - dt.timedelta(seconds=1)
         await s.flush()
     with pytest.raises(AuthError):
-        async with admin_session() as s:
-            await refresh_session(s, raw_refresh=raw)
+        await refresh_session(raw_refresh=raw)
 
 
 async def test_unknown_refresh_rejected_silently_on_logout() -> None:

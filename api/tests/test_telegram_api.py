@@ -164,6 +164,22 @@ async def test_webhook_rejects_bad_header_secret(_fake_tg: FakeTelegramApi) -> N
         assert wh.status_code == 403
 
 
+async def test_webhook_refuses_an_update_with_half_a_surrogate_pair(
+    _fake_tg: FakeTelegramApi,
+) -> None:
+    """As it refuses one that is not JSON: no column can hold the text."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        wh = await c.post(
+            "/telegram/webhook",
+            headers={
+                "X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234",
+                "content-type": "application/json",
+            },
+            content=b'{"update_id": 7, "message": {"chat": {"id": 1}, "text": "/start \\ud800"}}',
+        )
+    assert wh.status_code == 400, wh.text
+
+
 async def test_webhook_404s_when_telegram_not_configured() -> None:
     # Disable Telegram via env + cache reset for the body of this test.
     os.environ.pop("MYCELIUM_TELEGRAM_BOT_TOKEN", None)

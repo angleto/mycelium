@@ -547,7 +547,9 @@ async def _authenticate(session: AsyncSession, *, email: str, password: str) -> 
     if user is None:
         verify_password(password, _absent_account_hash())
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
-    if not user.is_active or not verify_password(password, user.password_hash):
+    # The password first, whatever the account: a disabled one that answered
+    # without it was told from the others by the time it took.
+    if not verify_password(password, user.password_hash) or not user.is_active:
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
     _check_verified(user)
     return user
@@ -637,14 +639,17 @@ async def verify_email(session: AsyncSession, *, raw_token: str) -> TokenPair:
     return await _issue_login_pair(session, user=user)
 
 
-async def resend_verification(*, email: str) -> None:
+async def resend_verification(*, email: str, after: AfterAnswer) -> None:
     """Mint a fresh verification token. Answers the same whether or not a
-    mail leaves (account-enumeration avoidance); the outcome is visible only
-    via the mailbox. The address is charged first, in a session that ends
-    before this one opens: a request that held one connection while its charge
-    waited for a second would, with as many like it as the pool has
-    connections, leave them all waiting."""
+    mail leaves (account-enumeration avoidance), and in the same time: what
+    depends on the address runs once the answer has left, through ``after``,
+    so the outcome is visible only via the mailbox. The address is charged
+    first, in a session of its own, and a refusal of that is told."""
     await auth_throttle.charge_recipient(email)
+    after(_after_the_answer, "a verification mail", _resend_verification, email)
+
+
+async def _resend_verification(email: str) -> None:
     async with admin_session() as session:
         user = (
             await session.execute(
@@ -658,11 +663,14 @@ async def resend_verification(*, email: str) -> None:
 # ---- password reset -----------------------------------------------------
 
 
-async def request_password_reset(*, email: str, ip: str | None = None) -> None:
+async def request_password_reset(*, email: str, ip: str | None = None, after: AfterAnswer) -> None:
     """Issue a reset token and email it. Answers the same whether or not
-    the address exists (enumeration-safe). Charged first, in a session of its
-    own: see :func:`resend_verification`."""
+    the address exists, and in the same time: see :func:`resend_verification`."""
     await auth_throttle.charge_recipient(email)
+    after(_after_the_answer, "a password reset mail", _send_password_reset, email, ip)
+
+
+async def _send_password_reset(email: str, ip: str | None) -> None:
     async with admin_session() as session:
         user = (
             await session.execute(select(User).where(User.email == email.lower()))
@@ -796,7 +804,7 @@ async def _revoke_family(session: AsyncSession, *, family_id: uuid.UUID) -> None
     await session.flush()
 
 
-async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPair:
+async def refresh_session(*, raw_refresh: str) -> TokenPair:
     """Rotate a refresh token: validate, mark the presented row used,
     mint a successor inside the same family, return the new pair.
 
@@ -810,7 +818,22 @@ async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPa
       theft signal: revoke every active sibling in the family so the
       attacker's stolen branch loses access alongside the legitimate
       one.
+
+    Opens its own session, so that the revocation is committed before the
+    refusal is raised. It used to be written by a second session inside the
+    first: a request held two connections, and 45 of them at once left the pool
+    empty and most of them with a 500 (38, measured on 8fa24afb).
     """
+    async with admin_session() as session:
+        pair = await _rotate(session, raw_refresh=raw_refresh)
+    if pair is None:
+        raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
+    return pair
+
+
+async def _rotate(session: AsyncSession, *, raw_refresh: str) -> TokenPair | None:
+    """The new pair, or None for a token already used, once its family is
+    revoked: the caller commits that before it refuses."""
     now = dt.datetime.now(dt.UTC)
     row = (
         await session.execute(
@@ -821,15 +844,9 @@ async def refresh_session(session: AsyncSession, *, raw_refresh: str) -> TokenPa
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
     if row.used_at is not None:
         # Theft signal: the rotation already happened, yet this row
-        # is being presented again. Persist the family revocation in
-        # its OWN transaction so the side-effect survives the
-        # AuthError below (the caller's transaction rolls back on
-        # raise, which would otherwise lose the security-critical
-        # revoke).
-        family_id = row.family_id
-        async with admin_session() as oob:
-            await _revoke_family(oob, family_id=family_id)
-        raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
+        # is being presented again.
+        await _revoke_family(session, family_id=row.family_id)
+        return None
     user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
     if user is None:
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)

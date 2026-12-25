@@ -48,6 +48,7 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from mycelium_api.deps import _resolve_issuer_client_ip
+from mycelium_api.invalid_request import whole_json
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core import public_origin
 from mycelium_core.config import get_settings
@@ -169,7 +170,7 @@ async def register_endpoint(request: Request) -> Response:
             description="dynamic client registration is not enabled",
         )
     try:
-        body: object = await request.json()
+        body: object = whole_json(await request.body())
     except Exception:
         body = None
     outcome = await registrar.register_client(body=body, origin=_origin(request), settings=settings)
@@ -215,7 +216,7 @@ async def token_endpoint(
     body: dict[str, Any] = {}
     if "application/json" in content_type:
         try:
-            raw_body = await request.json()
+            raw_body = whole_json(await request.body())
             if isinstance(raw_body, dict):
                 body = raw_body
         except Exception:

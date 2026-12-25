@@ -10,12 +10,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
 from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from mycelium_api import correlation, route_scopes
 from mycelium_api.deps import enforce_route_scope
+from mycelium_api.invalid_request import invalid_request, refuse_broken_text
 from mycelium_api.routers import (
     activity,
     actors,
@@ -345,7 +347,7 @@ def create_app() -> FastAPI:
         # not speaking MCP -- same token, ungated transport (task c19f2f63,
         # enabler B). No-op for human sessions, bare tokens and capability
         # tokens.
-        dependencies=[Depends(enforce_route_scope)],
+        dependencies=[Depends(enforce_route_scope), Depends(refuse_broken_text)],
     )
     # Every route of the app, its own included, applies an executor's step
     # key once (task 3aa8edfe, step_keys); the routers declare the same class.
@@ -382,6 +384,7 @@ def create_app() -> FastAPI:
 
     for exc_type, status in _STATUS.items():
         app.add_exception_handler(exc_type, _make_handler(status))
+    app.add_exception_handler(RequestValidationError, invalid_request)
     app.add_exception_handler(Exception, _unhandled)
 
     # Outermost of the user middleware, so the identifier exists before

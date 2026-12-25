@@ -46,7 +46,7 @@ async def main() -> dict[str, str]:
     set_mailer(kept)
     email, password = f"mailed-{uuid.uuid4().hex[:10]}@example.com", "First-password-1"
     await _with_its_mail(auth.open_signup, email=email, password=password, org_name="Mailed")
-    await auth.request_password_reset(email=email)
+    await _with_its_mail(auth.request_password_reset, email=email)
     verify, reset = kept.links
     return {"email": email, "password": password, "verify": verify, "reset": reset}
 

@@ -70,8 +70,7 @@ async def test_a_terminal_session_never_outlives_its_deadline(short_deadline: in
 
     # A refresh hands the deadline on: neither the new row nor the new
     # access token gets the 90 days and the hour a web session would.
-    async with admin_session() as s:
-        rotated = await refresh_session(s, raw_refresh=pair.refresh_token)
+    rotated = await refresh_session(raw_refresh=pair.refresh_token)
     second = await _row(rotated.refresh_token)
     assert second.family_expires_at == deadline
     assert second.expires_at == deadline
@@ -90,15 +89,13 @@ async def test_past_its_deadline_a_terminal_session_cannot_be_refreshed() -> Non
         row.family_expires_at = past
         row.expires_at = past
     with pytest.raises(AuthError):
-        async with admin_session() as s:
-            await refresh_session(s, raw_refresh=pair.refresh_token)
+        await refresh_session(raw_refresh=pair.refresh_token)
 
 
 async def test_a_web_session_still_slides() -> None:
     email = await _person()
     pair = await login(email=email, password=_PW)
-    async with admin_session() as s:
-        rotated = await refresh_session(s, raw_refresh=pair.refresh_token)
+    rotated = await refresh_session(raw_refresh=pair.refresh_token)
     row = await _row(rotated.refresh_token)
     assert row.family_expires_at is None
     assert row.expires_at > dt.datetime.now(dt.UTC) + dt.timedelta(days=89)

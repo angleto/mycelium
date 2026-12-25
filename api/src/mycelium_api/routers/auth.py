@@ -143,8 +143,7 @@ async def refresh_endpoint(body: RefreshIn) -> TokenOut:
     """Rotate the refresh token, mint a fresh access JWT. The presented
     refresh row is single-use: a replay revokes the whole family (theft
     signal). All failure modes collapse to 401 invalid-token."""
-    async with admin_session() as session:
-        pair = await refresh_session(session, raw_refresh=body.refresh_token)
+    pair = await refresh_session(raw_refresh=body.refresh_token)
     return TokenOut(token=pair.access_token, refresh_token=pair.refresh_token, ends_at=pair.ends_at)
 
 
@@ -275,8 +274,8 @@ async def verify_email_endpoint(body: VerifyEmailIn) -> TokenOut:
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[_throttled(AuthRouteClass.mail)],
 )
-async def resend_verification_endpoint(body: EmailIn) -> Response:
-    await resend_verification(email=body.email)
+async def resend_verification_endpoint(body: EmailIn, after: BackgroundTasks) -> Response:
+    await resend_verification(email=body.email, after=after.add_task)
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -285,8 +284,8 @@ async def resend_verification_endpoint(body: EmailIn) -> Response:
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[_throttled(AuthRouteClass.mail)],
 )
-async def forgot_password_endpoint(body: EmailIn) -> Response:
-    await request_password_reset(email=body.email)
+async def forgot_password_endpoint(body: EmailIn, after: BackgroundTasks) -> Response:
+    await request_password_reset(email=body.email, after=after.add_task)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

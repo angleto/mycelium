@@ -10,6 +10,8 @@ from __future__ import annotations
 import datetime as dt
 import re
 import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
 
@@ -32,6 +34,14 @@ def _token(body: str, path: str) -> str:
     m = re.search(rf"/{path}#token=(\S+)", body)
     assert m is not None
     return m.group(1)
+
+
+async def _with_its_mail(ask: Callable[..., Awaitable[None]], **asked: str) -> None:
+    """Ask, then do what the request leaves for after its answer."""
+    left: list[tuple[Any, ...]] = []
+    await ask(**asked, after=lambda *work: left.append(work))
+    for run, *arguments in left:
+        await run(*arguments)
 
 
 def _email() -> str:
@@ -65,7 +75,7 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
         assert await A.login(email=email, password="pw-strong-123")
 
         # Password reset.
-        await A.request_password_reset(email=email, ip="1.2.3.4")
+        await _with_its_mail(A.request_password_reset, email=email, ip="1.2.3.4")
         rraw = _token(fake.sent[-1].body, "reset-password")
         async with admin_session() as db:
             await A.reset_password(db, raw_token=rraw, new_password="new-strong-456")
@@ -93,7 +103,7 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
             )
 
         # Enumeration-safe: unknown address is silent (no raise).
-        await A.request_password_reset(email="nobody@example.test")
-        await A.resend_verification(email="nobody@example.test")
+        await _with_its_mail(A.request_password_reset, email="nobody@example.test")
+        await _with_its_mail(A.resend_verification, email="nobody@example.test")
     finally:
         set_mailer(LogMailer())

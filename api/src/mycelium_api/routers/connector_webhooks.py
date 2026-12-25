@@ -32,7 +32,6 @@ attempt was still filing. Persist, answer 2xx, let the worker do the rest.
 from __future__ import annotations
 
 import datetime
-import json
 import logging
 import uuid
 from typing import Annotated, Any
@@ -41,6 +40,7 @@ from fastapi import APIRouter, Header, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
+from mycelium_api.invalid_request import whole_json
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -217,7 +217,7 @@ async def receive(
     identity = None
     detail: str | None = None
     try:
-        payload: Any = json.loads(raw)
+        payload: Any = whole_json(raw)
         if not isinstance(payload, dict):
             raise PayloadError("not a JSON object")
         identity = mapper.identify(payload)

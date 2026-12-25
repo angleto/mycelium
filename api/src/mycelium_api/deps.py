@@ -620,7 +620,9 @@ def _resolve_issuer_client_ip(request: Request) -> str | None:
     not preserve the client). A request with no forwarding header at all
     (direct connection / the in-process test transport) uses the real peer.
     """
-    xff = request.headers.get("x-forwarded-for")
+    # Every line of it: a sender may repeat the header, and one line alone would
+    # let a client write the last hop itself where a proxy adds a line of its own.
+    xff = ",".join(request.headers.getlist("x-forwarded-for"))
     if not xff:
         return request.client.host if request.client else None
     trusted = get_settings().issuer_key_trusted_proxies

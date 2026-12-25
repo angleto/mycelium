@@ -11,6 +11,7 @@ import uuid
 
 import pytest
 from sqlalchemy import text
+from starlette.datastructures import Headers
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
@@ -257,8 +258,9 @@ def test_migration_0080_structure() -> None:
 class _FakeReq:
     """Minimal stand-in for starlette Request: only what the resolver reads."""
 
-    def __init__(self, *, xff: str | None, peer: str | None) -> None:
-        self.headers = {} if xff is None else {"x-forwarded-for": xff}
+    def __init__(self, *, xff: str | list[str] | None, peer: str | None) -> None:
+        lines = [xff] if isinstance(xff, str) else xff or []
+        self.headers = Headers(raw=[(b"x-forwarded-for", line.encode()) for line in lines])
 
         class _C:
             host = peer
@@ -266,7 +268,7 @@ class _FakeReq:
         self.client = _C() if peer is not None else None
 
 
-def _resolve(xff: str | None, peer: str | None, proxies: list[str]):
+def _resolve(xff: str | list[str] | None, peer: str | None, proxies: list[str]):
     from mycelium_api.deps import _resolve_issuer_client_ip
 
     get_settings().issuer_key_trusted_proxies = proxies  # type: ignore[misc]
@@ -274,6 +276,16 @@ def _resolve(xff: str | None, peer: str | None, proxies: list[str]):
         return _resolve_issuer_client_ip(_FakeReq(xff=xff, peer=peer))  # type: ignore[arg-type]
     finally:
         get_settings.cache_clear()
+
+
+def test_resolver_reads_every_line_of_the_header() -> None:
+    """Task b77eb11c. On 983e654b the first line alone was read, so behind a proxy
+    that adds its own line the client chose the address: "198.51.100.7". The proxy
+    we ship does not: ``docker/nginx.conf`` on nginx 1.27.5, sent the two lines,
+    passed one upstream on ``/api/`` and ``/mcp``, with the peer added last."""
+    forged, real = "198.51.100.7", "203.0.113.9"
+    assert _resolve([forged, f"{real}, 10.0.0.2"], "10.0.0.2", ["10.0.0.0/8"]) == real
+    assert _resolve([forged, real], "10.0.0.2", ["10.0.0.0/8"]) == real
 
 
 def test_resolver_direct_connection_uses_peer() -> None:

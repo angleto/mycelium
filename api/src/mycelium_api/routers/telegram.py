@@ -31,6 +31,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
+from mycelium_api.invalid_request import whole_json
 from mycelium_api.schemas import (
     TelegramLinkRequestOut,
     TelegramLinkStatusOut,
@@ -118,7 +119,7 @@ async def webhook(
         raise HTTPException(status_code=403, detail="forbidden")
 
     try:
-        payload: dict[str, Any] = await request.json()
+        payload: dict[str, Any] = whole_json(await request.body())
     except Exception:
         # Malformed JSON: Telegram never sends this; treat as 400 so
         # any downstream proxy sees the error rather than retry.
