@@ -310,7 +310,8 @@ export class ImageWidget extends ReactWidget {
   }
 }
 
-// `![alt](dest "title")`, whole and on one line. Deliberately the same shape
+// `![alt](dest "title")`, whole. A line may break around the destination, as it
+// may in the read view, but not inside the parts. Deliberately the same shape
 // the rest of the app parses (attachmentRef.ts): a bracket-free-or-escaped
 // label, an optional angle-bracketed destination, an optional quoted title.
 const IMAGE_RE =

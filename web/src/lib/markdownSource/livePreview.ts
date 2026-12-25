@@ -7,10 +7,10 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view'
-import type { SyntaxNodeRef } from '@lezer/common'
-import { overlaps, revealedRanges } from './reveal'
+import { overlaps, revealedRanges, revealOwner } from './reveal'
 import { isInlineLink } from './commands'
-import { ImageWidget, parseImageEmbed, TaskBoxWidget } from './widgets'
+import { TaskBoxWidget } from './widgets'
+import { picture, wrappedPreview, wrapsLine } from './wrappedPreview'
 import type { ImageUploadParent } from '../imageUpload'
 
 // Live preview: markdown that LOOKS rendered while the document stays the
@@ -97,45 +97,6 @@ function hiddenRange(
   }
   return { from, to }
 }
-/**
- * The construct a delimiter belongs to, for the reveal test.
- *
- * A BLOCK prefix (`##`, `>`) belongs to its LINE: it is one short run at the
- * start, revealing it does not reflow the prose, and hiding it while the
- * caret is on the line makes Backspace at the first character produce
- * `##Titolo` -- which is not a heading, so two characters appear.
- *
- * An INLINE delimiter belongs to the node it delimits, so one caret never
- * reveals one half of a pair.
- */
-function revealOwner(state: EditorState, node: SyntaxNodeRef): { from: number; to: number } {
-  if (node.name === 'HeaderMark' || node.name === 'QuoteMark') {
-    const line = state.doc.lineAt(node.from)
-    return { from: line.from, to: line.to }
-  }
-  let owner = node.node.parent
-  if (!owner) return { from: node.from, to: node.to }
-  // Climb while the enclosing construct's delimiter is CONTIGUOUS with this
-  // one. `***molto***` is an Emphasis wrapping a StrongEmphasis, and the two
-  // spell one run of three asterisks: revealing the outer alone put a single
-  // `*` on each side, which is markup for neither construct. Contiguity is
-  // the test rather than mere nesting, so `**x [a](b) y**` still reveals the
-  // link on its own -- there is text between the two delimiter runs, and the
-  // whole point of this rule is that a caret does not turn its surroundings
-  // back into source.
-  for (let up = owner.parent; up; up = up.parent) {
-    const marks: { from: number; to: number }[] = []
-    for (let c = up.firstChild; c; c = c.nextSibling) {
-      if (c.name.endsWith('Mark')) marks.push({ from: c.from, to: c.to })
-    }
-    if (!marks.length) break
-    const opensHere = marks[0].to === owner.from
-    const closesHere = marks[marks.length - 1].from === owner.to
-    if (!opensHere && !closesHere) break
-    owner = up
-  }
-  return { from: owner.from, to: owner.to }
-}
 
 const lineDeco = (cls: string) => Decoration.line({ class: cls })
 const markDeco = (cls: string) => Decoration.mark({ class: cls })
@@ -204,14 +165,11 @@ function buildDecorations(
           // CodeMirror rejects for the entire set, so this returns false
           // either way -- revealed (show the source) or not.
           if (overlaps(revealed, node.from, node.to)) return false
-          const source = state.sliceDoc(node.from, node.to)
-          const embed = parseImageEmbed(source)
-          if (!embed) return false
-          out.push(
-            Decoration.replace({
-              widget: new ImageWidget({ source, ...embed, getParent }),
-            }).range(node.from, node.to),
-          )
+          // One that wraps a line is drawn by wrappedPreview.ts: CodeMirror
+          // refuses a replacement across a line break from a plugin.
+          if (wrapsLine(state, node)) return false
+          const drawn = picture(state, node, getParent)
+          if (drawn) out.push(drawn)
           return false
         }
         if (node.name === 'TaskMarker') {
@@ -267,7 +225,8 @@ function buildDecorations(
           to: node.to,
           parent,
         })
-        if (r.to > r.from) out.push(hide.range(r.from, r.to))
+        // A link's title may wrap a line: wrappedPreview.ts hides it then.
+        if (r.to > r.from && !wrapsLine(state, r)) out.push(hide.range(r.from, r.to))
       },
     })
   }
@@ -384,5 +343,5 @@ export function livePreview(opts: {
   getParent?: () => ImageUploadParent | undefined
 }): Extension {
   const getParent = opts.getParent ?? (() => undefined)
-  return [makeLivePreviewPlugin(getParent), inlineFacePlugin]
+  return [makeLivePreviewPlugin(getParent), wrappedPreview(getParent), inlineFacePlugin]
 }

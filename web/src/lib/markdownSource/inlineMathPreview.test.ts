@@ -58,9 +58,12 @@ function rng(seed: number) {
   }
 }
 
-// No image pieces: an image link that wraps a line break crashes the editor
-// on its own, before and apart from this layer (task cb1e0096).
-const PIECES = ['$', '$$', '\n', '\n\n', '$$\n', '\n$$\n', 'x', ' ', '> ', '- ', '  ', '\t', '\\$', 'a $b$ c', '`']
+// With the pieces of an image: one whose link wraps a line break made the
+// editor throw out of the dispatch (task cb1e0096).
+const PIECES = [
+  '$', '$$', '\n', '\n\n', '$$\n', '\n$$\n', 'x', ' ', '> ', '- ', '  ', '\t', '\\$', 'a $b$ c', '`',
+  '![a](', ')', '![a](u\n)',
+]
 const START =
   'intro $a$ and $b +\nc$ here\n\n> quoted $q$\n> $$\n> z\n> $$\n\n- item $i$\n\n$$\nD\n$$\n\nend $e$ $$f$$\n'
 
