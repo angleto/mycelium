@@ -42,6 +42,7 @@ vi.mock('../lib/recents', () => ({ resolveRecents: async () => [], pushRecent: v
 vi.mock('../lib/open', () => ({ openEntity: vi.fn(), targetOfPath: () => null }))
 
 import { CommandPalette } from './CommandPalette'
+import { ModalShell } from './ModalShell'
 
 async function typeQuery(q: string) {
   await act(async () => {
@@ -85,6 +86,31 @@ describe('CommandPalette order', () => {
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+  })
+
+  // Seen failing on e482d18c: the focus went to the window's Close button, and
+  // the browser run 51692469214 found the input without it (task bfb32003).
+  it('keeps the focus when a window mounts under it, and the window takes it otherwise', async () => {
+    const within = (open: boolean) => (
+      <MemoryRouter>
+        <CommandPalette />
+        {open && (
+          <ModalShell title="A task" onClose={() => {}}>
+            <p>body</p>
+          </ModalShell>
+        )}
+      </MemoryRouter>
+    )
+    await act(async () => root.render(within(true)))
+    expect(document.activeElement?.closest('.modal__backdrop')).not.toBeNull()
+    await act(async () => root.render(within(false)))
+
+    await typeQuery('task')
+    const input = document.querySelector('.cmdk__input')
+    expect(document.activeElement).toBe(input)
+    await act(async () => root.render(within(true)))
+    expect(document.querySelector('.modal__backdrop')).not.toBeNull()
+    expect(document.activeElement).toBe(input)
   })
 
   it('puts the note whose code is the query first, before 25 tasks citing it', async () => {

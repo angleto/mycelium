@@ -89,6 +89,11 @@ export function ModalShell({
   // is why the ref, not the prop, is what the effect reads.
   const focusRef = useRef(initialFocus)
   useEffect(() => {
+    // The quick switcher opens over every dialog, so one that mounts under
+    // it leaves the focus where the person types: a task's window loads
+    // after its address changes, and a Cmd+K pressed in between lost what
+    // was typed into it.
+    if (document.activeElement?.closest('.cmdk')) return
     const wanted = focusRef.current?.current
     if (wanted) wanted.focus()
     else closeRef.current?.focus()
