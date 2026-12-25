@@ -174,7 +174,7 @@ anything to say.
    | `call_refusal` | as the adapter declares | lacking: a permission is answered with one of the options offered, and no text |
    | `end_refusal` | as the adapter declares | lacking: a turn that ended is followed by another, not held open |
    | `subagent_events` | as the adapter declares | lacking: no reader but the session is known |
-   | `delivery_receipt` | as the adapter declares, until decision 6 finds none | does not apply: the answer of decision 8 is its own receipt |
+   | `delivery_receipt` | as the adapter declares, until decision 6 finds an output in use that has none | does not apply: the answer of decision 8 is its own receipt |
    | *who tells the hub, if the hooks report the session* | the opening, and a later report if the list changes | |
    | *who tells the hub, if a driver does* | the driver, with a report | the driver, an empty list |
 
@@ -268,18 +268,21 @@ anything to say.
      CLI's installer tells its own entries apart by their option.
    - **A copy that is stopped loses nothing that was owed.** Its entry in the
      ledger is left open (decision 7), so what it took is owed again; and what
-     does not fit in the copies goes with the next event. If the opening copy is
-     stopped, the next event's detached process opens the session if no state
-     says it is open, as a report does today, and puts the key and the text in
-     the reader's queue. Today that key never reaches the agent.
+     does not fit in the copies goes with the next event. When it is the opening
+     copy's entry that is found open, the next event's detached process puts the
+     key and the text in the reader's queue whatever the state says, and opens
+     the session first only if no state says it is open. The state alone would
+     mislead: it is written as soon as the server has answered the opening, and
+     the request for the text comes after that, before the key is written for
+     the shell or printed. Today that key never reaches the agent.
 
 6. **Delivered means the reader's side shows it.** For each reader and each text
    there are three states. *Owed*: the reader should have it. *Sent*: a hook is
    about to print it, with its fingerprint (sha256) and the length of the
    reader's transcript at that moment, written before the printing. *Held*: the
    adapter has found the same text among the context records of that reader's
-   own transcript, after the last compaction. Only the third is "delivered", in
-   the record and in anything the kit reports.
+   own transcript, after the last compaction or among the messages it kept. Only
+   the third is "delivered", in the record and in anything the kit reports.
 
    - It is looked for from the model's next message on, not before. In a session
      made for this, 26 texts of 26 were in the transcript by the following step,
@@ -305,15 +308,27 @@ anything to say.
      elsewhere in its transcript.
    - A start with cause `compaction` or `clear` returns to *owed* the texts that
      reader held **and those only sent to it**, with their attempts at zero, and
-     touches no other reader's. What was in the context is gone, confirmed or
-     not, and where no receipt can be read nothing is ever held: emptying only
-     the held texts would leave such a reader without its methods from the first
-     compaction on. It is done once for each start, by the first copy to hold
-     the ledger's lock: a second would send again what the first has just sent.
-     (A copy that finds its own number among those that have answered knows that
-     this is another start.) The hub's start text is not among them, since each
-     start composes a new one. A start with cause `resume` returns nothing: the
-     host puts back what it had saved.
+     touches no other reader's. Nearly all of what was in the context is gone,
+     confirmed or not (of 4,458 texts that hooks had added before 549
+     compactions of the week, the host kept 322, among its last messages), and
+     where no receipt can be read nothing is ever held: emptying only the held
+     texts would leave such a reader without its methods from the first
+     compaction on. The hub's start text is not among them, since each start
+     composes a new one. A start with cause `resume` returns nothing: the host
+     puts back what it had saved.
+   - It is done once for each start, by the first copy to hold the ledger's
+     lock, which writes the time beside it. A copy that finds it done less than
+     30 seconds ago, the time limit of the hook, takes it for its own start's: a
+     second return would send again what the first copy has just sent. The host
+     launches the copies together (within 0.5 s in 541 starts) and waits for
+     them all, so none can come later than that. Of 330 compactions that
+     followed another of the same reader, 4 came within 30 seconds, all in
+     contexts of under 53,000 tokens; one came after 35 seconds, and the others
+     after 12 minutes or more.
+   - Where the transcript can be read it makes good what that rule misses: a
+     compaction too close to the last, or a start whose copies were all stopped.
+     The compaction is recorded there, so at the next event a text whose record
+     comes before it, and is not among the messages it kept, is owed again.
    - A refusal needs no receipt. The call that did not run is one.
    - **Where no receipt can be read, the state stays *sent*,** shown as "sent,
      unconfirmed" and never as delivered. It is not sent again into the same
@@ -326,8 +341,10 @@ anything to say.
    (`onFailure: "block"`): a fault here would stop every session of the person
    at once. A process that is killed cannot log, so nobody waits for its word:
 
-   - each run opens an entry in the reader's ledger and closes it. An entry left
-     open is a broken run, seen by the next one, and what it took is owed again;
+   - each run opens an entry in the reader's ledger and closes it. An entry open
+     for longer than its hook's time limit is a broken run, seen by the next one,
+     and what it took is owed again. Before that it may be a copy of the same
+     start still at work;
    - the event is not lost with it. The same added bytes of the transcript list
      the calls that no run has recorded, and the next run evaluates them as
      settled. What a shell command changed on disk is then known only from the
@@ -492,15 +509,23 @@ contradicts. Each was checked in the code before the text changed:
 - **"It never waits for the network."** False at the two ends of a session.
   Decision 1 keeps what is true, and decision 4 says it event by event.
 - **Five more names in `HostCapability`.** They had no reporter, and would have
-  kept every session of a newer CLI from opening on an older server. Tried on
-  the input types of 2.6.17, 2.6.18 and 983e654b: an unknown name is refused, an
-  unknown field is ignored, though the docstring of `session_sync.open_session`
-  says it is refused. Hence a type and a field of their own (decision 3).
+  kept every session of a newer CLI from opening on an older server. Tried at
+  2.6.17 and at 983e654b, which is 2.6.18, on the input types and by the
+  reviewer on the routes: an unknown name is refused, an unknown field is
+  ignored, though the docstring of `session_sync.open_session` says it is
+  refused. Hence a type and a field of their own (decision 3).
 - **A compaction that emptied only what was held.** Where nothing can be held,
   nothing would have come back. It returns what was sent as well (decision 6).
-  That rule was attacked in its turn: with several copies at a start, the second
-  would have sent again what the first had just sent, so it is applied once for
-  each start.
+  With several copies at a start, the second would then have sent again what the
+  first had just sent, so it is done once for each start.
+
+The same reviewer read the corrections, and found two more. A copy told a new
+start from the last one by whether it had itself answered already. That fails
+for a copy that was stopped at the start before, and the reviewer counted 896
+start hooks of subagents stopped in the week, of 3,582. The time of the return
+replaces it (decision 6). And the state could say that a session is open whose
+key was never handed over (decision 5). For the first the reviewer proposed
+`PreCompact`, which was measured and is among the alternatives rejected.
 
 Of its smaller remarks, these changed the text: the count of processes for a
 step; the drop of a text by the host, now called an inference; the observer's 43
@@ -583,6 +608,19 @@ that it stays so.
   have no record in the context although the host calls the hook a success.
 - **The model acknowledges.** It costs tokens at every delivery, and a model
   that did not get a text cannot say so.
+- **`PreCompact` as the moment to return a reader's texts.** It is one process,
+  so no copies race, and it can be relied on: it ran before all of the 77
+  compactions of the week where the reader is not in doubt. But Claude Code can
+  write the summary in the background before the context fills up, and the hook
+  runs then: a median of 262 seconds before the compaction, more than a minute
+  in 47 of the 77, almost three hours in one, and 10 more times with no
+  compaction of its own. What is returned at that moment is sent again into a
+  context that still holds it and is nearly full. After the compaction the
+  outcome would be right, since the host kept what hooks had added after
+  `PreCompact` (15 texts of 15) and dropped what they had added before (490 of
+  492). A clear has no such event, though on Claude Code it needs none: it
+  starts a session with a new id, a reader that holds nothing (seen once). And
+  on agy no event tells a compaction at all.
 - **Opening the session in the background,** so that a start waits for nothing.
   The key could be made on the machine, and the start text queued when it comes.
   It would come after the first prompt, and a session that answers one question
