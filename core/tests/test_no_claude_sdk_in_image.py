@@ -42,6 +42,7 @@ def _manifests() -> list[Path]:
     for rel in (
         "pyproject.toml",
         "uv.lock",
+        "agent-harness-adapters/pyproject.toml",
         "core/pyproject.toml",
         "api/pyproject.toml",
         "mcp/pyproject.toml",

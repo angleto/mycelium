@@ -8,21 +8,22 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from mycelium_cli import hook_entry
-from mycelium_cli.agent_host import (
+from agent_harness_adapters.adapter import HostRegistryError, LastSent
+from agent_harness_adapters.vocabulary import (
     LIVE_STATUSES,
-    REGISTRY_TIMEOUT_S,
     HookEvent,
     HookEventKind,
-    HookState,
     HostCapabilities,
     HostId,
-    HostRegistryError,
     LiveSession,
     StartOutput,
 )
 
 _REGISTRY_COMMAND = ("claude", "agents", "--json")
+
+#: ``claude agents --json`` measured at 0.5 to 0.7 s; ten is a bound for a
+#: loaded machine, not an expectation.
+REGISTRY_TIMEOUT_S = 10.0
 
 _BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
     "permission_prompt": ("blocked", "permission"),
@@ -120,32 +121,33 @@ def _last_person_prompt(tail: bytes) -> str | None:
 
 
 #: The events and how each hook runs: ``(event, is_async, timeout in seconds,
-#: mode flag)``. SessionStart is synchronous because it hands the agent its
-#: join key in the session's context, which an async hook cannot; SessionEnd
-#: because the process is exiting and an async child can be killed with it.
-#: Every other event is async: it must never make the person wait.
-CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool, int, str | None], ...] = (
-    ("SessionStart", False, 10, None),
-    ("UserPromptSubmit", True, 15, None),
-    ("PostToolUse", True, 15, None),
+#: whether it is the boundary rule's own entry)``. SessionStart is synchronous
+#: because it hands the agent its join key in the session's context, which an
+#: async hook cannot; SessionEnd because the process is exiting and an async
+#: child can be killed with it. Every other event is async: it must never make
+#: the person wait.
+CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool, int, bool], ...] = (
+    ("SessionStart", False, 10, False),
+    ("UserPromptSubmit", True, 15, False),
+    ("PostToolUse", True, 15, False),
     # A tool call that failed fires this instead of PostToolUse: the session
     # is still working, and the reset shadow marks the next prompt as one
     # that follows a failure.
-    ("PostToolUseFailure", True, 15, None),
-    ("Notification", True, 15, None),
-    ("Stop", True, 30, None),
+    ("PostToolUseFailure", True, 15, False),
+    ("Notification", True, 15, False),
+    ("Stop", True, 30, False),
     # The boundary rule (docs/adr/0119): synchronous, because only a
     # synchronous Stop hook can keep the turn going to ask for the handoff.
     # Outside arm B of the restart experiment it reads one state file and
     # answers nothing; in arm B it reads the turn's end of the transcript
     # and asks the server once, within the hook timeout of the CLI (4 s).
-    ("Stop", False, 15, hook_entry.Mode.BOUNDARY),
-    ("StopFailure", True, 15, None),
-    ("SessionEnd", False, 5, None),
+    ("Stop", False, 15, True),
+    ("StopFailure", True, 15, False),
+    ("SessionEnd", False, 5, False),
     # Only the reset shadow reads it (docs/adr/0081): the payload's
     # ``trigger`` is the one place a manual compaction is told from an
     # automatic one.
-    ("PreCompact", True, 5, None),
+    ("PreCompact", True, 5, False),
 )
 
 
@@ -217,7 +219,7 @@ class ClaudeCodeHost:
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
 
-    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+    def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
         del state
         event = str(payload.get("hook_event_name") or "")
         ref = str(payload.get("session_id") or "").strip()
@@ -386,18 +388,17 @@ class ClaudeCodeHost:
             raise HostRegistryError(f"exited {r.returncode}: {r.stderr.strip()[:200]}", cmd)
         return parse_registry(r.stdout)
 
-    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
+    def hooks_config(
+        self, command: str, *, relay: str | None = None, boundary: str | None = None
+    ) -> dict[str, Any]:
         block: dict[str, list[dict[str, Any]]] = {}
-        for event, is_async, timeout, mode in CLAUDE_HOOK_EVENTS:
-            if mode:
-                cmd = f"{command} {mode}"
-            elif relay and event == "SessionStart":
-                cmd = f"{command} {hook_entry.RELAY_FLAG}"
-            else:
-                cmd = command
+        for event, is_async, timeout, is_boundary in CLAUDE_HOOK_EVENTS:
+            if is_boundary and boundary is None:
+                continue
+            option = boundary if is_boundary else relay if event == "SessionStart" else None
             entry: dict[str, Any] = {
                 "type": "command",
-                "command": cmd,
+                "command": f"{command} {option}" if option else command,
                 "timeout": timeout,
             }
             if is_async:

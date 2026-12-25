@@ -45,11 +45,11 @@ from sqlalchemy import and_, delete, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core.errors import ForbiddenError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import (
     AgentSession,
-    HostCapability,
     ResetArm,
     SessionReporter,
     SessionStart,

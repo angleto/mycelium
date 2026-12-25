@@ -34,7 +34,15 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # Tests are excluded on purpose: they build the bad call to see it refused.
-DEFAULT_TREES = ("api/src", "cli/src", "core/src", "mcp/src", "sdi-inbound/src", "worker/src")
+DEFAULT_TREES = (
+    "agent-harness-adapters/src",
+    "api/src",
+    "cli/src",
+    "core/src",
+    "mcp/src",
+    "sdi-inbound/src",
+    "worker/src",
+)
 
 _CLIENTS = frozenset({"IMAP4_SSL", "SMTP_SSL"})
 _UPGRADE = "starttls"

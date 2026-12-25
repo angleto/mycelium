@@ -15,10 +15,10 @@ import shutil
 from collections.abc import Callable
 from typing import Any
 
-from mycelium_cli.agent_host import (
+from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
-    HookState,
     HostCapabilities,
     HostId,
     LiveSession,
@@ -58,7 +58,7 @@ class CodexHost:
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
 
-    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+    def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
         del state
         event = str(payload.get("hook_event_name") or "")
         ref = str(payload.get("session_id") or "").strip()
@@ -190,8 +190,10 @@ class CodexHost:
     def live_sessions(self) -> list[LiveSession]:
         return []
 
-    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
-        del relay
+    def hooks_config(
+        self, command: str, *, relay: str | None = None, boundary: str | None = None
+    ) -> dict[str, Any]:
+        del relay, boundary
         cmd = f"{command} --host {self.host_id}"
         events = (
             ("SessionStart", 10),

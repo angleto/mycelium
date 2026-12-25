@@ -1,42 +1,46 @@
 #!/usr/bin/env bash
 # Render the templated Homebrew formula for a concrete tag.
 #
-# The committed ``Formula/mycelium-cli.rb`` carries ``__TAG__`` and
-# ``__SHA256__`` placeholders; this script fills them in from the CLI's
-# source distribution (sdist) for that tag and prints a fully resolved
-# formula to stdout.
+# The committed ``Formula/mycelium-cli.rb`` carries ``__TAG__``,
+# ``__SHA256__`` and ``__ADAPTERS_SHA256__`` placeholders; this script fills
+# them in from the source distributions (sdists) built from that tag, the
+# CLI's and that of ``agent-harness-adapters``, which the CLI depends on and
+# no index has, and prints a fully resolved formula to stdout.
 #
-# The formula downloads that same sdist from a release of the PUBLIC tap
+# The formula downloads those same sdists from a release of the PUBLIC tap
 # repository (github.com/angleto/homebrew-mycelium), never from the monorepo.
 # Two reasons, either of which would be enough:
-#   - the sdist is the CLI and nothing else (about 130 KB), where the
+#   - the sdists are the CLI and nothing else (about 130 KB), where the
 #     monorepo's GitHub archive is the whole platform (about 23 MB);
-#   - its bytes are a file uploaded once and served as uploaded, where a
+#   - their bytes are files uploaded once and served as uploaded, where a
 #     GitHub archive is generated on demand: v2.3.31 got a 504 here on
 #     2026-09-14 while GitHub was still producing it, and nothing promises
 #     that a regenerated archive hashes the same.
 # It also keeps ``brew install`` working whatever the monorepo's visibility.
 #
 # Usage:
-#   bin/render-formula 2.6.0 dist/mycelium_cli-2.6.0.tar.gz            # print
-#   bin/render-formula 2.6.0 dist/mycelium_cli-2.6.0.tar.gz --in-place # rewrite Formula/mycelium-cli.rb
+#   bin/render-formula 2.7.0 dist/mycelium_cli-2.7.0.tar.gz \
+#     dist/agent_harness_adapters-2.7.0.tar.gz               # print
+#   ... --in-place                                           # rewrite Formula/mycelium-cli.rb
 #
-# Build the sdist with ``uv build --sdist cli -o dist`` on a checkout of the
-# tag. Source of truth: the ``mirror-homebrew-mycelium`` GitHub Actions
-# workflow, which builds it, publishes it and runs this script at every
+# Build them with ``uv build --sdist cli -o dist`` and ``uv build --sdist
+# agent-harness-adapters -o dist`` on a checkout of the tag. Source of truth: the ``mirror-homebrew-mycelium`` GitHub Actions
+# workflow, which builds them, publishes them and runs this script at every
 # release tag push.
 set -euo pipefail
 
-if [[ $# -lt 2 ]]; then
-  echo "usage: $0 <tag> <sdist> [--in-place]" >&2
-  echo "       <tag>   is the release tag, e.g. 2.6.0" >&2
-  echo "       <sdist> is mycelium_cli-<tag>.tar.gz built from that tag" >&2
+if [[ $# -lt 3 || $# -gt 4 || ( $# -eq 4 && "$4" != "--in-place" ) ]]; then
+  echo "usage: $0 <tag> <cli sdist> <adapters sdist> [--in-place]" >&2
+  echo "       <tag>            is the release tag, e.g. 2.7.0" >&2
+  echo "       <cli sdist>      is mycelium_cli-<tag>.tar.gz built from that tag" >&2
+  echo "       <adapters sdist> is agent_harness_adapters-<tag>.tar.gz built from it too" >&2
   exit 2
 fi
 
 TAG="$1"
-SDIST="$2"
-IN_PLACE="${3:-}"
+CLI_SDIST="$2"
+ADAPTERS_SDIST="$3"
+IN_PLACE="${4:-}"
 
 # A release tag is three numbers with no prefix. The sdist route starts on the
 # 2.6 line, so the v-prefixed tags of 2.3 and earlier have no sdist to render.
@@ -49,16 +53,20 @@ fi
 # carry the tag means the sdist was built off the tag (a dev version such as
 # 2.6.1.dev3+g1a2b3c4d) or from another tag, and the formula would download a
 # file that is not the release.
-expected="mycelium_cli-${TAG}.tar.gz"
-if [[ "$(basename "$SDIST")" != "$expected" ]]; then
-  echo "error: sdist is $(basename "$SDIST"), expected $expected" >&2
-  echo "       build it on a checkout of tag $TAG with tags fetched" >&2
-  exit 1
-fi
-if [[ ! -s "$SDIST" ]]; then
-  echo "error: no sdist at $SDIST" >&2
-  exit 1
-fi
+check_sdist() { # <sdist> <distribution>
+  local expected="$2-${TAG}.tar.gz"
+  if [[ "$(basename "$1")" != "$expected" ]]; then
+    echo "error: sdist is $(basename "$1"), expected $expected" >&2
+    echo "       build it on a checkout of tag $TAG with tags fetched" >&2
+    exit 1
+  fi
+  if [[ ! -s "$1" ]]; then
+    echo "error: no sdist at $1" >&2
+    exit 1
+  fi
+}
+check_sdist "$CLI_SDIST" mycelium_cli
+check_sdist "$ADAPTERS_SDIST" agent_harness_adapters
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FORMULA="${SCRIPT_DIR%/bin}/Formula/mycelium-cli.rb"
@@ -68,25 +76,32 @@ if [[ ! -f "$FORMULA" ]]; then
 fi
 
 # shasum ships with macOS, sha256sum with Linux; either gives the same digest.
-if command -v sha256sum >/dev/null 2>&1; then
-  SHA=$(sha256sum "$SDIST" | awk '{print $1}')
-else
-  SHA=$(shasum -a 256 "$SDIST" | awk '{print $1}')
-fi
+digest() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+SHA=$(digest "$CLI_SDIST")
+ADAPTERS_SHA=$(digest "$ADAPTERS_SDIST")
 
 rendered=$(sed \
   -e "s|__TAG__|${TAG}|g" \
   -e "s|__SHA256__|${SHA}|g" \
+  -e "s|__ADAPTERS_SHA256__|${ADAPTERS_SHA}|g" \
   "$FORMULA")
 
-if grep -qE '__TAG__|__SHA256__' <<<"$rendered"; then
+# Any placeholder, not the three by name: one added to the template and not
+# here would otherwise be published as it is.
+if grep -qE '__[A-Z][A-Z0-9_]*__' <<<"$rendered"; then
   echo "error: placeholders left unresolved in the rendered formula" >&2
   exit 1
 fi
 
 if [[ "$IN_PLACE" == "--in-place" ]]; then
   printf '%s\n' "$rendered" > "$FORMULA"
-  echo "Patched $FORMULA in place (sha256 $SHA)." >&2
+  echo "Patched $FORMULA in place (sha256 $SHA and $ADAPTERS_SHA)." >&2
 else
   printf '%s\n' "$rendered"
 fi

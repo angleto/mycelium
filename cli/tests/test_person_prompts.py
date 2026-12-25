@@ -19,10 +19,11 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from agent_harness_adapters.hosts import claude_code
+from agent_harness_adapters.hosts.claude_code import ADAPTER, person_prompt_at
+from agent_harness_adapters.vocabulary import StartSource
 from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
-from mycelium_cli.hosts import claude_code
-from mycelium_cli.hosts.claude_code import ADAPTER, person_prompt_at
 from mycelium_core.operations.sessions import SessionOpenIn, SessionReportIn
 
 
@@ -161,7 +162,7 @@ def test_the_hook_sends_the_start_and_the_prompt_time(
     _run({**base, "hook_event_name": "Stop", "last_assistant_message": "done"}, monkeypatch)
 
     assert [(o["start"], o["reports_person_prompts"]) for o in opened] == [
-        (agent_host.StartSource.COMPACT, True),
+        (StartSource.COMPACT, True),
         (None, True),
     ]
     assert reports[-1]["att"] == "your_turn"
@@ -219,7 +220,7 @@ def test_an_opening_says_every_time_how_it_began_and_what_its_host_reports(
     sync.open_session(
         "cc-3",
         "/w",
-        start=agent_host.StartSource.RESUME,
+        start=StartSource.RESUME,
         reports_person_prompts=True,
     )
     assert sent[0]["start"] is None and sent[0]["person_prompts_reported"] is False

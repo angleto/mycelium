@@ -1,0 +1,46 @@
+[project]
+name = "agent-harness-adapters"
+# The release tag, read from git as the CLI's is (cli/pyproject.toml): the
+# release publishes the two side by side.
+dynamic = ["version"]
+description = "How Mycelium reads coding-agent harnesses (Claude Code, Codex, Gemini CLI, Antigravity) and answers them: one vocabulary, one adapter for each."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "AGPL-3.0-or-later" }
+authors = [{ name = "Angelo Leto", email = "angelo@leto.blue" }]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    # Not published on its own (ADR-0134, decision 10): PyPI refuses an upload
+    # that carries this.
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3.12",
+]
+# None, and none may be added: a hook imports this on every tool call of every
+# session (cli/tests/test_adapters_package.py).
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/angleto/mycelium"
+Issues = "https://github.com/angleto/mycelium/issues"
+
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+# Where there is neither a repository nor a tag file, which is the build of
+# the server's images: there the package has no version of its own, as core
+# has none. The release checks that what it built carries the tag.
+fallback-version = "0.0.0"
+raw-options = { root = "..", git_describe_command = "git describe --tags --long --match '[0-9]*.[0-9]*.[0-9]*'" }
+
+[tool.uv]
+# As in cli/pyproject.toml: a new commit or tag rebuilds the editable install,
+# or it would keep reporting the old version.
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent_harness_adapters"]

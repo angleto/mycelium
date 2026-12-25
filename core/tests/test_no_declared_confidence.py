@@ -56,7 +56,7 @@ def test_no_prompt_hint_or_answer_carries_a_declared_confidence() -> None:
     assert [t for t in _literals('x = "confidence: <high>"') if _ASKS.search(t)]
     found: dict[str, set[str]] = {}
     read = 0
-    for package in ("core", "api", "mcp", "worker", "cli"):
+    for package in ("agent-harness-adapters", "core", "api", "mcp", "worker", "cli"):
         for module in (ROOT / package / "src").rglob("*.py"):
             read += 1
             hits = {t for t in _literals(module.read_text()) if _ASKS.search(t)}

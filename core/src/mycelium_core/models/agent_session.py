@@ -35,6 +35,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core.models.base import (
     Base,
     OrgScopedMixin,
@@ -60,25 +61,6 @@ SERVICE_KEY_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 UNKNOWN_SERVICE = "unknown"
 
 MAX_SERVICE_NAME_CHARS = 64
-
-
-class HostCapability(enum.StrEnum):
-    """What a session's service can do, as whoever opens the session declares
-    it (docs/adr/0078, amendment of 2026-12-17). Closed, unlike the services:
-    the page has words for each and the server acts on some."""
-
-    LIVE_REGISTRY = "live_registry"
-    LIFECYCLE_EVENTS = "lifecycle_events"
-    CONTEXT_INJECTION = "context_injection"
-    WAKE = "wake"
-    USAGE_EXPORT = "usage_export"
-    HUB_SESSION_ID = "hub_session_id"
-    #: The three of a driver (docs/adr/0121, amendment of 2026-12-22): the
-    #: session can be taken up again by its id, asks its person through the
-    #: orchestrator before acting, and takes a message during a turn.
-    RESUME = "resume"
-    PERMISSION_PROMPTS = "permission_prompts"
-    MESSAGES_IN_TURN = "messages_in_turn"
 
 
 class SessionReporter(enum.StrEnum):

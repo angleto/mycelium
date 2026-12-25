@@ -53,6 +53,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core import db
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
@@ -62,7 +63,6 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
-    HostCapability,
     ResetArm,
     SessionCloseReason,
     SessionReporter,

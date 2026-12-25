@@ -41,13 +41,13 @@ from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core import db
 from mycelium_core.errors import ConflictError, ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_session import (
     UNKNOWN_SERVICE,
     AgentSession,
-    HostCapability,
     SessionReporter,
     hash_join_key,
     missing_capabilities,

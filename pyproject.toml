@@ -2,9 +2,10 @@
 # I membri sono i pacchetti del monorepo. Vedi docs/architecture.md.
 
 [tool.uv.workspace]
-members = ["core", "api", "mcp", "worker", "sdi-inbound", "cli"]
+members = ["agent-harness-adapters", "core", "api", "mcp", "worker", "sdi-inbound", "cli"]
 
 [tool.uv.sources]
+agent-harness-adapters = { workspace = true }
 mycelium-core = { workspace = true }
 mycelium-api = { workspace = true }
 mycelium-mcp = { workspace = true }
@@ -36,6 +37,7 @@ dev = [
 target-version = "py312"
 line-length = 100
 src = [
+    "agent-harness-adapters/src",
     "core/src",
     "api/src",
     "mcp/src",
@@ -65,7 +67,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 namespace_packages = true
 explicit_package_bases = true
-mypy_path = "core/src:api/src:mcp/src:worker/src:sdi-inbound/src:cli/src"
+mypy_path = "agent-harness-adapters/src:core/src:api/src:mcp/src:worker/src:sdi-inbound/src:cli/src"
 
 # Untyped third-party libs: pgvector and asyncpg ship no py.typed;
 # sentence-transformers and torch are an optional extra (lazily imported, and

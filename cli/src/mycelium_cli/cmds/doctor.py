@@ -51,8 +51,10 @@ import typer
 from rich.table import Table
 from rich.text import Text
 
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import AgentHostAdapter, HostRegistryError
+from agent_harness_adapters.vocabulary import HostId, LiveSession
 from mycelium_cli import __version__, agent_host, session_relay
-from mycelium_cli.agent_host import AgentHostAdapter
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.config import Profile, config_path, load_config
 from mycelium_cli.credentials import Credential, credentials_path, load_credential
@@ -219,7 +221,7 @@ def check_credential(c: httpx.Client, cred: Credential, now: dt.datetime) -> Che
 
 
 def _hooks_disabled(adapter: AgentHostAdapter, document: dict[str, Any]) -> bool:
-    claude = adapter.host_id == agent_host.HostId.CLAUDE_CODE.value
+    claude = adapter.host_id == HostId.CLAUDE_CODE.value
     return claude and document.get("disableAllHooks") is True
 
 
@@ -228,7 +230,7 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
     install, and run an executable that exists."""
     name = f"hooks: {adapter.display_name}"
     path = session_cmd.host_settings_path(adapter)
-    claude = adapter.host_id == agent_host.HostId.CLAUDE_CODE.value
+    claude = adapter.host_id == HostId.CLAUDE_CODE.value
     installer = "mycelium session install-hooks" + ("" if claude else f" --host {adapter.host_id}")
     install = f"{installer} --apply"
     mine = shutil.which(executable)
@@ -295,7 +297,7 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
     return Check(name, Status.PASS, f"current in {path}")
 
 
-def _check_hosts_not_found(found: agent_host.DiscoveryResult, executable: str) -> list[Check]:
+def _check_hosts_not_found(found: discovery.DiscoveryResult, executable: str) -> list[Check]:
     """A host is known by its command on this PATH, and it may be on another:
     a settings file with hooks of ours says that it is, or was, here."""
     looked_at = {session_cmd.host_settings_path(a) for a in found.present.values()}
@@ -370,7 +372,7 @@ def _check_live_relays(adapter: AgentHostAdapter) -> Check:
     name = "relay"
     try:
         live = adapter.live_sessions()
-    except agent_host.HostRegistryError as exc:
+    except HostRegistryError as exc:
         # The error's text holds what the host printed; the command shows it.
         return Check(
             name,
@@ -440,7 +442,7 @@ def _any_may_accept() -> bool:
     )
 
 
-def _names(sessions: list[agent_host.LiveSession]) -> str:
+def _names(sessions: list[LiveSession]) -> str:
     return ", ".join(s.name or Path(s.cwd).name for s in sessions)
 
 
@@ -488,7 +490,7 @@ def _guarded(name: str, check: Callable[[], Check]) -> Check:
     """One check's fault is that check's result, never the end of the others."""
     try:
         return check()
-    except agent_host.ADAPTER_FAULTS as exc:
+    except discovery.ADAPTER_FAULTS as exc:
         *_, last = traceback.extract_tb(exc.__traceback__)
         return Check(
             name,
@@ -556,7 +558,7 @@ def examine() -> list[Check]:
             _guarded("credential", credential),
         ]
 
-    found = agent_host.discover_hosts()
+    found = discovery.discover_hosts()
     for error in found.errors:
         checks.append(
             Check(

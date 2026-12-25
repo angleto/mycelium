@@ -23,11 +23,14 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import HostRegistryError
+from agent_harness_adapters.hosts import claude_code as claude_host
+from agent_harness_adapters.vocabulary import LiveSession
 from mycelium_cli import agent_host, launcher, reset_shadow, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.cmds import worker as worker_cmd
-from mycelium_cli.hosts import claude_code as claude_host
 from mycelium_cli.main import app
 
 runner = CliRunner()
@@ -82,7 +85,7 @@ def test_the_registry_is_read_with_its_waiting_reason() -> None:
 def test_a_registry_shape_this_cli_does_not_know_is_an_error_naming_the_command(
     raw: str,
 ) -> None:
-    with pytest.raises(agent_host.HostRegistryError) as exc:
+    with pytest.raises(HostRegistryError) as exc:
         claude_host.parse_registry(raw)
     assert "claude agents --json" in str(exc.value)
 
@@ -101,8 +104,8 @@ def test_a_registry_shape_this_cli_does_not_know_is_an_error_naming_the_command(
 def test_the_hosts_status_becomes_the_servers_attention(
     status: str, waiting_for: str | None, expected: tuple[str, str | None]
 ) -> None:
-    live = agent_host.LiveSession("s", 1, "/w", "interactive", status, waiting_for, None)  # type: ignore[arg-type]  # parametrized literal
-    assert agent_host.attention_of(live) == expected
+    live = LiveSession("s", 1, "/w", "interactive", status, waiting_for, None)  # type: ignore[arg-type]  # parametrized literal
+    assert discovery.attention_of(live) == expected
 
 
 def _git(*args: str, cwd: Path) -> None:
@@ -586,10 +589,10 @@ def test_the_merge_adds_the_hook_once_and_leaves_other_hooks_alone() -> None:
 
 
 def test_every_event_a_handler_reads_is_installed() -> None:
-    from mycelium_cli import agent_host, reset_shadow
+    from mycelium_cli import reset_shadow
 
     installed = set(session_cmd.hooks_block("mycelium-hook"))
-    read = agent_host.get_host("claude_code").hook_events
+    read = discovery.get_host("claude_code").hook_events
 
     assert read <= installed, read - installed
     assert reset_shadow.EVENTS <= installed, reset_shadow.EVENTS - installed

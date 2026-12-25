@@ -24,7 +24,7 @@ fmt:
 # off). A test that no longer matches the signature it calls is invisible to
 # ruff and costs a full suite run to find; this is the cheap way to see it.
 type:
-	uv run mypy -p mycelium_core -p mycelium_api -p mycelium_mcp -p mycelium_worker -p mycelium_sdi_inbound -p mycelium_cli
+	uv run mypy -p agent_harness_adapters -p mycelium_core -p mycelium_api -p mycelium_mcp -p mycelium_worker -p mycelium_sdi_inbound -p mycelium_cli
 	uv run mypy core/tests api/tests mcp/tests worker/tests cli/tests scripts
 
 # Parallel by default (pytest-xdist): each worker gets its own database,

@@ -9,8 +9,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core.models.agent_run import AgentRunStatus
-from mycelium_core.models.agent_session import UNKNOWN_SERVICE, HostCapability
+from mycelium_core.models.agent_session import UNKNOWN_SERVICE
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.ai_assistant import AssistantRuntime
 from mycelium_core.models.billing import CostBasis, RateUnit, StorageKind

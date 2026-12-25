@@ -29,22 +29,25 @@ from typing import Any
 
 import pytest
 
-from mycelium_cli import agent_host, session_hook, session_sync
-from mycelium_cli import session_sync as sync
-from mycelium_cli.agent_host import (
-    AgentHostAdapter,
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import AgentHostAdapter, HostRegistryError, LastSent
+from agent_harness_adapters.discovery import (
     DiscoveryResult,
+    UnknownHostError,
+    collect_live_sessions,
+)
+from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
-    HookState,
     HostCapabilities,
     HostCapability,
     HostId,
-    HostRegistryError,
     LiveSession,
     StartOutput,
-    UnknownHostError,
 )
+from mycelium_cli import agent_host, session_hook, session_sync
+from mycelium_cli import session_sync as sync
+from mycelium_cli.agent_host import HookState
 from mycelium_core.models.agent_session import (
     HostCapability as CoreHostCapability,
 )
@@ -76,7 +79,7 @@ def _run_hook(
 
 
 def test_core_and_cli_agree_on_the_capabilities() -> None:
-    discovered = agent_host.discover_hosts(entry_points_group=None)
+    discovered = discovery.discover_hosts(entry_points_group=None)
     assert discovered.errors == []
     assert [c.value for c in HostCapability] == [c.value for c in CoreHostCapability]
     for adapter in discovered.adapters.values():
@@ -86,7 +89,7 @@ def test_core_and_cli_agree_on_the_capabilities() -> None:
 def test_every_adapter_declares_what_the_server_accepts() -> None:
     """The server keeps no list of hosts, so what an adapter says of itself
     has to pass the opening's own checks."""
-    for key, adapter in agent_host.discover_hosts(entry_points_group=None).adapters.items():
+    for key, adapter in discovery.discover_hosts(entry_points_group=None).adapters.items():
         said = SessionOpenIn(agent=key, host_ref="r", **session_sync._declaration(key))
         assert said.agent_name == adapter.display_name
         assert [c.value for c in said.capabilities or []] == adapter.capabilities.declared()
@@ -94,7 +97,7 @@ def test_every_adapter_declares_what_the_server_accepts() -> None:
 
 def test_unknown_host_fails_explicitly() -> None:
     with pytest.raises(UnknownHostError) as exc:
-        agent_host.get_host("nonexistent_harness")
+        discovery.get_host("nonexistent_harness")
     assert "nonexistent_harness" in str(exc.value)
     assert "agy" in str(exc.value)
 
@@ -123,7 +126,7 @@ def test_a_broken_adapter_fails_alone_and_does_not_stop_other_adapters(
         textwrap.dedent(
             """
             import shutil
-            from mycelium_cli.agent_host import (
+            from agent_harness_adapters.vocabulary import (
                 HookEvent, HookEventKind, HostCapabilities, StartOutput
             )
 
@@ -149,7 +152,7 @@ def test_a_broken_adapter_fails_alone_and_does_not_stop_other_adapters(
                     return StartOutput(stdout_payload={"context": context})
                 def live_sessions(self):
                     return []
-                def hooks_config(self, command, *, relay=False):
+                def hooks_config(self, command, *, relay=None, boundary=None):
                     return {}
 
             ADAPTER = HealthyHost()
@@ -158,7 +161,7 @@ def test_a_broken_adapter_fails_alone_and_does_not_stop_other_adapters(
         encoding="utf-8",
     )
 
-    found = agent_host.discover_hosts(
+    found = discovery.discover_hosts(
         hosts_dir=tmp_path,
         entry_points_group=None,
         which=lambda name: "/usr/bin/healthy-bin" if name == "healthy-bin" else None,
@@ -647,7 +650,7 @@ class FakeAgentHost:
         del which
         return self._present
 
-    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+    def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
         del state
         if self._parse_error is not None:
             raise self._parse_error
@@ -693,7 +696,9 @@ class FakeAgentHost:
             raise self._registry_error
         return list(self._sessions)
 
-    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
+    def hooks_config(
+        self, command: str, *, relay: str | None = None, boundary: str | None = None
+    ) -> dict[str, Any]:
         del relay
         return {"Start": [{"command": f"{command} --host {self.host_id}"}]}
 
@@ -744,7 +749,7 @@ def test_fake_host_exercises_contract_and_isolated_registry_failures(
         adapters={"fake_ok": good, "fake_err": failing, "fake_noreg": no_reg},
         present={"fake_ok": good, "fake_err": failing, "fake_noreg": no_reg},
     )
-    sessions, notes = agent_host.collect_live_sessions(discovery=discovery)
+    sessions, notes = collect_live_sessions(discovery=discovery)
     assert [s.host_ref for s in sessions] == ["f-1"]
     assert any("fake_err list --json" in n for n in notes)
 

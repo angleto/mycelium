@@ -12,6 +12,10 @@ Python monorepo + TypeScript frontend.
 - `api/`: FastAPI, REST + WebSocket. Thin adapter over the service
   layer.
 - `mcp/`: MCP server (Python SDK). Thin adapter, co-equal to `api/`.
+- `agent-harness-adapters/`: how the coding-agent harnesses are read and
+  answered, one adapter for each, and the closed types `core/` and `cli/`
+  share about them (ADR-0134, decision 10). It depends on nothing, because a
+  hook imports it on every tool call.
 - `web/`: React/TS SPA (lists/board/calendar, graph, Gantt, email
   triage, invoices, reports). Types generated from OpenAPI.
 - `worker/`: jobs (IMAP sync, scheduler, memory/promotion/re-embedding,
@@ -74,6 +78,9 @@ Browser → web/ ─┤          ▲                                    ▲
 
 ```
 mycelium/
+  agent-harness-adapters/ # how a coding-agent harness is read and answered,
+               # and the closed types core and cli share (ADR-0134). Standard
+               # library only; imports nothing of the others.
   core/        # domain + service layer (Python package)
   api/         # FastAPI REST + WebSocket
   mcp/         # MCP server

@@ -77,7 +77,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from mycelium_cli import agent_host
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import HostRegistryError
+from agent_harness_adapters.vocabulary import HostId
 
 ENV = "MYCELIUM_LAUNCHER"
 SOCKET = "control.sock"
@@ -162,13 +164,11 @@ class _Query(threading.Thread):
         answer: str
         try:
             live = [
-                x
-                for x in agent_host.live_sessions(agent_host.HostId.CLAUDE_CODE.value)
-                if x.pid == self.pid
+                x for x in discovery.live_sessions(HostId.CLAUDE_CODE.value) if x.pid == self.pid
             ]
             answer = (live[0].status or "unknown") if live else "unlisted"
             self.host_ref = live[0].host_ref if live else ""
-        except agent_host.HostRegistryError as exc:
+        except HostRegistryError as exc:
             answer = f"unreadable ({exc})"
         self.answer = answer
 

@@ -58,6 +58,7 @@ from sqlalchemy import and_, delete, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core.errors import ForbiddenError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_order import (
@@ -73,7 +74,6 @@ from mycelium_core.models.agent_session import (
     MAX_SERVICE_NAME_CHARS,
     SERVICE_KEY_PATTERN,
     AgentSession,
-    HostCapability,
     SessionCloseReason,
     SessionReporter,
 )

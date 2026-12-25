@@ -4,6 +4,9 @@ version = "0.0.0"
 description = "Mycelium core: dominio + service layer (unico punto di verita)"
 requires-python = ">=3.12"
 dependencies = [
+    # The closed types a session's host declares itself in, written once for
+    # the server and the CLI (ADR-0134, decision 10).
+    "agent-harness-adapters",
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.30",
     "psycopg[binary]>=3.2",

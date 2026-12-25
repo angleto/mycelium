@@ -36,7 +36,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 # The trees that convert at a boundary. Tests are excluded on purpose: a
 # test that builds a bad call deliberately is not a defect.
-DEFAULT_TREES = ("api/src", "cli/src", "core/src", "mcp/src", "sdi-inbound/src", "worker/src")
+DEFAULT_TREES = (
+    "agent-harness-adapters/src",
+    "api/src",
+    "cli/src",
+    "core/src",
+    "mcp/src",
+    "sdi-inbound/src",
+    "worker/src",
+)
 
 
 def _optional_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:

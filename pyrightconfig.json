@@ -4,6 +4,7 @@
   "pythonVersion": "3.12",
   "typeCheckingMode": "basic",
   "extraPaths": [
+    "agent-harness-adapters/src",
     "core/src",
     "api/src",
     "mcp/src",

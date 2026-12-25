@@ -4,7 +4,7 @@ stdin, maps it through the selected host adapter (``--host <h>``, defaulting
 to ``claude_code`` for existing installations), and tells Mycelium whether
 the session needs its person.
 
-Supported built-in hosts (discovered by presence under ``mycelium_cli.hosts``):
+Supported built-in hosts (modules of ``agent_harness_adapters.hosts``):
 
 - ``claude_code``: ``SessionStart``, ``UserPromptSubmit``, ``PostToolUse``,
   ``PostToolUseFailure``, ``Notification``, ``Stop``, ``StopFailure``,
@@ -46,8 +46,10 @@ import traceback
 import uuid
 from typing import Any
 
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import AgentHostAdapter
+from agent_harness_adapters.vocabulary import HookEvent, HookEventKind, HostId, StartSource
 from mycelium_cli import agent_host, hook_entry
-from mycelium_cli.agent_host import AgentHostAdapter, HookEvent, HookEventKind, HostId
 
 #: The variable the agent's shell gets the join key in; read by
 #: ``mycelium worker open``. Not imported from ``cmds.worker``, which pulls
@@ -81,7 +83,7 @@ def desired(
     event: str, payload: dict[str, Any], *, host: str = HostId.CLAUDE_CODE.value
 ) -> tuple[str, str | None] | None:
     """The attention an event means for ``host``, or None when it means nothing new."""
-    adapter = agent_host.get_host(host)
+    adapter = discovery.get_host(host)
     parsed = adapter.parse_hook({"hook_event_name": event, "session_id": "_", **payload})
     if parsed.kind is HookEventKind.ATTENTION and parsed.attention is not None:
         return parsed.attention, parsed.blocked_on
@@ -104,7 +106,7 @@ def turn_key(
 ) -> str | None:
     """The turn an event begins or ends, as the server pairs a prompt with
     its answer (docs/adr/0079, amendment of 2026-12-08)."""
-    adapter = agent_host.get_host(host)
+    adapter = discovery.get_host(host)
     parsed = adapter.parse_hook({"hook_event_name": event, "session_id": "_", **payload})
     return parsed.turn_key
 
@@ -129,7 +131,7 @@ def turn_text(
     """The exchange an event carries, redacted and clipped, as the report's
     keyword: the prompt a turn begins with, or the answer it ends with
     (docs/adr/0079, amendment of 2026-12-08)."""
-    adapter = agent_host.get_host(host)
+    adapter = discovery.get_host(host)
     parsed = adapter.parse_hook({"hook_event_name": event, "session_id": "_", **payload})
     return _redact_exchange(parsed)
 
@@ -265,12 +267,12 @@ def _start(
     return 0
 
 
-def _start_source(raw: str | None) -> agent_host.StartSource | None:
+def _start_source(raw: str | None) -> StartSource | None:
     """The host's reason for this start, when it is one the server knows."""
     if raw is None:
         return None
     try:
-        return agent_host.StartSource(raw)
+        return StartSource(raw)
     except ValueError:
         log(f"SessionStart: source {raw!r} is not one the server knows; sent without it")
         return None
@@ -374,7 +376,7 @@ def handle(
     host: str = HostId.CLAUDE_CODE.value,
     adapter: AgentHostAdapter | None = None,
 ) -> int:
-    resolved = adapter if adapter is not None else agent_host.get_host(host)
+    resolved = adapter if adapter is not None else discovery.get_host(host)
     parsed = resolved.parse_hook(payload, state=None)
     if not parsed.host_ref:
         return 0
@@ -525,7 +527,7 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(payload, dict):
             return 0
         return handle(payload, relay=args == [hook_entry.RELAY_FLAG], host=host)
-    except agent_host.ADAPTER_FAULTS as exc:  # the hook never fails the session it observes
+    except discovery.ADAPTER_FAULTS as exc:  # the hook never fails the session it observes
         log(f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}")
         return 0
 

@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+import agent_harness_adapters
 import mycelium_cli
 from mycelium_cli import session_hook
 
@@ -180,12 +181,12 @@ def _unsafe_starts(source: str) -> list[int]:
 
 
 def test_every_start_of_our_interpreter_keeps_the_working_directory_off_its_path() -> None:
-    package = Path(mycelium_cli.__file__).parent
-    sources = {p: p.read_text(encoding="utf-8") for p in sorted(package.rglob("*.py"))}
-    assert any("sys.executable" in s for s in sources.values()), "nothing was looked at"
-    unsafe = {
-        f"{p.relative_to(package)}:{line}" for p, s in sources.items() for line in _unsafe_starts(s)
+    packages = [Path(m.__file__).parent for m in (mycelium_cli, agent_harness_adapters)]
+    sources = {
+        p: p.read_text(encoding="utf-8") for package in packages for p in package.rglob("*.py")
     }
+    assert any("sys.executable" in s for s in sources.values()), "nothing was looked at"
+    unsafe = {f"{p}:{line}" for p, s in sources.items() for line in _unsafe_starts(s)}
     assert unsafe == set()
 
 

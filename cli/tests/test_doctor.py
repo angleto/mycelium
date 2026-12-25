@@ -42,6 +42,8 @@ import pytest
 from cli.tests.reset_server import LiveServer
 from typer.testing import CliRunner
 
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import AgentHostAdapter
 from mycelium_cli import agent_host, session_hook, session_relay
 from mycelium_cli import http as cli_http
 from mycelium_cli.cmds import doctor
@@ -243,8 +245,8 @@ def test_the_versions_are_compared_as_releases(
 # ---------------------------------------------------------------------------
 
 
-def _claude() -> agent_host.AgentHostAdapter:
-    return agent_host.get_host("claude_code")
+def _claude() -> AgentHostAdapter:
+    return discovery.get_host("claude_code")
 
 
 def _hooks() -> Check:
@@ -304,7 +306,7 @@ def test_a_hook_whose_executable_is_gone_fails_and_the_fix_repairs_it(machine: P
 
 def _write(home: Path, command: str, **top: Any) -> None:
     """Every entry of ours running ``command`` as the person wrote it."""
-    block = _claude().hooks_config("@@")
+    block = session_cmd.wanted_hooks(_claude(), "@@")
     text = json.dumps({"hooks": block} | top).replace('"@@', json.dumps(command)[:-1])
     _settings(home).parent.mkdir(exist_ok=True)
     _settings(home).write_text(text, encoding="utf-8")
@@ -604,7 +606,7 @@ def test_files_that_cannot_be_opened_never_pass(machine: Path) -> None:
 
 @pytest.mark.parametrize("host", ["codex", "gemini_cli", "agy"])
 def test_every_host_is_read_by_the_rule_that_installs_it(host: str, machine: Path) -> None:
-    adapter = agent_host.get_host(host)
+    adapter = discovery.get_host(host)
     command = session_cmd.hook_command()
     _said(doctor.check_hooks(adapter, command), Status.WARN, "none in", f"--host {host}")
     _install("--host", host)
@@ -1234,9 +1236,9 @@ def test_the_current_profiles_credential_is_the_one_asked(machine: Path) -> None
 def test_an_adapter_that_did_not_load_is_a_failure(
     machine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    error = agent_host.AdapterLoadError("x", f"ValueError: {SECRET}")
-    broken = agent_host.DiscoveryResult(errors=[error])
-    monkeypatch.setattr(agent_host, "discover_hosts", lambda: broken)
+    error = discovery.AdapterLoadError("x", f"ValueError: {SECRET}")
+    broken = discovery.DiscoveryResult(errors=[error])
+    monkeypatch.setattr(discovery, "discover_hosts", lambda: broken)
     _configure(machine, "http://127.0.0.1:9")
     _, output = _ask(["doctor", "--json"])
     check = _checks(output)["hooks: x"]

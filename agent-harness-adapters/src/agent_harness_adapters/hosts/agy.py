@@ -11,8 +11,8 @@ Every field and behaviour here was measured live on ``agy 1.5.32`` (2026-12-17):
   root session list.
 - ``PreInvocation`` fires with ``invocationNum == 0`` and the same
   ``lastUserInput`` both on a fresh user prompt and again when a subagent
-  replies. The second is dropped while the turn lasts (the digest kept in
-  ``HookState``); once the turn has ended, the same words are a new prompt.
+  replies. The second is dropped while the turn lasts (the digest the caller
+  kept, ``LastSent``); once the turn has ended, the same words are a new prompt.
 - ``Stop`` carries ``fullyIdle``: ``false`` while awaiting a subagent and
   ``true`` at real turn end. The final reply is not in the ``Stop`` payload
   and is read from the bounded tail of ``transcriptPath``
@@ -31,10 +31,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from mycelium_cli.agent_host import (
+from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
-    HookState,
     HostCapabilities,
     HostId,
     LiveSession,
@@ -151,7 +151,7 @@ class AgyHost:
     def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
         return which(self.binary_name) is not None
 
-    def parse_hook(self, payload: dict[str, Any], *, state: HookState | None = None) -> HookEvent:
+    def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
         event = _infer_event_name(payload)
         conv_id = str(payload.get("conversationId") or "").strip()
         root_id = str(payload.get("rootConversationId") or "").strip() or None
@@ -283,8 +283,10 @@ class AgyHost:
     def live_sessions(self) -> list[LiveSession]:
         return []
 
-    def hooks_config(self, command: str, *, relay: bool = False) -> dict[str, Any]:
-        del relay
+    def hooks_config(
+        self, command: str, *, relay: str | None = None, boundary: str | None = None
+    ) -> dict[str, Any]:
+        del relay, boundary
         cmd = f"{command} --host {self.host_id}"
         return {
             "SessionStart": [{"type": "command", "command": cmd, "timeout": 10}],

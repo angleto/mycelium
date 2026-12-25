@@ -3,9 +3,11 @@ class MyceliumCli < Formula
 
   desc "Keyboard-first CLI for Mycelium (tasks, notes, time, calendar)"
   homepage "https://github.com/angleto/homebrew-mycelium"
-  # NOTE: this file is a template. The url + sha256 below carry tag
-  # and digest placeholders, resolved at release time by either:
-  #   - ``bin/render-formula <tag> <sdist>`` (local smoke test), or
+  # NOTE: this file is a template. The url + sha256 below, and those of the
+  # first resource, carry tag and digest placeholders, resolved at release
+  # time by either:
+  #   - ``bin/render-formula <tag> <cli sdist> <adapters sdist>`` (local smoke
+  #     test), or
   #   - the ``mirror-homebrew-mycelium`` GitHub Actions workflow on every
   #     release tag push (canonical publication path).
   # Do not commit a real url/sha256 here; the workflow rewrites them
@@ -30,6 +32,15 @@ class MyceliumCli < Formula
   # cannot declare ``=> :optional`` for runtime since 2020; if the user
   # wants voice recording they ``brew install sox`` themselves. The CLI
   # prints a helpful hint when sox/ffmpeg is missing.
+
+  # The package the CLI reads the agent harnesses with. It is a member of the
+  # monorepo released with the CLI and is on no index, so its sdist is an asset
+  # of the same release and its digest a placeholder as the CLI's is. poet does
+  # not write this block: keep it when the ones below are regenerated.
+  resource "agent-harness-adapters" do
+    url "https://github.com/angleto/homebrew-mycelium/releases/download/__TAG__/agent_harness_adapters-__TAG__.tar.gz"
+    sha256 "__ADAPTERS_SHA256__"
+  end
 
   # Python resources. Regenerate when bumping deps:
   #   uv venv /tmp/poet-env --python 3.12

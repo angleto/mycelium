@@ -16,6 +16,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 
+from agent_harness_adapters.vocabulary import HostCapability
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import HUMAN_ONLY
@@ -26,7 +27,6 @@ from mycelium_core.models.agent_session import (
     AgentSession,
     Attention,
     BlockedOn,
-    HostCapability,
     ResetArm,
     SessionCloseReason,
     SessionReporter,

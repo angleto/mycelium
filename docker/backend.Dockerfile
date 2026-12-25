@@ -27,6 +27,7 @@ WORKDIR /app
 # multi-GB torch layer on every deploy (d11a0b0f). Cache key = pyproject +
 # uv.lock + the member manifests, which change rarely.
 COPY pyproject.toml uv.lock ./
+COPY agent-harness-adapters/pyproject.toml agent-harness-adapters/pyproject.toml
 COPY core/pyproject.toml core/pyproject.toml
 COPY api/pyproject.toml api/pyproject.toml
 COPY mcp/pyproject.toml mcp/pyproject.toml
@@ -56,6 +57,7 @@ RUN --mount=type=cache,target=/root/.cache/uv uv sync --no-dev --locked --no-ins
 # runtime HF_HOME=/models never consulted the build-time /app/.cache copy.
 
 # --- App layer: workspace source; thin, rebuilt every commit ---
+COPY agent-harness-adapters agent-harness-adapters
 COPY core core
 COPY api api
 COPY mcp mcp
@@ -120,6 +122,7 @@ WORKDIR /app
 # at runtime, not baked.)
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/pyproject.toml /app/uv.lock /app/
+COPY --from=builder /app/agent-harness-adapters /app/agent-harness-adapters
 COPY --from=builder /app/core /app/core
 COPY --from=builder /app/api /app/api
 COPY --from=builder /app/mcp /app/mcp

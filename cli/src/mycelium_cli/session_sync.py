@@ -21,6 +21,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from agent_harness_adapters import discovery
+from agent_harness_adapters.vocabulary import HostId, LiveSession, StartSource
 from mycelium_cli import agent_host
 from mycelium_cli.cmds._common import active_profile, client, get_json
 from mycelium_cli.config import load_config, state_dir
@@ -65,7 +67,7 @@ def open_session(
     accepts_messages: bool | None = None,
     succeeds: str | None = None,
     succeeds_prompt: str | None = None,
-    start: agent_host.StartSource | None = None,
+    start: StartSource | None = None,
     reports_person_prompts: bool | None = None,
 ) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
     """Open the session, or reopen it under the same host id. Returns the
@@ -91,7 +93,7 @@ def open_session(
         previous = agent_host.load_state(host_ref)
     except agent_host.HookStateError:
         previous = None
-    resolved_agent = agent or (previous.agent if previous else agent_host.HostId.CLAUDE_CODE.value)
+    resolved_agent = agent or (previous.agent if previous else HostId.CLAUDE_CODE.value)
     resolved_model = model or (previous.model if previous else None)
     if accepts_messages is None:
         accepts_messages = previous.accepts_messages if previous else False
@@ -142,8 +144,8 @@ def _declaration(host: str) -> dict[str, Any]:
     whose adapter is gone (a package removed while its session ran): the
     server keeps what an earlier opening said."""
     try:
-        adapter = agent_host.get_host(host)
-    except agent_host.UnknownHostError:
+        adapter = discovery.get_host(host)
+    except discovery.UnknownHostError:
         return {}
     return {
         "agent_name": adapter.display_name,
@@ -185,7 +187,7 @@ def report(
     redacted by the hook (the server redacts them again); ``turn`` names the
     turn they belong to."""
     state = agent_host.load_state(host_ref)
-    resolved_agent = agent or (state.agent if state else agent_host.HostId.CLAUDE_CODE.value)
+    resolved_agent = agent or (state.agent if state else HostId.CLAUDE_CODE.value)
     if state is None:
         open_session(host_ref, cwd, agent=resolved_agent, model=model, title=title)
         state = agent_host.load_state(host_ref)
@@ -249,14 +251,14 @@ def _stamp(host: str) -> Path:
 def reconcile(
     *,
     force: bool = False,
-    live: Iterable[agent_host.LiveSession] | None = None,
-    host: str = agent_host.HostId.CLAUDE_CODE.value,
+    live: Iterable[LiveSession] | None = None,
+    host: str = HostId.CLAUDE_CODE.value,
 ) -> bool:
     """Tell the server which sessions of ``host`` are alive on this machine.
     Throttled to one per :data:`RECONCILE_EVERY_S` per host unless ``force``.
     Returns whether it ran."""
     if live is None:
-        adapter = agent_host.get_host(host)
+        adapter = discovery.get_host(host)
         if not adapter.capabilities.live_registry:
             return False
     stamp = _stamp(host)
@@ -270,10 +272,10 @@ def reconcile(
     stamp.touch()
     if live is not None:
         alive = list(live)
-    elif host == agent_host.HostId.CLAUDE_CODE.value:
-        alive = agent_host.live_sessions()
+    elif host == HostId.CLAUDE_CODE.value:
+        alive = discovery.live_sessions()
     else:
-        alive = agent_host.live_sessions(host)
+        alive = discovery.live_sessions(host)
     refs = [s.host_ref for s in alive if s.agent == host]
     with client(timeout=HOOK_TIMEOUT_S) as c:
         out = get_json(

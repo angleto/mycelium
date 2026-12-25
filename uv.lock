@@ -10,6 +10,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "agent-harness-adapters",
     "mycelium-api",
     "mycelium-cli",
     "mycelium-core",
@@ -31,6 +32,10 @@ dev = [
     { name = "respx", specifier = ">=0.21" },
     { name = "ruff", specifier = ">=0.6" },
 ]
+
+[[package]]
+name = "agent-harness-adapters"
+source = { editable = "agent-harness-adapters" }
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -1725,6 +1730,7 @@ requires-dist = [
 name = "mycelium-cli"
 source = { editable = "cli" }
 dependencies = [
+    { name = "agent-harness-adapters" },
     { name = "httpx" },
     { name = "platformdirs" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
@@ -1736,6 +1742,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-harness-adapters", editable = "agent-harness-adapters" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "platformdirs", specifier = ">=4.2" },
     { name = "pydantic", specifier = ">=2.8" },
@@ -1750,6 +1757,7 @@ name = "mycelium-core"
 version = "0.0.0"
 source = { editable = "core" }
 dependencies = [
+    { name = "agent-harness-adapters" },
     { name = "alembic" },
     { name = "argon2-cffi" },
     { name = "asyncpg" },
@@ -1788,6 +1796,7 @@ stt = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agent-harness-adapters", editable = "agent-harness-adapters" },
     { name = "alembic", specifier = ">=1.13" },
     { name = "argon2-cffi", specifier = ">=23.1" },
     { name = "asyncpg", specifier = ">=0.30" },

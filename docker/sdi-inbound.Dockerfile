@@ -18,8 +18,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
-# Whole uv workspace (members: core, api, mcp, worker, sdi-inbound).
+# The uv workspace but the CLI (members: agent-harness-adapters, core, api,
+# mcp, worker, sdi-inbound).
 COPY pyproject.toml uv.lock ./
+COPY agent-harness-adapters agent-harness-adapters
 COPY core core
 COPY api api
 COPY mcp mcp

@@ -43,9 +43,11 @@ from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
+from agent_harness_adapters import discovery
+from agent_harness_adapters.adapter import AgentHostAdapter
+from agent_harness_adapters.vocabulary import HostCapability, HostId, LiveSession
 from mycelium_cli import agent_host, hook_entry
 from mycelium_cli import session_sync as sync
-from mycelium_cli.agent_host import HostCapability
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.http import CLIError
 from mycelium_cli.ui import emit_json, err, json_mode, out, plain
@@ -173,16 +175,16 @@ class View:
 
 
 def _correct(
-    live: list[agent_host.LiveSession], states: dict[str, agent_host.HookState], notes: list[str]
+    live: list[LiveSession], states: dict[str, agent_host.HookState], notes: list[str]
 ) -> None:
     """Bring the server in line with the live registries for this machine: open
     the live sessions the hooks never opened (hooks installed after they
     started), send the state the registry sees where it differs from what
     was last sent, and close what is no longer alive, per host."""
-    by_host: dict[str, list[agent_host.LiveSession]] = {}
+    by_host: dict[str, list[LiveSession]] = {}
     for s in live:
         by_host.setdefault(s.agent, []).append(s)
-        want = agent_host.attention_of(s)
+        want = discovery.attention_of(s)
         st = states.get(s.host_ref)
         if st is not None and st.sent == f"{want[0]}:{want[1] or ''}":
             continue
@@ -198,7 +200,7 @@ def _correct(
 
 
 def gather(*, correct: bool = True) -> View:
-    live, notes = agent_host.collect_live_sessions()
+    live, notes = discovery.collect_live_sessions()
     panes_by_ref = agent_host.panes_of(live)
     logged_in = sync.logged_in()
     states: dict[str, agent_host.HookState] = {}
@@ -229,7 +231,7 @@ def gather(*, correct: bool = True) -> View:
 
 
 def _local_view(
-    live: list[agent_host.LiveSession],
+    live: list[LiveSession],
     panes_by_ref: dict[str, agent_host.Pane],
     notes: list[str],
 ) -> View:
@@ -240,7 +242,7 @@ def _local_view(
     rows: list[dict[str, Any]] = []
     panes: dict[str, agent_host.Pane] = {}
     for s in live:
-        attention, blocked_on = agent_host.attention_of(s)
+        attention, blocked_on = discovery.attention_of(s)
         key = f"local:{s.host_ref}"
         rows.append(
             {
@@ -489,7 +491,7 @@ def hook(
     host: Annotated[
         str,
         typer.Option("--host", help="Agent host identifier (claude_code, codex, gemini_cli, agy)."),
-    ] = agent_host.HostId.CLAUDE_CODE.value,
+    ] = HostId.CLAUDE_CODE.value,
 ) -> None:
     """What every agent host's hook runs (installed as ``mycelium-hook``,
     which starts faster). Reads the hook's payload on stdin."""
@@ -515,17 +517,22 @@ def hook_command() -> str:
 
 
 def wanted_hooks(
-    adapter: agent_host.AgentHostAdapter, executable: str, *, relay: bool = False
+    adapter: AgentHostAdapter, executable: str, *, relay: bool = False
 ) -> dict[str, Any]:
     """The hooks a host is to have, by event, from the one table its adapter
     holds. An adapter puts options after what it is given, so it is given the
-    executable quoted."""
-    return adapter.hooks_config(shlex.quote(executable), relay=relay)
+    executable quoted, and each option in the one spelling
+    :mod:`~mycelium_cli.hook_entry` reads back."""
+    return adapter.hooks_config(
+        shlex.quote(executable),
+        relay=hook_entry.RELAY_FLAG if relay else None,
+        boundary=hook_entry.Mode.BOUNDARY,
+    )
 
 
 def hooks_block(executable: str, *, relay: bool = False) -> dict[str, list[dict[str, Any]]]:
     """:func:`wanted_hooks` for Claude Code."""
-    claude = agent_host.get_host(agent_host.HostId.CLAUDE_CODE.value)
+    claude = discovery.get_host(HostId.CLAUDE_CODE.value)
     return wanted_hooks(claude, executable, relay=relay)
 
 
@@ -553,7 +560,7 @@ def _modes(entries: Any, executable: str) -> set[hook_entry.Mode | None]:
 
 
 def read_hooks(
-    document: dict[str, Any], adapter: agent_host.AgentHostAdapter, executable: str
+    document: dict[str, Any], adapter: AgentHostAdapter, executable: str
 ) -> dict[str, list[hook_entry.HookCommand | None]]:
     """What the entries of a host's settings that name ``mycelium-hook`` run,
     by event; None for one whose form this CLI does not write, which does
@@ -599,7 +606,7 @@ def _switch_relay(entries: Any, executable: str, *, on: bool) -> bool:
 
 def merge_host_hooks(
     document: dict[str, Any],
-    adapter: agent_host.AgentHostAdapter,
+    adapter: AgentHostAdapter,
     executable: str,
     *,
     relay: bool | None = None,
@@ -642,17 +649,17 @@ def merge_hooks(
     settings: dict[str, Any], executable: str, *, relay: bool | None = None
 ) -> list[str]:
     """:func:`merge_host_hooks` for Claude Code."""
-    claude = agent_host.get_host(agent_host.HostId.CLAUDE_CODE.value)
+    claude = discovery.get_host(HostId.CLAUDE_CODE.value)
     return merge_host_hooks(settings, claude, executable, relay=relay)
 
 
-def host_settings_path(adapter: agent_host.AgentHostAdapter) -> Path:
+def host_settings_path(adapter: AgentHostAdapter) -> Path:
     """The file the host reads its hooks from."""
     paths = {
-        agent_host.HostId.CLAUDE_CODE.value: "~/.claude/settings.json",
-        agent_host.HostId.CODEX.value: "~/.codex/hooks.json",
-        agent_host.HostId.GEMINI_CLI.value: "~/.gemini/settings.json",
-        agent_host.HostId.AGY.value: "~/.gemini/config/hooks.json",
+        HostId.CLAUDE_CODE.value: "~/.claude/settings.json",
+        HostId.CODEX.value: "~/.codex/hooks.json",
+        HostId.GEMINI_CLI.value: "~/.gemini/settings.json",
+        HostId.AGY.value: "~/.gemini/config/hooks.json",
     }
     return Path(paths.get(adapter.host_id, "~/.claude/settings.json")).expanduser()
 
@@ -700,7 +707,7 @@ def install_hooks(
             "--host",
             help="Agent host to configure (claude_code, codex, gemini_cli, agy).",
         ),
-    ] = agent_host.HostId.CLAUDE_CODE.value,
+    ] = HostId.CLAUDE_CODE.value,
     settings_path: Annotated[
         Path | None,
         typer.Option(
@@ -732,8 +739,8 @@ def install_hooks(
     Run it again after upgrading the CLI: a new release can read a new event.
     `mycelium doctor` says when it is due."""
     try:
-        adapter = agent_host.get_host(host)
-    except agent_host.UnknownHostError as exc:
+        adapter = discovery.get_host(host)
+    except discovery.UnknownHostError as exc:
         raise CLIError(str(exc)) from exc
     command = hook_command()
     path = settings_path.expanduser() if settings_path else host_settings_path(adapter)

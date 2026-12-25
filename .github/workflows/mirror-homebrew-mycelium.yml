@@ -3,10 +3,11 @@
 # public mirror used by `brew tap angleto/mycelium`; the monorepo is the
 # source of truth for the formula template.
 #
-# The committed `Formula/mycelium-cli.rb` is a TEMPLATE with `__TAG__` and
-# `__SHA256__` placeholders. This workflow builds the CLI's sdist from the
-# tag, publishes it as an asset of the tap repo's release for that tag, and
-# resolves the placeholders against that file. Only then does it push the
+# The committed `Formula/mycelium-cli.rb` is a TEMPLATE with placeholders for
+# the tag and the digests. This workflow builds two sdists from the tag, the
+# CLI's and that of the package it depends on (agent-harness-adapters, on no
+# index), publishes them as assets of the tap repo's release for that tag, and
+# resolves the placeholders against those files. Only then does it push the
 # rendered formula to the tap, so the formula never names an asset that is
 # not there yet. The formula downloads from the tap, never from this repo:
 # packaging/homebrew-mycelium/bin/render-formula says why.
@@ -32,7 +33,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to mirror (e.g. 2.4.0). Defaults to the latest release tag."
+        # A tag from before agent-harness-adapters (2.6 and earlier) has no such
+        # package to build: mirror it with the workflow of its own tag (--ref).
+        description: "Tag to mirror (e.g. 2.7.0). Defaults to the latest release tag."
         required: false
       message:
         description: "Override commit message to use in the tap repo"
@@ -82,42 +85,51 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
 
-      - name: Build the CLI sdist
+      - name: Build the two sdists
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           uv build --sdist cli -o dist
+          uv build --sdist agent-harness-adapters -o dist
           # The name carries the version hatch-vcs read: anything but the tag
           # means the build did not happen on the tag.
-          test -s "dist/mycelium_cli-${TAG}.tar.gz" || {
-            echo "::error::expected dist/mycelium_cli-${TAG}.tar.gz, got: $(ls dist)"
-            exit 1
-          }
+          for sdist in mycelium_cli agent_harness_adapters; do
+            test -s "dist/${sdist}-${TAG}.tar.gz" || {
+              echo "::error::expected dist/${sdist}-${TAG}.tar.gz, got: $(ls dist)"
+              exit 1
+            }
+          done
 
-      - name: Install the sdist outside git and run it
+      - name: Install the sdists outside git and run the CLI
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           NO_COLOR: "1"
           TERM: dumb
         run: |
           set -euo pipefail
-          # What brew does: build and install from the sdist alone, with no
-          # git checkout around it to read a version from.
+          # What brew does: build and install from the sdists alone, with no
+          # git checkout around them to read a version from.
           smoke="${RUNNER_TEMP}/sdist-smoke"
           mkdir -p "${smoke}"
-          cp "dist/mycelium_cli-${TAG}.tar.gz" "${smoke}/"
+          cp "dist/mycelium_cli-${TAG}.tar.gz" "dist/agent_harness_adapters-${TAG}.tar.gz" "${smoke}/"
           cd "${smoke}"
           uv venv --python 3.12 venv
-          VIRTUAL_ENV="${smoke}/venv" uv pip install "./mycelium_cli-${TAG}.tar.gz"
+          # Both by their file: asked of an index, the name of a package that is
+          # on none would be whoever's took it.
+          VIRTUAL_ENV="${smoke}/venv" uv pip install \
+            "./mycelium_cli-${TAG}.tar.gz" "./agent_harness_adapters-${TAG}.tar.gz"
           got=$(venv/bin/mycelium --version)
           echo "${got}"
           [[ "${got}" == *"mycelium-cli ${TAG}"* ]] || {
             echo "::error::the installed CLI reports '${got}', expected mycelium-cli ${TAG}"
             exit 1
           }
+          # The hook answers 0 whatever happens to it, so it is asked for an
+          # adapter by name: the package is there and finds its modules.
+          venv/bin/python -I -c 'from agent_harness_adapters import discovery; discovery.get_host("claude_code")'
 
-      - name: Publish the sdist on the tap release
+      - name: Publish the sdists on the tap release
         env:
           TAG: ${{ steps.tag.outputs.tag }}
           GH_TOKEN: ${{ secrets.TAP_PUSH_TOKEN }}
@@ -128,34 +140,37 @@ jobs:
             exit 1
           fi
           tap=angleto/homebrew-mycelium
-          asset="mycelium_cli-${TAG}.tar.gz"
+          if ! gh release view "${TAG}" --repo "${tap}" >/dev/null 2>&1; then
+            gh release create "${TAG}" --repo "${tap}" \
+              --title "mycelium-cli ${TAG}" \
+              --notes "Source distributions of mycelium-cli ${TAG} and of the package it depends on, installed by Formula/mycelium-cli.rb."
+          fi
+          published=$(gh release view "${TAG}" --repo "${tap}" --json assets -q '.assets[].name')
           # A published asset is never replaced: whoever installed the tag
           # already checked its sha256. A re-run (workflow_dispatch on a tag
           # already mirrored) takes the bytes that are published and renders
           # against those, so the formula always matches what brew downloads.
-          if gh release view "${TAG}" --repo "${tap}" --json assets -q '.assets[].name' 2>/dev/null \
-              | grep -qx "${asset}"; then
-            echo "${asset} is already published on ${tap} ${TAG}: rendering against it."
-            rm -f "dist/${asset}"
-            gh release download "${TAG}" --repo "${tap}" --pattern "${asset}" --dir dist
-          elif gh release view "${TAG}" --repo "${tap}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "dist/${asset}" --repo "${tap}"
-          else
-            gh release create "${TAG}" "dist/${asset}" --repo "${tap}" \
-              --title "mycelium-cli ${TAG}" \
-              --notes "Source distribution of mycelium-cli ${TAG}, installed by Formula/mycelium-cli.rb."
-          fi
+          for asset in "mycelium_cli-${TAG}.tar.gz" "agent_harness_adapters-${TAG}.tar.gz"; do
+            if grep -qx "${asset}" <<<"${published}"; then
+              echo "${asset} is already published on ${tap} ${TAG}: rendering against it."
+              rm -f "dist/${asset}"
+              gh release download "${TAG}" --repo "${tap}" --pattern "${asset}" --dir dist
+            else
+              gh release upload "${TAG}" "dist/${asset}" --repo "${tap}"
+            fi
+          done
 
-      - name: Render formula (resolve __TAG__ + __SHA256__)
+      - name: Render formula (resolve its placeholders)
         env:
           TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
-          packaging/homebrew-mycelium/bin/render-formula "${TAG}" "dist/mycelium_cli-${TAG}.tar.gz" --in-place
+          packaging/homebrew-mycelium/bin/render-formula "${TAG}" \
+            "dist/mycelium_cli-${TAG}.tar.gz" "dist/agent_harness_adapters-${TAG}.tar.gz" --in-place
           # Sanity: placeholders must be gone now.
-          if grep -qE '__TAG__|__SHA256__' packaging/homebrew-mycelium/Formula/mycelium-cli.rb; then
+          if grep -qE '__[A-Z][A-Z0-9_]*__' packaging/homebrew-mycelium/Formula/mycelium-cli.rb; then
             echo "::error::render-formula left placeholders unresolved"
-            grep -nE '__TAG__|__SHA256__' packaging/homebrew-mycelium/Formula/mycelium-cli.rb
+            grep -nE '__[A-Z][A-Z0-9_]*__' packaging/homebrew-mycelium/Formula/mycelium-cli.rb
             exit 1
           fi
 

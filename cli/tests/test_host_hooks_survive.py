@@ -33,14 +33,18 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+import agent_harness_adapters
 import mycelium_cli
+from agent_harness_adapters import discovery
+from agent_harness_adapters.vocabulary import HookEventKind, HostId
 from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
-from mycelium_cli.agent_host import HookEventKind, HookState, HostId
+from mycelium_cli.agent_host import HookState
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_core.models.agent_session import HostCapability, missing_capabilities
 
 _PACKAGE = Path(mycelium_cli.__file__).resolve().parent
+_ADAPTERS = Path(agent_harness_adapters.__file__).resolve().parent
 
 
 @pytest.fixture(autouse=True)
@@ -113,7 +117,7 @@ def test_the_agy_hooks_sit_under_a_hook_name_beside_the_persons_own(tmp_path: Pa
     assert written["lint"] == theirs["lint"]
     assert set(written) == {"lint", "mycelium"}
     ours = written["mycelium"]
-    assert set(ours) == agent_host.get_host("agy").hook_events
+    assert set(ours) == discovery.get_host("agy").hook_events
     for event, entries in ours.items():
         assert event in _AGY_FLAT | _AGY_GROUPED
         handlers = entries[0]["hooks"] if event in _AGY_GROUPED else entries
@@ -125,7 +129,7 @@ def test_the_agy_hooks_sit_under_a_hook_name_beside_the_persons_own(tmp_path: Pa
 
 def test_the_gemini_timeouts_are_milliseconds(tmp_path: Path) -> None:
     hooks = _install("gemini_cli", tmp_path / "settings.json")["hooks"]
-    assert set(hooks) == agent_host.get_host("gemini_cli").hook_events
+    assert set(hooks) == discovery.get_host("gemini_cli").hook_events
     assert set(hooks) <= _GEMINI_EVENTS
     for event, entries in hooks.items():
         assert 5_000 <= entries[0]["hooks"][0]["timeout"] <= 60_000, event
@@ -133,14 +137,14 @@ def test_the_gemini_timeouts_are_milliseconds(tmp_path: Path) -> None:
 
 def test_codex_is_configured_for_the_events_it_has(tmp_path: Path) -> None:
     hooks = _install("codex", tmp_path / "hooks.json")["hooks"]
-    assert set(hooks) == agent_host.get_host("codex").hook_events
+    assert set(hooks) == discovery.get_host("codex").hook_events
     assert set(hooks) <= _CODEX_EVENTS
     for event, entries in hooks.items():
         assert 5 <= entries[0]["hooks"][0]["timeout"] <= 60, event  # seconds
 
 
 def test_an_interrupted_codex_turn_is_the_persons() -> None:
-    parsed = agent_host.get_host("codex").parse_hook(
+    parsed = discovery.get_host("codex").parse_hook(
         {"hook_event_name": "Interrupt", "session_id": "cx-1", "turn_id": "t-1", "cwd": "/w"}
     )
     assert (parsed.kind, parsed.attention) == (HookEventKind.ATTENTION, "your_turn")
@@ -156,11 +160,12 @@ def test_an_interrupted_codex_turn_is_the_persons() -> None:
 def _hook_with_adapter(
     tmp_path: Path, broken: str, body: str, *, host: str
 ) -> subprocess.CompletedProcess[str]:
-    """The real entry point in its own interpreter, on a copy of the package
-    whose ``broken`` adapter starts with ``body``."""
+    """The real entry point in its own interpreter, on a copy of the two
+    packages in which the ``broken`` adapter is ``body``."""
     root = tmp_path / "pkg"
-    shutil.copytree(_PACKAGE, root / "mycelium_cli", ignore=shutil.ignore_patterns("__pycache__"))
-    adapter = root / "mycelium_cli" / "hosts" / f"{broken}.py"
+    for package in (_PACKAGE, _ADAPTERS):
+        shutil.copytree(package, root / package.name, ignore=shutil.ignore_patterns("__pycache__"))
+    adapter = root / _ADAPTERS.name / "hosts" / f"{broken}.py"
     adapter.write_text(f"{body}\n", encoding="utf-8")
     payload = {"hook_event_name": "Notification", "session_id": "s-1", "cwd": str(tmp_path)}
     return subprocess.run(  # noqa: S603 - this interpreter, on a copy of our own package
@@ -217,8 +222,8 @@ def test_a_host_does_not_wait_for_the_adapter_of_another(tmp_path: Path) -> None
 
 def test_an_adapter_that_exits_is_recorded_and_the_others_load(tmp_path: Path) -> None:
     (tmp_path / "quits.py").write_text("raise SystemExit(2)\n", encoding="utf-8")
-    shutil.copy(_PACKAGE / "hosts" / "agy.py", tmp_path / "agy.py")
-    found = agent_host.discover_hosts(hosts_dir=tmp_path, entry_points_group=None)
+    shutil.copy(_ADAPTERS / "hosts" / "agy.py", tmp_path / "agy.py")
+    found = discovery.discover_hosts(hosts_dir=tmp_path, entry_points_group=None)
     assert set(found.adapters) == {"agy"}
     assert [Path(e.source).name for e in found.errors] == ["quits.py"]
 
@@ -226,7 +231,7 @@ def test_an_adapter_that_exits_is_recorded_and_the_others_load(tmp_path: Path) -
 def test_a_keyboard_interrupt_is_not_an_adapters_fault(tmp_path: Path) -> None:
     (tmp_path / "ctrl_c.py").write_text("raise KeyboardInterrupt\n", encoding="utf-8")
     with pytest.raises(KeyboardInterrupt):
-        agent_host.discover_hosts(hosts_dir=tmp_path, entry_points_group=None)
+        discovery.discover_hosts(hosts_dir=tmp_path, entry_points_group=None)
 
 
 # ---------------------------------------------------------------------------
@@ -345,7 +350,7 @@ def test_only_the_tail_of_a_transcript_is_read(agy: _Agy) -> None:
 
 @pytest.mark.parametrize("host", [h.value for h in HostId])
 def test_wake_is_missing_without_a_relay(host: str) -> None:
-    declared = agent_host.get_host(host).capabilities
+    declared = discovery.get_host(host).capabilities
     for accepts in (True, False):
         lacks = missing_capabilities(declared.declared(), accepts_messages=accepts) or []
         assert (HostCapability.WAKE in lacks) is (accepts is False or not declared.wake)
