@@ -8,22 +8,22 @@ ours" beside "the workspace's key, or ours": a workspace with an address and
 no key was sent the platform's key at that address (found on 23 December 2026,
 reviewing task e33caea7).
 
-Not covered: where a workspace's own address points. It is not checked here to
-be a public one.
+A workspace's own address is on the public internet: whoever administers a
+workspace would otherwise point the server at a machine of the network it runs
+in, and read the answer. It is judged when it is saved
+(:func:`require_public_address`), so the person is told, and again at every
+connection (``ai_providers.Endpoint``), because a name can answer differently
+later. The operator's address is not judged: it may be an internal gateway.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
+from mycelium_core.ai_providers import Endpoint, is_base
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
-
-
-@dataclass(frozen=True, slots=True)
-class Endpoint:
-    key: str = field(repr=False)
-    base_url: str
+from mycelium_core.outbound_http import OutboundRefused, resolve_public
 
 
 def endpoint(
@@ -33,9 +33,31 @@ def endpoint(
     the platform's. The workspace's key falls back to the platform's address,
     which is the provider's; the platform's key never leaves it, whatever is
     stored."""
-    if own_key:
-        return Endpoint(key=own_key, base_url=own_address or platform_address)
-    return Endpoint(key=platform_key, base_url=platform_address)
+    if own_key and own_address:
+        return Endpoint(key=own_key, base_url=own_address, public_only=True)
+    return Endpoint(key=own_key or platform_key, base_url=platform_address, public_only=False)
+
+
+async def require_public_address(address: str | None) -> None:
+    """Refuse an address of the workspace's own that a connection would refuse:
+    not https, not on the public internet, or no base for the path of a call.
+    The last is refused without repeating it, because a query may hold a key."""
+    if not address:
+        return
+    if not is_base(address):
+        raise DomainError(MessageCode.PROVIDER_ADDRESS_NOT_A_BASE)
+    refused = DomainError(MessageCode.PROVIDER_ADDRESS_NOT_PUBLIC, address=address)
+    try:
+        url = urlsplit(address)
+        host, port = url.hostname, url.port or 443
+    except ValueError as exc:  # a bracket left open, a port that is no number
+        raise refused from exc
+    if url.scheme != "https" or not host:
+        raise refused
+    try:
+        await resolve_public(host, port)
+    except OutboundRefused as exc:
+        raise refused from exc
 
 
 def require_key_with_address(

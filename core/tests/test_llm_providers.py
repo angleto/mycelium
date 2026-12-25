@@ -18,7 +18,7 @@ import pytest
 import respx
 from httpx import Response
 
-from mycelium_core.ai_providers import LocalLLM
+from mycelium_core.ai_providers import Endpoint, LocalLLM
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret
 from mycelium_core.db import admin_session, tenant_session
@@ -61,9 +61,10 @@ async def test_openai_llm_parses_text_and_usage() -> None:
             },
         )
     )
-    res = await OpenAILLM(api_key="sk-test", model="gpt-4o-mini").complete(
-        system="be brief", messages=[("user", "hello")]
-    )
+    res = await OpenAILLM(
+        Endpoint(key="sk-test", base_url="https://api.openai.com/v1", public_only=False),
+        model="gpt-4o-mini",
+    ).complete(system="be brief", messages=[("user", "hello")])
     assert res.text == "hi there"
     assert res.tokens_in == 11
     assert res.tokens_out == 5
@@ -87,9 +88,10 @@ async def test_anthropic_llm_parses_text_and_usage() -> None:
             },
         )
     )
-    res = await AnthropicLLM(api_key="ak-test", model="claude-3-5-haiku-latest").complete(
-        system="be brief", messages=[("user", "hello")]
-    )
+    res = await AnthropicLLM(
+        Endpoint(key="ak-test", base_url="https://api.anthropic.com", public_only=False),
+        model="claude-3-5-haiku-latest",
+    ).complete(system="be brief", messages=[("user", "hello")])
     assert res.text == "part one part two"
     assert res.tokens_in == 20
     assert res.tokens_out == 8
@@ -203,7 +205,7 @@ async def test_resolve_provider_scaleway_byok_reuses_openai_client() -> None:
     # Scaleway is OpenAI-compatible -> reuse OpenAILLM with the Scaleway URL.
     assert isinstance(provider, OpenAILLM)
     assert provider.model_id == "mistral-small-3.2-24b-instruct-2506"
-    assert provider._base_url == get_settings().scaleway_base_url.rstrip("/")
+    assert provider._at.url("") == get_settings().scaleway_base_url.rstrip("/")
     assert basis is CostBasis.byok
 
 
@@ -228,7 +230,7 @@ async def test_resolve_provider_per_row_base_url_override() -> None:
     async with admin_session() as s:
         a = await signup(s, email=_email(), password="pw-strong-123", org_name="LLM")
     org, user = a.org_id, a.user_id
-    custom = "https://api.scaleway.ai/proj-1234/v1"
+    custom = "https://8.8.8.8/proj-1234/v1"  # a public address, asked of no resolver
     async with tenant_session(str(org), str(user)) as s:
         await llm_resolver.set_org_llm_provider(
             s,
@@ -241,7 +243,7 @@ async def test_resolve_provider_per_row_base_url_override() -> None:
         )
         provider, _ = await llm_resolver.resolve_provider(s, org)
     assert isinstance(provider, OpenAILLM)
-    assert provider._base_url == custom
+    assert provider._at.base_url == custom
 
 
 @respx.mock

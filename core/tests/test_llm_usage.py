@@ -13,7 +13,7 @@ import pytest
 import respx
 from httpx import Response
 
-from mycelium_core.ai_providers import LLMResult
+from mycelium_core.ai_providers import Endpoint, LLMResult
 from mycelium_core.llm_anthropic import AnthropicLLM
 from mycelium_core.llm_openai import OpenAILLM
 
@@ -26,9 +26,9 @@ async def _openai(usage: dict[str, object], **kw: str) -> LLMResult:
                 200, json={"choices": [{"message": {"content": "ok"}}], "usage": usage}
             )
         )
-        return await OpenAILLM(api_key="k", model="gpt-6-luna", base_url=base).complete(
-            system=None, messages=[("user", "hi")]
-        )
+        return await OpenAILLM(
+            Endpoint(key="k", base_url=base, public_only=False), model="gpt-6-luna"
+        ).complete(system=None, messages=[("user", "hi")])
 
 
 async def _anthropic(usage: dict[str, object]) -> LLMResult:
@@ -38,9 +38,10 @@ async def _anthropic(usage: dict[str, object]) -> LLMResult:
                 200, json={"content": [{"type": "text", "text": "ok"}], "usage": usage}
             )
         )
-        return await AnthropicLLM(api_key="k", model="claude-haiku-5-5").complete(
-            system=None, messages=[("user", "hi")]
-        )
+        return await AnthropicLLM(
+            Endpoint(key="k", base_url="https://api.anthropic.com", public_only=False),
+            model="claude-haiku-5-5",
+        ).complete(system=None, messages=[("user", "hi")])
 
 
 async def test_openai_cached_and_written_tokens_are_not_full_price_input() -> None:

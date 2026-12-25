@@ -52,7 +52,11 @@ Measured at 2.6 062028bc:
 - **Key and address are chosen together** (`services/provider_endpoint`): the
   platform's key goes only to the address the operator configured, and is
   charged on its provider's list whatever gateway that address is. A
-  workspace's own address comes with its own key.
+  workspace's own address comes with its own key, and is reached through
+  `outbound_http.PublicOnlyTransport` alone (2026-12-25, task 07f3ba84):
+  https, on the public internet, and with no query or fragment to swallow the
+  path of a call, judged when it is saved and at every connection. The
+  operator's may be a gateway on its own network.
 - **A failed key probe says what failed**: the key, the model, or neither.
 
 ## Consequences

@@ -14,9 +14,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from urllib.parse import urlsplit
 
-import httpx
-
-from mycelium_core.ai_providers import LLMResult
+from mycelium_core.ai_providers import Endpoint, LLMResult
 
 #: The hosts whose calls a price list covers. An OpenAI-compatible server of
 #: the workspace's own, or a regional host with a surcharge, is not among
@@ -29,17 +27,15 @@ class OpenAILLM:
 
     def __init__(
         self,
+        at: Endpoint,
         *,
-        api_key: str,
         model: str,
-        base_url: str = "https://api.openai.com/v1",
         max_tokens: int | None = None,
         timeout: float = 60.0,
         provider_id: str | None = None,
     ) -> None:
-        self._api_key = api_key
+        self._at = at
         self._model = model
-        self._base_url = base_url.rstrip("/")
         # Optional output cap. Used by the fail-closed key probe to keep the
         # validation call minimal; ``None`` leaves it unset (provider default).
         self._max_tokens = max_tokens
@@ -54,7 +50,7 @@ class OpenAILLM:
     def provider_id(self) -> str | None:
         """Whose price list a call is on: the one stated by whoever built the
         client, else the one of a known host (:data:`_PRICED_HOSTS`)."""
-        return self._provider_id or _PRICED_HOSTS.get(urlsplit(self._base_url).hostname or "")
+        return self._provider_id or _PRICED_HOSTS.get(urlsplit(self._at.base_url).hostname or "")
 
     async def complete(
         self, *, system: str | None, messages: Sequence[tuple[str, str]]
@@ -72,12 +68,12 @@ class OpenAILLM:
         if self._max_tokens is not None:
             # OpenAI deprecated ``max_tokens`` and its reasoning models reject
             # it; other servers of this API may know only that name.
-            host = urlsplit(self._base_url).hostname or ""
+            host = urlsplit(self._at.base_url).hostname or ""
             is_openai = host == "api.openai.com" or host.endswith(".api.openai.com")
             payload["max_completion_tokens" if is_openai else "max_tokens"] = self._max_tokens
-        headers = {"Authorization": f"Bearer {self._api_key}"}
-        async with httpx.AsyncClient(timeout=self._timeout) as cx:
-            r = await cx.post(f"{self._base_url}/chat/completions", json=payload, headers=headers)
+        headers = {"Authorization": f"Bearer {self._at.key}"}
+        async with self._at.client(timeout=self._timeout) as cx:
+            r = await cx.post(self._at.url("/chat/completions"), json=payload, headers=headers)
             r.raise_for_status()
             data = r.json()
         choices = data.get("choices") or []

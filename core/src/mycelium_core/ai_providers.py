@@ -12,8 +12,54 @@ capture is not.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
+
+import httpx
+
+from mycelium_core.outbound_http import OutboundRefused, PublicOnlyTransport
+
+
+def is_base(address: str) -> bool:
+    """Whether a path can be added to the end of ``address``. After a "?" or a
+    "#" it would be part of the query or of the fragment, and the request would
+    go to whatever path comes before."""
+    return "?" not in address and "#" not in address
+
+
+@dataclass(frozen=True, slots=True)
+class Endpoint:
+    """Where a hosted model is called, with which key, and what the address
+    may be. ``services.provider_endpoint`` is the one place that makes them.
+
+    Every hosted client takes one and opens its connections with
+    :meth:`client`, so none can reach an address a workspace chose without the
+    check: ``public_only`` has no default, and whoever builds one says who
+    chose the address."""
+
+    key: str = field(repr=False)
+    base_url: str
+    public_only: bool
+
+    def url(self, path: str) -> str:
+        """``path`` under this address, the one place that joins them. A
+        workspace's address that is no base is refused here too, though it is
+        when saved: the row may be older than the check."""
+        if self.public_only and not is_base(self.base_url):
+            raise OutboundRefused("the address holds a query or a fragment")
+        return self.base_url.rstrip("/") + path
+
+    def client(self, *, timeout: float) -> httpx.AsyncClient:
+        """An HTTP client for this address. A workspace's own is reached over
+        https and only on the public internet, resolved once and pinned; the
+        operator's is reached as configured, an internal gateway included.
+        Neither follows a redirect, which would be an address nobody chose."""
+        return httpx.AsyncClient(
+            timeout=timeout,
+            transport=PublicOnlyTransport() if self.public_only else None,
+            trust_env=not self.public_only,
+            follow_redirects=False,
+        )
 
 
 @dataclass(frozen=True)

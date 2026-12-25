@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
@@ -86,6 +87,23 @@ async def test_embedder_provider_endpoints_roundtrip() -> None:
 
         models = (await c.get("/embedder-provider/scaleway/models", headers=h)).json()
         assert "qwen3-embedding-8b" in models["models"]
+
+
+@pytest.mark.parametrize("route", ["/llm-provider", "/embedder-provider"])
+async def test_an_address_inside_the_network_is_refused_and_not_stored(route: str) -> None:
+    """Every address it refuses: ``core/tests/test_platform_key_address.py``."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        h = await _signup(c)
+        put = await c.put(
+            route,
+            headers=h,
+            json={"provider": "scaleway", "base_url": "https://10.0.0.5/v1", "api_key": "k"},
+        )
+        assert put.status_code == 400, put.text
+        assert put.json()["code"] == "provider.address_not_public"
+        assert "public" in put.json()["detail"]
+        got = (await c.get(route, headers=h)).json()
+        assert got["base_url"] is None and got["has_key"] is False
 
 
 async def test_provider_endpoint_requires_workspace_header() -> None:
