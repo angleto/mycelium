@@ -190,6 +190,7 @@ export const it: Catalog = {
     title: 'Vai a / cerca',
     placeholder: 'Cerca per titolo o incolla un codice (es. 66c5d15d)…',
     noResults: 'Nessun risultato',
+    codeFailed: 'Non è stato possibile cercare questo codice. Scrivilo di nuovo per riprovare.',
     hint: 'Digita per cercare, o incolla un codice task/nota',
     count_one: '{{count}} risultato',
     count_other: '{{count}} risultati',

@@ -191,6 +191,7 @@ export const en = {
     title: 'Go to / search',
     placeholder: 'Search by title or paste a code (e.g. 66c5d15d)…',
     noResults: 'No results',
+    codeFailed: 'This code could not be looked up. Type it again to retry.',
     hint: 'Type to search, or paste a task / note code',
     count_one: '{{count}} result',
     count_other: '{{count}} results',

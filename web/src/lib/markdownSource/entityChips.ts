@@ -6,12 +6,14 @@ import i18n from '../../i18n'
 import {
   findAtRefs,
   getCachedLookup,
+  lookupIsFresh,
   lookupPrefix,
   RESOLVE_ID,
   type AtKind,
   type LookupMatch,
   type LookupOpts,
   type LookupOut,
+  watchLookups,
 } from '../prefixLookup'
 
 // Clickable chips for an `@` reference (`@91cf6aaa`, ADR-0096). The
@@ -231,21 +233,31 @@ export function chipVersionOf(state: EditorState): unknown {
 }
 
 /** Warms the shared lookup cache for every prefix in the document and feeds
- *  each answer back in. One request per distinct prefix per editor. */
+ *  each answer back in: one request per distinct prefix per editor, and one
+ *  more each time the tasks move, for the prefixes that name one. */
 const resolverPump = ViewPlugin.fromClass(
   class {
     private requested = new Set<string>()
     // Explicit field: this project builds with ``erasableSyntaxOnly``, which
     // rules out a parameter property.
     private readonly view: EditorView
+    private readonly stop: () => void
 
     constructor(view: EditorView) {
       this.view = view
+      this.stop = watchLookups(() => {
+        this.requested.clear()
+        this.pump()
+      })
       this.pump()
     }
 
     update(u: ViewUpdate) {
       if (u.docChanged) this.pump()
+    }
+
+    destroy() {
+      this.stop()
     }
 
     private pump() {
@@ -254,7 +266,7 @@ const resolverPump = ViewPlugin.fromClass(
       for (const h of st.hits) {
         if (h.kind === 'tag') continue
         const key = hitKey(h)
-        if (this.requested.has(key) || st.resolved.has(key)) continue
+        if (this.requested.has(key)) continue
         this.requested.add(key)
         const deliver = (res: LookupOut | null) => {
           // The view may be gone by the time a lookup answers; dispatching
@@ -268,9 +280,16 @@ const resolverPump = ViewPlugin.fromClass(
           }
         }
         const opts = hitLookupOpts(h.kind)
-        const cached = getCachedLookup(h.prefix, opts)
-        if (cached) deliver(cached)
-        else void lookupPrefix(h.prefix, opts).then(deliver).catch(() => {})
+        // Never from here directly: this runs inside an update of the view,
+        // which refuses a dispatch, and the answer was lost.
+        const known = getCachedLookup(h.prefix, opts)
+        if (known) queueMicrotask(() => deliver(known))
+        if (known && lookupIsFresh(h.prefix, opts)) continue
+        void lookupPrefix(h.prefix, opts)
+          .then((res) => {
+            if (res || !known) deliver(res)
+          })
+          .catch(() => {})
       }
     }
   },

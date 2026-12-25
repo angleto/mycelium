@@ -41,6 +41,7 @@ vi.mock('../lib/prefixLookup', () => ({
 vi.mock('../lib/recents', () => ({ resolveRecents: async () => [], pushRecent: vi.fn() }))
 vi.mock('../lib/open', () => ({ openEntity: vi.fn(), targetOfPath: () => null }))
 
+import { lookupPrefix } from '../lib/prefixLookup'
 import { CommandPalette } from './CommandPalette'
 import { ModalShell } from './ModalShell'
 
@@ -127,6 +128,21 @@ describe('CommandPalette order', () => {
     expect(titles[0]).toBe('The note')
     expect(titles.length).toBe(26) // nothing cut at 20
     expect(titles.slice(1).every((t) => t.startsWith('task '))).toBe(true)
+  })
+
+  // Seen failing before the palette caught it: it said "No results" for a code
+  // it had not been able to ask about, and the rejection reached the window.
+  it('says a code could not be looked up, instead of that nothing has it', async () => {
+    serverHits = []
+    vi.mocked(lookupPrefix).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await typeQuery('dddd1111')
+    expect(document.querySelector('.cmdk__empty')?.textContent).toBe(i18n.t('cmdk.codeFailed'))
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    })
+    vi.mocked(lookupPrefix).mockResolvedValueOnce(null)
+    await typeQuery('dddd2222')
+    expect(document.querySelector('.cmdk__empty')?.textContent).toBe(i18n.t('cmdk.codeFailed'))
   })
 
   it('mixes tasks and notes in the order of the server', async () => {

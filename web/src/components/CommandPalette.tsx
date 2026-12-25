@@ -113,7 +113,8 @@ export function CommandPalette() {
   const [idLookup, setIdLookup] = useState<{
     prefix: string
     matches: LookupMatch[]
-  }>({ prefix: '', matches: [] })
+    failed: boolean
+  }>({ prefix: '', matches: [], failed: false })
   // Server-side task and note hits in the server's order, keyed by the
   // query they resolved for (same staleness guard as idLookup). ``total``
   // counts the raw hits fetched so far, which is the next page's offset;
@@ -154,7 +155,7 @@ export function CommandPalette() {
     setLastOpen(open)
     setQ('')
     setSel(0)
-    setIdLookup({ prefix: '', matches: [] })
+    setIdLookup({ prefix: '', matches: [], failed: false })
     setServer({ q: '', total: 0, hits: [], more: false })
     setRecent([])
   }
@@ -191,9 +192,13 @@ export function CommandPalette() {
     const s = q.trim().toLowerCase()
     if (!isPrefixCandidate(s)) return
     let active = true
-    void lookupPrefix(s, { ...RESOLVE_ID, kinds: ['task', 'note'] }).then((res) => {
-      if (active) setIdLookup({ prefix: s, matches: res?.matches ?? [] })
-    })
+    // The row shows the task's state, so it is read each time it is asked for.
+    // A code nothing has is an answer; no answer is a failure, and says so.
+    void lookupPrefix(s, { ...RESOLVE_ID, kinds: ['task', 'note'], refresh: true })
+      .catch(() => null)
+      .then((res) => {
+        if (active) setIdLookup({ prefix: s, matches: res?.matches ?? [], failed: !res })
+      })
     return () => {
       active = false
     }
@@ -403,7 +408,11 @@ export function CommandPalette() {
           )}
           {rows.length === 0 && (
             <li className="cmdk__empty">
-              {q.trim() ? t('cmdk.noResults') : t('cmdk.hint')}
+              {!needle
+                ? t('cmdk.hint')
+                : idLookup.failed && idLookup.prefix === needle.toLowerCase()
+                  ? t('cmdk.codeFailed')
+                  : t('cmdk.noResults')}
             </li>
           )}
         </ul>

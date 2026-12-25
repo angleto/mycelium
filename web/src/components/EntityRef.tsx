@@ -1,7 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatAtRef } from '../lib/prefixLookup'
-import { cachedTarget, resolveTarget, type RefKind, type Resolved, type Target } from '../lib/entityTargets'
+import {
+  cachedTarget,
+  resolveTarget,
+  type RefKind,
+  type Resolved,
+  type Target,
+  watchTarget,
+} from '../lib/entityTargets'
 import { openEntity } from '../lib/open'
 import { PinButton } from './PinButton'
 
@@ -138,15 +145,17 @@ function useTarget(code: string, kind: RefKind | null): Resolved {
   }))
   const res = got.key === key ? got.res : cachedTarget(code, kind)
   useEffect(() => {
-    if (res !== undefined) return
     let alive = true
-    void resolveTarget(code, kind).then((t) => {
-      if (alive) setGot({ key, res: t })
+    const stop = watchTarget(code, kind, () => {
+      void resolveTarget(code, kind).then((t) => {
+        if (alive) setGot({ key, res: t })
+      })
     })
     return () => {
       alive = false
+      stop()
     }
-  }, [key, code, kind, res])
+  }, [key, code, kind])
   return res
 }
 

@@ -2,11 +2,13 @@ import { api, workspaceHeader } from '../api/client'
 import { routeForMention } from './mentions'
 import {
   getCachedLookup,
+  lookupIsFresh,
   lookupPrefix,
   RESOLVE_ID,
   type LookupMatch,
   type LookupOpts,
   type LookupOut,
+  watchLookups,
 } from './prefixLookup'
 import { clearOnWorkspaceChange } from './tenantCache'
 
@@ -139,8 +141,8 @@ function matchTag(list: TagRow[], code: string): Target | null {
   }
 }
 
-/** What a reference resolves to, if it is already known: `undefined` when
- *  it has to be asked. */
+/** What a reference resolves to as far as is known, for the first frame:
+ *  `undefined` when nothing is. A task's may be out of date (watchTarget). */
 export function cachedTarget(code: string, kind: RefKind | null): Resolved {
   if (kind === 'user') return actorsNow ? matchUser(actorsNow, code) : undefined
   if (kind === 'tag') return tagsNow ? matchTag(tagsNow, code) : undefined
@@ -150,12 +152,34 @@ export function cachedTarget(code: string, kind: RefKind | null): Resolved {
 
 /**
  * What a reference names. ``code`` is the hex code for a task, a note or a
- * tag, and the handle for a person.
+ * tag, and the handle for a person. When the question fails, the last answer
+ * known, if there is one.
  */
 export async function resolveTarget(code: string, kind: RefKind | null): Promise<Target | null> {
   if (kind === 'user') return matchUser(await actorList(), code)
   if (kind === 'tag') return matchTag(await tagList(), code)
-  return fromLookup(await lookupPrefix(code, lookupOptsFor(kind)).catch(() => null))
+  const opts = lookupOptsFor(kind)
+  const out = await lookupPrefix(code, opts).catch(() => null)
+  return fromLookup(out ?? getCachedLookup(code, opts) ?? null)
+}
+
+/**
+ * Calls ``ask`` now if what ``cachedTarget`` gives is unknown or may be out of
+ * date, and again each time it becomes so. Returns the way to stop. The tag
+ * list and the actor directory are read once per workspace.
+ */
+export function watchTarget(code: string, kind: RefKind | null, ask: () => void): () => void {
+  if (kind === 'user' || kind === 'tag') {
+    if (cachedTarget(code, kind) === undefined) ask()
+    return () => {}
+  }
+  const opts = lookupOptsFor(kind)
+  const askIfStale = () => {
+    if (!lookupIsFresh(code, opts)) ask()
+  }
+  const stop = watchLookups(askIfStale)
+  askIfStale()
+  return stop
 }
 
 /** Fetch the tag list and the actor directory, once per workspace; resolves

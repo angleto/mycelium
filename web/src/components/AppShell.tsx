@@ -27,6 +27,7 @@ import { hms, activeElapsedSec, isPaused } from '../lib/time'
 import { useRunningTimers, refreshRunning } from '../lib/useRunningTimer'
 import { useEntityLinks } from '../lib/useEntityLinks'
 import { CommandPalette } from './CommandPalette'
+import { LookupWatch } from './LookupWatch'
 import { TodayBadge } from './TodayBadge'
 import { UpdateBanner } from './UpdateBanner'
 import { useFocus } from '../lib/focus'
@@ -390,6 +391,7 @@ function ModeChip({
 export function AppShell() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const session = useSession()
   const { me } = useMe()
   // Adopt the stored language once the profile loads, so the SPA opens in
   // the user's saved language (i18next itself does not persist) and the UI
@@ -572,6 +574,7 @@ export function AppShell() {
   return (
     <div className={'app' + (sidebarOpen ? ' app--sidebar-open' : '')}>
       <CommandPalette />
+      <LookupWatch workspaceId={session?.workspaceId ?? ''} />
       {/* Mounted at the shell, not per-route: a new deploy is a property
           of the app, not of the page you happen to be on. Renders nothing
           in the ordinary case (the watcher reloads silently when nothing
