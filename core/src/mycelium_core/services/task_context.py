@@ -1144,12 +1144,17 @@ async def _memory(
     actor_id: uuid.UUID,
     task: Task,
     given: set[uuid.UUID],
+    room: int,
 ) -> None:
     """The constraints and lessons the project's memory has for this task.
 
     Asked of the agent lane in the project, which brings the lessons that
     reach the whole workspace. A memory that cites this very task is left
-    out: it can only be about its state, which is read from its tables."""
+    out: it can only be about its state, which is read from its tables.
+
+    Not asked when the ``room`` the other sections leave holds no memory: the
+    search embeds its query, the slowest thing a context does, and what it
+    found was then left out for the budget (task 65eced25)."""
     ask = f"memory_search(query={short(task.title)}, channel_key='agent')"
     if not reader.may("memory:read"):
         draft.leave(ContextSection.memory, LeftOut.scope, ask)
@@ -1157,6 +1162,10 @@ async def _memory(
     tags = (await tasks_svc.tags_by_task(session, task_ids=[task.id])).get(task.id, [])
     project = next((t.id for t in tags if t.kind is TagKind.project), None)
     if project is None:
+        return
+    if room < _MIN_CUT_TOKENS:
+        if await memory_svc.lane_reaches(session, org_id=org_id, project_id=project):
+            draft.leave(ContextSection.memory, LeftOut.budget, ask)
         return
     hits, _meta = await memory_svc.retrieve_with_meta(
         session,
@@ -1576,6 +1585,10 @@ class _Assembly:
         ids = (self._draft.pieces[i].incoming_id for i in self._given)
         return {x for x in ids if x is not None}
 
+    def room(self) -> int:
+        """What the pieces given leave of the budget."""
+        return self._budget - self.tokens()
+
     def _room(self, *, listed: bool = False) -> int:
         """What is left of the budget with the list as it would be now, or
         less than nothing when it no longer fits. Every line of the list
@@ -1896,7 +1909,11 @@ async def _compose(
     given = await _handoff(session, draft, reader, org_id=org_id, task=task, sent_back=sent_back)
     await _incoming(session, draft, reader, task=task, lock=lock)
     next_step = await _state(session, draft, reader, actor_id=actor_id, task=task, state=state)
-    await _memory(session, draft, reader, org_id=org_id, actor_id=actor_id, task=task, given=given)
+    # Served last, so asked last, with the room the rest leaves it.
+    room = _Assembly(draft, reader, task=task, budget=budget).room()
+    await _memory(
+        session, draft, reader, org_id=org_id, actor_id=actor_id, task=task, given=given, room=room
+    )
 
     return _assemble(draft, reader, task=task, budget=budget, next_step=next_step)
 

@@ -40,6 +40,7 @@ import datetime as dt
 import enum
 import math
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, NoReturn
@@ -102,15 +103,23 @@ def waiting() -> ColumnElement[bool]:
 
 async def open_all(session: AsyncSession, *, task_id: uuid.UUID) -> list[TaskEscalation]:
     """The task's open escalations, one per reason, newest first."""
-    return list(
-        (
-            await session.execute(
-                select(TaskEscalation)
-                .where(TaskEscalation.task_id == task_id, TaskEscalation.resolved_at.is_(None))
-                .order_by(TaskEscalation.raised_at.desc(), TaskEscalation.id.desc())
-            )
-        ).scalars()
-    )
+    return (await open_of(session, task_ids=[task_id])).get(task_id, [])
+
+
+async def open_of(
+    session: AsyncSession, *, task_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, list[TaskEscalation]]:
+    """The open escalations of each task that has any, newest first."""
+    found: dict[uuid.UUID, list[TaskEscalation]] = {}
+    for e in (
+        await session.execute(
+            select(TaskEscalation)
+            .where(TaskEscalation.task_id.in_(task_ids), TaskEscalation.resolved_at.is_(None))
+            .order_by(TaskEscalation.raised_at.desc(), TaskEscalation.id.desc())
+        )
+    ).scalars():
+        found.setdefault(e.task_id, []).append(e)
+    return found
 
 
 async def open_for(session: AsyncSession, *, task_id: uuid.UUID) -> TaskEscalation | None:
@@ -972,11 +981,10 @@ async def waiting_for_a_person(
             )
         )
     ).all()
-    out: list[tuple[Task, list[str], bool]] = []
-    for task, person in rows:
-        reasons = [e.reason for e in await open_all(session, task_id=task.id)]
-        out.append((task, reasons, bool(person)))
-    return out
+    found = await open_of(session, task_ids=[task.id for task, _ in rows])
+    return [
+        (task, [e.reason for e in found.get(task.id, ())], bool(person)) for task, person in rows
+    ]
 
 
 async def count_waiting_for_a_person(

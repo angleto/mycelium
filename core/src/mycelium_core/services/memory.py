@@ -28,6 +28,7 @@ from sqlalchemy import (
     any_,
     cast,
     delete,
+    exists,
     func,
     or_,
     select,
@@ -895,6 +896,30 @@ async def recall_agent_lane(
         [h.blob for h in hits],
         snippet_chars=snippet_chars,
         include_tags=include_tags,
+    )
+
+
+async def lane_reaches(session: AsyncSession, *, org_id: uuid.UUID, project_id: uuid.UUID) -> bool:
+    """Whether the agent lane has any memory for the project: what a search
+    of it (:func:`retrieve_with_meta`) could find something in. A read of the
+    rows, with no query to embed."""
+    channel = await _resolve_channel_tag_id(
+        session, org_id=org_id, channel_tag_id=None, channel_key=AGENT_CHANNEL_KEY
+    )
+    return bool(
+        (
+            await session.execute(
+                select(
+                    exists().where(
+                        MemoryBlob.org_id == org_id,
+                        _project_pred(project_id),
+                        is_free_memory(),
+                        MemoryBlobTag.blob_id == MemoryBlob.id,
+                        MemoryBlobTag.tag_id == channel,
+                    )
+                )
+            )
+        ).scalar()
     )
 
 

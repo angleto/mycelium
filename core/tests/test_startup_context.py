@@ -26,7 +26,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 from test_session_resets import (  # type: ignore[import-not-found]
     PROJECT,
     _agent,
@@ -45,8 +45,10 @@ from test_task_close_check import (  # type: ignore[import-not-found]
     _Org,
     _org,
 )
+from test_task_context import _memory  # type: ignore[import-not-found]
 
 from mycelium_core.config import Settings, get_settings
+from mycelium_core.db import get_engine
 from mycelium_core.errors import DomainError, NotFoundError, UnprocessableError
 from mycelium_core.i18n import MessageCode, render
 from mycelium_core.models.dependency import DependencyType
@@ -470,6 +472,83 @@ async def test_no_memory_of_the_state_is_asked_for(monkeypatch: pytest.MonkeyPat
     await _start(o, project)
     assert asked == ["one constraint lesson"]
     assert "state" not in memory_svc.agent_lane_query("claude")
+
+
+async def test_the_memory_is_searched_only_for_a_task_that_leaves_it_room(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search embeds its query, the slowest thing a start does, and a
+    task with a long text leaves no room for what it finds. Seen failing on
+    the code that searched for every task it composed: six long tasks, a
+    search for each one composed, and no memory given."""
+    searched: list[str] = []
+    real = memory_svc.retrieve_with_meta
+
+    async def spy(*a: Any, **k: Any) -> Any:
+        searched.append(k["query"])
+        return await real(*a, **k)
+
+    monkeypatch.setattr(memory_svc, "retrieve_with_meta", spy)
+    o = await _org()
+    project = await _project(o)
+    await _memory(o, project, "SENTINEL-LESSON a pool of ten connections")
+    for i in range(6):
+        await _task(o, project, f"pool {i}", description="line of plan\n" * 800)
+    got = await _start(o, project)
+    assert got.task_ids
+    assert searched == []
+    assert "SENTINEL-LESSON" not in got.text
+    # It is said that the memory was left out, with the call that asks it.
+    assert got.text.count("memory_search(query=") == len(got.task_ids)
+
+    short = await _project(o, "short")
+    await _memory(o, short, "SENTINEL-LESSON a pool of ten connections")
+    await _task(o, short, "pool")
+    got = await _start(o, short)
+    assert searched == ["pool constraint lesson"]
+    assert "SENTINEL-LESSON" in got.text
+
+
+async def test_more_tasks_that_wait_cost_no_more_reads() -> None:
+    """Seen failing with the reasons of each task read by themselves: a
+    statement more for each task that waits."""
+    o = await _org()
+    project = await _project(o)
+    w = await o.worker("w")
+
+    async def ask_the_person() -> None:
+        asked = await _task(o, project, "asked")
+        async with o.session(AGENT, worker=w) as s:
+            await escalations_svc.escalate(
+                s,
+                org_id=o.org,
+                actor_id=o.user,
+                task_id=asked,
+                reason=EscalationReason.scope,
+                request=_request(),
+                worker_id=w,
+            )
+
+    async def reads() -> int:
+        n = 0
+
+        def count(*_: Any) -> None:
+            nonlocal n
+            n += 1
+
+        engine = get_engine().sync_engine
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            await _start(o, project)
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
+        return n
+
+    await ask_the_person()
+    one = await reads()
+    for _ in range(4):
+        await ask_the_person()
+    assert await reads() == one > 0
 
 
 async def test_others_words_cannot_leave_their_quotes() -> None:

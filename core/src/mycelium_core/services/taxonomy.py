@@ -1399,7 +1399,7 @@ async def ensure_default_memory_channels(session: AsyncSession, *, org_id: uuid.
     member listing channels triggers the one-time seed.
 
     Idempotency is guarded by an existence query on
-    ``(org_id, system_key, kind=memory_channel)`` per channel -- NOT via
+    ``(org_id, system_key, kind=memory_channel)`` -- NOT via
     ``organizations.settings`` -- so it never collides with the
     client/project default-tag settings keys and is safe to call
     repeatedly and from any order (it is a distinct ``kind`` with its
@@ -1407,16 +1407,18 @@ async def ensure_default_memory_channels(session: AsyncSession, *, org_id: uuid.
     ``(org_id, system_key)``). Re-seeding is a no-op and never raises
     ``tag.duplicate``.
     """
-    for key, display in CANONICAL_MEMORY_CHANNELS:
-        existing = (
-            await session.execute(
-                select(Tag.id).where(
-                    Tag.kind == TagKind.memory_channel,
-                    Tag.system_key == key,
-                )
+    # One read for all of them: every search and write of a memory by its
+    # channel's key comes through here (task 65eced25).
+    seeded = set(
+        await session.scalars(
+            select(Tag.system_key).where(
+                Tag.kind == TagKind.memory_channel,
+                Tag.system_key.in_([key for key, _ in CANONICAL_MEMORY_CHANNELS]),
             )
-        ).scalar_one_or_none()
-        if existing is not None:
+        )
+    )
+    for key, display in CANONICAL_MEMORY_CHANNELS:
+        if key in seeded:
             continue
         tag = Tag(
             org_id=org_id,

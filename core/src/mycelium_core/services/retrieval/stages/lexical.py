@@ -22,16 +22,47 @@ ts_rank-sorted oversample list."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import CTE, ColumnElement, Text, cast, column, func, literal_column, select, table
+from sqlalchemy.dialects.postgresql import REGCONFIG
 
 from mycelium_core.models.memory_blob import MemoryBlob
+from mycelium_core.services.fts_language import SUPPORTED_CONFIGS
 from mycelium_core.services.retrieval.types import (
     Candidate,
     RetrievalContext,
     Stage,
     merge_candidates,
 )
+
+_FTS: ColumnElement[Any] = literal_column("memory_blobs.fts")
+_FTS_LANG: ColumnElement[Any] = literal_column("memory_blobs.fts_lang")
+_PG_TS_CONFIG = table("pg_ts_config", column("oid"), column("cfgname"), schema="pg_catalog")
+
+
+def _stemmed(query: str) -> CTE:
+    """The query as each dictionary a row may name reads it, one row each.
+
+    Written as ``plainto_tsquery(fts_language::regconfig, ...)`` it was made
+    again for every row, and no index could serve a query that changes with
+    the row: the slowest statement of a search, 59 to 189 ms on 12,683 rows,
+    20 to 43 ms this way, with the same rows in the same order (task
+    65eced25)."""
+    dictionary = _PG_TS_CONFIG.c
+    return (
+        select(
+            cast(dictionary.cfgname, Text).label("language"),
+            func.plainto_tsquery(cast(dictionary.oid, REGCONFIG), query).label("asked"),
+        )
+        # Those the server has, by the name a row's own cast resolves.
+        .where(
+            dictionary.cfgname.in_(sorted(SUPPORTED_CONFIGS)),
+            func.pg_ts_config_is_visible(dictionary.oid),
+        )
+        .cte("stemmed")
+        .prefix_with("MATERIALIZED")
+    )
 
 
 @dataclass
@@ -44,23 +75,29 @@ class LexicalFTSStage(Stage):
     exact_only: bool = False
 
     async def _ranked(
-        self, ctx: RetrievalContext, query: str, *, match: str, rank: str, key: str
+        self,
+        ctx: RetrievalContext,
+        words: ColumnElement[Any],
+        asked: ColumnElement[Any],
+        *where: ColumnElement[bool],
+        key: str,
     ) -> list[Candidate]:
         stmt = (
             select(MemoryBlob.id)
             .where(
                 MemoryBlob.org_id == ctx.org_id,
                 ctx.project_pred,
-                text(match),
+                *where,
+                words.op("@@")(asked),
                 *ctx.tag_clauses,
             )
             # id as a final tiebreak so tied ts_rank rows get a STABLE rank
             # across calls -- otherwise the RRF rank (and thus the fused
             # score) shuffles between identical queries, making the order
             # non-deterministic and offset pagination unreliable.
-            .order_by(text(f"{rank} DESC"), MemoryBlob.id)
+            .order_by(func.ts_rank(words, asked).desc(), MemoryBlob.id)
             .limit(self.oversample)
-        ).params(q=query)
+        )
         rows = (await ctx.session.execute(stmt)).scalars().all()
         return [
             Candidate(blob_id=bid, scores_by_stage={key: float(i + 1)})
@@ -74,24 +111,19 @@ class LexicalFTSStage(Stage):
         candidates: list[Candidate],
     ) -> list[Candidate]:
         exact = await self._ranked(
-            ctx,
-            query,
-            match="fts @@ plainto_tsquery('simple', :q)",
-            rank="ts_rank(fts, plainto_tsquery('simple', :q))",
-            key="lexical_exact",
+            ctx, _FTS, func.plainto_tsquery("simple", query), key="lexical_exact"
         )
         if self.exact_only:
             return merge_candidates(candidates, exact)
-        # Stem in the ROW's own language (task b1baaf52): fts_lang is now a
-        # per-row tsvector (migration 0066), so the matching tsquery must use
-        # the same config. fts_language is a closed domain (a valid config or
-        # 'simple'), so the cast is always well-defined; 'simple'-tagged rows
-        # simply don't stem.
+        # Stem in the ROW's own language (task b1baaf52): fts_lang is a
+        # per-row tsvector (migration 0066), so the matching tsquery must be of
+        # the same config; 'simple'-tagged rows simply don't stem.
+        stemmed = _stemmed(query).c
         stem = await self._ranked(
             ctx,
-            query,
-            match="fts_lang @@ plainto_tsquery(fts_language::regconfig, :q)",
-            rank="ts_rank(fts_lang, plainto_tsquery(fts_language::regconfig, :q))",
+            _FTS_LANG,
+            stemmed.asked,
+            MemoryBlob.fts_language == stemmed.language,
             key="lexical_stem",
         )
         return merge_candidates(candidates, exact + stem)

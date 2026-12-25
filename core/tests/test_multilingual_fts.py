@@ -13,15 +13,19 @@ import uuid
 
 from _fake_embedder import FakeEmbedder
 from sqlalchemy import text as sa_text
+from sqlalchemy import true
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import memory as mem
 from mycelium_core.services.auth import signup
 from mycelium_core.services.fts_language import (
     FTS_SIMPLE,
+    SUPPORTED_CONFIGS,
     detect_fts_language,
     normalize_fts_language,
 )
+from mycelium_core.services.retrieval.stages.lexical import LexicalFTSStage
+from mycelium_core.services.retrieval.types import RetrievalContext
 
 _FAKE = FakeEmbedder()
 
@@ -97,6 +101,26 @@ def test_normalize_coerces_unknown_to_simple() -> None:
     assert normalize_fts_language(None) == FTS_SIMPLE
 
 
+async def _found_by_stem(s, org, user, query: str) -> list[uuid.UUID]:  # type: ignore[no-untyped-def]
+    ctx = RetrievalContext(
+        session=s,
+        org_id=org,
+        actor_id=user,
+        project_id=None,
+        operation_id="t",
+        embedder=_FAKE,
+        project_pred=true(),
+        tag_clauses=(),
+        query_embedding=None,
+    )
+    ranks = {
+        c.blob_id: c.scores_by_stage["lexical_stem"]
+        for c in await LexicalFTSStage().run(query, ctx, [])
+        if "lexical_stem" in c.scores_by_stage
+    }
+    return sorted(ranks, key=lambda b: ranks[b])
+
+
 # ------------------------------------------------------------- generated column
 
 
@@ -168,3 +192,30 @@ async def test_ts_headline_highlights_in_row_language() -> None:
         snip = snippets[en.id]
         # 'run' stems to match 'running', which ts_headline wraps in <b>.
         assert "<b>running</b>" in snip
+
+
+async def test_the_search_reads_each_row_as_its_own_cast_does() -> None:
+    """The stage makes the query once for each dictionary (task 65eced25); a
+    row of any of them is found, and ranked, as by the query made from the
+    row's own language."""
+    org, user = await _org()
+    async with tenant_session(str(org), str(user)) as s:
+        for i, language in enumerate(sorted(SUPPORTED_CONFIGS)):
+            text = "the cats are running, i gatti corrono, les chats mangent " + "cats " * (i % 4)
+            await _write(s, org, user, text, language=language, op=language)
+        matched = set()
+        for query in ("cats", "running cat", "corre", "manger", "running gatti", "xylophone"):
+            by_row = (
+                await s.execute(
+                    sa_text(
+                        "SELECT id FROM memory_blobs"
+                        " WHERE fts_lang @@ plainto_tsquery(fts_language::regconfig, :q) ORDER BY"
+                        " ts_rank(fts_lang, plainto_tsquery(fts_language::regconfig, :q)) DESC, id"
+                    ),
+                    {"q": query},
+                )
+            ).scalars()
+            expected = list(by_row)
+            assert await _found_by_stem(s, org, user, query) == expected
+            matched.add(len(expected))
+        assert len(matched) > 3 and 0 in matched  # the queries tell the dictionaries apart
