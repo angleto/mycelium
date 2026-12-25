@@ -136,7 +136,13 @@ def _parameters(
         if defaults and name in defaults:
             default = defaults[name]
         else:
-            default = inspect.Parameter.empty if fi.is_required() else fi.get_default()
+            # Made here when the model makes it: without it a field with a
+            # factory was published as required, and refused when left out.
+            default = (
+                inspect.Parameter.empty
+                if fi.is_required()
+                else fi.get_default(call_default_factory=True)
+            )
         out.append(
             inspect.Parameter(
                 name,

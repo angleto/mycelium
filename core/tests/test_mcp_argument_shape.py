@@ -47,10 +47,12 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from pydantic import Field
 from tests_helpers import live_api, stdio_agent, stdio_params
 
+from mycelium_core import operations
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp.arg_shape import ClosedArgsFastMCP
 from mycelium_mcp.gateway import describe_tools, execute_tool, gateway, search_tools
+from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import _PRINCIPAL, AUTH_PARAMS
 from mycelium_mcp.server import mcp as registry
 
@@ -550,3 +552,23 @@ async def test_a_bound_is_refused_once_by_whoever_reads_it() -> None:
     assert "greater than or equal to 1" in _envelope(caught.value)["detail"]
     res = await execute_tool("garden_review_pending", {"limit": 0})
     assert res["error"]["code"] == "operation.invalid_argument"
+
+
+def test_a_bound_tool_requires_what_its_operation_requires() -> None:
+    """Seen failing on e13e2e96: four arguments whose default the model makes
+    (``task_handoff_write(memory_ids)``, ``task_contract_set(sections)``,
+    ``report_problem(context)``, ``propose_note_link(evidence)``) were published
+    as required, and since task a868ed13 a call without them was refused."""
+    published = {t.name: t.parameters for t in registry._tool_manager.list_tools()}
+    bound = [(name, operations.get(op).params) for name, op in TOOL_OPERATIONS.items()]
+    # Fields of both kinds are there to be compared.
+    fields = [f for _, model in bound for f in model.model_fields.values()]
+    assert any(f.default_factory for f in fields) and any(f.is_required() for f in fields)
+    wrong = [
+        (tool, field)
+        for tool, model in bound
+        for field, info in model.model_fields.items()
+        if field in published[tool]["properties"]
+        and info.is_required() != (field in published[tool].get("required", ()))
+    ]
+    assert wrong == []
