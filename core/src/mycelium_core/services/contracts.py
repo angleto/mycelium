@@ -605,8 +605,18 @@ async def check_close(
         if edited:
             raise ForbiddenError(MessageCode.TASK_CHECK_CONTRACT_EDITOR)
     if detached and commitment is not None and commitment.base_sha is not None:
-        if report.sha is None or report.base_tests is None or report.changed_paths is None:
-            raise DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason="base_report_missing")
+        left_out = [
+            f"report.{name}"
+            for name in ("sha", "base_tests", "changed_paths")
+            if getattr(report, name) is None
+        ]
+        if left_out:
+            raise DomainError.worded(
+                MessageCode.TASK_CHECK_REPORT_INVALID,
+                MessageCode.TASK_CHECK_BASE_REPORT_MISSING,
+                reason="base_report_missing",
+                fields=", ".join(left_out),
+            )
     judged = {c.path: c for c in report.criteria}
     criteria = [p for p in report.changed_paths or [] if is_criterion(p)]
     unjudged = [p for p in criteria if p not in judged]

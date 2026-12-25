@@ -108,6 +108,7 @@ ignore_missing_imports = true
 module = [
     "core.tests.*",
     "api.tests.*",
+    "mcp.tests.*",
     "worker.tests.*",
     "cli.tests.*",
     "conftest",
@@ -135,7 +136,7 @@ disable_error_code = [
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["core/tests", "api/tests", "cli/tests", "worker/tests"]
+testpaths = ["core/tests", "api/tests", "mcp/tests", "cli/tests", "worker/tests"]
 # Warnings are errors. What it cost to get here is the argument for keeping it:
 # the run that turned it on found three leaked psycopg connections, a leaked
 # asyncpg transport per TestClient-driven probe test, and a redundant Typer flag

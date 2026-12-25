@@ -349,6 +349,8 @@ class MessageCode(enum.StrEnum):
     TASK_CLOSE_EVIDENCE_INVALID = "task.close_evidence_invalid"
     TASK_VERIFIER_PERSON_ONLY = "task.verifier_person_only"
     TASK_CHECK_REPORT_INVALID = "task.check_report_invalid"
+    #: The wording of ``base_report_missing``, which names what is left out.
+    TASK_CHECK_BASE_REPORT_MISSING = "task.check_report_invalid.base"
     TASK_CHECK_COUNTED_NOTHING = "task.check_counted_nothing"
     TASK_CHECK_ASSERTION_NOT_PASSED = "task.check_assertion_not_passed"
     TASK_CHECK_ASSERTIONS_MISSING = "task.check_assertions_missing"
@@ -1831,14 +1833,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "assertion of the contract is reported once. assertion_unknown: an assertion "
             "number the contract in force does not have. assertion_outcome_mismatch: a command "
             "assertion's outcome is its exit code's, 0 a pass; name only inconclusive, for one "
-            "that could not run. assertion_exit_missing: a command assertion reports its exit "
-            "code, or is inconclusive. judgment_outcome_missing: a judgment reports pass, fail "
-            "or inconclusive. inconclusive_needs_spec: a send-back with an inconclusive "
-            "assertion names cause spec, the contract being what is in question. "
-            "mutant_clean_missing: a mutant carries the clean run of the same command on the "
+            "that could not run. assertion_exit_missing: a command assertion reports its "
+            "exit_code, or the outcome inconclusive. judgment_outcome_missing: a judgment reports "
+            "its outcome, pass, fail or inconclusive. inconclusive_needs_spec: a send-back with "
+            "an inconclusive assertion names cause spec, the contract being what is in question. "
+            "mutant_clean_missing: a mutant carries in clean the run of the same command on the "
             "delivery, exiting 0. criterion_duplicate: each criterion path is judged once. "
-            "base_report_missing: the attempt froze a base commit, so a model's close reports "
-            "the sha checked, the base tests rerun and the paths changed. "
             "criterion_reason_short: after two send-backs since a person last decided, a "
             "legitimate criterion change carries a reason of 40 characters or more"
         ),
@@ -1847,10 +1847,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "every assertion passing. Send the work back: cause implementation or gate for a "
             "failure, spec for an inconclusive one, which returns the task to a person"
         ),
+        MessageCode.TASK_CHECK_BASE_REPORT_MISSING: (
+            "The attempt froze a base commit, and this close leaves out {fields}. A model's "
+            "close says which commit it checked (report.sha), the base's tests rerun on the "
+            "delivery, each a command with its exit_code (report.base_tests), and the paths "
+            "the round changed (report.changed_paths)"
+        ),
         MessageCode.TASK_CHECK_ASSERTIONS_MISSING: (
-            "This close does not report assertions {numbers} of the contract in force. A "
-            "model closing work reports the check of every assertion, by number "
-            "(task_contract_get lists them)"
+            "This close leaves assertions {numbers} of the contract in force out of "
+            "report.assertions. A model closing work reports there the check of each one: its "
+            "number, with exit_code for a command and outcome (pass, fail or inconclusive) for "
+            "a judgment (task_contract_get lists them)"
         ),
         MessageCode.TASK_CHECK_RED_ON_CLOSE: (
             "Command {position} of this close exited other than 0 ({command}). A close's "
@@ -1871,9 +1878,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "goes back, with cause gate"
         ),
         MessageCode.TASK_CHECK_CRITERION_UNJUDGED: (
-            "This close does not judge the round's change to {paths}: tests, gates and "
-            "measurement configurations are criteria of the check, and each one the round "
-            "changed is judged legitimate or gaming (criteria) by the checker"
+            "This close does not judge in report.criteria the round's change to {paths}: "
+            "tests, gates and measurement configurations are criteria of the check, and the "
+            "checker gives the path of each one the round changed a verdict, legitimate or "
+            "gaming"
         ),
         MessageCode.TASK_CHECK_CONTRACT_EDITOR: (
             "This worker revised the contract after the attempt was taken, so it does not "
@@ -3112,14 +3120,12 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "assertion_outcome_mismatch: l'esito di un'asserzione a comando è quello del suo "
             "codice d'uscita, 0 un successo; indica solo inconclusive, per una che non si è "
             "potuta eseguire. assertion_exit_missing: un'asserzione a comando riporta il suo "
-            "codice d'uscita, oppure è inconclusive. judgment_outcome_missing: un giudizio "
-            "riporta pass, fail o inconclusive. inconclusive_needs_spec: un rimando con "
-            "un'asserzione inconclusive indica la causa spec, perché in discussione è il "
-            "contratto. mutant_clean_missing: un mutante porta l'esecuzione pulita dello "
+            "exit_code, oppure l'outcome inconclusive. judgment_outcome_missing: un giudizio "
+            "riporta il suo outcome, pass, fail o inconclusive. inconclusive_needs_spec: un "
+            "rimando con un'asserzione inconclusive indica la causa spec, perché in discussione "
+            "è il contratto. mutant_clean_missing: un mutante porta in clean l'esecuzione dello "
             "stesso comando sulla consegna, con uscita 0. criterion_duplicate: ogni percorso "
-            "di criterio è giudicato una volta. base_report_missing: il tentativo ha congelato "
-            "un commit di base, quindi la chiusura di un modello riporta lo sha controllato, i "
-            "test della base rieseguiti e i percorsi cambiati. criterion_reason_short: dopo "
+            "di criterio è giudicato una volta. criterion_reason_short: dopo "
             "due rimandi da quando una persona ha deciso l'ultima volta, una modifica "
             "legittima di un criterio porta una ragione di almeno 40 caratteri"
         ),
@@ -3129,10 +3135,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "gate per un fallimento, spec per un esito inconclusive, che riporta il task a "
             "una persona"
         ),
+        MessageCode.TASK_CHECK_BASE_REPORT_MISSING: (
+            "Il tentativo ha congelato un commit di base, e questa chiusura non porta {fields}. "
+            "La chiusura di un modello dice quale commit ha controllato (report.sha), i test "
+            "della base rieseguiti sulla consegna, ciascuno un comando col suo exit_code "
+            "(report.base_tests), e i percorsi cambiati dal round (report.changed_paths)"
+        ),
         MessageCode.TASK_CHECK_ASSERTIONS_MISSING: (
-            "Questa chiusura non riporta le asserzioni {numbers} del contratto in vigore. Un "
-            "modello che chiude il lavoro riporta il controllo di ogni asserzione, per numero "
-            "(task_contract_get le elenca)"
+            "Questa chiusura non porta in report.assertions le asserzioni {numbers} del "
+            "contratto in vigore. Un modello che chiude il lavoro vi riporta il controllo di "
+            "ognuna: il suo numero, con exit_code per un comando e outcome (pass, fail o "
+            "inconclusive) per un giudizio (task_contract_get le elenca)"
         ),
         MessageCode.TASK_CHECK_RED_ON_CLOSE: (
             "Il comando {position} di questa chiusura è uscito con un codice diverso da 0 "
@@ -3154,9 +3167,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "passare. Il lavoro torna indietro, con causa gate"
         ),
         MessageCode.TASK_CHECK_CRITERION_UNJUDGED: (
-            "Questa chiusura non giudica la modifica del round a {paths}: test, gate e "
-            "configurazioni di misura sono criteri del controllo, e ognuno che il round ha "
-            "cambiato è giudicato legitimate o gaming (criteria) da chi controlla"
+            "Questa chiusura non giudica in report.criteria la modifica del round a {paths}: "
+            "test, controlli e configurazioni di misura sono criteri della verifica, e chi "
+            "verifica dà al percorso di ognuno di quelli cambiati un verdetto, legitimate o "
+            "gaming"
         ),
         MessageCode.TASK_CHECK_CONTRACT_EDITOR: (
             "Questo worker ha rivisto il contratto dopo la presa del tentativo, quindi non lo "

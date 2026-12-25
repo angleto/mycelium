@@ -197,7 +197,8 @@ async def test_rest_writes_and_reads_the_record() -> None:
 
 async def test_mcp_writes_and_reads_the_record() -> None:
     from mycelium_mcp import tools_tasks
-    from mycelium_mcp.server import get_task, set_task_state, task_lease_acquire, worker_open
+    from mycelium_mcp.gateway import execute_tool
+    from mycelium_mcp.server import get_task, task_lease_acquire, worker_open
 
     async with admin_session() as s:
         su = await signup(
@@ -226,27 +227,28 @@ async def test_mcp_writes_and_reads_the_record() -> None:
         worker = opened["worker_id"]
         await task_lease_acquire(token="", org_id="", task_id=tid, worker_id=worker)
         task = await get_task(token="", org_id="", task_id=tid)
-        refused = await _call(
-            set_task_state,
-            token="",
-            org_id="",
-            task_id=tid,
-            expected_version=task["version"],
-            state_id=states["todo"]["id"],
-            worker_id=worker,
-            report={"cause": "no-such-cause"},
+        move = {
+            "task_id": tid,
+            "expected_version": task["version"],
+            "state_id": states["todo"]["id"],
+            "worker_id": worker,
+        }
+        # A malformed report is refused by the schema, before the rule, as on
+        # REST above: both take the core's model (task c1284cd8).
+        refused = await execute_tool("set_task_state", {**move, "report": {"cause": "no-such"}})
+        assert refused["error"]["code"] == "invalid_arguments"
+        assert refused["error"]["wrong_values"]["report"]["at"] == "report.cause"
+        assert "'spec'" in refused["error"]["wrong_values"]["report"]["why"]
+        # And one the schema takes is judged by the rule, with the rule's code.
+        assert (
+            await _call(execute_tool, name="set_task_state", arguments=move)
+            == "task.check_report_invalid"
         )
-        assert refused == "task.check_report_invalid"
-        await set_task_state(
-            token="",
-            org_id="",
-            task_id=tid,
-            expected_version=task["version"],
-            state_id=states["todo"]["id"],
-            worker_id=worker,
-            report={"cause": "tool", "sha": SHA},
-            cost={"tokens": 10},
+        moved = await execute_tool(
+            "set_task_state",
+            {**move, "report": {"cause": "tool", "sha": SHA}, "cost": {"tokens": 10}},
         )
+        assert "error" not in moved, moved
         rows = await tools_tasks.TOOLS["task_checks"](token="", org_id="", task_id=tid)
         rates = await tools_tasks.TOOLS["check_escape_rates"](token="", org_id="")
     assert [(x["outcome"], x["cause"], x["model"], x["cost_tokens"]) for x in rows] == [
@@ -362,7 +364,8 @@ async def test_every_surface_carries_checked_count_and_refuses_a_close_that_coun
     count of a close that examined something, from the one definition
     (``AcceptanceCommand``)."""
     from mycelium_mcp import tools_tasks
-    from mycelium_mcp.server import get_task, set_task_state, task_lease_acquire, worker_open
+    from mycelium_mcp.gateway import execute_tool
+    from mycelium_mcp.server import get_task, task_lease_acquire, worker_open
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         owner = await _owner(c)
@@ -453,25 +456,20 @@ async def test_every_surface_carries_checked_count_and_refuses_a_close_that_coun
         mw = opened["worker_id"]
         await task_lease_acquire(token="", org_id="", task_id=mcp_tid, worker_id=mw)
         task = await get_task(token="", org_id="", task_id=mcp_tid)
+        move = {
+            "task_id": mcp_tid,
+            "expected_version": task["version"],
+            "state_id": states["done"]["id"],
+            "worker_id": mw,
+        }
+        nothing = {"commands": [{"command": "pytest", "exit_code": 0, "checked_count": 0}]}
         refused_code = await _call(
-            set_task_state,
-            token="",
-            org_id="",
-            task_id=mcp_tid,
-            expected_version=task["version"],
-            state_id=states["done"]["id"],
-            worker_id=mw,
-            report={"commands": [{"command": "pytest", "exit_code": 0, "checked_count": 0}]},
+            execute_tool, name="set_task_state", arguments={**move, "report": nothing}
         )
         assert refused_code == "task.check_counted_nothing"
-        await set_task_state(
-            token="",
-            org_id="",
-            task_id=mcp_tid,
-            expected_version=task["version"],
-            state_id=states["done"]["id"],
-            worker_id=mw,
-            report={"commands": [counted]},
+        closed_by = await execute_tool(
+            "set_task_state", {**move, "report": {"commands": [counted]}}
         )
+        assert "error" not in closed_by, closed_by
         rows = await tools_tasks.TOOLS["task_checks"](token="", org_id="", task_id=mcp_tid)
     assert [x["commands"] for x in rows] == [[counted]]

@@ -26,12 +26,11 @@ import datetime as dt
 import enum
 import re
 import uuid
-from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, null, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -279,21 +278,6 @@ class PossessionCost(BaseModel):
 
 def _refuse(reason: str) -> DomainError:
     return DomainError(MessageCode.TASK_CHECK_REPORT_INVALID, reason=reason)
-
-
-def parse[M: BaseModel](model: type[M], raw: Mapping[str, Any] | None) -> M | None:
-    """A report or a cost from an untyped surface (an MCP argument), or the
-    move refused with what is wrong, the way a typed surface refuses it."""
-    if raw is None:
-        return None
-    try:
-        return model.model_validate(dict(raw))
-    except ValidationError as exc:
-        detail = "; ".join(
-            f"{'.'.join(str(x) for x in e['loc']) or 'value'}: {e['msg']}"
-            for e in exc.errors(include_url=False)
-        )
-        raise _refuse(detail) from None
 
 
 def outcome_of(*, closes_work: bool, close_evidence: str) -> VerificationOutcome:

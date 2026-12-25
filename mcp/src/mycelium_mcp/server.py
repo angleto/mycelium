@@ -126,6 +126,7 @@ from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import get_role
 from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
+from mycelium_core.services.verifications import CheckReport, PossessionCost
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget, scope_gate, step_key_arg
 from mycelium_mcp.projection import check_fields, project
@@ -2262,8 +2263,8 @@ async def set_task_state(
     worker_id: str | None = None,
     duplicate_of: str | None = None,
     decision_id: str | None = None,
-    report: dict[str, Any] | None = None,
-    cost: dict[str, Any] | None = None,
+    report: CheckReport | None = None,
+    cost: PossessionCost | None = None,
 ) -> dict[str, Any]:
     """Transition a task to a workflow state (validated).
 
@@ -2300,27 +2301,22 @@ async def set_task_state(
     first (``task_handoff_write``), under the same worker and in this round,
     or the move is refused (``task.handoff_missing``).
 
-    Moving a task OUT of the checking station ends your check, and it is
-    recorded. Pass ``report``: {sha: the commit you checked, commands:
-    [{command, exit_code, checked_count}] the acceptance commands you ran,
-    cause: why it failed when you send it back, one of spec (the acceptance
-    is ambiguous or contradictory), implementation, gate (tests, types,
-    lint), tool (the check could not run)}. Sending work back, ``cause`` is
-    required. ``checked_count`` is how many elements a command examined
-    (tests run, files scanned), not how many it found; leave it out for a
-    command that counts nothing. A close carrying a command that examined
-    nothing, a count of 0 or a pytest that answered "no tests ran" (exit 5),
-    is refused (``task.check_counted_nothing``): that check failed.
-    ``cost``: {tokens, credits} that your possession of the task, which
-    this move ends, cost you; the time the server measures itself. Leaving
-    one out is not zero: the task's limit on it can no longer be said kept.
-    Spent no credits: say 0.
+    Moving a task OUT of the checking station ends your check, and
+    ``report`` records it; its schema says each part and which ones a close
+    must carry. A close answers for every assertion of the contract
+    (``task_contract_get``) and, when the attempt froze a base commit, for
+    the round's diff from it. A check that examined nothing is a failed one:
+    a close carrying it, a pytest that answered "no tests ran" (exit 5)
+    included, is refused (``task.check_counted_nothing``). Sending work back
+    names the cause; and when the send-back returns the task to a person (it
+    reaches its workflow's threshold of send-backs, or blames the spec), it
+    carries the question the person decides. A task waiting for a person
+    (task_escalations) is not moved by an agent.
 
-    A send-back that returns the task to a person (the one that reaches its
-    workflow's threshold of send-backs, or one with cause spec) carries
-    ``report.request``: the question the person decides, with context,
-    options each with its consequence, the recommended option and why. A
-    task waiting for a person (task_escalations) is not moved by an agent.
+    ``cost`` is what your possession of the task, which this move ends, cost
+    you; the time the server measures itself. A part left out is not zero:
+    the task's limit on it can no longer be said kept. Spent no credits: say
+    0.
     """
     async with _tenant(token, org_id) as (s, org, user):
         version = await tasks.set_state(
@@ -2339,8 +2335,8 @@ async def set_task_state(
             worker_id=(uuid.UUID(worker_id) if worker_id else None),
             duplicate_of=(uuid.UUID(duplicate_of) if duplicate_of else None),
             decision_id=(uuid.UUID(decision_id) if decision_id else None),
-            report=verifications_svc.parse(verifications_svc.CheckReport, report),
-            cost=verifications_svc.parse(verifications_svc.PossessionCost, cost),
+            report=report,
+            cost=cost,
         )
         return {"task_id": task_id, "version": version}
 
