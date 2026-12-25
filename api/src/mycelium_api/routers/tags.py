@@ -203,10 +203,11 @@ async def create_project(
     return _out(tag)
 
 
-def _client_out(t: Tag, p: object, grant: EconomicGrant | None) -> ClientOut:
+def _client_out(t: Tag, p: object, grant: EconomicGrant | None, default_id: uuid.UUID) -> ClientOut:
     return ClientOut(
         id=t.id,
         name=t.name,
+        is_default=t.id == default_id,
         status=t.status,
         version=t.version,
         legal_name=p.legal_name,  # type: ignore[attr-defined]
@@ -279,7 +280,9 @@ async def list_clients(
     # not merely assumed. It is still subject to the filter below: a Personal
     # that has itself been archived is absent from the default listing, which
     # is the honest answer rather than a special case.
-    await taxonomy.ensure_default_client(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
+    default_id = await taxonomy.ensure_default_client(
+        ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id
+    )
     rows = await taxonomy.list_clients(
         ctx.session,
         org_id=ctx.org_id,
@@ -289,7 +292,7 @@ async def list_clients(
         include_archived=include_archived,
     )
     grant = await economics.grant_if_reader(ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id)
-    return [_client_out(t, p, grant) for t, p in rows]
+    return [_client_out(t, p, grant, default_id) for t, p in rows]
 
 
 @router.get("/projects", response_model=list[ProjectOut])

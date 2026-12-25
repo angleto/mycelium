@@ -397,6 +397,14 @@ export function TasksRoute() {
     return cur && !live.some((c) => c.id === cur.id) ? [cur, ...live] : live
   }, [clientsList, clientId])
   const projects = filterProjectsByClient(tags.filter((x) => x.kind === 'project'))
+  // The project decides a task's client, and a task with no project goes to
+  // the default client's: naming another client alone is refused (task
+  // 730f5d56). So under any other client the quick add asks for the project
+  // before sending, and takes it by itself when there is only one.
+  const client = clients.find((c) => c.id === clientId)
+  const ofDefaultClient = !client || client.is_default
+  const quickProjectId =
+    projectId || (!ofDefaultClient && projects.length === 1 ? projects[0].id : '')
   // The only tags a bulk action may attach/detach: the structural pair
   // is per-task and moves the task (see bulkApplyTag).
   const freeFormTags = tags.filter(
@@ -404,13 +412,12 @@ export function TasksRoute() {
   )
 
   // A task always carries a client tag (and via the project, transitively
-  // belongs to it). Pre-select the default "Personal" client (matching
-  // the backend's _DEFAULT_CLIENT_NAME) as soon as the list arrives and
-  // nothing is selected yet; fall back to the first client if the name
-  // ever changes server-side. The empty option in the picker is gone.
+  // belongs to it). Pre-select the default client as soon as the list
+  // arrives and nothing is selected yet; the first one when the default is
+  // archived. The empty option in the picker is gone.
   useEffect(() => {
     if (clientId || clients.length === 0) return
-    const def = clients.find((c) => c.name === 'Personal') ?? clients[0]
+    const def = clients.find((c) => c.is_default) ?? clients[0]
     if (def) setClientId(def.id)
   }, [clientId, clients])
 
@@ -422,9 +429,9 @@ export function TasksRoute() {
   useEffect(() => {
     if (!focusActive) return
     if (focusClientId) setClientId(focusClientId)
-    // Project narrowing is optional: when focus is client-only, clear
-    // the quick-add project so the new task lands at client level;
-    // when focus narrows to a specific project, mirror it.
+    // Project narrowing is optional: when focus is client-only, the
+    // quick-add project is cleared and asked for (``quickProjectId``); when
+    // focus narrows to a specific project, mirror it.
     setProjectId(focusProjectId || '')
   }, [focusActive, focusClientId, focusProjectId, setClientId, setProjectId])
 
@@ -630,7 +637,7 @@ export function TasksRoute() {
         // project lets the backend fall back to the workspace default
         // (a task is never project-less, docs/adr/0050).
         ...(clientId ? { client_tag_id: clientId } : {}),
-        ...(projectId ? { project_tag_id: projectId } : {}),
+        ...(quickProjectId ? { project_tag_id: quickProjectId } : {}),
         ...(due ? { due_date: due } : {}),
       },
     })
@@ -1096,8 +1103,15 @@ export function TasksRoute() {
         </label>
         <label>
           {t('tasks.project')}
-          <select value={projectId} onChange={(e) => onPickProject(e.target.value)}>
-            <option value="">{t('tasks.noProject')}</option>
+          <select
+            value={quickProjectId}
+            onChange={(e) => onPickProject(e.target.value)}
+            required={!ofDefaultClient}
+            aria-describedby="quickadd-project"
+          >
+            <option value="">
+              {ofDefaultClient ? t('tasks.noProject') : t('tasks.chooseProject')}
+            </option>
             {projects.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
@@ -1112,7 +1126,9 @@ export function TasksRoute() {
           type="button"
           className="btn--ghost"
           disabled={busy || !title.trim()}
-          onClick={() =>
+          onClick={(e) => {
+            // Not a submit, so what the form still needs is asked for here.
+            if (!e.currentTarget.form?.reportValidity()) return
             void onCreate(
               // synthesize the FormEvent shape onCreate expects so
               // we don't duplicate the body. preventDefault is a no-op
@@ -1121,13 +1137,21 @@ export function TasksRoute() {
               { preventDefault: () => undefined } as FormEvent,
               true,
             )
-          }
+          }}
           title={t('tasks.createAndOpenHint')}
         >
           {t('tasks.createAndOpen')}
         </button>
       </form>
       <p className="hint">
+        <span id="quickadd-project">
+          {client &&
+            !ofDefaultClient &&
+            !quickProjectId &&
+            t(projects.length ? 'tasks.projectNeeded' : 'tasks.projectMissing', {
+              client: client.name,
+            })}
+        </span>{' '}
         {t('tasks.cpManaged')}{' '}
         <Link to="/clients">{t('cp.nav')}</Link>
       </p>

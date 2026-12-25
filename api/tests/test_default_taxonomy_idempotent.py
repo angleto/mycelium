@@ -86,3 +86,23 @@ async def test_repeated_task_creation_single_default_project() -> None:
         projects = (await c.get("/tags", headers=h, params={"kind": "project"})).json()
         generals = [p for p in projects if p["name"] == "General"]
         assert len(generals) == 1, generals
+
+
+async def test_clients_say_which_one_takes_a_task_without_a_project() -> None:
+    """GET /clients marks the default client, and the mark is what decides
+    whether a task may name a client alone: the page asks for a project first
+    for every other one (task 730f5d56)."""
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        h = await _signup(c)
+        made = await c.post(
+            "/clients",
+            headers={**h, "X-Workspace-Role": "owner"},
+            json={"name": "Rossi", "legal_name": "Rossi"},
+        )
+        assert made.status_code in (200, 201), made.text
+        rows = (await c.get("/clients", headers=h)).json()
+        assert {r["name"]: r["is_default"] for r in rows} == {"Personal": True, "Rossi": False}
+        for row in rows:
+            t = await c.post("/tasks", headers=h, json={"title": "T", "client_tag_id": row["id"]})
+            assert t.status_code == (200 if row["is_default"] else 400), t.text

@@ -673,6 +673,9 @@ class ClientPatchIn(BaseModel):
 class ClientOut(BaseModel):
     id: uuid.UUID
     name: str
+    # The client of the project an entity gets when none is named. A task for
+    # any other client needs one of that client's projects.
+    is_default: bool
     status: str
     version: int
     legal_name: str

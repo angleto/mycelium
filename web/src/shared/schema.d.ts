@@ -12947,6 +12947,8 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+            /** Is Default */
+            is_default: boolean;
             /** Status */
             status: string;
             /** Version */
