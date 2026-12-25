@@ -418,6 +418,19 @@ async def test_an_internal_address_is_refused_before_a_socket(
 
 
 @_ACCOUNT_KINDS
+@pytest.mark.parametrize("name", ["mail..example", f"{'a' * 70}.example"])
+async def test_a_name_the_dns_cannot_hold_is_refused_before_a_socket(
+    kind: str, name: str, dialled: list[str]
+) -> None:
+    """Observed on 0d4fdeff: ``UnicodeError``, which no caller of the connector
+    expects (task b45f8974)."""
+    with pytest.raises(DomainError) as refused:
+        await _use(kind, ImapSmtpConnector(_account(name, 1), "not-a-secret"))
+    assert refused.value.code is MessageCode.EMAIL_ADDRESS_REFUSED
+    assert dialled == []
+
+
+@_ACCOUNT_KINDS
 @pytest.mark.parametrize("address", [*_ELSEWHERE, "64:ff9b::7f00:1", "2002:7f00:1::"])
 async def test_a_local_deploy_admits_the_loopback_and_nothing_else(
     kind: str, address: str, dialled: list[str], serve

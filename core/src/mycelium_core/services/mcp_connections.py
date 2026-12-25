@@ -241,13 +241,15 @@ async def _call(
     read_body: bool = True,
 ) -> tuple[httpx.Response, bytes]:
     """One request with the module's bounds. A transport failure (including a
-    refusal by the public-address guard) is ``MCP_SERVER_UNREACHABLE``."""
+    refusal by the public-address guard) is ``MCP_SERVER_UNREACHABLE``, and so
+    is an address ``httpx`` cannot write a request for: it encodes a name
+    outside ASCII itself, before the guard sees it."""
     hdrs = {"Accept-Encoding": "identity", **(headers or {})}
     try:
         async with http.stream(method, url, headers=hdrs, data=data, json=json_body) as resp:
             body = await read_capped(resp, MAX_RESPONSE_BYTES) if read_body else b""
             return resp, body
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
         raise _unreachable(f"{method} {url}: {exc!r}") from None
 
 

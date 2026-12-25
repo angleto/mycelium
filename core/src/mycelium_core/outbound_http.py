@@ -163,7 +163,9 @@ async def resolve_public(
     except ValueError:
         try:
             addresses = await resolve(host, port)
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
+            # UnicodeError: the resolver encodes a name before it asks, and no
+            # encoding holds a label that is empty or longer than 63 characters.
             raise OutboundRefused(f"cannot resolve {host}: {exc}") from exc
     if not addresses:
         raise OutboundRefused(f"{host} has no address")
