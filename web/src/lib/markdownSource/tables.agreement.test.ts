@@ -73,6 +73,7 @@ const CASES: Record<string, string> = {
     '| a | b |\n| --- | --- |\n| 1 | 2 |\n    | 3 | 4 |\n',
   'inline HTML after the last row': '| a | b |\n| --- | --- |\n| 1 | 2 |\n<b>x</b> | y\n',
   'an HTML tag alone after the last row': '| a | b |\n| --- | --- |\n| 1 | 2 |\n<b>\n',
+  'a closing tag alone after the last row': '| a | b |\n| --- | --- |\n| 1 | 2 |\n</b>\n',
   'an HTML block after the last row': '| a | b |\n| --- | --- |\n| 1 | 2 |\n<div>\n',
   'a link definition after the last row':
     '| a | b |\n| --- | --- |\n| 1 | 2 |\n[x]: https://e.test/\n',
