@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ModalShell } from './ModalShell'
+import { useCurrentLocation } from '../lib/currentAddress'
 import { NoteDetailRoute } from '../routes/NoteDetailRoute'
 import { TaskDetailRoute } from '../routes/TaskDetailRoute'
 import {
@@ -35,15 +36,13 @@ export function EntityDialogs() {
   const navigate = useNavigate()
   const targets = openTargets(location.search)
 
-  // The opener reads the location of the moment it is called, not of the
-  // render that registered it.
-  const here = useRef(location)
-  useLayoutEffect(() => {
-    here.current = location
-  }, [location])
+  // Every change of the address starts from the one of the moment it is made,
+  // not from the one last rendered, which lacks what was written since: a
+  // search typed just before the click that opens a row (task 857cb80d).
+  const here = useCurrentLocation()
   useEffect(() => {
     setOpener((target: OpenTarget) => {
-      const loc = here.current
+      const loc = here()
       const search = searchWith(loc.search, target)
       if (search === loc.search) return
       navigate(
@@ -52,14 +51,14 @@ export function EntityDialogs() {
       )
     })
     return () => setOpener(null)
-  }, [navigate])
+  }, [here, navigate])
 
   const close = useCallback(() => {
-    const loc = here.current
+    const loc = here()
     const depth = openTargets(loc.search).length
     if ((loc.state as Pushed | null)?.openDepth === depth) navigate(-1)
     else navigate({ pathname: loc.pathname, search: searchWithoutTop(loc.search), hash: loc.hash }, { replace: true })
-  }, [navigate])
+  }, [here, navigate])
 
   // A gesture that leaves the entity (archive, delete, convert, new child):
   // the task or note it lands on takes the top dialog's place, and Back
@@ -68,11 +67,11 @@ export function EntityDialogs() {
     (to: string) => {
       const next = targetOfPath(to.split('?')[0])
       if (!next) return close()
-      const loc = here.current
+      const loc = here()
       const search = searchWith(searchWithoutTop(loc.search), next)
       navigate({ pathname: loc.pathname, search, hash: loc.hash }, { replace: true, state: loc.state })
     },
-    [close, navigate],
+    [close, here, navigate],
   )
 
   return (

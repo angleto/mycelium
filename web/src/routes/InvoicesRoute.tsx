@@ -7,10 +7,11 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errCode, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
+import { useAddressParams } from '../lib/currentAddress'
 import { periodRange, type Period } from '../lib/period'
 import { PeriodPicker } from '../components/PeriodPicker'
 import { ConnectorTriage } from '../components/ConnectorTriage'
@@ -490,7 +491,7 @@ export function InvoicesRoute() {
   const [notifs, setNotifs] = useState<SdiNotif[]>([])
   // ``?id=<invoice>`` deep-links a specific invoice: it opens on load and the
   // param tracks the open modal, so a row can be referenced by URL.
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams, writeParams] = useAddressParams()
 
   // Persist the filter selection + view on every change.
   useEffect(() => {
@@ -702,29 +703,15 @@ export function InvoicesRoute() {
     setTriSel(new Set())
     setTriLoaded(false)
     // Reflect the open invoice in the URL (?id=): shareable + deep-linkable.
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        next.set('id', id)
-        return next
-      },
-      { replace: true },
-    )
-  }, [setSearchParams])
+    writeParams((params) => params.set('id', id), { replace: true })
+  }, [writeParams])
 
-  // Close the modal and drop ``?id=`` — one place so every dismissal path
+  // Close the window and drop ``?id=``: one place, so every dismissal path
   // (Escape, backdrop, Close, Cancel) keeps the URL in sync.
   const closeInvoice = useCallback(() => {
     setSel(null)
-    setSearchParams(
-      (prev) => {
-        const next = new URLSearchParams(prev)
-        next.delete('id')
-        return next
-      },
-      { replace: true },
-    )
-  }, [setSearchParams])
+    writeParams((params) => params.delete('id'), { replace: true })
+  }, [writeParams])
 
   // The open invoice shows in a modal (no scrolling to the bottom of the
   // page): Escape dismisses it, alongside the backdrop click and the Close
@@ -744,7 +731,7 @@ export function InvoicesRoute() {
   // The flag is consumed on the FIRST pass whether or not an id was there.
   // It used to be set only inside the ``if (id)`` branch, which made the
   // deep link fire on the app's OWN url writes: opening an invoice from the
-  // list calls setSearchParams('id'), ``searchParams`` changes, this effect
+  // list writes ``id``, ``searchParams`` changes, this effect
   // re-runs with the flag still false and re-opens the same invoice. That
   // second open is an async re-fetch, so closing the modal in the meantime
   // left it to resolve afterwards and put the modal straight back on screen

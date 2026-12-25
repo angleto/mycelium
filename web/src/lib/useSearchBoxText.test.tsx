@@ -2,12 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { NavigationType, Router, type Location, type Navigator, type To } from 'react-router-dom'
+import { useAddressParams } from './currentAddress'
 import { useSearchBoxText } from './useSearchBoxText'
 
 // The router is the seam: these tests mount the hook under react-router's own
 // <Router> and decide which location it renders and when, which a browser
-// cannot be made to do. The navigator double records the navigations the box
-// asks for, as the browser history would receive them, and applies none.
+// cannot be made to do. The navigator double records the navigations asked for
+// and holds the last one as its location, as the browser history does at once;
+// the router renders none of them until the test says so.
 //
 // Seen failing, 21 December 2026, each against the version carrying the
 // defect it names:
@@ -17,27 +19,40 @@ import { useSearchBoxText } from './useSearchBoxText'
 //   state marker alone, without the navigation type: the box kept "bar".
 // - "follows each navigation after a keystroke" with round 1's rule
 //   (c2a1c0a9, ported to the hook): the box stayed on "alfab".
+// Seen failing on 983e654b, 25 December 2026: both cases of "two writes before
+// the router renders", each losing the parameter written first (task 857cb80d).
 
 type Written = { to: To; state: unknown }
 
 let host: HTMLDivElement
 let root: Root
 let written: Written[]
+let now: Location
 
-const navigator: Navigator = {
+const navigator: Navigator & { readonly location: Location } = {
+  get location() {
+    return now
+  },
   createHref: (to) => (typeof to === 'string' ? to : `${to.pathname ?? ''}${to.search ?? ''}`),
   go: () => {},
-  push: (to, state) => {
-    written.push({ to, state })
-  },
-  replace: (to, state) => {
-    written.push({ to, state })
-  },
+  push: (to, state) => record(to, state),
+  replace: (to, state) => record(to, state),
+}
+
+function record(to: To, state: unknown) {
+  written.push({ to, state })
+  now = at(searchOf({ to, state }), `w${written.length}`, state)
 }
 
 function Box() {
   const [text, setText] = useSearchBoxText('q')
-  return <input aria-label="search" value={text} onChange={(e) => setText(e.target.value)} />
+  const [, writeParams] = useAddressParams()
+  return (
+    <>
+      <input aria-label="search" value={text} onChange={(e) => setText(e.target.value)} />
+      <button onClick={() => writeParams((p) => p.set('filter', 'tag'), { replace: true })}>filter</button>
+    </>
+  )
 }
 
 function at(search: string, key: string, state: unknown = null): Location {
@@ -45,6 +60,9 @@ function at(search: string, key: string, state: unknown = null): Location {
 }
 
 function render(location: Location, navigationType: NavigationType) {
+  // A navigation that did not come from the page is in the history before the
+  // router renders it; an echo of an earlier write does not move it back.
+  if (!written.some((w) => w.state === location.state && searchOf(w) === location.search)) now = location
   act(() => {
     root.render(
       <Router location={location} navigationType={navigationType} navigator={navigator}>
@@ -136,6 +154,27 @@ describe('useSearchBoxText', () => {
     expect(box()).toBe('zeta')
     render(at('?q=omega', 'default'), NavigationType.Pop)
     expect(box()).toBe('omega')
+  })
+
+  describe('two writes before the router renders', () => {
+    const pickFilter = () => act(() => host.querySelector('button')!.click())
+    const params = (w: Written) => Object.fromEntries(new URLSearchParams(searchOf(w)))
+
+    it('a filter, then a keystroke: the address has both', () => {
+      render(at('?open=x', 'k0'), NavigationType.Pop)
+      pickFilter()
+      type('a')
+      type('ab')
+      expect(params(written[2])).toEqual({ open: 'x', filter: 'tag', q: 'ab' })
+    })
+
+    it('a keystroke, then a filter: the address has both', () => {
+      render(at('', 'k0'), NavigationType.Pop)
+      type('a')
+      pickFilter()
+      expect(params(written[1])).toEqual({ filter: 'tag', q: 'a' })
+      expect(box()).toBe('a')
+    })
   })
 
   it('adopts a replace that is not the box writing', () => {

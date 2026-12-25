@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '../i18n'
 import { api, errMessage, errParam, searchTasksByText, workspaceHeader } from '../api/client'
@@ -30,6 +30,7 @@ import {
 import { TaskStateControl } from '../components/TaskStateControl'
 import { TagPickerGrid } from '../components/TagPickerGrid'
 import { leadByCode } from '../lib/codeFirst'
+import { useAddressParams } from '../lib/currentAddress'
 import { useFocus } from '../lib/focus'
 import { usePersistedFlag } from '../lib/persistedFlag'
 import { useSearchBoxText } from '../lib/useSearchBoxText'
@@ -165,7 +166,7 @@ const taskWatermark = watermarkProbe('tasks')
 // its Low/Low default so the SPA never duplicates a default value.
 export function TasksRoute() {
   const { t } = useTranslation()
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams, writeParams] = useAddressParams()
   const session = useSession()
   const activeId = session?.workspaceId
   const {
@@ -222,19 +223,17 @@ export function TasksRoute() {
   const [q, setQ] = useSearchBoxText('q')
   const setFilter = useCallback(
     (next: string | ((cur: string) => string)) => {
-      setSearchParams(
-        (prev) => {
-          const cur = prev.get('filter') ?? ''
+      writeParams(
+        (params) => {
+          const cur = params.get('filter') ?? ''
           const val = typeof next === 'function' ? next(cur) : next
-          const out = new URLSearchParams(prev)
-          if (val) out.set('filter', val)
-          else out.delete('filter')
-          return out
+          if (val) params.set('filter', val)
+          else params.delete('filter')
         },
         { replace: true },
       )
     },
-    [setSearchParams],
+    [writeParams],
   )
   const [title, setTitle] = useState('')
   // Eisenhower axes are NOT exposed in quick-add: the backend supplies

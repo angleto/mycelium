@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react'
-import { NavigationType, useLocation, useNavigationType, useSearchParams } from 'react-router-dom'
+import { NavigationType, useLocation, useNavigationType } from 'react-router-dom'
+import { useAddressParams } from './currentAddress'
 
 // The text of a search box whose value the URL keeps a copy of, under the
 // query parameter ``param``.
@@ -36,7 +37,7 @@ import { NavigationType, useLocation, useNavigationType, useSearchParams } from 
 // with the same URL, state and key as the location last rendered is not a
 // navigation to the router either.
 export function useSearchBoxText(param: string): [string, (next: string) => void] {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [searchParams, writeParams] = useAddressParams()
   const location = useLocation()
   const navigationType = useNavigationType()
   const urlText = searchParams.get(param) ?? ''
@@ -49,17 +50,15 @@ export function useSearchBoxText(param: string): [string, (next: string) => void
   const write = useCallback(
     (next: string) => {
       setText(next)
-      setSearchParams(
-        (prev) => {
-          const out = new URLSearchParams(prev)
-          if (next) out.set(param, next)
-          else out.delete(param)
-          return out
+      writeParams(
+        (params) => {
+          if (next) params.set(param, next)
+          else params.delete(param)
         },
         { replace: true, state: { searchBoxWrote: param } satisfies SearchBoxWrite },
       )
     },
-    [param, setSearchParams],
+    [param, writeParams],
   )
   return [text, write]
 }
