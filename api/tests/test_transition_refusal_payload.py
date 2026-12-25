@@ -12,8 +12,8 @@ caller's language.
 
 Observed failing against 0ce544fc, the base without the change: all five
 tests fail there (no ``params`` on the REST refusal, no ``from_state`` on
-the close's refusal nor in the MCP envelope, no ``of_current_round`` on a
-decision, and the CLI printing "Transition not allowed by the workflow").
+the close's refusal nor in the MCP envelope, no ``stands``, then
+``of_current_round``, on a decision, and the CLI printing "Transition not allowed by the workflow").
 """
 
 from __future__ import annotations
@@ -185,7 +185,7 @@ async def test_a_decision_says_whether_it_closes_the_task_in_its_round() -> None
         decision = r.json()["id"]
 
         got = (await c.get("/tasks/decisions", headers=owner, params={"task_id": tid})).json()
-        assert [(d["id"], d["of_current_round"]) for d in got["decisions"]] == [(decision, True)]
+        assert [(d["id"], d["stands"]) for d in got["decisions"]] == [(decision, True)]
 
         r = await _to(c, owner, tid, states["wontfix"]["id"], decision_id=decision)
         assert r.status_code == 200, r.text
@@ -193,7 +193,7 @@ async def test_a_decision_says_whether_it_closes_the_task_in_its_round() -> None
         assert r.status_code == 200, r.text
 
         got = (await c.get("/tasks/decisions", headers=owner, params={"task_id": tid})).json()
-        assert [(d["id"], d["of_current_round"]) for d in got["decisions"]] == [(decision, False)]
+        assert [(d["id"], d["stands"]) for d in got["decisions"]] == [(decision, False)]
 
 
 async def test_mcp_returns_the_refused_move_in_its_envelope() -> None:

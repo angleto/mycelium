@@ -8,16 +8,17 @@ is a person's, of this workspace, of that kind, and lists the task. Nothing
 is read from any text: which tasks were decided is the list the person
 submitted.
 
-A decision STANDS on a task while nobody revoked it and the task is in the
-round it was taken in (:func:`stands`). While one does, the task is not
-worked: a model does not take it for work unless it cites the decision, which
-is taking it to bring it to its close (:func:`assert_not_decided`), the queue
-and the dispatch loop pass over it (:func:`decided`), and whoever reads the
-task or opens a question on it is given the decision first, in the person's
-words (:func:`standing`). Until then a decision was read only at the close: a
-task decided on 10 December 2026 and left in ``todo`` was taken for work eight
-times and checked seven, and the decision was told in none of the fifteen
-takes (task 76a015d2). A person is not stopped: the decision is theirs.
+A decision STANDS on a task while a person is on record for it, nobody
+revoked it and the task is in the round it was taken in (:func:`stands`).
+While one does, the task is not worked: a model does not take it for work
+unless it cites the decision, which is taking it to bring it to its close
+(:func:`assert_not_decided`), the queue and the dispatch loop pass over it
+(:func:`decided`), and whoever reads the task or opens a question on it is
+given the decision first, in the person's words (:func:`standing`). Until then
+a decision was read only at the close: a task decided on 10 December 2026 and
+left in ``todo`` was taken for work eight times and checked seven, and the
+decision was told in none of the fifteen takes (task 76a015d2). A person is
+not stopped: the decision is theirs.
 """
 
 from __future__ import annotations
@@ -61,11 +62,9 @@ STANDING_REASON_CHARS = 1000
 class Decision:
     row: PersonDecision
     task_ids: list[uuid.UUID]
-    #: Read about one task (:func:`about_task`): whether the decision was
-    #: taken in the round that task is in now, the one condition of a close
-    #: on it (:func:`check_for_close`) that depends on the task rather than
-    #: on the decision. None where no single task was asked about.
-    of_current_round: bool | None = None
+    #: Read about one task (:func:`about_task`): whether it stands on it
+    #: (:func:`stands`). None where no single task was asked about.
+    stands: bool | None = None
 
 
 def _invalid(reason: str) -> DomainError:
@@ -214,13 +213,13 @@ async def about_task(
     session: AsyncSession, *, org_id: uuid.UUID, actor_id: uuid.UUID, task_id: uuid.UUID
 ) -> list[Decision]:
     """The decisions that list the task, newest first, each saying whether
-    it was taken in the round the task is in now: a decision of an earlier
-    round closes nothing, and a person offered it in the interface would be
-    offered a close the server refuses (task 774fed68)."""
+    it stands: one that does not closes nothing, and a person offered it in
+    the interface would be offered a close the server refuses (task
+    774fed68)."""
     await require_role(session, org_id, actor_id, Role.member)
     rows = (
         await session.execute(
-            select(PersonDecision, PersonDecisionTask.work_round == Task.work_round)
+            select(PersonDecision, stands())
             .join(PersonDecisionTask, PersonDecisionTask.decision_id == PersonDecision.id)
             .join(Task, Task.id == PersonDecisionTask.task_id)
             .where(PersonDecisionTask.task_id == task_id, PersonDecision.org_id == org_id)
@@ -228,8 +227,8 @@ async def about_task(
         )
     ).all()
     return [
-        Decision(row=r, task_ids=await _tasks_of(session, r.id), of_current_round=bool(current))
-        for r, current in rows
+        Decision(row=r, task_ids=await _tasks_of(session, r.id), stands=bool(in_force))
+        for r, in_force in rows
     ]
 
 
@@ -314,12 +313,33 @@ class StandingDecision(BaseModel):
     )
 
 
+def _by_a_person() -> ColumnElement[bool]:
+    """Whether a person is on record as who took the decision, as a clause on
+    :class:`PersonDecision`. Deleting an account empties the decider (ON
+    DELETE SET NULL): nothing then says that a person decided."""
+    return exists(
+        select(Identity.id)
+        .where(
+            Identity.id == PersonDecision.decided_by_identity_id,
+            Identity.kind == IdentityKind.user,
+        )
+        .correlate(PersonDecision)
+    )
+
+
 def stands() -> ColumnElement[bool]:
     """Whether a decision is in force on the task it lists, as a clause on
     :class:`PersonDecision`, :class:`PersonDecisionTask` and ``Task`` joined:
-    not revoked, and of the round the task is in now. A reopen starts other
-    work, which the decision is not about."""
+    a person is on record for it, it is not revoked, and it is of the round
+    the task is in now. A reopen starts other work, which the decision is not
+    about.
+
+    The one statement of it, for whoever keeps the task from being worked and
+    for the close that cites it (:func:`check_for_close`). With the decider
+    read by the close alone, a decision whose account was deleted held the
+    task from every model and closed it for none (task 76a015d2)."""
     return and_(
+        _by_a_person(),
         PersonDecision.revoked_at.is_(None),
         PersonDecisionTask.work_round == Task.work_round,
     )
@@ -437,43 +457,36 @@ async def check_for_close(
     refuse: Callable[[str], Exception],
 ) -> PersonDecision:
     """The decision a close cites, or the close refused: it is of this
-    workspace, of the kind the close asks, written by a person, not
-    revoked, and lists this task in the round the task is in now: a decision
-    taken before a reopen is about work the reopen set aside (ninth
-    verification of task b871a510)."""
-    dec = (
+    workspace, of the kind the close asks, lists this task and stands on it
+    (:func:`stands`). What the refusal names is read apart; whether there is
+    one is :func:`stands`' to say. A decision taken before a reopen is about
+    work the reopen set aside (ninth verification of task b871a510)."""
+    row = (
         await session.execute(
-            select(PersonDecision).where(
-                PersonDecision.id == decision_id, PersonDecision.org_id == org_id
+            select(PersonDecision, _by_a_person(), PersonDecisionTask.task_id, stands())
+            .outerjoin(
+                PersonDecisionTask,
+                and_(
+                    PersonDecisionTask.decision_id == PersonDecision.id,
+                    PersonDecisionTask.task_id == task_id,
+                ),
             )
+            .outerjoin(Task, Task.id == PersonDecisionTask.task_id)
+            .where(PersonDecision.id == decision_id, PersonDecision.org_id == org_id)
         )
-    ).scalar_one_or_none()
-    if dec is None:
+    ).one_or_none()
+    if row is None:
         raise refuse("decision_not_found")
+    dec: PersonDecision
+    dec, a_person_s, listed, in_force = row
     if dec.kind != kind.value:
         raise refuse("decision_of_another_kind")
-    decider = (
-        await session.execute(
-            select(Identity.kind).where(Identity.id == dec.decided_by_identity_id)
-        )
-    ).scalar_one_or_none()
-    if decider != IdentityKind.user:
+    if not a_person_s:
         raise refuse("decision_not_a_persons")
     if dec.revoked_at is not None:
         raise refuse("decision_revoked")
-    listed = (
-        await session.execute(
-            select(PersonDecisionTask.work_round, Task.work_round)
-            .join(Task, Task.id == PersonDecisionTask.task_id)
-            .where(
-                PersonDecisionTask.decision_id == decision_id,
-                PersonDecisionTask.task_id == task_id,
-            )
-        )
-    ).one_or_none()
     if listed is None:
         raise refuse("decision_not_about_the_task")
-    decided_in, now_in = listed
-    if decided_in != now_in:
+    if not in_force:
         raise refuse("decision_of_another_round")
     return dec

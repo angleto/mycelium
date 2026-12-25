@@ -35,10 +35,11 @@ class DecisionOut(BaseModel):
         None, description="When a person revoked it: from then on it closes nothing."
     )
     task_ids: list[uuid.UUID]
-    of_current_round: bool | None = Field(
+    stands: bool | None = Field(
         None,
-        description="Read about one task (task_decisions): whether it was taken in the "
-        "round the task is in now. Only such a decision, not revoked, closes the task.",
+        description="Read about one task (task_decisions): whether it is in force on it, "
+        "which only such a decision closes. It is not once revoked, once a reopen starts "
+        "another round, or once the account that decided is deleted.",
     )
 
 
@@ -51,7 +52,7 @@ def _out(d: svc.Decision) -> DecisionOut:
         created_at=d.row.created_at,
         revoked_at=d.row.revoked_at,
         task_ids=d.task_ids,
-        of_current_round=d.of_current_round,
+        stands=d.stands,
     )
 
 
@@ -156,7 +157,8 @@ class DecisionsOut(BaseModel):
 )
 async def decisions(ctx: OpCtx, p: DecisionsIn) -> DecisionsOut:
     """The decisions a person recorded about the task, newest first: the
-    id an agent cites to close it as wontfix (decision_id)."""
+    id of one that stands is what an agent cites to close it as wontfix
+    (decision_id)."""
     rows = await svc.about_task(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, task_id=p.task_id
     )

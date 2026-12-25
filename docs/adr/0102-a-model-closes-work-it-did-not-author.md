@@ -233,9 +233,11 @@ decision of the current round, a reopen retires every earlier decision,
 and a revocation is never undone (`theory/README.md`, slice 4).
 
 **While a decision stands, the task is not worked** (2026-12-25, task
-76a015d2). It stands while it is not revoked and the task is in the round it
-was taken in (`person_decisions.stands`). Until then it was read only at the
-close. A task decided on 10 December and left in `todo` was taken for work
+76a015d2). It stands while a person is on record for it, it is not revoked and
+the task is in the round it was taken in (`person_decisions.stands`, which the
+close reads too: once the account that decided is deleted, nothing says that a
+person did, and the task is worked like any other). Until then it was read
+only at the close. A task decided on 10 December and left in `todo` was taken for work
 eight times and checked seven, and in none of the fifteen takes was the
 decision told; on 22 December its person was asked whether to give it a sixth
 round, in a question that did not say they had already decided. Two answers

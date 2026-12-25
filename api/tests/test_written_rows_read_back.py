@@ -39,11 +39,11 @@ def _granted(ttl: int) -> float:
 
 
 def _recorded(decision: dict[str, Any]) -> dict[str, Any]:
-    """A decision as the database records it. ``of_current_round`` is not
-    recorded: it is read about the one task a listing asks after, whether
-    the decision was taken in the round that task is in now (task
-    774fed68), so a write about several tasks answers it as null."""
-    return {k: v for k, v in decision.items() if k != "of_current_round"}
+    """A decision as the database records it. ``stands`` is not recorded: it
+    is read about the one task a listing asks after, whether the decision is
+    in force on it (task 774fed68, task 76a015d2), so a write about several
+    tasks answers it as null."""
+    return {k: v for k, v in decision.items() if k != "stands"}
 
 
 def _at(value: str) -> dt.datetime:

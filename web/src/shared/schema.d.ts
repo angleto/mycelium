@@ -1323,7 +1323,8 @@ export interface paths {
         /**
          * Task Decisions
          * @description The decisions a person recorded about the task, newest first: the
-         *     id an agent cites to close it as wontfix (decision_id).
+         *     id of one that stands is what an agent cites to close it as wontfix
+         *     (decision_id).
          */
         get: operations["task_decisions_tasks_decisions_get"];
         put?: never;
@@ -26379,10 +26380,10 @@ export interface components {
             /** Task Ids */
             task_ids: string[];
             /**
-             * Of Current Round
-             * @description Read about one task (task_decisions): whether it was taken in the round the task is in now. Only such a decision, not revoked, closes the task.
+             * Stands
+             * @description Read about one task (task_decisions): whether it is in force on it, which only such a decision closes. It is not once revoked, once a reopen starts another round, or once the account that decided is deleted.
              */
-            of_current_round?: boolean | null;
+            stands?: boolean | null;
         };
         /** AnswerIn */
         mycelium_core__operations__reports__AnswerIn: {

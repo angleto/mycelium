@@ -18,6 +18,9 @@ database what the theory proves holds of every reachable state:
   (``REOPEN_LEAVES_NO_DECISION_OF_THE_ROUND``) and none closes the task
   (``REOPEN_RETIRES_THE_DECISIONS``).
 
+And what the theory does not say: a model takes the task for work citing a
+decision while one is in force, and never without (``_into_station``).
+
 The sequence is checked against a model kept by the test, not against the
 service's own reading, so a defect in that reading cannot hide itself.
 """
@@ -46,7 +49,8 @@ from test_verify_round9_attacks import (  # type: ignore[import-not-found]
 )
 from tests_helpers import refusal_params
 
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import ConflictError, DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.person_decision import PersonDecision, PersonDecisionTask
 from mycelium_core.models.task import Task
 
@@ -78,13 +82,25 @@ async def _read(o: _Org, task_id: uuid.UUID) -> tuple[int, dict[uuid.UUID, tuple
     return rnd, {d: (r, at is not None) for d, r, at in rows}
 
 
-async def _into_station(o: _Org, task_id: uuid.UUID, where: str) -> uuid.UUID:
+async def _into_station(
+    o: _Org, task_id: uuid.UUID, where: str, standing: list[uuid.UUID]
+) -> uuid.UUID:
     """From wherever the task is short of a close, an author hands it into
-    the station and a checker that authored nothing takes it."""
+    the station and a checker that authored nothing takes it.
+
+    ``standing`` is every decision in force on the task, oldest first, and
+    the author is a model that takes it for work: while there is one the take
+    is refused with the newest, and goes through citing any of them; with
+    none it goes through as it is (task 76a015d2)."""
     if where != "working":
         await o.move(PERSON, task_id, "working")
     author, checker = await o.worker("author"), await o.worker("checker")
-    await o.take(AGENT, task_id, author)
+    if standing:
+        with pytest.raises(ConflictError) as refused:
+            await o.take(AGENT, task_id, author)
+        assert refused.value.code == MessageCode.TASK_DECIDED_AGAINST
+        assert refused.value.params["decision_id"] == str(standing[-1])
+    await o.take(AGENT, task_id, author, standing[0] if standing else None)
     await o.move(AGENT, task_id, "checking", author)
     await o.take(AGENT, task_id, checker)
     return checker
@@ -166,7 +182,7 @@ async def test_any_sequence_keeps_every_decision_within_its_round(
             }
             case = rng.choice([c for c, ds in cases.items() if ds])
             d = rng.choice(cases[case])
-            checker = await _into_station(o, task_id, where)
+            checker = await _into_station(o, task_id, where, cases["closed"])
             try:
                 await _close(o, task_id, "wontfix", checker, decision_id=d)
             except DomainError as exc:

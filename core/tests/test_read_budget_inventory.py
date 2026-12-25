@@ -684,7 +684,7 @@ async def _seeded() -> _Seed:
         "command": "run",
         "expected_exit": 1,
         "exit_code": 0,
-        "note": _text(2),
+        "note": _text(2, word="attacco"),
     }
     made, _taken = await _sent_back_with([_text(0)], attacks=[attack] * 20)
     (task,) = await seed.rows("tasks", id=made)
@@ -1547,9 +1547,10 @@ async def test_every_call_a_context_names_has_what_it_left_out() -> None:
     assertion that is not in its text is in what the calls it names answer.
 
     Once while the person's decision not to do the task stands, and once it is
-    taken back. The smallest budget has one line for all that is left out. On
-    b5b723a3 it named the decision there, and nothing named the checks any
-    more.
+    taken back. The smallest budget has one line for all that is left out, and
+    it says where to start: there, what the task was sent back for has to be in
+    reach. On b5b723a3 the line named the decision alone, and what the check
+    noted was in nothing it gave.
 
     On 22702991 (its ``core/src`` and ``mcp/src``) the state named
     ``get_task`` for its items, the steps with no outcome were named by an
@@ -1580,6 +1581,7 @@ async def _asked_by_a_context(seed: _Seed) -> set[str]:
 
     tid = uuid.UUID(seed.ids["task"])
     rows = {
+        "send_back": ["attacco2 "],
         "state": [f"voce{i} " for i in range(ROWS)] + [f"step:s{i}:" for i in range(1, ROWS, 2)],
         "next_step": [f"step:s{i}:" for i in range(0, ROWS, 2)],
         "incoming": [f"{w}{i} " for i in range(ROWS) for w in ("passo", "nota")],
@@ -1604,12 +1606,14 @@ async def _asked_by_a_context(seed: _Seed) -> set[str]:
             if left.ask and left.ask not in known and "memory_search" not in left.ask:
                 known[left.ask] = await _answers(left.ask)
                 asked |= {name for name, _ in _calls(_plain(left.ask))}
+        alone = any(o.reason == "listed_all" for o in context.omitted)
+        if alone:
+            print(f"{budget} one line for all: {context.omitted}")
         for section, words in rows.items():
-            named = [o for o in context.omitted if o.section == section and o.ask]
-            alone = any(o.reason == "listed_all" for o in context.omitted)
-            if alone:
-                print(f"{budget} one line for all: {context.omitted}")
-                break
+            if alone and section != "send_back":
+                # The one line names where to start, not every section.
+                continue
+            named = [o for o in context.omitted if (alone or o.section == section) and o.ask]
             answers = "".join(known[o.ask] for o in named if o.ask)
             lost = [w for w in words if w not in context.text and w not in answers]
             print(f"{budget} {section}: {len(named)} calls, {len(lost)} rows in none")

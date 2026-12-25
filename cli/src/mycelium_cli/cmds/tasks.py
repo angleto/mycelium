@@ -2273,8 +2273,9 @@ def decisions(task_id: str = typer.Argument(..., autocompletion=complete_task_id
         info("no decision recorded about this task.")
         return
     for d in got["decisions"]:
-        revoked = f"  revoked {d['revoked_at'][:16]}" if d.get("revoked_at") else ""
-        out().print(f"{d['created_at'][:16]}  {d['kind']:<8} {d['id']}{revoked}")
+        ended = f"  revoked {d['revoked_at'][:16]}" if d.get("revoked_at") else ""
+        ended = ended or ("" if d["stands"] else "  no longer in force")
+        out().print(f"{d['created_at'][:16]}  {d['kind']:<8} {d['id']}{ended}")
         out().print(f"    {d['reason']}")
 
 

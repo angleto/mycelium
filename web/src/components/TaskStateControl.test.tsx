@@ -244,7 +244,7 @@ describe('TaskStateControl', () => {
     expect(onMoved).toHaveBeenCalledWith('t-1')
   })
 
-  it('offers only the decisions that close the task in its round, and cites one', async () => {
+  it('offers only the decisions that still stand on the task, and cites one', async () => {
     const base = {
       kind: 'wontfix',
       decided_by_identity_id: 'i-1',
@@ -252,14 +252,22 @@ describe('TaskStateControl', () => {
       task_ids: ['t-1'],
     }
     decisions = [
-      { ...base, id: 'd-live', reason: 'Superseded.', revoked_at: null, of_current_round: true },
-      { ...base, id: 'd-old', reason: 'Before the reopen.', revoked_at: null, of_current_round: false },
+      { ...base, id: 'd-live', reason: 'Superseded.', revoked_at: null, stands: true },
+      { ...base, id: 'd-old', reason: 'Before the reopen.', revoked_at: null, stands: false },
       {
         ...base,
         id: 'd-revoked',
         reason: 'Taken back.',
         revoked_at: '2026-12-07T11:00:00Z',
-        of_current_round: true,
+        stands: false,
+      },
+      {
+        ...base,
+        id: 'd-orphan',
+        reason: 'The account that decided is gone.',
+        decided_by_identity_id: null,
+        revoked_at: null,
+        stands: false,
       },
     ]
     await render({ id: 't-1', version: 3, state_id: S.verify.id, state: 'verify' })
@@ -269,6 +277,7 @@ describe('TaskStateControl', () => {
     expect(text).toContain('Superseded.')
     expect(text).not.toContain('Before the reopen.')
     expect(text).not.toContain('Taken back.')
+    expect(text).not.toContain('The account that decided is gone.')
     await act(async () => {
       button('citing this decision').click()
     })

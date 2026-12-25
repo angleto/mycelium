@@ -326,7 +326,7 @@ async def test_c_wontfix_citing_a_revoked_or_previous_round_decision_is_refused(
         assert r.status_code == 400, r.text
         assert r.json()["params"]["reason"] == "decision_of_another_round"
         got = (await c.get("/tasks/decisions", headers=owner, params={"task_id": tid})).json()
-        assert {d["id"]: d["of_current_round"] for d in got["decisions"]}[old] is False
+        assert {d["id"]: d["stands"] for d in got["decisions"]}[old] is False
 
 
 async def test_c_decision_of_another_workspace_is_absent() -> None:

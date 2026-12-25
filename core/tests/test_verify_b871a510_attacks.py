@@ -131,7 +131,7 @@ async def test_a_deleted_decision_is_refused(_embedder: None) -> None:
     with pytest.raises(DBAPIError, match="permission denied"):
         async with o.session(PERSON) as s:  # type: ignore[attr-defined]
             await s.execute(text("DELETE FROM person_decisions WHERE id = :d"), {"d": dec})
-    checker = await _in_station_checked_by(o, task_id)
+    checker = await _in_station_checked_by(o, task_id, dec)
     with pytest.raises(DomainError) as exc:
         await _close(o, task_id, "wontfix", checker, decision_id=uuid.uuid4())
     assert refusal_params(exc.value.params) == {"reason": "decision_not_found"}

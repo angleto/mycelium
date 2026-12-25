@@ -15,10 +15,12 @@ granted, the context had no word of the decision and the question none.
 
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from test_escalation import asking  # type: ignore[import-not-found]
 from test_task_close_check import (  # type: ignore[import-not-found]
     AGENT,
@@ -57,6 +59,20 @@ async def _decide(o: _Org, *task_ids: uuid.UUID, reason: str = WHY) -> uuid.UUID
             reason=reason,
         )
         return d.row.id
+
+
+def _decider_gone(decision_id: uuid.UUID) -> None:
+    """What the foreign key does when the account that decided is deleted, done
+    by the owner: the application may not update a decision."""
+    engine = sa.create_engine(os.environ["MYCELIUM_DATABASE_URL_SYNC"], future=True)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                sa.text("UPDATE person_decisions SET decided_by_identity_id = NULL WHERE id = :d"),
+                {"d": decision_id},
+            )
+    finally:
+        engine.dispose()
 
 
 async def _revoke(o: _Org, decision_id: uuid.UUID) -> None:
@@ -182,6 +198,33 @@ async def test_a_revoked_decision_stops_nobody() -> None:
     assert context is not None
     assert "decision" not in context.sections
     assert WHY not in context.text
+
+
+async def test_a_decision_whose_person_is_gone_stops_nobody() -> None:
+    """The close refuses it, since nothing says any more that a person decided
+    (``decision_not_a_persons``). While the take still held to it, a model
+    could neither work the task nor close it (seen on d447f464: the pull found
+    no task, the take answered ``task.decided_against``)."""
+    o = await _org()
+    decided = {await o.task(), await o.task()}
+    decision = await _decide(o, *decided)
+    _decider_gone(decision)
+    worker = await o.worker("one")
+
+    # Which of the two comes first is the queue's own matter.
+    pulled = await _pull(o, worker)
+    [taken] = decided - {pulled}
+    # The decision is not a way round either: nobody takes a task citing it.
+    with pytest.raises(DomainError) as no:
+        await _take(o, taken, await o.worker("three"), decision)
+    assert no.value.params["reason"] == "decision_not_a_persons"
+    context = await _take(o, taken, await o.worker("two"))
+    assert context is not None
+    assert "decision" not in context.sections
+    async with o.session(PERSON) as s:
+        listed = await svc.about_task(s, org_id=o.org, actor_id=o.user, task_id=taken)
+        assert [(d.row.id, d.stands) for d in listed] == [(decision, False)]
+        assert await svc.standing(s, org_id=o.org, task_ids=[pulled, taken]) == {}
 
 
 async def test_with_more_than_one_decision_the_newest_speaks_and_any_is_cited() -> None:

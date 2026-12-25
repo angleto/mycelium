@@ -214,11 +214,8 @@ function DecisionFor({
     }
   }, [task.id])
 
-  // Only a decision the server would take: not revoked, and taken in the
-  // round the task is in now (a reopen retires what an earlier one covered).
-  const usable = rows.filter(
-    (d) => d.kind === 'wontfix' && !d.revoked_at && d.of_current_round === true,
-  )
+  // Only a decision the server would take, which is the server's to say.
+  const usable = rows.filter((d) => d.kind === 'wontfix' && d.stands === true)
 
   return (
     <>

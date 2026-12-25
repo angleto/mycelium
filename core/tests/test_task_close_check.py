@@ -154,10 +154,21 @@ class _Org:
         async with self.session(PERSON) as s:  # type: ignore[attr-defined]
             return (await tasks_svc.get_task(s, org_id=self.org, task_id=task_id)).version
 
-    async def take(self, who: dict[str, str], task_id: uuid.UUID, worker: uuid.UUID) -> None:
+    async def take(
+        self,
+        who: dict[str, str],
+        task_id: uuid.UUID,
+        worker: uuid.UUID,
+        decision_id: uuid.UUID | None = None,
+    ) -> None:
         async with self.session(who) as s:  # type: ignore[attr-defined]
             await leases_svc.acquire(
-                s, org_id=self.org, actor_id=self.user, task_id=task_id, worker_id=worker
+                s,
+                org_id=self.org,
+                actor_id=self.user,
+                task_id=task_id,
+                worker_id=worker,
+                decision_id=decision_id,
             )
 
     async def handed_in_without_a_worker(self, who: dict[str, str], task_id: uuid.UUID) -> None:
@@ -238,11 +249,15 @@ class _Org:
                 worker_id=worker,
             )
 
-    async def work_and_hand_off(self, task_id: uuid.UUID, worker: uuid.UUID) -> None:
+    async def work_and_hand_off(
+        self, task_id: uuid.UUID, worker: uuid.UUID, decision_id: uuid.UUID | None = None
+    ) -> None:
         """A worker takes the task, does it, and passes it to the checking
-        station: the handoff an author makes."""
+        station: the handoff an author makes. ``decision_id`` is the person's
+        decision not to do it, which taking it for work cites while it stands
+        (task 76a015d2)."""
         await self.move(PERSON, task_id, "working")
-        await self.take(AGENT, task_id, worker)
+        await self.take(AGENT, task_id, worker, decision_id)
         await self.move(AGENT, task_id, "checking", worker)
 
 
@@ -1508,10 +1523,12 @@ async def _set_verifier(
         )
 
 
-async def _in_station_checked_by(o: _Org, task_id: uuid.UUID) -> uuid.UUID:
+async def _in_station_checked_by(
+    o: _Org, task_id: uuid.UUID, decision_id: uuid.UUID | None = None
+) -> uuid.UUID:
     """A task an author handed into the station, taken by a checker."""
     author, checker = await o.worker("author"), await o.worker("checker")
-    await o.work_and_hand_off(task_id, author)
+    await o.work_and_hand_off(task_id, author, decision_id)
     await o.take(AGENT, task_id, checker)
     return checker
 
@@ -1912,7 +1929,7 @@ async def test_a_decision_counts_for_the_tasks_it_lists_and_no_other(
     listed, also, unlisted = await o.task(), await o.task(), await o.task()
     decided = await _decide(o, PERSON, [listed, also], f"drop @{unlisted.hex[:8]} too")
     for task_id in (listed, also):
-        checker = await _in_station_checked_by(o, task_id)
+        checker = await _in_station_checked_by(o, task_id, decided)
         await _close(o, task_id, "wontfix", checker, decision_id=decided)
     checker = await _in_station_checked_by(o, unlisted)
     with pytest.raises(DomainError) as exc:
