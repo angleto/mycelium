@@ -9,8 +9,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from mycelium_core.operations.notes_views import NoteListOut
 from mycelium_mcp.op_context import op_ctx
 from mycelium_mcp.op_tools import bind_tool
+from mycelium_mcp.projection import check_fields, project
 from mycelium_mcp.read_budget import Mark, TextKind
 from mycelium_mcp.server import mcp
 
@@ -49,9 +51,9 @@ def _parts(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _page(data: dict[str, Any], fields: list[str] | None = None) -> dict[str, Any]:
     """Keep only the named columns of each row (``id`` always), for a
     picker that needs ``[id, title]`` and not the whole row."""
+    check_fields(fields, NoteListOut.model_fields)
     if fields is not None:
-        keep = set(fields) | {"id"}
-        data["items"] = [{k: v for k, v in row.items() if k in keep} for row in data["items"]]
+        data["items"] = [project(row, fields) for row in data["items"]]
     return data
 
 

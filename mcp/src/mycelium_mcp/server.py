@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import or_, select
@@ -127,6 +127,7 @@ from mycelium_core.services.taxonomy import ClientInput
 from mycelium_core.services.time_tracking import AgentMode, ReportGroup
 from mycelium_core.timewindow import resolve_tz, split_due
 from mycelium_mcp import read_budget, scope_gate, step_key_arg
+from mycelium_mcp.projection import check_fields, project
 from mycelium_mcp.row_pages import Page, read_by
 from mycelium_mcp.tool_scopes import (
     UNMAPPED,
@@ -959,21 +960,6 @@ def _tag_brief(t: Tag) -> dict[str, Any]:
     }
 
 
-def _project_fields(d: dict[str, Any], fields: list[str] | None) -> dict[str, Any]:
-    """Project a record dict to a subset of fields. None = no projection.
-
-    ``id`` is always kept (callers need the stable handle for follow-up
-    calls); unknown field names are silently ignored. Used by list_*
-    tools so an LLM picker can ask only for ``[id, title]`` instead of
-    the full record.
-    """
-    if fields is None:
-        return d
-    keep = set(fields)
-    keep.add("id")
-    return {k: v for k, v in d.items() if k in keep}
-
-
 def _compact(d: dict[str, Any]) -> dict[str, Any]:
     """Drop keys whose value is ``None`` from a serialized record.
 
@@ -1024,7 +1010,53 @@ async def _row_handles(
     )
 
 
-def _task(
+class TaskRow(TypedDict):
+    """Every column a list of tasks serves, which is what its ``fields`` takes."""
+
+    id: str
+    title: str
+    state_id: str
+    state: str | None
+    state_is_terminal: bool | None
+    priority: int
+    importance: int
+    urgency: int
+    necessity: str | None
+    index_scope: str
+    start_date: str | None
+    due_date: str | None
+    parent_task_id: str | None
+    version: int
+    tags: list[dict[str, Any]] | None
+    assignee_handle: str | None
+    owner_handle: str | None
+    collaborators_count: int
+    required_capabilities: list[str]
+    offered: bool
+    updated_at: str
+
+
+#: Columns a row carries only when ``fields`` names them. The lean row answers
+#: "which task", and these answer a question about one: they are on every
+#: ``get_task``, and nearly always empty, false or of no use to a reader who
+#: is choosing (task 41a8d1f3).
+_TASK_ON_REQUEST = frozenset({"required_capabilities", "offered", "updated_at"})
+
+
+def _task(t: Task, tags: list[Tag] | None = None, **loaded: Any) -> dict[str, Any]:
+    """The lean row: the default answer of ``list_tasks``, without the columns
+    that are unset."""
+    row = _task_row(t, tags, **loaded)
+    return _compact(
+        {
+            k: v
+            for k, v in row.items()
+            if k not in _TASK_ON_REQUEST and not (k == "index_scope" and v == IndexScope.org.value)
+        }
+    )
+
+
+def _task_row(
     t: Task,
     tags: list[Tag] | None = None,
     *,
@@ -1032,7 +1064,7 @@ def _task(
     state: WorkflowState | None = None,
     assignee_handle: str | None = None,
     owner_handle: str | None = None,
-) -> dict[str, Any]:
+) -> TaskRow:
     # Lean index shape for ``list_tasks`` / ``create_task`` returns: just
     # the fields an LLM needs to pick a row, plus ``version`` for a
     # follow-up optimistic-concurrency update. Full detail (description,
@@ -1044,61 +1076,62 @@ def _task(
     #
     # Enriched (task eb874772) with the planning axes an agent needs to
     # triage a row without a follow-up ``get_task``: importance/urgency
-    # (Eisenhower), necessity (MoSCoW), start/due dates and parent. Wrapped
-    # in ``_compact`` so the sparse fields (dates/parent/assignee/owner)
+    # (Eisenhower), necessity (MoSCoW), start/due dates and parent. ``_task``
+    # compacts it, so the sparse fields (dates/parent/assignee/owner)
     # cost zero tokens when unset; the always-present axes
     # (importance/urgency/necessity) stay. ``fields=[...]`` still narrows it.
-    return _compact(
-        {
-            "id": str(t.id),
-            "title": t.title,
-            "state_id": str(t.state_id),
-            # Resolved state name, so an agent reads a task's state directly
-            # instead of a bare uuid or inferring the state set from other
-            # tasks. ``state_id`` stays because it is what ``set_task_state``
-            # takes (measured across 32 recorded sessions at 61% reuse, the
-            # highest of any id this surface returns).
-            #
-            # ``workflow_id`` does NOT stay on the lean row. It is how a caller
-            # reaches ``workflow_states`` / ``workflow_transitions``, which is
-            # a question about the page and not about the row, and on a page of
-            # 200 tasks in one workflow it was the same uuid 200 times, ~23
-            # tokens each. It is on ``get_task`` and on ``task_workflow``,
-            # which is the call to make before moving a task anyway.
-            "state": state.name if state is not None else None,
-            "state_is_terminal": state.is_terminal if state is not None else None,
-            "priority": t.priority,
-            "importance": t.importance,
-            "urgency": t.urgency,
-            "necessity": t.necessity.value if t.necessity else None,
-            # Only the exception is worth a key on the lean row: the column
-            # is NOT NULL and 'org' on nearly every task, and _compact drops
-            # None. Absent here means 'org'.
-            "index_scope": (t.index_scope.value if t.index_scope != IndexScope.org else None),
-            "start_date": t.start_date.isoformat() if t.start_date else None,
-            "due_date": t.due_date.isoformat() if t.due_date else None,
-            "parent_task_id": str(t.parent_task_id) if t.parent_task_id else None,
-            "version": t.version,
-            # None means the caller did not load them, and then the key is
-            # left out: an empty list here is a claim that the task has no
-            # tags, and every task has at least a project and a client.
-            # ``create_task`` once answered ``[]`` for a task it had just
-            # tagged (task 4012493f), and an agent reading that answer
-            # re-applies the project or creates the task again.
-            "tags": [_tag_brief(g) for g in tags] if tags is not None else None,
-            # Accountability travels as a HANDLE here, not as the stored uuid.
-            # The row used to carry ``assignee_id`` and ``owner_id`` raw: two
-            # full uuids on every row, ~46 tokens of a ~160-token row, which a
-            # reader could not read and which -- measured across 32 recorded
-            # sessions -- were never passed back to anything (8 returned, 0
-            # reused). The handle answers the same question ("whose is this"),
-            # costs a few tokens, and is what ``set_task_assignee`` takes.
-            # Resolved in batch by the calling tool, one query for the page.
-            "assignee_handle": assignee_handle,
-            "owner_handle": owner_handle,
-            "collaborators_count": collaborators_count,
-        }
-    )
+    return {
+        "id": str(t.id),
+        "title": t.title,
+        "state_id": str(t.state_id),
+        # Resolved state name, so an agent reads a task's state directly
+        # instead of a bare uuid or inferring the state set from other
+        # tasks. ``state_id`` stays because it is what ``set_task_state``
+        # takes (measured across 32 recorded sessions at 61% reuse, the
+        # highest of any id this surface returns).
+        #
+        # ``workflow_id`` does NOT stay on the lean row. It is how a caller
+        # reaches ``workflow_states`` / ``workflow_transitions``, which is
+        # a question about the page and not about the row, and on a page of
+        # 200 tasks in one workflow it was the same uuid 200 times, ~23
+        # tokens each. It is on ``get_task`` and on ``task_workflow``,
+        # which is the call to make before moving a task anyway.
+        "state": state.name if state is not None else None,
+        "state_is_terminal": state.is_terminal if state is not None else None,
+        "priority": t.priority,
+        "importance": t.importance,
+        "urgency": t.urgency,
+        "necessity": t.necessity.value if t.necessity else None,
+        # Only the exception is worth a key on the lean row: the column
+        # is NOT NULL and 'org' on nearly every task, so ``_task`` leaves
+        # that value out. Absent there means 'org'.
+        "index_scope": t.index_scope.value,
+        "start_date": t.start_date.isoformat() if t.start_date else None,
+        "due_date": t.due_date.isoformat() if t.due_date else None,
+        "parent_task_id": str(t.parent_task_id) if t.parent_task_id else None,
+        "version": t.version,
+        # None means the caller did not load them, and then the key is
+        # left out: an empty list here is a claim that the task has no
+        # tags, and every task has at least a project and a client.
+        # ``create_task`` once answered ``[]`` for a task it had just
+        # tagged (task 4012493f), and an agent reading that answer
+        # re-applies the project or creates the task again.
+        "tags": [_tag_brief(g) for g in tags] if tags is not None else None,
+        # Accountability travels as a HANDLE here, not as the stored uuid.
+        # The row used to carry ``assignee_id`` and ``owner_id`` raw: two
+        # full uuids on every row, ~46 tokens of a ~160-token row, which a
+        # reader could not read and which -- measured across 32 recorded
+        # sessions -- were never passed back to anything (8 returned, 0
+        # reused). The handle answers the same question ("whose is this"),
+        # costs a few tokens, and is what ``set_task_assignee`` takes.
+        # Resolved in batch by the calling tool, one query for the page.
+        "assignee_handle": assignee_handle,
+        "owner_handle": owner_handle,
+        "collaborators_count": collaborators_count,
+        "required_capabilities": list(t.required_capabilities or []),
+        "offered": t.offered,
+        "updated_at": t.updated_at.isoformat(),
+    }
 
 
 async def _tag_of_kind(s: AsyncSession, org: uuid.UUID, tag_id: str, kind: TagKind) -> uuid.UUID:
@@ -1629,7 +1662,10 @@ async def list_tasks(
     ``q``, or a due/start/updated date window; optional ``order_by`` +
     ``order_desc`` sort. ``open_only=True`` returns only tasks in a
     non-terminal workflow state (no need to resolve a state uuid first).
-    ``q`` matches a task's title/description/checklist/tag.
+    ``q`` matches a task's title/description/checklist/tag. ``fields`` keeps
+    only the columns it names (``id`` always), empty ones included, and is how
+    to get ``required_capabilities``, ``offered`` and ``updated_at``; a name the
+    list does not serve is refused with those it does.
 
     Returns the paginated envelope ``{items, next_cursor, truncated}`` (NOT a
     bare array): ``truncated`` is true when more rows match than ``limit``;
@@ -1644,6 +1680,7 @@ async def list_tasks(
     has pinned (``pin_task``), closed and archived ones included."""
     from mycelium_core.models.identity import IdentityKind
 
+    check_fields(fields, TaskRow.__annotations__)
     # A cursor pins the default keyset order (it was issued under it); ignore
     # any order_by so a paged walk can't silently re-order mid-stream.
     after: tuple[int, dt.datetime, uuid.UUID] | None = None
@@ -1704,21 +1741,21 @@ async def list_tasks(
         ccounts = await tasks.collaborator_counts(s, org_id=org, task_ids=ids)
         statemap = await workflow_svc.states_by_ids(s, [t.state_id for t in items])
         amap, omap = await _row_handles(s, org_id=org, rows=items)
+
+        def row(t: Task) -> dict[str, Any]:
+            loaded: dict[str, Any] = {
+                "collaborators_count": ccounts.get(t.id, 0),
+                "state": statemap.get(t.state_id),
+                "assignee_handle": amap.get(t.assignee_id) if t.assignee_id else None,
+                "owner_handle": omap.get(t.owner_id) if t.owner_id else None,
+            }
+            tags = tagmap.get(t.id, [])
+            if fields is None:
+                return _task(t, tags, **loaded)
+            return project(_task_row(t, tags, **loaded), fields)
+
         return {
-            "items": [
-                _project_fields(
-                    _task(
-                        t,
-                        tagmap.get(t.id, []),
-                        collaborators_count=ccounts.get(t.id, 0),
-                        state=statemap.get(t.state_id),
-                        assignee_handle=amap.get(t.assignee_id) if t.assignee_id else None,
-                        owner_handle=omap.get(t.owner_id) if t.owner_id else None,
-                    ),
-                    fields,
-                )
-                for t in items
-            ],
+            "items": [row(t) for t in items],
             "next_cursor": next_cursor,
             "truncated": truncated,
         }
@@ -2381,6 +2418,7 @@ def _task_full(
             "budget_id": str(t.budget_id) if t.budget_id else None,
             "is_archived": t.is_archived,
             "offered": t.offered,
+            "updated_at": t.updated_at.isoformat(),
             # Read-back of accountability/assignment (tasks 901f0f9f +
             # 2d3abdc3): the stored values are opaque ids (``assignee_id`` ->
             # identities, ``owner_id`` -> users), and this shape resolves them
@@ -4679,14 +4717,46 @@ async def dispatch_tick(token: str, org_id: str, policy: str | None = None) -> d
 _EMPTY_TASK_CTX = time_svc.TaskContext()
 
 
-def _time_entry(
+class TimeEntryRow(TypedDict):
+    """Every column of a time entry, which is what ``fields`` takes."""
+
+    id: str
+    task_id: str
+    user_id: str
+    worker_id: str | None
+    started_at: str
+    ended_at: str | None
+    duration_seconds: int | None
+    accumulated_seconds: int
+    resumed_at: str | None
+    source: str
+    executor_kind: str
+    billable: bool
+    parallel: bool
+    rate_snapshot: str | None
+    currency: str | None
+    memo: Any
+    note_id: str | None
+    note_title: str | None
+    entered_by_kind: str | None
+    entered_by_handle: str | None
+    version: int
+    task_title: str | None
+    client_tag_id: str | None
+    client_name: str | None
+    project_tag_id: str | None
+    project_name: str | None
+    client_timezone: str | None
+
+
+def _time_entry_row(
     e: TimeEntry,
     ctx: time_svc.TaskContext = _EMPTY_TASK_CTX,
     note_title: str | None = None,
     writer_handle: str | None = None,
     *,
     grant: EconomicGrant | None,
-) -> dict[str, Any]:
+) -> TimeEntryRow:
     return {
         "id": str(e.id),
         "task_id": str(e.task_id),
@@ -4722,12 +4792,14 @@ async def _time_entry_one(s: Any, e: TimeEntry, *, grant: EconomicGrant | None) 
     titles = await time_svc.resolve_note_titles(s, [e.note_id])
     note_title = titles.get(e.note_id) if e.note_id is not None else None
     writers = await time_svc.resolve_writer_handles(s, [e.entered_by])
-    return _time_entry(
-        e,
-        await time_svc.context_for_entry(s, e),
-        note_title,
-        writers.get(e.entered_by) if e.entered_by is not None else None,
-        grant=grant,
+    return dict(
+        _time_entry_row(
+            e,
+            await time_svc.context_for_entry(s, e),
+            note_title,
+            writers.get(e.entered_by) if e.entered_by is not None else None,
+            grant=grant,
+        )
     )
 
 
@@ -4738,12 +4810,14 @@ async def _time_entries_many(
     titles = await time_svc.resolve_note_titles(s, [e.note_id for e in rows])
     writers = await time_svc.resolve_writer_handles(s, [e.entered_by for e in rows])
     return [
-        _time_entry(
-            e,
-            ctxs.get(e.task_id, _EMPTY_TASK_CTX),
-            titles.get(e.note_id) if e.note_id is not None else None,
-            writers.get(e.entered_by) if e.entered_by is not None else None,
-            grant=grant,
+        dict(
+            _time_entry_row(
+                e,
+                ctxs.get(e.task_id, _EMPTY_TASK_CTX),
+                titles.get(e.note_id) if e.note_id is not None else None,
+                writers.get(e.entered_by) if e.entered_by is not None else None,
+                grant=grant,
+            )
         )
         for e in rows
     ]
@@ -4884,6 +4958,7 @@ async def list_time_entries(
     ``limit``/``offset`` paginate at the DB level (default limit 100). When
     there are more, the answer is ``{items, next_cursor, truncated}``: pass
     ``next_cursor`` back as ``cursor`` until it is null."""
+    check_fields(fields, TimeEntryRow.__annotations__)
     limit = max(1, limit)
     async with _tenant(token, org_id) as (s, org, user):
         rows = await time_svc.list_entries(
@@ -4905,7 +4980,9 @@ async def list_time_entries(
         entries = await _time_entries_many(
             s, rows, grant=await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         )
-        return Page([_project_fields(e, fields) for e in entries], next_cursor)
+        if fields is not None:
+            entries = [project(e, fields) for e in entries]
+        return Page(entries, next_cursor)
 
 
 @mcp.tool()
@@ -9181,6 +9258,18 @@ async def edit_annotation_body_instructions(
     )
 
 
+class AttachmentRow(TypedDict):
+    """Every column of a listed attachment, which is what ``fields`` takes."""
+
+    id: str
+    note_id: str | None
+    task_id: str | None
+    filename: str
+    mime_type: str
+    size_bytes: int
+    created_at: str
+
+
 @mcp.tool()
 async def list_attachments(
     token: str,
@@ -9192,6 +9281,7 @@ async def list_attachments(
     """List a note's OR a task's attachments (metadata only; the binary
     is never returned). Pass exactly one of note_id / task_id.
     ``fields`` opt-in keeps only the named columns (``id`` always kept)."""
+    check_fields(fields, AttachmentRow.__annotations__)
     async with _tenant(token, org_id) as (s, org, _user):
         rows = await attachments_svc.list_attachments(
             s,
@@ -9199,21 +9289,19 @@ async def list_attachments(
             note_id=uuid.UUID(note_id) if note_id else None,
             task_id=uuid.UUID(task_id) if task_id else None,
         )
-        return [
-            _project_fields(
-                {
-                    "id": str(r.id),
-                    "note_id": str(r.note_id) if r.note_id else None,
-                    "task_id": str(r.task_id) if r.task_id else None,
-                    "filename": r.filename,
-                    "mime_type": r.mime_type,
-                    "size_bytes": r.size_bytes,
-                    "created_at": r.created_at.isoformat(),
-                },
-                fields,
-            )
+        found: list[AttachmentRow] = [
+            {
+                "id": str(r.id),
+                "note_id": str(r.note_id) if r.note_id else None,
+                "task_id": str(r.task_id) if r.task_id else None,
+                "filename": r.filename,
+                "mime_type": r.mime_type,
+                "size_bytes": r.size_bytes,
+                "created_at": r.created_at.isoformat(),
+            }
             for r in rows
         ]
+        return [dict(a) if fields is None else project(a, fields) for a in found]
 
 
 @mcp.tool()

@@ -593,6 +593,7 @@ class MessageCode(enum.StrEnum):
     GARDEN_DELEGATION_REFUSED = "garden.delegation_refused"
     GARDEN_DELEGATED_DECISION_NOT_FOUND = "garden.delegated_decision_not_found"
     OPERATION_INVALID_ARGUMENT = "operation.invalid_argument"
+    LIST_FIELD_UNKNOWN = "list.field_unknown"
     EVENT_QUOTA_EXCEEDED = "event.quota_exceeded"
     EVENT_NODE_NOT_INERT = "event.node_not_inert"
     IDENTITY_HANDLE_REQUIRED = "identity.handle_required"
@@ -2471,6 +2472,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "No decision taken by an assistant has this id."
         ),
         MessageCode.OPERATION_INVALID_ARGUMENT: ("Invalid arguments for {operation}: {detail}"),
+        MessageCode.LIST_FIELD_UNKNOWN: ("This list does not serve {unknown}. It serves: {served}"),
         MessageCode.EVENT_QUOTA_EXCEEDED: (
             "Event quota exceeded for this actor: {limit} per {window}. Try again later."
         ),
