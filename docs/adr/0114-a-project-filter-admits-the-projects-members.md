@@ -322,10 +322,13 @@ not enough:
 - The array of decision 1 holds every tagged member of the project, so the
   tag clause costs in proportion to the project's tasks and email, not to the
   workspace. Not measured beyond 2 000 tagged members per project.
-- `purge_project` deletes the blobs whose scalar names the project. The
-  members by tag (task, email and derived blobs not deleted with the
-  project's subgraph) lose the tag by cascade when the project's tag is
-  deleted, and stay at the NULL perimeter, members of no project.
+- `purge_project` deletes what the project's tasks and notes are a source of,
+  by provenance and at whatever perimeter it is (`trash.purge_rows`): their
+  index blobs, those of their comments, and the memories that cite nothing
+  else. Then it deletes the blobs whose scalar names the project. The members
+  by tag that remain (an email, a memory with another source) lose the tag by
+  cascade when the project's tag is deleted, and stay at the NULL perimeter,
+  members of no project.
 - A blob tagged with a project that is later deleted loses the tag by cascade
   and falls back to the NULL perimeter; nothing here changes that.
 - A facet detached from a task or a note stays on its blobs, so a facet

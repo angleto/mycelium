@@ -14,18 +14,15 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.attachment_store import get_attachment_store
 from mycelium_core.concurrency import optimistic_update
-from mycelium_core.config import get_settings
+from mycelium_core.db import index_maintenance_scope
 from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.models.attachment import Attachment
 from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.invoice import Invoice
 from mycelium_core.models.membership import Role
 from mycelium_core.models.memory_blob import MemoryBlob, MemoryBlobTag
 from mycelium_core.models.note import Note
-from mycelium_core.models.note_part import NotePart
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.organization import Organization
 from mycelium_core.models.project_profile import ProjectProfile
@@ -1593,40 +1590,6 @@ async def _is_default_tag(
     return fallback_name is not None and tag.name == fallback_name
 
 
-async def _purge_attachment_blobs_for(
-    session: AsyncSession,
-    *,
-    task_ids: Sequence[uuid.UUID],
-    note_ids: Sequence[uuid.UUID],
-) -> None:
-    """Drop the off-DB bytes of every attachment under the given task
-    and note subgraphs BEFORE the DB rows get cascade-deleted, so an S3
-    backend never orphans objects in the bucket. ``pg``-backend rows
-    (bytes inline in ``attachments.data``) have ``storage_key IS NULL``
-    and are skipped here (the bytes go with the row). Mirrors the order
-    of ``services/attachments.delete_attachment``: object first, then
-    row, so a store failure aborts the unit of work."""
-    if not task_ids and not note_ids:
-        return
-    conds = []
-    if task_ids:
-        conds.append(Attachment.task_id.in_(task_ids))
-    if note_ids:
-        conds.append(Attachment.note_id.in_(note_ids))
-    rows = await session.execute(
-        select(Attachment.storage_key).where(
-            or_(*conds),
-            Attachment.storage_key.is_not(None),
-        )
-    )
-    keys = [k for k in rows.scalars().all() if k is not None]
-    if not keys:
-        return
-    store = get_attachment_store(get_settings())
-    for key in keys:
-        await store.delete(key)
-
-
 async def _purge_project_subgraph(
     session: AsyncSession,
     *,
@@ -1639,44 +1602,30 @@ async def _purge_project_subgraph(
     recurrences, assignees), notes scoped via the project tag in
     ``note_tags`` (migration 0016) + their descendants (turns,
     note-tags, attachments — ``time_entries.note_id``
-    is SET NULL by FK so any task-time loses only the back-link), memory
-    blobs scoped via ``memory_blobs.project_id`` + their composite-FK
-    descendants (blob_sources, memory_blob_tags), and events scoped via
-    ``events.project_tag_id`` + their event participants.
+    is SET NULL by FK so any task-time loses only the back-link), the
+    search blobs of all of them, and the memories written in these
+    projects (``memory_blobs.project_id``) + their composite-FK
+    descendants (blob_sources, memory_blob_tags).
 
     The tasks and notes are held first, and what is deleted is what was
-    held: one moved elsewhere while this waited stays. Off-DB attachment
-    blobs are deleted from the store before the rows. The project tag rows
+    held: one moved elsewhere while this waited stays. They go through
+    ``trash.purge_rows``, the one permanent delete: a list of sources kept
+    here left out the tasks, whose blobs carry no project scalar, and their
+    text stayed in the index for good (task 6d20f922). The project tag rows
     themselves are NOT deleted here (the caller does, after this returns, so
     the ProjectProfile CASCADE fires once)."""
+    # Lazy import: the memory service, which ``trash`` erases the blobs
+    # through, imports this module at import time.
+    from mycelium_core.services import trash
+
     held = await row_locks.hold_all(
         session, lambda: row_locks.rows_of_projects(session, project_ids)
     )
-    task_ids, note_ids = list(held.task_ids), list(held.note_ids)
-    await _purge_attachment_blobs_for(session, task_ids=task_ids, note_ids=note_ids)
-    # The comments of these tasks and notes go in the cascade below, and a
-    # task comment's blobs carry no project scalar, so the scalar sweep at
-    # the end would not reach them (docs/adr/0120). By provenance, first.
-    from mycelium_core.services import comment_search, note_title_search
-    from mycelium_core.services.memory import erase_blobs_for_sources
-
-    comment_sources = await comment_search.sources_of_tasks(session, task_ids)
-    if note_ids:
-        part_ids = list(
-            (await session.execute(select(NotePart.id).where(NotePart.note_id.in_(note_ids))))
-            .scalars()
-            .all()
-        )
-        comment_sources += await comment_search.sources_of_parts(session, part_ids)
-    # The titles too, by the same rule: what goes is what these notes are the
-    # source of, whatever scalar the blob carries (docs/adr/0133).
-    title_sources = note_title_search.sources_of_notes(note_ids)
-    await erase_blobs_for_sources(session, sources=comment_sources + title_sources)
-    if task_ids:
-        await session.execute(delete(Task).where(Task.id.in_(task_ids)))
-    if note_ids:
-        await session.execute(delete(Note).where(Note.id.in_(note_ids)))
-    await session.execute(delete(MemoryBlob).where(MemoryBlob.project_id.in_(project_ids)))
+    await trash.purge_rows(session, task_ids=list(held.task_ids), note_ids=list(held.note_ids))
+    # Outside the request's project perimeter, which would hide the blobs of
+    # any other project.
+    async with index_maintenance_scope(session):
+        await session.execute(delete(MemoryBlob).where(MemoryBlob.project_id.in_(project_ids)))
     # Migration 0097: legacy ``events`` table is gone; appointment-tasks
     # are tasks tagged with the project (cascaded through Task above).
 

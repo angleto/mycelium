@@ -7,21 +7,23 @@ plus every trashed note PART -- those live in their own side table
 no note purge would ever reach them.
 Restricted to ``Role.admin`` (so owners and admins, never members).
 
-Mirrors the cascading-delete strategy of
-``services.taxonomy._purge_project_subgraph`` (off-DB attachment
-bytes are dropped first, then the row DELETE lets the FK CASCADEs
-clear satellites).
+:func:`purge_rows` is the permanent delete itself, and every path that
+deletes tasks or notes for good on a person's word goes through it: this
+one, the purge of a project or a client (``taxonomy``), a declined proposal
+(``garden_review``) and the erasure of a note (``note_erasure``).
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.attachment_store import get_attachment_store
 from mycelium_core.config import get_settings
+from mycelium_core.db import index_maintenance_scope
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.models.membership import Role
 from mycelium_core.models.note import Note
@@ -91,6 +93,29 @@ async def empty_trash(
     return {"tasks": len(task_ids), "notes": len(note_ids), "note_parts": parts_purged}
 
 
+# What names a task or a note by its id with no foreign key, so no cascade
+# reaches it: the title a webhook delivery carries, sent or pending, and what
+# the classifier read or was asked to read.
+_ROWS_NAMING = (
+    "DELETE FROM webhook_deliveries WHERE entity = :kind AND entity_id = ANY(CAST(:ids AS uuid[]))",
+    "DELETE FROM precomputed_suggestions"
+    " WHERE node_kind = :kind AND node_id = ANY(CAST(:ids AS uuid[]))",
+    "DELETE FROM classification_jobs"
+    " WHERE node_kind = :kind AND node_id = ANY(CAST(:ids AS uuid[]))",
+)
+
+
+async def erase_rows_naming(
+    session: AsyncSession, *, task_ids: Sequence[uuid.UUID], note_ids: Sequence[uuid.UUID]
+) -> None:
+    """Delete the rows that hold words of these tasks and notes and that no
+    foreign key ties to them. For every hard delete, the timer's too."""
+    for kind, ids in (("task", task_ids), ("note", note_ids)):
+        if ids:
+            for stmt in _ROWS_NAMING:
+                await session.execute(text(stmt), {"kind": kind, "ids": [str(i) for i in ids]})
+
+
 async def purge_rows(
     session: AsyncSession,
     *,
@@ -99,12 +124,16 @@ async def purge_rows(
 ) -> int:
     """Hard-delete these tasks and notes with everything that hangs off them,
     and return how many search blobs went with them. The one implementation
-    of a permanent delete, shared by emptying the bin and by removing a
-    declined proposal for good (ADR-0075). The caller has already decided,
+    of a permanent delete (module docstring). The caller has already decided,
     and checked who may decide, that these rows go.
 
-    Off-DB attachment bytes go first, then the search blobs by provenance,
-    then the row DELETEs whose FK CASCADEs clear the satellites.
+    Off-DB attachment bytes go first, then the search blobs by provenance and
+    the rows that name these by id alone (:func:`erase_rows_naming`), then the
+    row DELETEs whose FK CASCADEs clear the satellites.
+
+    What it leaves, measured by looking for a marker in every column
+    (``core/tests/test_project_purge_leaves.py``): the activity log, and the
+    facts extracted from a note, whose foreign key only forgets the note.
 
     The rows are locked first, before their blobs are erased: the note before
     its blobs is the order of a move, which re-scopes the blobs of a note it
@@ -159,7 +188,12 @@ async def purge_rows(
         )
         sources.extend(("note_part", str(pid)) for pid in part_ids)
         sources.extend(await comment_search.sources_of_parts(session, list(part_ids)))
-    blobs_deleted = await erase_blobs_for_sources(session, sources=sources)
+    # Outside the request's project perimeter: a task's blob has no project and
+    # a note's has its note's, so under a request that names another one the
+    # provenance would go and the blob, with the text, would stay.
+    async with index_maintenance_scope(session):
+        blobs_deleted = await erase_blobs_for_sources(session, sources=sources)
+    await erase_rows_naming(session, task_ids=task_ids, note_ids=note_ids)
 
     if task_ids:
         await session.execute(delete(Task).where(Task.id.in_(task_ids)))

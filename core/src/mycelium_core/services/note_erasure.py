@@ -461,17 +461,11 @@ async def gdpr_erase_note(
     )
     # The answer kept for a call that carried a key shows what it wrote.
     await idempotency.erase_answers(session, org_id=org_id, entity_ids=[*erased_ids, *part_ids])
-    # What names a note by its id with no foreign key: the title a webhook
-    # delivery carries, sent or pending, what the classifier read or was asked
-    # to read, and the link a run or a handoff that stays has to its artifact.
+    # The link a run or a handoff that stays has to its artifact, which no
+    # foreign key empties. What holds the note's words with no foreign key
+    # goes with the rows, below (``trash.erase_rows_naming``).
     ids = {"ids": [str(n) for n in erased_ids]}
     for stmt in (
-        "DELETE FROM webhook_deliveries"
-        " WHERE entity = 'note' AND entity_id = ANY(CAST(:ids AS uuid[]))",
-        "DELETE FROM precomputed_suggestions"
-        " WHERE node_kind = 'note' AND node_id = ANY(CAST(:ids AS uuid[]))",
-        "DELETE FROM classification_jobs"
-        " WHERE node_kind = 'note' AND node_id = ANY(CAST(:ids AS uuid[]))",
         "UPDATE agent_runs SET artifact_note_id = NULL"
         " WHERE artifact_note_id = ANY(CAST(:ids AS uuid[]))",
         "UPDATE task_handoffs SET artifact_note_id = NULL"
