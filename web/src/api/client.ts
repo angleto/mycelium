@@ -6,6 +6,7 @@ import {
   isAdminMode,
   lastWorkspaceId,
   setSession,
+  takeStoredTokens,
   updateSessionTokens,
 } from '../auth/session'
 import i18n from '../i18n'
@@ -19,44 +20,73 @@ import {
   searchClickBody,
 } from '../shared'
 
-// Single-flight refresh promise: many in-flight requests may all
-// 401 at once when the access JWT expires; without coalescing, each
-// would race to /auth/refresh and the second arrival would replay a
-// now-used refresh row (theft signal → family revoked → all logged
-// out). Holding one promise per refresh attempt collapses the storm
-// into one rotation and shares the result.
-let inflightRefresh: Promise<string | null> | null = null
+/** Runs ``work`` when every other turn asked for before it has ended, whichever
+ * tab asked. The tabs share one session, and the server takes a refresh token
+ * that comes twice for a copied one and ends the session (services/auth.py):
+ * two tabs renewing together would sign the person out. The browser gives the
+ * turn on when the tab that has it is closed or crashes.
+ *
+ * ``navigator.locks`` is there only in a secure context. Without it (plain
+ * http from another machine) the turns are of this tab alone: two tabs that
+ * renew at the same instant have to sign in again, two that renew one after
+ * the other do not, since each reads what the other stored. */
+let lastTurn: Promise<unknown> = Promise.resolve()
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  if (navigator.locks) return navigator.locks.request('mycelium.session', work)
+  const turn = lastTurn.then(work)
+  lastTurn = turn.catch(() => undefined)
+  return turn
+}
 
-/** Rotate the access (+ refresh) token via /auth/refresh. Returns
- * the new access token (or null if refresh failed / no refresh token
- * is held, in which case the caller drops the session). The promise
- * is cached for the lifetime of the rotation so concurrent 401s
- * collapse to one server roundtrip. */
-async function refreshAccessToken(): Promise<string | null> {
-  if (inflightRefresh) return inflightRefresh
-  const s = getSession()
-  if (!s || !s.refreshToken) return null
-  inflightRefresh = (async () => {
+/** A token to send again what was refused with ``refused``, or null when there
+ * is none to have. ``renewed`` is false for one somebody else renewed, another
+ * request of this tab or another tab: it may have expired since. The session
+ * is dropped here, and only when the server refused to renew it. No answer (the
+ * network, a 502 while the server restarts, a 429) leaves it as it is, for the
+ * next request to renew: if the server had spent the token before its answer
+ * was lost, that one is refused and the person signs in again. */
+async function currentToken(refused: string): Promise<{ token: string; renewed: boolean } | null> {
+  return inTurn(async () => {
+    const s = takeStoredTokens()
+    if (!s) return null
+    if (s.token !== refused) return { token: s.token, renewed: false }
+    if (!s.refreshToken) {
+      clearSession()
+      return null
+    }
     try {
       const res = await fetch('/api/auth/refresh', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ refresh_token: s.refreshToken }),
       })
-      if (!res.ok) return null
-      const data = (await res.json()) as {
-        token: string
-        refresh_token: string
+      if (getSession()?.refreshToken !== s.refreshToken) return null
+      if (!res.ok) {
+        if (res.status < 500 && res.status !== 429) clearSession()
+        return null
       }
+      const data = (await res.json()) as { token: string; refresh_token: string }
       updateSessionTokens(data.token, data.refresh_token)
-      return data.token
+      return { token: data.token, renewed: true }
     } catch {
       return null
-    } finally {
-      inflightRefresh = null
     }
-  })()
-  return inflightRefresh
+  })
+}
+
+/** What ``send`` answers with a current token, or ``response``, the 401 given
+ * to ``refused``, when there is none. */
+async function sentAgain(
+  refused: string,
+  response: Response,
+  send: (token: string) => Promise<Response>,
+): Promise<Response> {
+  const first = await currentToken(refused)
+  if (!first) return response
+  const answer = await send(first.token)
+  if (answer.status !== 401 || first.renewed) return answer
+  const second = await currentToken(first.token)
+  return second ? send(second.token) : answer
 }
 
 function applyAuthHeaders(headers: Headers, token: string): void {
@@ -110,14 +140,12 @@ const authMiddleware: Middleware = {
       clearSession()
       return response
     }
-    const fresh = await refreshAccessToken()
-    if (!fresh) {
-      clearSession()
-      return response
-    }
-    const retryHeaders = new Headers(replay.headers)
-    applyAuthHeaders(retryHeaders, fresh)
-    return fetch(new Request(replay, { headers: retryHeaders }))
+    const refused = (request.headers.get('Authorization') ?? '').replace('Bearer ', '')
+    return sentAgain(refused, response, (token) => {
+      const headers = new Headers(replay.headers)
+      applyAuthHeaders(headers, token)
+      return fetch(new Request(replay.clone(), { headers }))
+    })
   },
 }
 
@@ -212,15 +240,12 @@ export async function authFetch(
   const res = await fetch(`/api${path}`, { ...init, headers: h })
   if (res.status !== 401 || !getSession()) return res
   // Same refresh-and-retry contract as the typed client.
-  const fresh = await refreshAccessToken()
-  if (!fresh) {
-    clearSession()
-    return res
-  }
-  const retryHeaders = new Headers(init.headers)
-  applyAuthHeaders(retryHeaders, fresh)
-  retryHeaders.set('x-workspace-id', s.workspaceId)
-  return fetch(`/api${path}`, { ...init, headers: retryHeaders })
+  return sentAgain(s.token, res, (token) => {
+    const headers = new Headers(init.headers)
+    applyAuthHeaders(headers, token)
+    headers.set('x-workspace-id', s.workspaceId)
+    return fetch(`/api${path}`, { ...init, headers })
+  })
 }
 
 /** The backend's error envelope is read in web/src/shared/errors.ts,

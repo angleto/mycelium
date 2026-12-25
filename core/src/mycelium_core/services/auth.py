@@ -608,6 +608,9 @@ async def login_mfa(
         user = await _authenticate(session, email=email, password=password)
         if user.mfa_enabled_at is None:
             raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
+        # Read again and held: of two logins at once with one backup code, both
+        # found it unused.
+        await session.refresh(user, with_for_update={"key_share": True})
         if not verify_mfa_code(user, totp_code):
             # Charged like a wrong password: the attempt was admitted before
             # the password check and nothing below clears it.
@@ -621,10 +624,30 @@ async def login_mfa(
 # ---- email verification -------------------------------------------------
 
 
+async def _owner_of_link(
+    session: AsyncSession,
+    link: type[EmailVerificationToken] | type[PasswordResetToken],
+    raw_token: str,
+) -> User | None:
+    """The account a mailed link is for, held until the transaction ends. The
+    link's row is read after it: two requests at once with one link both found
+    it unused (measured on 9d0e5dbe), and two links of one reset each other's
+    password. The account and not the link, because a reset spends the others
+    of the account too."""
+    owner = select(link.user_id).where(link.token_hash == _hash_token(raw_token))
+    found = await session.execute(
+        select(User).where(User.id == owner.scalar_subquery()).with_for_update(key_share=True)
+    )
+    return found.scalar_one_or_none()
+
+
 async def verify_email(session: AsyncSession, *, raw_token: str) -> TokenPair:
     """Consume a verification token, mark the email verified, return a
     fresh token pair. Invalid/expired/used all collapse to one error
     (no oracle on token existence)."""
+    user = await _owner_of_link(session, EmailVerificationToken, raw_token)
+    if user is None:
+        raise AuthError(MessageCode.AUTH_VERIFICATION_TOKEN_INVALID)
     now = dt.datetime.now(dt.UTC)
     row = (
         await session.execute(
@@ -632,11 +655,8 @@ async def verify_email(session: AsyncSession, *, raw_token: str) -> TokenPair:
                 EmailVerificationToken.token_hash == _hash_token(raw_token)
             )
         )
-    ).scalar_one_or_none()
-    if row is None or row.used_at is not None or row.expires_at < now:
-        raise AuthError(MessageCode.AUTH_VERIFICATION_TOKEN_INVALID)
-    user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
-    if user is None:
+    ).scalar_one()
+    if row.used_at is not None or row.expires_at < now:
         raise AuthError(MessageCode.AUTH_VERIFICATION_TOKEN_INVALID)
     row.used_at = now
     if user.email_verified_at is None:
@@ -710,6 +730,9 @@ async def _issue_password_reset(session: AsyncSession, *, user: User, ip: str | 
 async def reset_password(session: AsyncSession, *, raw_token: str, new_password: str) -> None:
     """Consume a reset token, set the new password, and invalidate every
     other outstanding reset token for that user (defence in depth)."""
+    user = await _owner_of_link(session, PasswordResetToken, raw_token)
+    if user is None:
+        raise AuthError(MessageCode.AUTH_RESET_TOKEN_INVALID)
     now = dt.datetime.now(dt.UTC)
     row = (
         await session.execute(
@@ -717,11 +740,8 @@ async def reset_password(session: AsyncSession, *, raw_token: str, new_password:
                 PasswordResetToken.token_hash == _hash_token(raw_token)
             )
         )
-    ).scalar_one_or_none()
-    if row is None or row.used_at is not None or row.expires_at <= now:
-        raise AuthError(MessageCode.AUTH_RESET_TOKEN_INVALID)
-    user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
-    if user is None:
+    ).scalar_one()
+    if row.used_at is not None or row.expires_at <= now:
         raise AuthError(MessageCode.AUTH_RESET_TOKEN_INVALID)
     user.password_hash = hash_password(new_password)
     row.used_at = now
@@ -789,9 +809,21 @@ async def assert_token_not_revoked(session: AsyncSession, *, jti: uuid.UUID) -> 
 # ---- Refresh-token rotation ---------------------------------------------
 
 
+async def _hold_family(session: AsyncSession, family_id: uuid.UUID) -> None:
+    """One request at a time reads and writes a family, until its transaction
+    ends. The family and not the row of the token: a rotation adds a row that
+    a revocation running beside it does not see, and that session outlived the
+    family; two reuses of different tokens would each wait for the other's row."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"refresh_family:{family_id}"},
+    )
+
+
 async def _revoke_family(session: AsyncSession, *, family_id: uuid.UUID) -> None:
     """Mark every still-active row in ``family_id`` revoked. Used on
     logout AND on reuse detection (token-theft signal)."""
+    await _hold_family(session, family_id)
     now = dt.datetime.now(dt.UTC)
     rows = (
         (
@@ -840,12 +872,16 @@ async def refresh_session(*, raw_refresh: str) -> TokenPair:
 async def _rotate(session: AsyncSession, *, raw_refresh: str) -> TokenPair | None:
     """The new pair, or None for a token already used, once its family is
     revoked: the caller commits that before it refuses."""
+    presented = RefreshToken.token_hash == _hash_token(raw_refresh)
+    family_id = await session.scalar(select(RefreshToken.family_id).where(presented))
+    if family_id is None:
+        raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
+    # Before the row is read: of five requests at once with one token, all five
+    # read it unused and got a pair each (measured on fceaa2c8), and nobody was
+    # told that the token had been copied.
+    await _hold_family(session, family_id)
     now = dt.datetime.now(dt.UTC)
-    row = (
-        await session.execute(
-            select(RefreshToken).where(RefreshToken.token_hash == _hash_token(raw_refresh))
-        )
-    ).scalar_one_or_none()
+    row = (await session.execute(select(RefreshToken).where(presented))).scalar_one_or_none()
     if row is None or row.revoked_at is not None or row.expires_at <= now:
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
     if row.used_at is not None:

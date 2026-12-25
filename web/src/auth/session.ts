@@ -116,10 +116,31 @@ export function switchWorkspace(workspaceId: string): void {
 export function setActiveWorkspace(workspaceId: string): void {
   if (!cache) return
   if (cache.workspaceId === workspaceId) return
-  cache = { ...cache, workspaceId }
+  // The whole session is written below, tokens included: this tab's may be
+  // ones another tab has spent since.
+  cache = { ...(takeStoredTokens() ?? cache), workspaceId }
   localStorage.setItem(KEY, JSON.stringify(cache))
   localStorage.setItem(LAST_WS, workspaceId)
   emit()
+}
+
+/** This tab's session, with the newest tokens the tabs of the browser share:
+ * whichever tab renewed them last wrote them to the storage, and this one may
+ * still hold those it was opened with. The session of another account, opened
+ * in another tab since, is not this tab's: it keeps its own tokens, and two
+ * tabs left on the first account share nothing any more. */
+export function takeStoredTokens(): Session | null {
+  const stored = read()
+  if (
+    cache &&
+    stored &&
+    stored.token !== cache.token &&
+    userIdOf(stored.token) === userIdOf(cache.token)
+  ) {
+    cache = { ...cache, token: stored.token, refreshToken: stored.refreshToken }
+    emit()
+  }
+  return cache
 }
 
 /** Rotate the access (+ refresh) token of the current session in
@@ -155,10 +176,12 @@ export function clearSession(): void {
 // the server enforces it); used where an endpoint needs the user id
 // and there is no /auth/me.
 export function currentUserId(): string | null {
-  const s = cache
-  if (!s) return null
+  return cache && userIdOf(cache.token)
+}
+
+function userIdOf(token: string): string | null {
   try {
-    const part = s.token.split('.')[1]
+    const part = token.split('.')[1]
     const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'))
     const claims = JSON.parse(json) as { sub?: unknown }
     return typeof claims.sub === 'string' ? claims.sub : null

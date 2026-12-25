@@ -1,5 +1,6 @@
 """What the /auth routes answer when something is wrong with the request, and
-what the answer lets a caller deduce (task b77eb11c; signup, task f5a8f50a).
+what the answer lets a caller deduce (task b77eb11c; signup, task f5a8f50a; a
+secret presented twice at the same instant, task 222d4ff8).
 
 Observed on 983e654b, each test: the refresh token used twice took 2
 connections; the strings that are no text and the numbers JSON cannot write
@@ -11,24 +12,32 @@ answered.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import datetime as dt
+import hashlib
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
+import pyotp
 import pytest
 from fastapi.routing import APIRoute
-from httpx import ASGITransport, AsyncClient
-from sqlalchemy import event, select
+from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import Select, event, select, text
 from tests_helpers import peak_connections
 
 from mycelium_api.main import app
 from mycelium_core import db
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, get_engine
-from mycelium_core.models.auth_tokens import RefreshToken
+from mycelium_core.models.auth_tokens import (
+    EmailVerificationToken,
+    PasswordResetToken,
+    RefreshToken,
+)
 from mycelium_core.models.user import User
-from mycelium_core.services import auth
+from mycelium_core.services import auth, mfa
 from mycelium_core.services.mailer import OutboundEmail, set_mailer
 
 _PASSWORD = "pw-strong-123"
@@ -93,6 +102,118 @@ async def test_a_refresh_token_used_twice_takes_one_connection_and_ends_the_fami
             RefreshToken.user_id == user_id, RefreshToken.used_at.is_not(None)
         )
         assert all(r.revoked_at is not None for r in (await s.execute(used)).scalars())
+
+
+def _row_of(raw_refresh: str) -> Select[tuple[RefreshToken]]:
+    token_hash = hashlib.sha256(raw_refresh.encode()).hexdigest()
+    return select(RefreshToken).where(RefreshToken.token_hash == token_hash)
+
+
+@contextlib.asynccontextmanager
+async def _held(row: Select[Any]) -> AsyncIterator[Callable[[int], Awaitable[None]]]:
+    """Holds ``row``, so that whoever writes it stops there, and hands a wait
+    for that many requests to be stopped: they meet between reading a secret and
+    spending it every time, not when the machine happens to let them."""
+
+    async def stopped(n: int) -> None:
+        async with asyncio.timeout(60):
+            while True:
+                async with admin_session() as s:
+                    waiting = await s.scalar(
+                        text(
+                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                            "AND datname = current_database()"
+                        )
+                    )
+                if waiting == n:
+                    return
+                await asyncio.sleep(0.05)
+
+    async with admin_session() as holder:
+        await holder.execute(row.with_for_update())
+        yield stopped
+
+
+@pytest.mark.parametrize("together", [2, 5])
+async def test_one_refresh_token_opens_one_session(together: int) -> None:
+    """Each of the requests got a pair on fceaa2c8, and every pair went on
+    working: whoever had a copy of the token had a session of their own."""
+    email, _ = await _person()
+    token = (await auth.login(email=email, password=_PASSWORD)).refresh_token
+    async with _client() as c:
+
+        async def refresh(raw: str) -> Response:
+            return await c.post("/auth/refresh", json={"refresh_token": raw})
+
+        async with asyncio.TaskGroup() as group:
+            async with _held(_row_of(token)) as stopped:
+                asked = [group.create_task(refresh(token)) for _ in range(together)]
+                await stopped(together)
+        answers = [task.result() for task in asked]
+        assert sorted(r.status_code for r in answers) == [200] + [401] * (together - 1)
+        won = next(r for r in answers if r.status_code == 200)
+        # The others were a reuse, so the pair that was given ends with the family.
+        assert (await refresh(won.json()["refresh_token"])).status_code == 401
+
+
+async def test_a_session_renewed_while_its_family_closes_ends_too() -> None:
+    """The token of the renewal was not among the rows the closing read, and
+    went on working on fceaa2c8."""
+    email, _ = await _person()
+    spent = (await auth.login(email=email, password=_PASSWORD)).refresh_token
+    async with _client() as c:
+
+        async def refresh(raw: str) -> Response:
+            return await c.post("/auth/refresh", json={"refresh_token": raw})
+
+        current = (await refresh(spent)).json()["refresh_token"]
+        async with asyncio.TaskGroup() as group:
+            async with _held(_row_of(current)) as stopped:
+                renewal = group.create_task(refresh(current))
+                await stopped(1)
+                reuse = group.create_task(refresh(spent))
+                await stopped(2)
+        assert (renewal.result().status_code, reuse.result().status_code) == (200, 401)
+        assert (await refresh(renewal.result().json()["refresh_token"])).status_code == 401
+
+
+async def _link(user_id: uuid.UUID, kind: type[EmailVerificationToken | PasswordResetToken]) -> str:
+    raw = uuid.uuid4().hex
+    async with admin_session() as s:
+        s.add(
+            kind(
+                user_id=user_id,
+                token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+                expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=1),
+            )
+        )
+    return raw
+
+
+@pytest.mark.parametrize("secret", ["verification link", "reset link", "backup code"])
+async def test_a_secret_good_for_one_use_is_used_once(secret: str) -> None:
+    """Both requests were let in on 9d0e5dbe: two sessions from one link or one
+    code, or two passwords, the last written being the account's."""
+    email, user_id = await _person()
+    if secret == "verification link":
+        path, token = "/auth/verify-email", await _link(user_id, EmailVerificationToken)
+        bodies = [{"token": token}] * 2
+    elif secret == "reset link":
+        path, token = "/auth/reset-password", await _link(user_id, PasswordResetToken)
+        bodies = [{"token": token, "new_password": f"pw-strong-{n}"} for n in (456, 789)]
+    else:
+        path = "/auth/login-mfa"
+        async with admin_session() as s:
+            user = await s.get_one(User, user_id)
+            seed = mfa.setup(user=user).secret
+            codes = mfa.activate(user=user, totp_code=pyotp.TOTP(seed).now()).backup_codes
+        bodies = [{"email": email, "password": _PASSWORD, "totp_code": codes[0]}] * 2
+    async with _client() as c, asyncio.TaskGroup() as group:
+        async with _held(select(User).where(User.id == user_id)) as stopped:
+            asked = [group.create_task(c.post(path, json=body)) for body in bodies]
+            await stopped(2)
+        codes_seen = sorted([(await task).status_code for task in asked])
+    assert codes_seen[0] < 300 and codes_seen[1] == 401, codes_seen
 
 
 # ---- a body that cannot be repeated ---------------------------------------

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clearSession, getSession, setSession } from '../auth/session'
+import { clearSession, getSession, setSession, switchWorkspace } from '../auth/session'
 import { api } from './client'
 
 // What the client does with a 401. A request whose access token expired is
@@ -72,5 +72,69 @@ describe('a 401', () => {
     expect(response.status).toBe(401)
     expect(seen.map((s) => s.path)).toEqual(['/api/auth/login'])
     expect(getSession()?.token).toBe('old')
+  })
+})
+
+// The tabs of a browser share one session, in localStorage, and each holds a
+// copy. On 9d0e5dbe a tab renewed with its own copy: once another tab had
+// renewed, that was a spent token, which the server takes for a stolen one.
+describe('a session another tab has renewed', () => {
+  const STORED = 'mycelium.session'
+  const anotherTabRenewed = (token: string, refreshToken: string) =>
+    localStorage.setItem(STORED, JSON.stringify({ token, workspaceId: 'ws-2', refreshToken }))
+  const renewals = () =>
+    seen.filter((s) => s.path === '/api/auth/refresh').map((s) => JSON.parse(s.body).refresh_token)
+
+  it('is taken as it is, without renewing it again', async () => {
+    anotherTabRenewed('new', 'r2')
+    const { response } = await api.GET('/workspaces')
+    expect(response.status).toBe(200)
+    expect(renewals()).toEqual([])
+    expect(getSession()).toEqual({ token: 'new', workspaceId: 'ws-1', refreshToken: 'r2' })
+  })
+
+  it('is renewed from where that tab left it when it has expired since', async () => {
+    anotherTabRenewed('expired since', 'r1b')
+    const { response } = await api.GET('/workspaces')
+    expect(response.status).toBe(200)
+    expect(renewals()).toEqual(['r1b'])
+  })
+
+  it('is not put back to the spent tokens by choosing a workspace here', () => {
+    anotherTabRenewed('new', 'r2')
+    switchWorkspace('ws-3')
+    expect(JSON.parse(localStorage.getItem(STORED)!)).toEqual({
+      token: 'new',
+      workspaceId: 'ws-3',
+      refreshToken: 'r2',
+    })
+  })
+})
+
+describe('a renewal', () => {
+  const refuseRenewalWith = (status: number) => {
+    const answer = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) =>
+      pathOf(input) === '/api/auth/refresh' ? json(status, {}) : answer(input, init),
+    )
+  }
+
+  it('is asked once for the requests refused together', async () => {
+    const answers = await Promise.all([1, 2, 3].map(() => api.GET('/workspaces')))
+    expect(answers.map((a) => a.response.status)).toEqual([200, 200, 200])
+    expect(seen.filter((s) => s.path === '/api/auth/refresh')).toHaveLength(1)
+  })
+
+  it('refused by the server ends the session', async () => {
+    refuseRenewalWith(401)
+    expect((await api.GET('/workspaces')).response.status).toBe(401)
+    expect(getSession()).toBeNull()
+  })
+
+  // Both signed the person out on 9d0e5dbe, with a refresh token still good.
+  it.each([502, 429])('answered %i leaves the session for the next request', async (status) => {
+    refuseRenewalWith(status)
+    expect((await api.GET('/workspaces')).response.status).toBe(401)
+    expect(getSession()?.refreshToken).toBe('r1')
   })
 })
