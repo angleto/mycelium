@@ -21,6 +21,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp import server as mcp_server
+from mycelium_mcp.gateway import execute_tool
 
 
 async def _signup() -> tuple[uuid.UUID, uuid.UUID, str]:
@@ -34,6 +35,14 @@ async def _signup() -> tuple[uuid.UUID, uuid.UUID, str]:
     assert r.token is not None
     await stdio_agent(r.token, r.org_id)
     return r.org_id, r.user_id, r.token
+
+
+async def _refused(tool: str, call: dict[str, Any], argument: str) -> dict[str, str]:
+    """What the argument check says of ``argument``, before anything runs."""
+    answer = await execute_tool(tool, call)
+    assert answer["error"]["code"] == "invalid_arguments", answer
+    said: dict[str, str] = answer["error"]["wrong_values"][argument]
+    return said
 
 
 def _assert_capability_curl(out: dict[str, Any], *, method: str, token: str) -> None:
@@ -128,23 +137,24 @@ async def test_upload_attachment_capability_quotes_a_hostile_path() -> None:
 
 @pytest.mark.parametrize("files", [[], [f"/home/me/f{i}.pdf" for i in range(21)]])
 async def test_upload_attachment_capability_bounds_the_batch(files: list[str]) -> None:
-    org, _user, token = await _signup()
-    with pytest.raises(ValueError):
-        await mcp_server.upload_attachment_capability(
-            token=token,
-            org_id=str(org),
-            parent_kind="task",
-            parent_id=str(uuid.uuid4()),
-            files=files,
-        )
+    """The refusal carries the limit and what to do with the rest."""
+    said = await _refused(
+        "upload_attachment_capability",
+        {"parent_kind": "task", "parent_id": str(uuid.uuid4()), "files": files},
+        "files",
+    )
+    assert ("at least 1" if not files else "at most 20") in said["why"]
+    assert "the rest go in another call" in said["about"]
+    assert "Leave it out" in said["about"]
 
 
 async def test_upload_attachment_capability_rejects_bad_parent() -> None:
-    org, _user, token = await _signup()
-    with pytest.raises(ValueError):
-        await mcp_server.upload_attachment_capability(
-            token=token, org_id=str(org), parent_kind="widget", parent_id=str(uuid.uuid4())
-        )
+    said = await _refused(
+        "upload_attachment_capability",
+        {"parent_kind": "widget", "parent_id": str(uuid.uuid4())},
+        "parent_kind",
+    )
+    assert said["expected"] == "one of 'note', 'task'"
 
 
 async def test_get_note_part_body_capability_recipe() -> None:
@@ -225,10 +235,16 @@ async def test_text_block_capability_recipes(
     assert patch_out["headers"]["Content-Type"] == "text/x-diff"
 
 
-async def test_text_block_capability_rejects_note_part_kind() -> None:
-    org, _user, token = await _signup()
-    # Note parts have a two-id path and use the dedicated tools.
-    with pytest.raises(ValueError):
-        await mcp_server.get_text_block_capability(
-            token=token, org_id=str(org), kind="note_part", resource_id=str(uuid.uuid4())
-        )
+@pytest.mark.parametrize("verb", ["get", "set", "patch"])
+async def test_text_block_capability_rejects_note_part_kind(verb: str) -> None:
+    """Note parts have a two-id path and tools of their own, which the refusal
+    names."""
+    said = await _refused(
+        f"{verb}_text_block_capability",
+        {"kind": "note_part", "resource_id": str(uuid.uuid4())},
+        "kind",
+    )
+    assert said["expected"] == "one of 'task_description', 'annotation'"
+    way_out = f"{verb}_note_part_body_capability"
+    assert way_out in said["about"]
+    assert way_out in mcp_server.mcp._tool_manager._tools

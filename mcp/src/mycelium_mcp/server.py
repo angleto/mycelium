@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import or_, select
@@ -51,6 +51,7 @@ from mycelium_core.models.email import (
     EmailResponderJob,
 )
 from mycelium_core.models.executor import Executor, ExecutorKind
+from mycelium_core.models.identity import IdentityKind
 from mycelium_core.models.index_scope import IndexScope
 from mycelium_core.models.invoice import Invoice, InvoiceLine, InvoiceLineAltriDati, InvoiceState
 from mycelium_core.models.memory_blob import MemoryBlob
@@ -959,6 +960,19 @@ async def whoami(
         return me
 
 
+#: The sets a tool's argument takes that no model holds as an enumeration. An
+#: argument with a closed set declares it in the signature, an enumeration or
+#: one of these: the schema then lists the values and the one argument check
+#: (``arg_shape``) refuses any other, naming them. Converted in the body
+#: instead, a wrong value was answered as an internal error, and the caller
+#: found the right one by trying (task c550cf47).
+AttachmentParent = Literal["note", "task"]
+AnnotatedDoc = Literal["note_part", "task_description"]
+TextBlock = Literal["task_description", "annotation"]
+AnnotationKind = Literal["comment", "suggestion"]
+AppendTarget = Literal["summary", "transcript"]
+
+
 def _tag(t: Tag) -> dict[str, Any]:
     return {
         "id": str(t.id),
@@ -1180,7 +1194,7 @@ async def _tag_of_kind(s: AsyncSession, org: uuid.UUID, tag_id: str, kind: TagKi
 
 @mcp.tool()
 async def create_tag(
-    token: str, org_id: str, kind: str, name: str, color: str | None = None
+    token: str, org_id: str, kind: TagKind, name: str, color: str | None = None
 ) -> dict[str, Any]:
     """Create a free-form tag (kind: generic). A client or a project
     cannot be created here: each carries a typed profile (the invoicing
@@ -1193,7 +1207,7 @@ async def create_tag(
             s,
             org_id=org,
             actor_id=user,
-            kind=TagKind(kind),
+            kind=kind,
             name=name,
             color=color,
         )
@@ -1249,10 +1263,10 @@ async def create_project(
 
 
 @mcp.tool()
-async def list_tags(token: str, org_id: str, kind: str | None = None) -> list[dict[str, Any]]:
+async def list_tags(token: str, org_id: str, kind: TagKind | None = None) -> list[dict[str, Any]]:
     """List tags, optionally filtered by kind."""
     async with _tenant(token, org_id) as (s, org, _user):
-        rows = await taxonomy.list_tags(s, org_id=org, kind=TagKind(kind) if kind else None)
+        rows = await taxonomy.list_tags(s, org_id=org, kind=kind)
         return [_tag(t) for t in rows]
 
 
@@ -1491,8 +1505,8 @@ async def create_task(
     required_capabilities: list[str] | None = None,
     monetary_cost: float | None = None,
     location: str | None = None,
-    necessity: str | None = None,
-    index_scope: str | None = None,
+    necessity: Necessity | None = None,
+    index_scope: IndexScope | None = None,
     budget_id: str | None = None,
     assignee_ids: list[str] | None = None,
     assignee_id: str | None = None,
@@ -1548,8 +1562,8 @@ async def create_task(
             required_capabilities=list(required_capabilities or []),
             monetary_cost=(Decimal(str(monetary_cost)) if monetary_cost is not None else None),
             location=location,
-            necessity=Necessity(necessity) if necessity is not None else Necessity.should,
-            index_scope=IndexScope(index_scope) if index_scope is not None else IndexScope.org,
+            necessity=necessity or Necessity.should,
+            index_scope=index_scope or IndexScope.org,
             budget_id=uuid.UUID(budget_id) if budget_id else None,
             tag_ids=[uuid.UUID(t) for t in (tag_ids or [])],
             assignee_ids=[uuid.UUID(u) for u in (assignee_ids or [])],
@@ -1664,7 +1678,7 @@ async def list_tasks(
     state_id: str | None = None,
     tag_id: str | None = None,
     parent_task_id: str | None = None,
-    assignee_kind: str | None = None,
+    assignee_kind: IdentityKind | None = None,
     assignee_handles: list[str] | None = None,
     owner_handles: list[str] | None = None,
     assignee_id: str | None = None,
@@ -1710,8 +1724,6 @@ async def list_tasks(
     ['task'])`` or ``what_can_i_do_now``; ``get_task`` for one task's detail.
     ``pinned=True`` lists only the tasks the person this credential acts for
     has pinned (``pin_task``), closed and archived ones included."""
-    from mycelium_core.models.identity import IdentityKind
-
     check_fields(fields, TaskRow.__annotations__)
     # A cursor pins the default keyset order (it was issued under it); ignore
     # any order_by so a paged walk can't silently re-order mid-stream.
@@ -1719,7 +1731,6 @@ async def list_tasks(
     if cursor:
         after = paging.keyset("list_tasks", cursor, int, dt.datetime, uuid.UUID)
         order_by, order_desc = None, False
-    kind: IdentityKind | None = IdentityKind(assignee_kind) if assignee_kind else None
     async with _tenant(token, org_id) as (s, org, user):
         dates = await _task_date_kwargs(
             s,
@@ -1746,7 +1757,7 @@ async def list_tasks(
             state_id=uuid.UUID(state_id) if state_id else None,
             tag_id=uuid.UUID(tag_id) if tag_id else None,
             parent_task_id=uuid.UUID(parent_task_id) if parent_task_id else None,
-            assignee_kind=kind,
+            assignee_kind=assignee_kind,
             assignee_handles=assignee_handles,
             owner_handles=owner_handles,
             assignee_id=uuid.UUID(assignee_id) if assignee_id else None,
@@ -1803,7 +1814,7 @@ async def count_tasks(
     state_id: str | None = None,
     tag_id: str | None = None,
     parent_task_id: str | None = None,
-    assignee_kind: str | None = None,
+    assignee_kind: IdentityKind | None = None,
     assignee_handles: list[str] | None = None,
     owner_handles: list[str] | None = None,
     assignee_id: str | None = None,
@@ -1823,9 +1834,6 @@ async def count_tasks(
     ``COUNT`` query -- so 'how many open tasks' / 'do any tasks tagged X
     exist' is ``count_tasks(open_only=True)`` / ``count_tasks(tag_id=...)``,
     not a full ``list_tasks`` + ``len()``. Returns ``{"total": n}``."""
-    from mycelium_core.models.identity import IdentityKind
-
-    kind: IdentityKind | None = IdentityKind(assignee_kind) if assignee_kind else None
     async with _tenant(token, org_id) as (s, org, user):
         dates = await _task_date_kwargs(
             s,
@@ -1843,7 +1851,7 @@ async def count_tasks(
             state_id=uuid.UUID(state_id) if state_id else None,
             tag_id=uuid.UUID(tag_id) if tag_id else None,
             parent_task_id=uuid.UUID(parent_task_id) if parent_task_id else None,
-            assignee_kind=kind,
+            assignee_kind=assignee_kind,
             assignee_handles=assignee_handles,
             owner_handles=owner_handles,
             assignee_id=uuid.UUID(assignee_id) if assignee_id else None,
@@ -2254,7 +2262,7 @@ async def add_dependency(
     org_id: str,
     predecessor_id: str,
     successor_id: str,
-    type: str,
+    type: DependencyType,
     reason: str,
     lag_working_minutes: int = 0,
 ) -> dict[str, Any]:
@@ -2271,7 +2279,7 @@ async def add_dependency(
             actor_id=user,
             predecessor_id=uuid.UUID(predecessor_id),
             successor_id=uuid.UUID(successor_id),
-            type=DependencyType(type),
+            type=type,
             reason=reason,
             lag_working_minutes=lag_working_minutes,
         )
@@ -2730,8 +2738,8 @@ async def update_task(
     parent_task_id: str | None = None,
     monetary_cost: float | None = None,
     location: str | None = None,
-    necessity: str | None = None,
-    index_scope: str | None = None,
+    necessity: Necessity | None = None,
+    index_scope: IndexScope | None = None,
     budget_id: str | None = None,
 ) -> dict[str, Any]:
     """Edit task fields (only the given ones). ``priority`` is a
@@ -2777,9 +2785,9 @@ async def update_task(
     if location is not None:
         values["location"] = location
     if necessity is not None:
-        values["necessity"] = Necessity(necessity)
+        values["necessity"] = necessity
     if index_scope is not None:
-        values["index_scope"] = IndexScope(index_scope)
+        values["index_scope"] = index_scope
     if budget_id is not None:
         values["budget_id"] = uuid.UUID(budget_id)
     async with _tenant(token, org_id) as (s, org, user):
@@ -3073,7 +3081,7 @@ def _annotation_dict(a: Any, *, can_change: bool) -> dict[str, Any]:
 async def add_annotation(
     token: str,
     org_id: str,
-    doc_kind: str,
+    doc_kind: AnnotatedDoc,
     doc_id: str,
     body: str,
     anchor_quote: str | None = None,
@@ -3113,7 +3121,7 @@ async def add_annotation(
 async def propose_suggestion(
     token: str,
     org_id: str,
-    doc_kind: str,
+    doc_kind: AnnotatedDoc,
     doc_id: str,
     original_text: str,
     proposed_text: str,
@@ -3171,11 +3179,11 @@ async def propose_suggestion(
 async def list_annotations(
     token: str,
     org_id: str,
-    doc_kind: str,
+    doc_kind: AnnotatedDoc,
     doc_id: str,
     include_resolved: bool = True,
     include_deleted: bool = False,
-    kind: str | None = None,
+    kind: AnnotationKind | None = None,
     limit: int | None = None,
     cursor: str | None = None,
 ) -> dict[str, Any]:
@@ -3211,9 +3219,9 @@ async def list_annotations(
 async def count_annotations(
     token: str,
     org_id: str,
-    doc_kind: str,
+    doc_kind: AnnotatedDoc,
     doc_id: str,
-    kind: str | None = None,
+    kind: AnnotationKind | None = None,
 ) -> dict[str, int]:
     """Count the annotations on a markdown document with ``COUNT`` queries
     (no row fetch). Returns ``{"total": n, "open": m}`` -- ``open`` is the
@@ -3753,8 +3761,8 @@ async def set_task_schedule(
     org_id: str,
     task_id: str,
     expected_version: int,
-    schedule_mode: str | None = None,
-    constraint_kind: str | None = None,
+    schedule_mode: ScheduleMode | None = None,
+    constraint_kind: ConstraintKind | None = None,
     constraint_date: str | None = None,
     remaining_effort_h: float | None = None,
     actual_start: str | None = None,
@@ -3763,9 +3771,9 @@ async def set_task_schedule(
     """Write-back scheduler pins/constraints; survives recompute (FR-4)."""
     values: dict[str, Any] = {}
     if schedule_mode is not None:
-        values["schedule_mode"] = ScheduleMode(schedule_mode)
+        values["schedule_mode"] = schedule_mode
     if constraint_kind is not None:
-        values["constraint_kind"] = ConstraintKind(constraint_kind)
+        values["constraint_kind"] = constraint_kind
     if constraint_date is not None:
         values["constraint_date"] = dt.datetime.fromisoformat(constraint_date)
     if remaining_effort_h is not None:
@@ -3792,7 +3800,7 @@ async def recompute_schedule(
     org_id: str,
     project_tag_id: str | None = None,
     as_of: str | None = None,
-    policy: str | None = None,
+    policy: SchedulePolicy | None = None,
 ) -> dict[str, Any]:
     """Deterministically recompute the schedule for a scope under a
     resource-leveling ``policy`` (fastest|cheapest|balanced|throughput,
@@ -3810,7 +3818,7 @@ async def recompute_schedule(
             actor_id=user,
             project_tag_id=(uuid.UUID(project_tag_id) if project_tag_id else None),
             as_of=dt.datetime.fromisoformat(as_of) if as_of else None,
-            policy=(SchedulePolicy(policy) if policy else SchedulePolicy.balanced),
+            policy=policy or SchedulePolicy.balanced,
         )
         return {
             "count": summary.count,
@@ -3890,7 +3898,7 @@ async def executor_create(
     token: str,
     org_id: str,
     name: str,
-    kind: str = "llm_agent",
+    kind: ExecutorKind = ExecutorKind.llm_agent,
     user_id: str | None = None,
     context_switch_cost_minutes: int = 0,
     provider: str | None = None,
@@ -3911,7 +3919,7 @@ async def executor_create(
             s,
             org_id=org,
             actor_id=user,
-            kind=ExecutorKind(kind),
+            kind=kind,
             name=name,
             user_id=uuid.UUID(user_id) if user_id else None,
             context_switch_cost_minutes=context_switch_cost_minutes,
@@ -4747,7 +4755,9 @@ async def dispatch_deny(
 
 
 @mcp.tool()
-async def dispatch_tick(token: str, org_id: str, policy: str | None = None) -> dict[str, Any]:
+async def dispatch_tick(
+    token: str, org_id: str, policy: SchedulePolicy | None = None
+) -> dict[str, Any]:
     """Owner: run one closed-loop tick now (recompute -> admit -> gate
     -> dispatch via P3). The worker calls the same service on a timer.
     Owner-gated in the service (a tick can spend credits). ``policy`` is
@@ -4758,7 +4768,7 @@ async def dispatch_tick(token: str, org_id: str, policy: str | None = None) -> d
             s,
             org_id=org,
             actor_id=user,
-            policy=(SchedulePolicy(policy) if policy else SchedulePolicy.balanced),
+            policy=policy or SchedulePolicy.balanced,
         )
         return {
             "policy": res.policy.value,
@@ -5094,14 +5104,14 @@ async def list_running_timers(
 async def time_report(
     token: str,
     org_id: str,
-    group_by: str = "project",
+    group_by: ReportGroup = ReportGroup.project,
     billable: bool | None = None,
     start_from: str | None = None,
     start_to: str | None = None,
-    executor_kind: str | None = None,
+    executor_kind: ExecKind | None = None,
     client_tag_id: str | None = None,
     project_tag_id: str | None = None,
-    agent_mode: str = "elapsed",
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[dict[str, Any]]:
     """Aggregated time report grouped by project|client|generic|user|task.
     Same filters as ``GET /time/report``: entries STARTED in the ISO-8601
@@ -5114,14 +5124,14 @@ async def time_report(
             s,
             org_id=org,
             actor_id=user,
-            group_by=ReportGroup(group_by),
+            group_by=group_by,
             start_from=dt.datetime.fromisoformat(start_from) if start_from else None,
             start_to=dt.datetime.fromisoformat(start_to) if start_to else None,
             billable=billable,
-            executor_kind=ExecKind(executor_kind) if executor_kind else None,
+            executor_kind=executor_kind,
             client_tag_id=uuid.UUID(client_tag_id) if client_tag_id else None,
             project_tag_id=uuid.UUID(project_tag_id) if project_tag_id else None,
-            agent_mode=AgentMode(agent_mode),
+            agent_mode=agent_mode,
         )
         grant = await economics_svc.grant_if_reader(s, org_id=org, actor_id=user)
         return [
@@ -5143,7 +5153,7 @@ async def time_report_by_task(
     org_id: str,
     start_from: str | None = None,
     start_to: str | None = None,
-    agent_mode: str = "elapsed",
+    agent_mode: AgentMode = AgentMode.elapsed,
 ) -> list[dict[str, Any]]:
     """Per-task time aggregate for the caller: total/billable seconds
     and entry count per task, each row carrying the resolved
@@ -5162,7 +5172,7 @@ async def time_report_by_task(
             # is documented as "for the caller", so it pins the scope
             # instead of silently widening to the whole org.
             user_id=user,
-            agent_mode=AgentMode(agent_mode),
+            agent_mode=agent_mode,
         )
         return [
             {
@@ -5203,7 +5213,7 @@ async def create_budget(
     token: str,
     org_id: str,
     name: str,
-    period_kind: str,
+    period_kind: BudgetPeriod,
     period_start: str,
     period_end: str,
     amount: float,
@@ -5218,7 +5228,7 @@ async def create_budget(
             actor_id=user,
             name=name,
             category=category,
-            period_kind=BudgetPeriod(period_kind),
+            period_kind=period_kind,
             period_start=dt.date.fromisoformat(period_start),
             period_end=dt.date.fromisoformat(period_end),
             amount=Decimal(str(amount)),
@@ -5259,7 +5269,7 @@ async def update_budget(
     expected_version: int,
     name: str | None = None,
     category: str | None = None,
-    period_kind: str | None = None,
+    period_kind: BudgetPeriod | None = None,
     period_start: str | None = None,
     period_end: str | None = None,
     amount: float | None = None,
@@ -5272,7 +5282,7 @@ async def update_budget(
     if category is not None:
         values["category"] = category
     if period_kind is not None:
-        values["period_kind"] = BudgetPeriod(period_kind)
+        values["period_kind"] = period_kind
     if period_start is not None:
         values["period_start"] = dt.date.fromisoformat(period_start)
     if period_end is not None:
@@ -5317,7 +5327,7 @@ async def what_can_i_do_now(
     focus_tag_ids: list[str] | None = None,
     any_tag_ids: list[str] | None = None,
     min_priority: int | None = None,
-    min_necessity: str | None = None,
+    min_necessity: Necessity | None = None,
     narrate: bool = False,
 ) -> dict[str, Any]:
     """Deterministic plan over the CALLER's OWN actionable tasks for a free
@@ -5358,7 +5368,7 @@ async def what_can_i_do_now(
             focus_tag_ids=[uuid.UUID(x) for x in focus_tag_ids] if focus_tag_ids else None,
             any_tag_ids=[uuid.UUID(x) for x in any_tag_ids] if any_tag_ids else None,
             min_priority=min_priority,
-            min_necessity=Necessity(min_necessity) if min_necessity else None,
+            min_necessity=min_necessity,
         )
 
         def _row(r: advisory_svc.FeasibleTask) -> dict[str, Any]:
@@ -5513,7 +5523,7 @@ def _email_draft(j: EmailResponderJob) -> dict[str, Any]:
 async def create_email_account(
     token: str,
     org_id: str,
-    provider: str,
+    provider: EmailProvider,
     email_address: str,
     secret: str,
     imap_host: str | None = None,
@@ -5530,7 +5540,7 @@ async def create_email_account(
             s,
             org_id=org,
             actor_id=user,
-            provider=EmailProvider(provider),
+            provider=provider,
             email_address=email_address,
             secret=secret,
             imap_host=imap_host,
@@ -5864,7 +5874,7 @@ async def meter_usage(
     model_id: str | None = None,
     units_in: float = 0.0,
     units_out: float = 0.0,
-    basis: str = "local",
+    basis: CostBasis = CostBasis.local,
 ) -> dict[str, Any]:
     """Idempotent metered debit (re-running the same operation_id does
     not charge twice)."""
@@ -5879,7 +5889,7 @@ async def meter_usage(
             model_id=model_id,
             units_in=Decimal(str(units_in)),
             units_out=Decimal(str(units_out)),
-            basis=CostBasis(basis),
+            basis=basis,
         )
         return _usage(record, grant=grant)
 
@@ -6383,7 +6393,7 @@ async def search(
     include_deleted: bool = False,
     rerank: bool = False,
     rerank_budget_ms: int | None = None,
-    task_scope: str = "org",
+    task_scope: Literal["org", "project"] = "org",
     due_before: str | None = None,
     assignee_handles: list[str] | None = None,
     state_id: str | None = None,
@@ -7033,11 +7043,11 @@ def _turn(t: NoteTurn) -> dict[str, Any]:
 async def create_note(
     token: str,
     org_id: str,
-    kind: str,
+    kind: NoteKind,
     text: str | None = None,
     title: str | None = None,
     project_id: str | None = None,
-    index_scope: str | None = None,
+    index_scope: IndexScope | None = None,
     idempotency_key: str | None = None,
 ) -> dict[str, Any]:
     """Capture a note (voice|text|conversation). Unmetered.
@@ -7067,11 +7077,11 @@ async def create_note(
             s,
             org_id=org,
             actor_id=user,
-            kind=NoteKind(kind),
+            kind=kind,
             project_id=uuid.UUID(project_id) if project_id else None,
             title=title,
             text=text,
-            index_scope=IndexScope(index_scope) if index_scope is not None else IndexScope.org,
+            index_scope=index_scope or IndexScope.org,
             channel="mcp",
             idempotency_key=idempotency_key,
         )
@@ -7670,7 +7680,7 @@ async def merge_notes(
     org_id: str,
     source_note_id: str,
     target_note_id: str,
-    strategy: str = "append",
+    strategy: Literal["append"] = "append",
 ) -> dict[str, Any]:
     """Fold the source note's parts into the target (task 7070a456
     Phase 3 / 71c9d670 Phase 2b). Soft-deletes the source, stamps
@@ -7748,7 +7758,7 @@ async def create_task_note(
     task_id: str,
     title: str | None = None,
     text: str | None = None,
-    index_scope: str | None = None,
+    index_scope: IndexScope | None = None,
 ) -> dict[str, Any]:
     """TASK-side of the bidirectional Proposal A link: create a *fresh*
     work note pre-linked to the task (NOT idempotent, unlike
@@ -7765,7 +7775,7 @@ async def create_task_note(
             task_id=uuid.UUID(task_id),
             title=title,
             text=text,
-            index_scope=IndexScope(index_scope) if index_scope is not None else IndexScope.org,
+            index_scope=index_scope or IndexScope.org,
         )
         tagmap = await notes_svc.tags_by_note(s, note_ids=[n.id])
         pid = await note_links_svc.primary_task_id_for_note(s, org_id=org, note_id=n.id)
@@ -7789,7 +7799,7 @@ async def append_to_note(
     org_id: str,
     note_id: str,
     text: str,
-    target: str = "summary",
+    target: AppendTarget = "summary",
     separator: str = "\n\n",
     expected_version: int | None = None,
     dedupe_if_tail_matches: bool = False,
@@ -7839,7 +7849,7 @@ async def update_note(
     text: str | None = None,
     task_id: str | None = None,
     clear_task_id: bool = False,
-    index_scope: str | None = None,
+    index_scope: IndexScope | None = None,
 ) -> dict[str, Any]:
     """Edit a note's title/body. A blank title is re-derived from the
     first line of the body, and a call that states neither leaves the
@@ -7867,7 +7877,7 @@ async def update_note(
         elif task_id is not None:
             extra["task_id"] = uuid.UUID(task_id)
         if index_scope is not None:
-            extra["index_scope"] = IndexScope(index_scope)
+            extra["index_scope"] = index_scope
         version = await notes_svc.update_note(
             s,
             org_id=org,
@@ -8305,12 +8315,10 @@ async def upload_attachment(
     it is never public. The binary is never echoed back."""
     import binascii
 
-    if (note_id is None) == (task_id is None):
-        raise ValueError("provide exactly one of note_id / task_id")
     try:
         raw = base64.b64decode(data_b64, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise ValueError(f"data_b64 is not valid base64: {exc}") from exc
+        raise invalid("upload_attachment", f"data_b64: not base64: {exc}") from exc
     async with _tenant(token, org_id) as (s, org, user):
         att = await attachments_svc.add_attachment(
             s,
@@ -8377,8 +8385,10 @@ async def upload_attachment_instructions(
 
     from mycelium_core.config import get_settings
 
-    if (note_id is None) == (task_id is None):
-        raise ValueError("provide exactly one of note_id / task_id")
+    attachments_svc.one_parent(
+        note_id=uuid.UUID(note_id) if note_id else None,
+        task_id=uuid.UUID(task_id) if task_id else None,
+    )
     # Confirm the caller can act in the org (both transports); the
     # endpoint re-checks membership + parent visibility under RLS at
     # upload time, so this is only a fail-fast on a bad org/token.
@@ -8618,7 +8628,7 @@ async def set_note_part_body_capability(
 async def download_attachment_capability(
     token: str,
     org_id: str,
-    parent_kind: str,
+    parent_kind: AttachmentParent,
     parent_id: str,
     ttl_seconds: int = 300,
 ) -> dict[str, Any]:
@@ -8641,11 +8651,8 @@ async def download_attachment_capability(
     from mycelium_core.services import attachments as att_svc
     from mycelium_core.services import capability_tokens as cap_svc
 
-    kind = parent_kind.strip().lower()
-    if kind not in ("note", "task"):
-        raise ValueError("parent_kind must be 'note' or 'task'")
     pid = uuid.UUID(parent_id)
-    resource_kind = cap_svc.RESOURCE_NOTE if kind == "note" else cap_svc.RESOURCE_TASK
+    resource_kind = cap_svc.RESOURCE_NOTE if parent_kind == "note" else cap_svc.RESOURCE_TASK
     async with _tenant(token, org_id) as (session, org, user):
         grant = await cap_svc.mint(
             session,
@@ -8659,8 +8666,8 @@ async def download_attachment_capability(
         metas = await att_svc.list_attachments(
             session,
             org_id=org,
-            note_id=pid if kind == "note" else None,
-            task_id=pid if kind == "task" else None,
+            note_id=pid if parent_kind == "note" else None,
+            task_id=pid if parent_kind == "task" else None,
         )
     settings = get_settings()
     base = settings.frontend_base_url.rstrip("/")
@@ -8681,7 +8688,7 @@ async def download_attachment_capability(
             }
         )
     return {
-        "parent_kind": kind,
+        "parent_kind": parent_kind,
         "parent_id": str(pid),
         "attachment_count": len(attachments),
         "expires_at": grant.expires_at.isoformat(),
@@ -8689,12 +8696,12 @@ async def download_attachment_capability(
         "attachments": attachments,
         "notes": (
             "Each 'curl' already carries a single capability token scoped to "
-            "reading ONLY this " + kind + "'s attachments; no PAT and no "
+            "reading ONLY this " + parent_kind + "'s attachments; no PAT and no "
             "X-Workspace-Id needed. The token is multi-use until 'expires_at' "
             "(so all the curls above share it) and is never consumed. Run each "
             "curl to write the file to the current directory under its original "
             "name; adjust the -o path as needed. If 'attachments' is empty the "
-            + kind
+            + parent_kind
             + " has none."
         ),
     }
@@ -8776,20 +8783,14 @@ def _capability_curl(
 # Single-id text blocks reachable via the generic *_text_block_capability
 # tools. Note parts live under a two-id path (/notes/{id}/parts/{id}) and
 # keep dedicated tools. Per kind: (collection, leaf segment, write method).
-_TEXT_BLOCK_ROUTES: dict[str, tuple[str, str, str]] = {
+_TEXT_BLOCK_ROUTES: dict[TextBlock, tuple[str, str, str]] = {
     "task_description": ("tasks", "description", "PUT"),
     "annotation": ("annotations", "body", "PATCH"),
 }
 
 
-def _text_block_segment(kind: str, resource_id: str) -> str:
-    route = _TEXT_BLOCK_ROUTES.get(kind)
-    if route is None:
-        raise ValueError(
-            "kind must be 'task_description' or 'annotation' "
-            "(note parts use the dedicated get/set/patch_note_part_body_capability tools)"
-        )
-    collection, leaf, _ = route
+def _text_block_segment(kind: TextBlock, resource_id: str) -> str:
+    collection, leaf, _ = _TEXT_BLOCK_ROUTES[kind]
     return f"{collection}/{resource_id}/{leaf}"
 
 
@@ -8874,9 +8875,17 @@ def _curl_stream_file(path: str | None) -> tuple[str, str, str]:
 async def upload_attachment_capability(
     token: str,
     org_id: str,
-    parent_kind: str,
+    parent_kind: AttachmentParent,
     parent_id: str,
-    files: list[str] | None = None,
+    files: Annotated[
+        list[str] | None,
+        Field(
+            min_length=1,
+            max_length=_UPLOAD_CAPABILITY_MAX_FILES,
+            description=f"Local paths, {_UPLOAD_CAPABILITY_MAX_FILES} at most: the rest go in "
+            "another call. Leave it out for one upload with placeholders.",
+        ),
+    ] = None,
     ttl_seconds: int = 300,
 ) -> dict[str, Any]:
     """Upload a file (PDF, image, any type) from disk to a note or task: the default way to attach.
@@ -8890,9 +8899,8 @@ async def upload_attachment_capability(
     symmetric counterpart of ``download_attachment_capability``.
 
     ``parent_kind`` is ``"task"`` or ``"note"``; ``parent_id`` its id.
-    ``files`` lists the local paths to upload, up to twenty per call, and
-    each ``curl`` comes back with its path, name and content type filled in;
-    omit it for a single upload with placeholders. Each token is scoped to
+    Of ``files`` each ``curl`` comes back with its path, name and content
+    type filled in. Each token is scoped to
     ``attachment:write`` on that parent, spent by its first successful
     upload, and expires in ``ttl_seconds`` (default 300, at most 3600). The
     upload answers with the attachment JSON, including ``markdown_ref`` to
@@ -8910,22 +8918,13 @@ async def upload_attachment_capability(
     from mycelium_core.services import attachments as att_svc
     from mycelium_core.services import capability_tokens as cap_svc
 
-    kind = parent_kind.strip().lower()
-    if kind not in ("note", "task"):
-        raise ValueError("parent_kind must be 'note' or 'task'")
-    if files is not None and not files:
-        raise ValueError("files, when given, must name at least one path")
-    if files is not None and len(files) > _UPLOAD_CAPABILITY_MAX_FILES:
-        raise ValueError(
-            f"at most {_UPLOAD_CAPABILITY_MAX_FILES} files per call; split the rest into another"
-        )
     pid = uuid.UUID(parent_id)
-    resource_kind = cap_svc.RESOURCE_NOTE if kind == "note" else cap_svc.RESOURCE_TASK
+    resource_kind = cap_svc.RESOURCE_NOTE if parent_kind == "note" else cap_svc.RESOURCE_TASK
     targets: list[str | None] = list(files) if files is not None else [None]
     settings = get_settings()
     base = settings.frontend_base_url.rstrip("/")
     streams = att_svc.streaming_store() is not None
-    collection = "notes" if kind == "note" else "tasks"
+    collection = "notes" if parent_kind == "note" else "tasks"
     multipart_url = f"{base}/api/{collection}/{pid}/attachments"
     uploads: list[dict[str, Any]] = []
     async with _tenant(token, org_id) as (session, org, user):
@@ -8946,7 +8945,7 @@ async def upload_attachment_capability(
             auth = f"Bearer {grant.raw}"
             if streams:
                 name, mime, upload_arg = _curl_stream_file(path)
-                url = f"{base}/api/attachments/stream?filename={name}&{kind}_id={pid}"
+                url = f"{base}/api/attachments/stream?filename={name}&{parent_kind}_id={pid}"
                 headers = {"Authorization": auth, "Content-Type": mime}
                 curl = (
                     f"curl -fsS -X POST '{url}' \\\n"
@@ -8984,7 +8983,7 @@ async def upload_attachment_capability(
         "max_bytes": max_bytes,
         "notes": (
             how + "The Authorization header carries a single-use attachment:write "
-            "capability scoped to this " + kind + ", spent by the first successful "
+            "capability scoped to this " + parent_kind + ", spent by the first successful "
             "upload; a failed upload leaves it usable until it expires. No PAT and "
             "no X-Workspace-Id. The response is the attachment JSON; its "
             "markdown_ref is ready to paste. The bytes never pass through the "
@@ -9085,7 +9084,7 @@ async def patch_note_part_body_capability(
 async def get_text_block_capability(
     token: str,
     org_id: str,
-    kind: str,
+    kind: Annotated[TextBlock, Field(description="A note part has get_note_part_body_capability.")],
     resource_id: str,
     ttl_seconds: int = 300,
 ) -> dict[str, Any]:
@@ -9094,8 +9093,7 @@ async def get_text_block_capability(
     body (``kind='annotation'``, ``resource_id`` = annotation id), and return
     a ``curl`` that downloads it to a file. ``-D -`` dumps headers so you
     capture ``X-Version`` + ``X-Body-SHA256`` for a later patch, in the
-    same, only GET. Note parts use ``get_note_part_body_capability``
-    (two-id path). No PAT, no X-Workspace-Id; consumed by the download."""
+    same, only GET. No PAT, no X-Workspace-Id; consumed by the download."""
     from mycelium_core.config import get_settings
     from mycelium_core.services import capability_tokens as cap_svc
 
@@ -9125,7 +9123,7 @@ async def get_text_block_capability(
 async def set_text_block_capability(
     token: str,
     org_id: str,
-    kind: str,
+    kind: Annotated[TextBlock, Field(description="A note part has set_note_part_body_capability.")],
     resource_id: str,
     expected_version: int,
     ttl_seconds: int = 300,
@@ -9133,8 +9131,7 @@ async def set_text_block_capability(
     """Mint a single-use ``<kind>:write`` capability for a task description
     or comment body and return a ``curl`` that REPLACES it with a local file
     (``--data-binary``). ``expected_version`` is the optimistic cursor (409
-    on mismatch). Consumed on first success. Note parts use
-    ``set_note_part_body_capability``."""
+    on mismatch). Consumed on first success."""
     from mycelium_core.config import get_settings
     from mycelium_core.services import capability_tokens as cap_svc
 
@@ -9167,7 +9164,9 @@ async def set_text_block_capability(
 async def patch_text_block_capability(
     token: str,
     org_id: str,
-    kind: str,
+    kind: Annotated[
+        TextBlock, Field(description="A note part has patch_note_part_body_capability.")
+    ],
     resource_id: str,
     expected_version: int,
     base_sha256: str,
@@ -9178,8 +9177,7 @@ async def patch_text_block_capability(
     (``--data-binary``). Get the body first with ``get_text_block_capability``
     to obtain ``expected_version`` + ``base_sha256``. 409 if the body
     drifted, 422 if the diff does not apply, nothing mutates on failure.
-    Consumed on first success. Note parts use
-    ``patch_note_part_body_capability``."""
+    Consumed on first success."""
     from mycelium_core.config import get_settings
     from mycelium_core.services import capability_tokens as cap_svc
 
@@ -9211,7 +9209,7 @@ async def patch_text_block_capability(
 async def add_comment_instructions(
     token: str,
     org_id: str,
-    doc_kind: str,
+    doc_kind: AnnotatedDoc,
     doc_id: str,
     anchor_quote: str | None = None,
     parent_id: str | None = None,
@@ -9231,8 +9229,6 @@ async def add_comment_instructions(
 
     from mycelium_core.config import get_settings
 
-    if doc_kind not in ("note_part", "task_description"):
-        raise ValueError("doc_kind must be 'note_part' or 'task_description'")
     async with _tenant(token, org_id) as (_s, org, _user):
         pass
     settings = get_settings()
@@ -9258,7 +9254,7 @@ async def add_comment_instructions(
 async def propose_suggestion_instructions(
     token: str,
     org_id: str,
-    doc_kind: str,
+    doc_kind: AnnotatedDoc,
     doc_id: str,
     original_text: str,
     rationale: str = "",
@@ -9279,8 +9275,6 @@ async def propose_suggestion_instructions(
 
     from mycelium_core.config import get_settings
 
-    if doc_kind not in ("note_part", "task_description"):
-        raise ValueError("doc_kind must be 'note_part' or 'task_description'")
     async with _tenant(token, org_id) as (_s, org, _user):
         pass
     settings = get_settings()
@@ -10050,7 +10044,7 @@ async def invoice_credit_note(
 
 @mcp.tool()
 async def ingest_sdi_receipt(
-    token: str, org_id: str, identificativo_sdi: str, outcome: str
+    token: str, org_id: str, identificativo_sdi: str, outcome: Literal["RC", "MC", "NS", "AT"]
 ) -> dict[str, Any]:
     """Correlate an SdI receipt (RC/MC/NS/AT) by IdentificativoSdI."""
     async with _tenant(token, org_id) as (s, org, user):
@@ -10071,7 +10065,7 @@ async def list_invoices(
     org_id: str,
     client_tag_id: str | None = None,
     issuer_profile_id: str | None = None,
-    state: str | None = None,
+    state: InvoiceState | None = None,
     limit: int = 50,
 ) -> list[dict[str, Any]]:
     """List invoices, newest first. Filter by ``client_tag_id`` (the recipient)
@@ -10087,7 +10081,7 @@ async def list_invoices(
             actor_id=user,
             client_tag_id=uuid.UUID(client_tag_id) if client_tag_id else None,
             issuer_profile_id=uuid.UUID(issuer_profile_id) if issuer_profile_id else None,
-            state=InvoiceState(state) if state else None,
+            state=state,
         )
         return [_invoice(i) for i in rows[: max(1, limit)]]
 
@@ -10181,7 +10175,7 @@ async def list_issuer_profiles(token: str, org_id: str) -> list[dict[str, Any]]:
 async def set_notification_pref(
     token: str,
     org_id: str,
-    channel: str,
+    channel: NotificationChannelKind,
     enabled: bool = True,
 ) -> dict[str, Any]:
     """Switch one of YOUR OWN notification channels on or off.
@@ -10196,7 +10190,7 @@ async def set_notification_pref(
             s,
             org_id=org,
             actor_id=user,
-            channel=NotificationChannelKind(channel),
+            channel=channel,
             enabled=enabled,
         )
         target = await notif_svc.proved_destination(s, user_id=user, channel=p.channel)
@@ -10216,7 +10210,7 @@ async def create_recurrence(
     token: str,
     org_id: str,
     task_id: str,
-    freq: str,
+    freq: RecurrenceFreq,
     next_run: str,
     interval: int = 1,
 ) -> dict[str, Any]:
@@ -10227,7 +10221,7 @@ async def create_recurrence(
             org_id=org,
             actor_id=user,
             task_id=uuid.UUID(task_id),
-            freq=RecurrenceFreq(freq),
+            freq=freq,
             next_run=dt.datetime.fromisoformat(next_run),
             interval=interval,
         )
@@ -10838,7 +10832,6 @@ async def set_task_owner(
     When unsure, pass a handle or email and let the server resolve it."""
     async with _tenant(token, org_id) as (s, org, user):
         if owner_id is None and owner_handle:
-            from mycelium_core.models.identity import IdentityKind
             from mycelium_core.services import identities as identities_svc
 
             # Resolve via the shared resolver so ``owner_handle`` accepts a

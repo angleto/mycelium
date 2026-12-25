@@ -194,7 +194,7 @@ async def test_mcp_what_can_i_do_now_narrate_wiring() -> None:
         title="do alpha",
         importance=1,
         urgency=1,
-        necessity="must",
+        necessity=Necessity.must,
         estimate_effort_h=0.5,
         assignee_ids=[me],
     )

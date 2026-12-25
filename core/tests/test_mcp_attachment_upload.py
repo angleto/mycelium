@@ -15,6 +15,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import DomainError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import NoteKind
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
@@ -102,7 +103,7 @@ async def test_upload_attachment_image_markdown_ref_is_embed() -> None:
 
 async def test_upload_attachment_rejects_both_parents() -> None:
     org, _user, token = await _signup()
-    with pytest.raises(ValueError, match="exactly one of"):
+    with pytest.raises(DomainError) as refused:
         await mcp_server.upload_attachment(
             token=token,
             org_id=str(org),
@@ -111,24 +112,26 @@ async def test_upload_attachment_rejects_both_parents() -> None:
             note_id=str(uuid.uuid4()),
             task_id=str(uuid.uuid4()),
         )
+    assert refused.value.code is MessageCode.ATTACHMENT_ONE_PARENT
 
 
 async def test_upload_attachment_rejects_neither_parent() -> None:
     org, _user, token = await _signup()
-    with pytest.raises(ValueError, match="exactly one of"):
+    with pytest.raises(DomainError) as refused:
         await mcp_server.upload_attachment(
             token=token,
             org_id=str(org),
             filename="x.bin",
             data_b64=base64.b64encode(b"x").decode("ascii"),
         )
+    assert refused.value.code is MessageCode.ATTACHMENT_ONE_PARENT
 
 
 async def test_upload_attachment_rejects_bad_base64() -> None:
     org, user, token = await _signup()
     async with tenant_session(str(org), str(user)) as s:
         t = await tasks_svc.create_task(s, org_id=org, actor_id=user, title="X")
-    with pytest.raises(ValueError, match="base64"):
+    with pytest.raises(DomainError, match="base64"):
         await mcp_server.upload_attachment(
             token=token,
             org_id=str(org),
@@ -189,7 +192,7 @@ async def test_upload_attachment_instructions_image_template_is_embed() -> None:
 
 async def test_upload_attachment_instructions_rejects_both_parents() -> None:
     org, _user, token = await _signup()
-    with pytest.raises(ValueError, match="exactly one of"):
+    with pytest.raises(DomainError) as refused:
         await mcp_server.upload_attachment_instructions(
             token=token,
             org_id=str(org),
@@ -197,16 +200,18 @@ async def test_upload_attachment_instructions_rejects_both_parents() -> None:
             note_id=str(uuid.uuid4()),
             task_id=str(uuid.uuid4()),
         )
+    assert refused.value.code is MessageCode.ATTACHMENT_ONE_PARENT
 
 
 async def test_upload_attachment_instructions_rejects_neither_parent() -> None:
     org, _user, token = await _signup()
-    with pytest.raises(ValueError, match="exactly one of"):
+    with pytest.raises(DomainError) as refused:
         await mcp_server.upload_attachment_instructions(
             token=token,
             org_id=str(org),
             filename="x.bin",
         )
+    assert refused.value.code is MessageCode.ATTACHMENT_ONE_PARENT
 
 
 async def test_upload_attachment_size_guard() -> None:

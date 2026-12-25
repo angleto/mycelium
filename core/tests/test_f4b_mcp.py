@@ -8,6 +8,8 @@ import uuid
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
+from mycelium_core.models.budget import BudgetPeriod
+from mycelium_core.models.task import Necessity
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     create_budget,
@@ -32,7 +34,7 @@ async def test_mcp_budget_and_advisory() -> None:
         token=token,
         org_id=org,
         name="Home",
-        period_kind="month",
+        period_kind=BudgetPeriod.month,
         period_start="2026-01-01",
         period_end="2026-01-31",
         amount=80.0,
@@ -44,7 +46,7 @@ async def test_mcp_budget_and_advisory() -> None:
         importance=1,
         urgency=1,
         monetary_cost=50.0,
-        necessity="must",
+        necessity=Necessity.must,
         budget_id=bud["id"],
         estimate_effort_h=0.5,
         assignee_ids=[me],
@@ -56,7 +58,7 @@ async def test_mcp_budget_and_advisory() -> None:
         importance=1,
         urgency=2,
         monetary_cost=60.0,
-        necessity="should",
+        necessity=Necessity.should,
         budget_id=bud["id"],
     )
     plan = await prioritize_within_budget(token=token, org_id=org, budget_id=bud["id"])
@@ -94,7 +96,7 @@ async def test_mcp_what_now_envelope_default_now_and_selection() -> None:
         title="hi-must",
         importance=1,
         urgency=1,
-        necessity="must",
+        necessity=Necessity.must,
         estimate_effort_h=0.5,
         assignee_ids=[me],
     )  # priority 1, must
@@ -104,7 +106,7 @@ async def test_mcp_what_now_envelope_default_now_and_selection() -> None:
         title="lo-could",
         importance=3,
         urgency=3,
-        necessity="could",
+        necessity=Necessity.could,
         estimate_effort_h=0.5,
         assignee_ids=[me],
     )  # priority 9, could
@@ -122,6 +124,6 @@ async def test_mcp_what_now_envelope_default_now_and_selection() -> None:
 
     # min_necessity coercion (str -> Necessity): the 'could' task drops.
     nec = await what_can_i_do_now(
-        token=token, org_id=org, duration_minutes=60, min_necessity="should"
+        token=token, org_id=org, duration_minutes=60, min_necessity=Necessity.should
     )
     assert {x["task_id"] for x in nec["ranked"]} == {hi["id"]}

@@ -47,6 +47,7 @@ from tests_helpers import stdio_agent
 from mycelium_api.main import app
 from mycelium_core.config import get_settings
 from mycelium_core.db import tenant_session
+from mycelium_core.models.notification import NotificationChannelKind
 from mycelium_core.services import memberships as mem_svc
 from mycelium_core.telegram_client import (
     TelegramSendResult,
@@ -240,7 +241,7 @@ async def test_mcp_writes_only_the_callers_own_pref() -> None:
             )
         await stdio_agent(b["token"], org)
         out = await set_notification_pref(
-            token=b["token"], org_id=org, channel="email", enabled=False
+            token=b["token"], org_id=org, channel=NotificationChannelKind.email, enabled=False
         )
         assert out == {"channel": "email", "enabled": False, "target": b_email}
         a_prefs = await _prefs(c, _h(a["token"], org))

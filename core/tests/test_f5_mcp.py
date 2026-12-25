@@ -17,6 +17,7 @@ from mycelium_core.email_connector import (
     OutgoingMessage,
     set_connector_override,
 )
+from mycelium_core.models.email import EmailProvider
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     create_email_account,
@@ -68,7 +69,7 @@ async def test_mcp_email(_override: None) -> None:
     acc = await create_email_account(
         token=token,
         org_id=org,
-        provider="imap_generic",
+        provider=EmailProvider.imap_generic,
         email_address="me@example.test",
         secret="super-secret-pw",
         imap_host="imap.example.test",

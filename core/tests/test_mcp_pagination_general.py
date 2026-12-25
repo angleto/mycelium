@@ -17,6 +17,8 @@ from _fake_embedder import FakeEmbedder
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.models.dependency import DependencyType
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services import billing
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
@@ -62,7 +64,7 @@ async def _signup(name: str) -> tuple[str, str, uuid.UUID, uuid.UUID]:
 async def test_list_notes_keyset_pagination() -> None:
     token, org, _oid, _uid = await _signup("pg-notes")
     for i in range(5):
-        await create_note(token=token, org_id=org, kind="text", text="x", title=f"note-{i}")
+        await create_note(token=token, org_id=org, kind=NoteKind.text, text="x", title=f"note-{i}")
 
     full = await list_notes(token=token, org_id=org, limit=100)
     assert set(full) == {"items", "next_cursor", "truncated"}
@@ -95,7 +97,7 @@ async def test_enveloped_lists_return_the_envelope_shape() -> None:
         org_id=org,
         predecessor_id=a["id"],
         successor_id=b["id"],
-        type="FS",
+        type=DependencyType.FS,
         reason="the order of the work",
     )
     await add_task_relation(token=token, org_id=org, task_id=a["id"], other_id=b["id"])

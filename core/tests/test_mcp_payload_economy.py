@@ -384,30 +384,32 @@ def _uuid_parsed_arguments() -> dict[str, set[str]]:
     ``str`` and only the body says "this is an id". This is the enumeration
     that the prefix tables are derived from; the test below keeps them in step.
     """
-    import re
+    import ast
     from pathlib import Path
 
     import mycelium_mcp.server as server_mod
 
-    src = Path(server_mod.__file__).read_text()
     out: dict[str, set[str]] = {}
-    for chunk in re.split(r"\n@mcp\.tool\(\)\n", src)[1:]:
-        # Not only right under the decorator: a tool may carry a second one.
-        m = re.match(r"(?:@.*?\n)?(?:async )?def (\w+)\(([^)]*)\)", chunk, re.S)
-        if not m:
+    # Parsed, not matched as text: a parenthesis in a signature (a bound, a
+    # description) ended the match, and the arguments after it were never read;
+    # one in a body (``for u in (ids or [])``) hid the list it was read from.
+    for tool in ast.parse(Path(server_mod.__file__).read_text()).body:
+        if not isinstance(tool, ast.AsyncFunctionDef | ast.FunctionDef) or not any(
+            ast.unparse(d) == "mcp.tool()" for d in tool.decorator_list
+        ):
             continue
-        tool, params = m.group(1), m.group(2)
-        body = chunk[m.end() :]
-        for raw in params.split(","):
-            if ":" not in raw:
-                continue
-            arg = raw.strip().split(":")[0].strip()
-            if arg in ("token", "org_id"):
-                continue
-            one = rf"uuid\.UUID\({arg}\b"
-            each = rf"uuid\.UUID\((\w+)\) for \1 in {arg}\b"
-            if re.search(rf"{one}|{each}", body):
-                out.setdefault(arg, set()).add(tool)
+        parsed = {
+            ast.unparse(call.args[0])
+            for call in ast.walk(tool)
+            if isinstance(call, ast.Call) and ast.unparse(call.func) == "uuid.UUID" and call.args
+        }
+        # ``uuid.UUID(x) for x in ids`` parses ``ids``.
+        for each in (g for g in ast.walk(tool) if isinstance(g, ast.comprehension)):
+            if ast.unparse(each.target) in parsed:
+                parsed |= {n.id for n in ast.walk(each.iter) if isinstance(n, ast.Name)}
+        arguments = {a.arg for a in (*tool.args.args, *tool.args.kwonlyargs)} - {"token", "org_id"}
+        for name in arguments & parsed:
+            out.setdefault(name, set()).add(tool.name)
     # A tool generated from a registry operation (ADR-0068) parses no id by
     # hand: its argument model says which fields are uuids.
     for tool, op_id in TOOL_OPERATIONS.items():
@@ -434,6 +436,7 @@ _NOT_AN_ENTITY_ID = {
     "machine_id",
     "order_id",
     "assignee_id",
+    "assignee_ids",
     "attachment_id",
     "budget_id",
     "calendar_id",

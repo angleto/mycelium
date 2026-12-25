@@ -15,6 +15,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
+from mycelium_core.services.time_tracking import ReportGroup
 from mycelium_mcp.server import (
     add_time_entry,
     create_task,
@@ -59,7 +60,7 @@ async def test_mcp_time_tracking_over_stdio() -> None:
     rows = await list_time_entries(token=token, org_id=org)
     assert len(rows) == 2
 
-    rep = await time_report(token=token, org_id=org, group_by="task")
+    rep = await time_report(token=token, org_id=org, group_by=ReportGroup.task)
     trow = next(r for r in rep if r["key"] == t["id"])
     assert trow["seconds"] >= 1800
 

@@ -16,6 +16,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.errors import ConflictError
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     append_note_part,
@@ -48,7 +49,7 @@ def _payload(n_chunks: int, chunk_size: int) -> tuple[str, list[str]]:
 
 async def test_chunked_append_byte_integrity() -> None:
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     full, chunks = _payload(n_chunks=8, chunk_size=20_000)
 
     # First chunk CREATES the part (part_id omitted); the rest append.
@@ -85,7 +86,7 @@ async def test_chunked_append_byte_integrity() -> None:
 
 async def test_chunked_append_idempotent_replay() -> None:
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     first = await append_note_part(token=token, org_id=org, note_id=note["id"], chunk="alpha-")
     part_id, v0 = first["part_id"], first["version"]
 
@@ -109,7 +110,7 @@ async def test_chunked_append_idempotent_replay() -> None:
 
 async def test_chunked_append_stale_cursor_conflicts() -> None:
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     first = await append_note_part(token=token, org_id=org, note_id=note["id"], chunk="root-")
     part_id, v0 = first["part_id"], first["version"]
 

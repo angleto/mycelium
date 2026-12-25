@@ -200,6 +200,7 @@ class MessageCode(enum.StrEnum):
     ATTACHMENT_NOT_FOUND = "attachment.not_found"
     ATTACHMENT_TOO_LARGE = "attachment.too_large"
     ATTACHMENT_STREAM_UNSUPPORTED = "attachment.stream_unsupported"
+    ATTACHMENT_ONE_PARENT = "attachment.one_parent"
     BODY_LIMIT_EXCEEDED = "body.limit_exceeded"
     INTENT_UNRECOGNIZED = "intent.unrecognized"
     INVOICE_NOT_FOUND = "invoice.not_found"
@@ -1349,6 +1350,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ATTACHMENT_TOO_LARGE: "Attachment exceeds the maximum size",
         MessageCode.ATTACHMENT_STREAM_UNSUPPORTED: (
             "Streaming upload requires the s3 attachment backend"
+        ),
+        MessageCode.ATTACHMENT_ONE_PARENT: (
+            "An attachment belongs to one note or one task: name one of the two, not both"
         ),
         MessageCode.BODY_LIMIT_EXCEEDED: (
             "Append would exceed the maximum body size ({max_bytes} bytes)"
@@ -3068,6 +3072,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     # notifications); any code missing from this table falls back to the
     # English template via ``render``.
     "it": {
+        MessageCode.ATTACHMENT_ONE_PARENT: (
+            "Un allegato appartiene a una nota o a un task: indica uno dei due, non entrambi"
+        ),
         MessageCode.CONFLICT_STALE_VERSION: (
             "È cambiato da quando è stato letto: rileggilo prima di scrivere."
         ),

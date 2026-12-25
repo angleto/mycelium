@@ -885,6 +885,8 @@ def _prune_schema(node: Any) -> Any:
                 if isinstance(pruned, dict) and isinstance(pruned.get("type"), str):
                     pruned = dict(pruned)
                     pruned["type"] = [pruned["type"], "null"]
+                    if "enum" in pruned:
+                        pruned["enum"] = [*pruned["enum"], None]
                     out.update(pruned)
                     continue
             out[k] = [_prune_schema(b) for b in v]

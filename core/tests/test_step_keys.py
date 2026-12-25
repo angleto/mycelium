@@ -38,7 +38,7 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.api_idempotency import ApiIdempotency
 from mycelium_core.models.memory_blob import MemoryBlob
-from mycelium_core.models.note import Note
+from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.models.task_lease import TaskLease
@@ -178,7 +178,7 @@ async def _memories(e: _Executor) -> int:
 
 async def _note(e: _Executor, key: str) -> Any:
     return await server.create_note(
-        token="", org_id="", kind="text", text=f"work note {e.task_id}", idempotency_key=key
+        token="", org_id="", kind=NoteKind.text, text=f"work note {e.task_id}", idempotency_key=key
     )
 
 

@@ -775,7 +775,9 @@ async def test_mcp_pref_reaches_only_the_callers_proved_address() -> None:
         org = a["workspace_id"]
         await _add(a, org, b_email)
         await stdio_agent(b["token"], org)
-    out = await set_notification_pref(token=b["token"], org_id=org, channel="email", enabled=True)
+    out = await set_notification_pref(
+        token=b["token"], org_id=org, channel=NotificationChannelKind.email, enabled=True
+    )
     assert out == {"channel": "email", "enabled": True, "target": b_email}
 
 

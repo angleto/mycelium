@@ -21,6 +21,7 @@ import uuid
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import add_note_part, list_note_parts, update_note_part
 from mycelium_mcp.server import create_note as mcp_create_note
@@ -41,7 +42,7 @@ async def _tenant() -> tuple[str, str]:
 
 async def test_an_agent_can_name_a_block_when_it_writes_it() -> None:
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     part = await add_note_part(
         token=token,
         org_id=org,
@@ -62,7 +63,7 @@ async def test_an_agent_can_correct_a_title_it_got_wrong() -> None:
     typo in an outline written by an agent is permanent from every
     surface that agent can reach."""
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     part = await add_note_part(
         token=token, org_id=org, note_id=note["id"], body="corpo\n", title="Misrue"
     )
@@ -87,7 +88,7 @@ async def test_renaming_a_block_leaves_its_body_alone() -> None:
     ``None`` on that call, and ``None`` means "untouched" for it -- the
     same word that means "untouched" for title and lang."""
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     body = "una riga che deve sopravvivere\n"
     part = await add_note_part(token=token, org_id=org, note_id=note["id"], body=body)
 

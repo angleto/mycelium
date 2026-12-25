@@ -1952,8 +1952,12 @@ def _given_for(tool: Any, ids: dict[str, str]) -> dict[str, Any]:
         if name in {"token", "org_id", "cursor"}:
             continue
         of = schema["properties"][name]
+        if "$ref" in of:
+            of = schema["$defs"][of["$ref"].rpartition("/")[2]]
         kinds = {of.get("type"), *(o.get("type") for o in of.get("anyOf", []))}
-        if "integer" in kinds or "number" in kinds:
+        if "enum" in of:
+            out[name] = of["enum"][0]
+        elif "integer" in kinds or "number" in kinds:
             out[name] = 1
         elif "array" in kinds:
             out[name] = [ids["task"]]

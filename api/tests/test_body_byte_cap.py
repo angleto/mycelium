@@ -30,6 +30,7 @@ from mycelium_api.main import app
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.errors import DomainError
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import append_note_part
 from mycelium_mcp.server import create_note as mcp_create_note
@@ -138,7 +139,7 @@ async def test_the_first_chunk_of_append_note_part_is_capped() -> None:
     assert r.token is not None
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
 
     with pytest.raises(DomainError) as exc:
         await append_note_part(

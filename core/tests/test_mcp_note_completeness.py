@@ -15,7 +15,7 @@ import uuid
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
-from mycelium_core.models.note import Note
+from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     create_note,
@@ -42,7 +42,7 @@ async def _signup() -> tuple[str, str, uuid.UUID, uuid.UUID]:
 
 async def test_note_projection_is_enriched_and_projectable() -> None:
     token, org, _oid, _uid = await _signup()
-    n = await create_note(token=token, org_id=org, kind="text", text="hi", title="Enriched")
+    n = await create_note(token=token, org_id=org, kind=NoteKind.text, text="hi", title="Enriched")
 
     full = await get_note(token=token, org_id=org, note_id=n["id"])
     assert full["maturity"] == "seed"  # always-set column, default
@@ -66,7 +66,7 @@ async def test_note_projection_is_enriched_and_projectable() -> None:
 
 async def test_list_notes_filters_by_maturity() -> None:
     token, org, _oid, _uid = await _signup()
-    n = await create_note(token=token, org_id=org, kind="text", text="x", title="Dormouse")
+    n = await create_note(token=token, org_id=org, kind=NoteKind.text, text="x", title="Dormouse")
     await set_note_maturity(token=token, org_id=org, note_id=n["id"], maturity="dormant")
 
     dormant = (await list_notes(token=token, org_id=org, maturity="dormant"))["items"]

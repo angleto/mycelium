@@ -57,6 +57,7 @@ from mycelium_core.db import tenant_session
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode, render
+from mycelium_core.models.dependency import DependencyType
 from mycelium_core.security import decode_token
 from mycelium_core.services import decision_requests as requests_svc
 from mycelium_mcp.server import (
@@ -393,7 +394,7 @@ async def test_a_wait_says_what_it_waits_for_why_and_who_set_it() -> None:
                     org_id="",
                     predecessor_id=other,
                     successor_id=succ,
-                    type="FS",
+                    type=DependencyType.FS,
                     reason="nobody reads a draft",
                 )
             )["id"]
@@ -790,7 +791,12 @@ async def test_an_agent_that_puts_a_wait_back_does_what_setting_it_anew_does() -
         await _ends_as_proposed(ws, await ws.fs(pred, succ))
         async with as_agent(ws.agent):
             made = await add_dependency(
-                token="", org_id="", predecessor_id=pred, successor_id=succ, type="FS", reason="r"
+                token="",
+                org_id="",
+                predecessor_id=pred,
+                successor_id=succ,
+                type=DependencyType.FS,
+                reason="r",
             )
         (now,) = await _waits(ws, succ)
         assert (now["id"], now["holding"], now["set_by_agent"]) == (made["id"], True, True)

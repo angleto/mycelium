@@ -35,7 +35,7 @@ async def _signup(name: str) -> tuple[str, str, uuid.UUID, uuid.UUID]:
 
 async def test_list_tasks_envelope_and_keyset_pagination() -> None:
     token, org, _oid, _uid = await _signup("page")
-    tag = await create_tag(token=token, org_id=org, kind="generic", name="pageset")
+    tag = await create_tag(token=token, org_id=org, kind=TagKind.generic, name="pageset")
     for i in range(5):
         await create_task(token=token, org_id=org, title=f"task-{i}", tag_ids=[tag["id"]])
 

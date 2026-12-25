@@ -14,13 +14,13 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-import pytest
 from tests_helpers import stdio_agent
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
 from mycelium_mcp import server as mcp_server
+from mycelium_mcp.gateway import execute_tool
 
 
 async def _signup() -> tuple[uuid.UUID, uuid.UUID, str]:
@@ -121,11 +121,12 @@ async def test_add_comment_instructions() -> None:
 
 
 async def test_add_comment_instructions_rejects_bad_doc_kind() -> None:
-    org, _user, token = await _signup()
-    with pytest.raises(ValueError, match="doc_kind"):
-        await mcp_server.add_comment_instructions(
-            token=token, org_id=str(org), doc_kind="bogus", doc_id=str(uuid.uuid4())
-        )
+    refused = await execute_tool(
+        "add_comment_instructions", {"doc_kind": "bogus", "doc_id": str(uuid.uuid4())}
+    )
+    assert refused["error"]["code"] == "invalid_arguments", refused
+    said = refused["error"]["wrong_values"]["doc_kind"]["expected"]
+    assert said == "one of 'note_part', 'task_description'"
 
 
 async def test_propose_suggestion_instructions() -> None:

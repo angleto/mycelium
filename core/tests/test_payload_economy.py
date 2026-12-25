@@ -30,6 +30,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
 from mycelium_core.embedder import set_embedder_override
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     _PRINCIPAL,
@@ -82,7 +83,7 @@ async def test_get_note_sends_the_body_once(_fake_embedder: None) -> None:
     # below would fail for a reason that has nothing to do with this fix.
     alfa, beta = f"ALFA-{uuid.uuid4().hex}", f"BETA-{uuid.uuid4().hex}"
     first, second = f"Titolo uno\n\n{alfa}\n{_LONG}", f"Titolo due\n\n{beta}\n{_LONG}"
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text=first)
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text=first)
     await add_note_part(token=token, org_id=org, note_id=note["id"], body=second)
 
     full = await mcp_get_note(token=token, org_id=org, note_id=note["id"])
@@ -102,7 +103,7 @@ async def test_list_notes_still_gets_its_flat_body(_fake_embedder: None) -> None
     passes no parts and an explicit transcript, so it is the one caller for
     which the flat body is the ONLY channel -- and it must keep it."""
     token, org = await _tenant()
-    await mcp_create_note(token=token, org_id=org, kind="text", text="corpo piatto")
+    await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text="corpo piatto")
 
     rows = await mcp_list_notes(token=token, org_id=org, include_transcript=True)
 

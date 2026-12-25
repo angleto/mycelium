@@ -23,6 +23,7 @@ from typing import Any
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.models.tag import TagKind
 from mycelium_core.models.task import Task
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
@@ -105,7 +106,7 @@ async def test_no_task_write_answers_tags_that_a_read_contradicts() -> None:
     token, org_id = await _org()
     first, _ = await _project(token, org_id, "First")
     second, _ = await _project(token, org_id, "Second")
-    facet = await create_tag(token=token, org_id=org_id, kind="generic", name="facet")
+    facet = await create_tag(token=token, org_id=org_id, kind=TagKind.generic, name="facet")
     created = await create_task(token=token, org_id=org_id, title="moved", tag_ids=[first])
     task_id = created["id"]
 

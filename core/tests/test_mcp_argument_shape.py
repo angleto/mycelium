@@ -55,6 +55,7 @@ from mycelium_mcp.gateway import describe_tools, execute_tool, gateway, search_t
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import _PRINCIPAL, AUTH_PARAMS
 from mycelium_mcp.server import mcp as registry
+from mycelium_mcp.worker_arg import WORKER_DOC
 
 _IMPOSSIBLE = "zz-no-task-has-this-title-" + uuid.uuid4().hex
 _BOGUS = "zz_not_an_argument"
@@ -494,7 +495,10 @@ async def test_a_null_for_a_key_with_no_null_says_to_leave_it_out() -> None:
     err = (await execute_tool("add_comment", {"task_id": "x", "body": "y", "worker_id": None}))[
         "error"
     ]
-    assert err["wrong_values"] == {"worker_id": {"expected": "string", "given": "null"}}
+    # With what the schema says of the key: the way out, where there is one.
+    assert err["wrong_values"] == {
+        "worker_id": {"expected": "string", "given": "null", "about": WORKER_DOC}
+    }
     assert "leave it out" in err["detail"]
 
 

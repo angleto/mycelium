@@ -13,6 +13,8 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.db import admin_session
+from mycelium_core.models.note import NoteKind
+from mycelium_core.models.tag import TagKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     add_note_tag,
@@ -52,7 +54,7 @@ async def test_mcp_notes(_llm: None) -> None:
     cmd = await run_command(token=token, org_id=org, text="crea una nuova nota")
     assert cmd["kind"] == "text"
 
-    n = await create_note(token=token, org_id=org, kind="text", text="hi")
+    n = await create_note(token=token, org_id=org, kind=NoteKind.text, text="hi")
     assert n["status"] == "ready"
 
     await grant_credits(token=token, org_id=org, amount=100.0)
@@ -87,8 +89,8 @@ async def test_note_serializers_carry_tags() -> None:
         )
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
-    note = await create_note(token=token, org_id=org, kind="text", text="tagme")
-    tag = await create_tag(token=token, org_id=org, kind="generic", name="note-tag")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="tagme")
+    tag = await create_tag(token=token, org_id=org, kind=TagKind.generic, name="note-tag")
     await add_note_tag(token=token, org_id=org, note_id=note["id"], tag_id=tag["id"])
 
     full = await get_note(token=token, org_id=org, note_id=note["id"])

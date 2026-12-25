@@ -53,6 +53,6 @@ async def test_mcp_notifications(_sender: FakeSender) -> None:
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
 
-    await set_notification_pref(token=token, org_id=org, channel="email")
+    await set_notification_pref(token=token, org_id=org, channel=NotificationChannelKind.email)
     out = await dispatch_notifications(token=token, org_id=org)
     assert out == {"sent": 0, "failed": 0}  # nothing queued yet

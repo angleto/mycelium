@@ -14,6 +14,7 @@ import uuid
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.models.dependency import DependencyType
 from mycelium_core.models.tag import TagKind
 from mycelium_core.services import tasks as tasks_svc
 from mycelium_core.services import taxonomy as taxonomy_svc
@@ -85,7 +86,7 @@ async def test_open_only_filter_and_count_tasks() -> None:
 
 async def test_count_tasks_tool_matches_list_tool() -> None:
     token, org, _oid, _uid = await _signup("disc-count")
-    tag = await create_tag(token=token, org_id=org, kind="generic", name="count-set")
+    tag = await create_tag(token=token, org_id=org, kind=TagKind.generic, name="count-set")
     for title in ("x", "y", "z"):
         await create_task(token=token, org_id=org, title=title, tag_ids=[tag["id"]])
     listed = (await list_tasks(token=token, org_id=org, tag_id=tag["id"]))["items"]
@@ -132,7 +133,7 @@ async def test_org_wide_edge_lists_are_bounded() -> None:
         org_id=org,
         predecessor_id=a["id"],
         successor_id=b["id"],
-        type="FS",
+        type=DependencyType.FS,
         reason="the order of the work",
     )
     await add_dependency(
@@ -140,7 +141,7 @@ async def test_org_wide_edge_lists_are_bounded() -> None:
         org_id=org,
         predecessor_id=b["id"],
         successor_id=c["id"],
-        type="FS",
+        type=DependencyType.FS,
         reason="the order of the work",
     )
     await add_task_relation(token=token, org_id=org, task_id=a["id"], other_id=b["id"])

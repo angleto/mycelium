@@ -29,6 +29,7 @@ from httpx import ASGITransport, AsyncClient
 from mycelium_api.main import app
 from mycelium_core.errors import ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.services.time_tracking import ReportGroup
 from mycelium_mcp import server as mcp_server
 
 _PW = "pw-strong-123"
@@ -277,7 +278,7 @@ async def test_a_member_reads_only_its_own_entries_over_mcp(http: AsyncClient) -
         with pytest.raises(ForbiddenError) as other:
             await mcp_server.list_time_entries(token="", org_id=w.ws, user_id=w.owner.user_id)
         assert other.value.code is MessageCode.TIME_ENTRY_OWN_ONLY
-        report = await mcp_server.time_report(token="", org_id=w.ws, group_by="user")
+        report = await mcp_server.time_report(token="", org_id=w.ws, group_by=ReportGroup.user)
         assert [r["seconds"] for r in report] == [1800]
 
 

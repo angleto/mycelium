@@ -34,7 +34,7 @@ from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.models.annotation import Annotation
 from mycelium_core.models.memory_blob import MemoryBlob
-from mycelium_core.models.note import Note
+from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.task import Task
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import add_comment, create_note, create_task, memory_write
@@ -100,7 +100,7 @@ async def test_a_key_names_one_kind_of_create() -> None:
     key = uuid.uuid4().hex
     task = await create_task(token=token, org_id=org, title=f"t {key}", idempotency_key=key)
     note = await create_note(
-        token=token, org_id=org, kind="text", text=f"n {key}", idempotency_key=key
+        token=token, org_id=org, kind=NoteKind.text, text=f"n {key}", idempotency_key=key
     )
     assert task["id"] != note["id"]
 
@@ -110,10 +110,10 @@ async def test_a_retried_create_note_is_one_note() -> None:
     key = uuid.uuid4().hex
     title = f"note {key}"
     first = await create_note(
-        token=token, org_id=org, kind="text", title=title, text="body", idempotency_key=key
+        token=token, org_id=org, kind=NoteKind.text, title=title, text="body", idempotency_key=key
     )
     again = await create_note(
-        token=token, org_id=org, kind="text", title=title, text="body", idempotency_key=key
+        token=token, org_id=org, kind=NoteKind.text, title=title, text="body", idempotency_key=key
     )
     assert again["id"] == first["id"]
     assert await _count(org, Note, Note.title == title) == 1

@@ -8,6 +8,8 @@ import uuid
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session
+from mycelium_core.models.note import NoteKind
+from mycelium_core.models.tag import TagKind
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import (
     add_checklist_item,
@@ -31,7 +33,7 @@ async def test_mcp_tools_reuse_service_layer() -> None:
         )
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
-    tag = await create_tag(token=token, org_id=org, kind="generic", name="mcp-tag")
+    tag = await create_tag(token=token, org_id=org, kind=TagKind.generic, name="mcp-tag")
     await create_task(token=token, org_id=org, title="via-mcp", tag_ids=[tag["id"]])
     titles = [t["title"] for t in (await list_tasks(token=token, org_id=org))["items"]]
     assert "via-mcp" in titles
@@ -49,7 +51,7 @@ async def test_get_task_and_list_carry_tags() -> None:
         )
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
-    tag = await create_tag(token=token, org_id=org, kind="generic", name="surf-tag")
+    tag = await create_tag(token=token, org_id=org, kind=TagKind.generic, name="surf-tag")
     created = await create_task(token=token, org_id=org, title="tagged", tag_ids=[tag["id"]])
 
     full = await get_task(token=token, org_id=org, task_id=created["id"])
@@ -76,7 +78,7 @@ async def test_list_tasks_free_text_q() -> None:
         )
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
-    tag = await create_tag(token=token, org_id=org, kind="generic", name="invoice-tag")
+    tag = await create_tag(token=token, org_id=org, kind=TagKind.generic, name="invoice-tag")
     by_title = await create_task(token=token, org_id=org, title="Send the invoice")
     by_desc = await create_task(
         token=token, org_id=org, title="Quarterly review", description="chase the invoice"
@@ -160,8 +162,8 @@ async def test_list_notes_date_window_and_sort() -> None:
         )
     token, org = r.token, str(r.org_id)
     await stdio_agent(token, org)
-    a = await create_note(token=token, org_id=org, kind="text", title="Zeta note", text="z")
-    b = await create_note(token=token, org_id=org, kind="text", title="Alpha note", text="a")
+    a = await create_note(token=token, org_id=org, kind=NoteKind.text, title="Zeta note", text="z")
+    b = await create_note(token=token, org_id=org, kind=NoteKind.text, title="Alpha note", text="a")
     ours = {a["id"], b["id"]}
 
     async def ids_for(**kw: object) -> list[str]:

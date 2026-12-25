@@ -28,6 +28,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_api.main import app
 from mycelium_core.db import admin_session
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services import note_search, text_patch
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import create_note as mcp_create_note
@@ -62,7 +63,7 @@ async def test_the_outline_carries_the_digest_without_the_body() -> None:
     """``list_note_parts``: the body-free projection answers "did this
     change" on its own."""
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text=_BODY)
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text=_BODY)
     parts = await mcp_list_note_parts(token=token, org_id=org, note_id=note["id"])
 
     assert parts, parts
@@ -75,7 +76,7 @@ async def test_the_full_projection_carries_the_same_digest() -> None:
     """Both projections or neither: a field on the cheap one and absent
     from the full one is an asymmetry a caller discovers by failing."""
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text=_BODY)
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text=_BODY)
 
     with_bodies = await mcp_get_note(
         token=token, org_id=org, note_id=note["id"], include_part_bodies=True
@@ -103,7 +104,7 @@ async def test_the_rest_projection_carries_it_too() -> None:
 async def test_the_digest_moves_when_the_body_does() -> None:
     """Otherwise a constant would pass every test above."""
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text=_BODY)
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text=_BODY)
     before = (await mcp_list_note_parts(token=token, org_id=org, note_id=note["id"]))[0]
 
     transport = ASGITransport(app=app)
@@ -136,7 +137,7 @@ async def test_the_published_digest_is_the_one_the_gate_accepts() -> None:
     so that swapping one for the other is caught by a test rather than
     by a failed write."""
     token, org = await _tenant()
-    note = await mcp_create_note(token=token, org_id=org, kind="text", text=_BODY)
+    note = await mcp_create_note(token=token, org_id=org, kind=NoteKind.text, text=_BODY)
     part = (await mcp_list_note_parts(token=token, org_id=org, note_id=note["id"]))[0]
     published = part["body_sha256"]
 

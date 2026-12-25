@@ -66,10 +66,19 @@ from pydantic import ValidationError
 INVALID_ARGUMENTS = "invalid_arguments"
 
 #: What pydantic calls a value of another type, beside every code that ends in
-#: ``_type``. The other refusals of a model (a bound, a format, a key inside an
-#: object) are not about the type.
+#: ``_type``. A closed set is a type, so a value outside it is one of these
+#: (``enum``, ``literal_error``; task c550cf47). The other refusals of a model (a
+#: bound, a format, a key inside an object) are not about the type.
 _TYPE_ERRORS = frozenset(
-    {"bool_parsing", "float_parsing", "int_from_float", "int_parsing", "none_required"}
+    {
+        "bool_parsing",
+        "enum",
+        "float_parsing",
+        "int_from_float",
+        "int_parsing",
+        "literal_error",
+        "none_required",
+    }
 )
 
 #: How long a caller's own value may be before the example abbreviates it. The
@@ -167,6 +176,11 @@ class WrongValue:
     #: number in an array of ids, a bound, a format.
     why: str | None = None
     at: str | None = None
+    #: What the schema says of the key. A caller that never read it is refused
+    #: with the way out in the refusal, not one call away: a note part sent to
+    #: ``get_text_block_capability`` has a tool of its own, and "one of
+    #: 'task_description', 'annotation'" does not name it (task c550cf47).
+    about: str | None = None
 
     def sentence(self, key: str) -> str:
         if self.why is not None:
@@ -176,10 +190,11 @@ class WrongValue:
         return f"'{key}' takes {self.expected}, not {self.given}{omit}"
 
     def fields(self) -> dict[str, str]:
+        about = {"about": self.about} if self.about is not None else {}
         if self.why is None:
-            return {"expected": self.expected, "given": self.given}
+            return {"expected": self.expected, "given": self.given, **about}
         place = {"at": self.at} if self.at is not None else {}
-        return {"expected": self.expected, **place, "why": self.why}
+        return {"expected": self.expected, **place, "why": self.why, **about}
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +275,7 @@ def read_values(tool: Tool, given: Mapping[str, Any], *, types_only: bool = Fals
                 optional=key not in schema.get("required", ()),
                 why=f"{e['msg'][:1].lower()}{e['msg'][1:]}" if right_type else None,
                 at=".".join(loc) if right_type and len(loc) > 1 else None,
+                about=published.get("description"),
             )
         return Values(written, written, wrong, missing, frozenset(refused))
     read = model.model_dump_one_level()

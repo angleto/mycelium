@@ -24,6 +24,7 @@ from tests_helpers import stdio_agent
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
+from mycelium_core.models.note import NoteKind
 from mycelium_core.services import text_patch
 from mycelium_core.services.auth import signup
 from mycelium_mcp.server import add_note_part, create_note, create_task, create_task_note, get_note
@@ -46,7 +47,7 @@ async def _tenant() -> tuple[str, str]:
 
 async def test_add_note_part_does_not_hand_the_body_back() -> None:
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     part = await add_note_part(token=token, org_id=org, note_id=note["id"], body=_BODY)
 
     assert "body" not in part
@@ -61,7 +62,7 @@ async def test_the_body_is_still_one_call_away() -> None:
     cheap to write and hard to read back, this would be a regression
     wearing a saving's clothes."""
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     await add_note_part(token=token, org_id=org, note_id=note["id"], body=_BODY)
 
     full = await get_note(token=token, org_id=org, note_id=note["id"], include_part_bodies=True)
@@ -72,7 +73,7 @@ async def test_create_note_returns_the_outline_and_no_transcript() -> None:
     """``transcript`` is derived by joining the part bodies, so emitting
     it is the same echo by another name."""
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text=_BODY)
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text=_BODY)
 
     assert note.get("transcript") is None, note.get("transcript")
     assert note["parts"], note
@@ -99,7 +100,7 @@ async def test_a_large_body_is_accepted_and_told_where_it_should_have_gone() -> 
     can do is make the NEXT write cheaper, which is why it names a tool
     rather than a rule."""
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     big = "a" * (get_settings().tool_arg_body_hint_chars + 1)
 
     part = await add_note_part(token=token, org_id=org, note_id=note["id"], body=big)
@@ -116,6 +117,6 @@ async def test_an_ordinary_body_carries_no_hint() -> None:
     """Otherwise the field is noise on every call, which is how a hint
     stops being read."""
     token, org = await _tenant()
-    note = await create_note(token=token, org_id=org, kind="text", text="seed")
+    note = await create_note(token=token, org_id=org, kind=NoteKind.text, text="seed")
     part = await add_note_part(token=token, org_id=org, note_id=note["id"], body=_BODY)
     assert "hint" not in part

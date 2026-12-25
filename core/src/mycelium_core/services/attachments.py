@@ -229,6 +229,12 @@ def _resolve_mime(*, filename: str, client_mime: str | None, data: bytes) -> str
     return _EXT_MIME.get(ext, _DEFAULT_MIME)[:160]
 
 
+def one_parent(*, note_id: uuid.UUID | None, task_id: uuid.UUID | None) -> None:
+    """Refuse an attachment that names no parent, or two."""
+    if (note_id is None) == (task_id is None):
+        raise DomainError(MessageCode.ATTACHMENT_ONE_PARENT)
+
+
 async def _assert_parent(
     session: AsyncSession,
     *,
@@ -238,8 +244,7 @@ async def _assert_parent(
     """Exactly one parent, and it must exist in the current org (RLS
     already scopes the SELECT; a soft-deleted parent still accepts
     attachments, mirroring how the work note opens a trashed task)."""
-    if (note_id is None) == (task_id is None):
-        raise DomainError(MessageCode.DOMAIN_ERROR)
+    one_parent(note_id=note_id, task_id=task_id)
     if note_id is not None:
         found = (
             await session.execute(select(Note.id).where(Note.id == note_id))
@@ -653,5 +658,6 @@ __all__: Sequence[str] = (
     "delete_attachment",
     "get_attachment",
     "list_attachments",
+    "one_parent",
     "read_attachment_bytes",
 )
