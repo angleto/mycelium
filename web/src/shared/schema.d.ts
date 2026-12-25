@@ -22403,9 +22403,9 @@ export interface components {
             rerank_budget_ms?: number | null;
             /**
              * Operation Id
-             * @default search
+             * @description Meters the search: leave it out, unless you retry one and want it counted once.
              */
-            operation_id?: string;
+            operation_id?: string | null;
             /**
              * Task Scope
              * @default org

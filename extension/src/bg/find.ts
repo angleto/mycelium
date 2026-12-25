@@ -259,7 +259,6 @@ export async function query(
       tag_ids: tagIds,
       include_archived: parsed.includeArchived,
       limit: 20,
-      operation_id: 'ext-find',
     },
     // A project focus must ALSO scope note retrieval, which the server
     // narrows by project rather than by tag. A client focus cannot: a

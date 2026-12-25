@@ -862,7 +862,7 @@ async def whoami(
                     org_id=org,
                     actor_id=user,
                     handle=handle,
-                    operation_id=f"whoami:{token_id or user}",
+                    operation_id=f"whoami:{uuid.uuid4()}",
                     limit=5,
                     snippet_chars=_WHOAMI_SNIPPET_CHARS,
                 )

@@ -4110,7 +4110,14 @@ class SearchIn(BaseModel):
     include_deleted: bool = False
     rerank: bool = False
     rerank_budget_ms: int | None = Field(default=None, ge=0)
-    operation_id: str = Field(min_length=1, max_length=128, default="search")
+    operation_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        description=(
+            "Meters the search: leave it out, unless you retry one and want it counted once."
+        ),
+    )
     # The four below were accepted by the service long before they were
     # reachable over HTTP. A caller that could not express them had to
     # apply them AFTER the fact, to a list the server had already cut to

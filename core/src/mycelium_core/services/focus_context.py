@@ -140,7 +140,6 @@ async def focus_context(
             actor_id=actor_id,
             project_id=project_id,
             query=query,
-            seed_id=seed_id,
             limit=len(pool),
         )
         # Late RRF fusion: every pool node keeps its PPR term; nodes that
@@ -267,7 +266,6 @@ async def _retrieval_ranks(
     actor_id: uuid.UUID,
     project_id: uuid.UUID | None,
     query: str,
-    seed_id: uuid.UUID,
     limit: int,
 ) -> dict[uuid.UUID, int]:
     """Map the hybrid retrieval ranking for ``query`` back to note ids (via
@@ -280,7 +278,7 @@ async def _retrieval_ranks(
         actor_id=actor_id,
         project_id=project_id,
         query=query,
-        operation_id=f"focus:{seed_id}",
+        operation_id=f"focus:{uuid.uuid4()}",
         limit=limit,
     )
     if not hits:

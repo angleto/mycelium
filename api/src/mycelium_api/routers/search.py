@@ -10,6 +10,7 @@ Postgres ``ts_headline``; the response is typed.
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
@@ -64,7 +65,7 @@ async def search(
         limit=body.limit,
         include_archived=body.include_archived,
         include_deleted=body.include_deleted,
-        operation_id=body.operation_id,
+        operation_id=body.operation_id or f"search:{uuid.uuid4()}",
         rerank=body.rerank,
         rerank_budget_ms=body.rerank_budget_ms,
         task_scope=body.task_scope,

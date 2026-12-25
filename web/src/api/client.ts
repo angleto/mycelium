@@ -296,7 +296,6 @@ export async function searchTasksByText(
       kinds,
       limit: SEARCH_PAGE,
       offset,
-      operation_id: 'tasks-route-search',
     }),
     signal,
   })
