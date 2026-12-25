@@ -177,7 +177,9 @@ things close it:
   `task_handoffs_list`); then every section one line per kind; then one
   line per section, the call that has all of it, counting what it stands
   for; then one line for everything, the call of the first section in the
-  order they are served, counting every line. That last line is a section
+  order they are served, counting every line. When that section is a person's
+  decision not to do the task, which holds nothing of the work, the call of
+  the next one follows it. That last line is a section
   name, a reason, a count and a call of fixed form (a title in it is cut to
   40 characters), so its cost does not follow the rows. Which step the list
   takes is decided by its half alone, never by how much text was given (a

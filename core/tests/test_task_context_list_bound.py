@@ -147,22 +147,38 @@ def test_every_section_has_a_call_and_its_length_does_not_follow_the_task() -> N
 
 
 @pytest.mark.parametrize("locale", LOCALES)
+@pytest.mark.parametrize("decided", [False, True])
 @pytest.mark.parametrize("section", list(ContextSection))
-def test_the_shortest_list_fits_half_the_least_budget(locale: str, section: ContextSection) -> None:
+def test_the_shortest_list_fits_half_the_least_budget(
+    locale: str, section: ContextSection, decided: bool
+) -> None:
     """One line for everything, whichever section comes first, with a count
     of ten million: within half of ``MIN_BUDGET_TOKENS``, and with the
-    opening sentence within all of it."""
+    opening sentence within all of it. A decision against the task is named
+    before that section and does not hide it."""
     task = _task()
     d = svc._Draft(calls=svc._section_calls(task))
     made = svc._Assembly(d, _reader(locale), task=task, budget=svc.MIN_BUDGET_TOKENS)
-    raw = [
-        svc._Entry(svc.ContextOmission(section=section, reason=LeftOut.budget, ask="x"), "x", "x")
-    ] * 10_000_000
+
+    def left(section: ContextSection) -> svc._Entry:
+        return svc._Entry(
+            svc.ContextOmission(section=section, reason=LeftOut.budget, ask="x"), "x", "x"
+        )
+
+    rows = 10_000 if decided else 10_000_000  # The digits of the count, and a loop over them.
+    raw = [left(section)] * rows
+    if decided:
+        raw[0] = left(ContextSection.decision)
     shortest = made._for_all(raw)
     cost = made._cost(shortest)
     intro = estimate_tokens(made._body())
-    print(f"{locale} {section}: one line {cost} tokens, intro {intro}")
-    assert len(shortest) == 1 and shortest[0].omission.count == 10_000_000
+    print(f"{locale} {section} decided {decided}: one line {cost} tokens, intro {intro}")
+    named = shortest[0].omission.ask or ""
+    assert d.calls[section] in named
+    assert (d.calls[ContextSection.decision] in named) == (
+        decided or section is ContextSection.decision
+    )
+    assert len(shortest) == 1 and shortest[0].omission.count == rows
     assert cost <= svc.MIN_BUDGET_TOKENS // svc._LIST_SHARE
     assert intro + cost <= svc.MIN_BUDGET_TOKENS
 

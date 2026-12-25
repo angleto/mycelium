@@ -2156,7 +2156,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
             "left out or cut across the sections, more than this budget names call by call; "
-            "the call of the first section:"
+            "where to start:"
         ),
         MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
             "{count} left out or cut, each listed in omitted with the call or the cursor "
@@ -3501,7 +3501,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.TASK_CONTEXT_LEFT_LISTED_ALL: (
             "rimasti fuori o tagliati nelle sezioni, più di quanti questo budget nomini "
-            "chiamata per chiamata; la chiamata della prima sezione:"
+            "chiamata per chiamata; da dove cominciare:"
         ),
         MessageCode.TASK_CONTEXT_LEFT_BESIDE: (
             "{count} rimasti fuori o tagliati, ciascuno elencato in omitted con la chiamata o "

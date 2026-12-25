@@ -1418,11 +1418,30 @@ class _Assembly:
         section the order serves, or the cursor of the one text it left out,
         counting every line it stands for. Its length does not follow the
         rows: a section's name, a reason, a count and a call of fixed form
-        (:func:`_section_calls`) or a cursor."""
+        (:func:`_section_calls`) or a cursor.
+
+        After the decision that the task is not to be done comes the next
+        section too: the decision is served before the work and has nothing
+        of it, and alone it hid the checks of a task sent back, which no call
+        in the context named (seen at 500 tokens by
+        ``test_every_call_a_context_names_has_what_it_left_out``)."""
         if not raw:
             return []
         present = {e.omission.section for e in raw}
-        first = next(x for x in _SERVED if x in present)
+        first, *after = (x for x in _SERVED if x in present)
+        if first is ContextSection.decision and after:
+            decision = self._draft.calls[first]
+            (work,) = self._for_all([e for e in raw if e.omission.section is not first])
+            both = f"{decision}, {work.omission.how()}"
+            return [
+                _Entry(
+                    ContextOmission(
+                        section=first, reason=LeftOut.listed_all, ask=both, count=len(raw)
+                    ),
+                    "all",
+                    both,
+                )
+            ]
         call = self._draft.calls[first]
         # When all that section left out is the end of one text, its cursor is
         # the call that has it, and reads it on from where the text stops. A

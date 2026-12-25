@@ -1057,6 +1057,16 @@ async def _decided(seed: _Seed, tid: uuid.UUID) -> None:
             )
 
 
+def _no_longer_decided(seed: _Seed) -> None:
+    """The person has taken their decisions back: nobody is told of them."""
+    decisions = seed.tables["person_decisions"]
+    as_owner(
+        update(decisions)
+        .where(decisions.c.org_id == seed.org)
+        .values(revoked_at=dt.datetime.now(dt.UTC))
+    )
+
+
 async def _people(seed: _Seed, tid: uuid.UUID) -> None:
     """Participants of the task: identities of the workspace."""
     from mycelium_core.models.identity import IdentityKind
@@ -1535,57 +1545,75 @@ async def test_every_call_a_context_names_has_what_it_left_out() -> None:
     and nearly all: for each section, every item, message, step, reason and
     assertion that is not in its text is in what the calls it names answer.
 
+    Once while the person's decision not to do the task stands, and once it is
+    taken back. The smallest budget has one line for all that is left out. On
+    b5b723a3 it named the decision there, and nothing named the checks any
+    more.
+
     On 22702991 (its ``core/src`` and ``mcp/src``) the state named
     ``get_task`` for its items, the steps with no outcome were named by an
     empty call, and an incoming message by ``get_note``, which has none."""
-    from mycelium_core.services import task_context as context_svc
-
     async with _agent():
         seed = await _seeded()
-        tid = uuid.UUID(seed.ids["task"])
-        rows = {
-            "state": [f"voce{i} " for i in range(ROWS)]
-            + [f"step:s{i}:" for i in range(1, ROWS, 2)],
-            "next_step": [f"step:s{i}:" for i in range(0, ROWS, 2)],
-            "incoming": [f"{w}{i} " for i in range(ROWS) for w in ("passo", "nota")],
-            "contract": [f"n{i} " for i in range(100)],
-        }
-        known: dict[str, str] = {}
-        asked: set[str] = set()
-        for budget in (500, 2_000, 8_000):
-            async with seed.session() as s:
-                context = await context_svc.compose_task_context(
-                    s,
-                    org_id=seed.org,
-                    actor_id=seed.user,
-                    task_id=tid,
-                    scopes=None,
-                    budget_tokens=budget,
-                )
-            assert context.tokens <= budget, (budget, context.tokens)
-            for left in context.omitted:
-                assert left.ask or left.cursor, left
-                if left.ask and left.ask not in known and "memory_search" not in left.ask:
-                    known[left.ask] = await _answers(left.ask)
-                    asked |= {name for name, _ in _calls(_plain(left.ask))}
-            for section, words in rows.items():
-                named = [o for o in context.omitted if o.section == section and o.ask]
-                alone = any(o.reason == "listed_all" for o in context.omitted)
-                if alone:
-                    continue
-                answers = "".join(known[o.ask] for o in named if o.ask)
-                lost = [w for w in words if w not in context.text and w not in answers]
-                print(f"{budget} {section}: {len(named)} calls, {len(lost)} rows in none")
-                assert not lost, (budget, section, lost[:3], [o.ask for o in named][:2])
-    print("asked", sorted(asked))
-    assert {
+        decided = await _asked_by_a_context(seed)
+        _no_longer_decided(seed)
+        undecided = await _asked_by_a_context(seed)
+    print("asked", sorted(decided), sorted(undecided))
+    both = {
         "list_checklist",
         "task_steps",
         "task_handoffs_list",
         "get_note",
         "task_contract_get",
         "task_checks",
-    } <= asked, sorted(asked)
+    }
+    assert both | {"task_decisions"} <= decided, sorted(decided)
+    assert both <= undecided, sorted(undecided)
+    assert "task_decisions" not in undecided, sorted(undecided)
+
+
+async def _asked_by_a_context(seed: _Seed) -> set[str]:
+    """The calls the contexts name, once each has been seen to answer what
+    its section left out."""
+    from mycelium_core.services import task_context as context_svc
+
+    tid = uuid.UUID(seed.ids["task"])
+    rows = {
+        "state": [f"voce{i} " for i in range(ROWS)] + [f"step:s{i}:" for i in range(1, ROWS, 2)],
+        "next_step": [f"step:s{i}:" for i in range(0, ROWS, 2)],
+        "incoming": [f"{w}{i} " for i in range(ROWS) for w in ("passo", "nota")],
+        "contract": [f"n{i} " for i in range(100)],
+    }
+    known: dict[str, str] = {}
+    asked: set[str] = set()
+    for budget in (500, 2_000, 8_000):
+        async with seed.session() as s:
+            context = await context_svc.compose_task_context(
+                s,
+                org_id=seed.org,
+                actor_id=seed.user,
+                task_id=tid,
+                scopes=None,
+                budget_tokens=budget,
+            )
+        assert context.tokens <= budget, (budget, context.tokens)
+        print(f"{budget} gives {[str(x) for x in context.sections]}")
+        for left in context.omitted:
+            assert left.ask or left.cursor, left
+            if left.ask and left.ask not in known and "memory_search" not in left.ask:
+                known[left.ask] = await _answers(left.ask)
+                asked |= {name for name, _ in _calls(_plain(left.ask))}
+        for section, words in rows.items():
+            named = [o for o in context.omitted if o.section == section and o.ask]
+            alone = any(o.reason == "listed_all" for o in context.omitted)
+            if alone:
+                print(f"{budget} one line for all: {context.omitted}")
+                break
+            answers = "".join(known[o.ask] for o in named if o.ask)
+            lost = [w for w in words if w not in context.text and w not in answers]
+            print(f"{budget} {section}: {len(named)} calls, {len(lost)} rows in none")
+            assert not lost, (budget, section, lost[:3], [o.ask for o in named][:2])
+    return asked
 
 
 # --------------------------------------------------------------------------
@@ -1801,7 +1829,10 @@ async def test_a_write_says_the_scope_its_reader_lacks_for_the_rest() -> None:
     ``needs`` of a take's context. With the scopes, nothing is said.
 
     ``tasks:write`` alone is such a caller, and so is one with ``tasks:read``
-    and not ``comments:read`` where the send-back's comments were cut."""
+    and not ``comments:read`` where the send-back's comments were cut.
+
+    A person decided the task is not to be done, so the take is refused until
+    it cites that decision, which the refusal gives to who cannot read it."""
     said: dict[str, Any] = {}
     async with _agent():
         seed = await _seeded()
@@ -1817,8 +1848,13 @@ async def test_a_write_says_the_scope_its_reader_lacks_for_the_rest() -> None:
                     {"t": task},
                 )
             token = _PRINCIPAL_SCOPE.set(scopes)
+            take = {"task_id": task, "worker_id": worker}
             try:
-                got = await _call("task_lease_acquire", task_id=task, worker_id=worker)
+                refused = (await execute_tool(name="task_lease_acquire", arguments=take))["error"]
+                assert refused["code"] == MessageCode.TASK_DECIDED_AGAINST, refused
+                assert _size(refused) <= LIMIT, (scopes, _size(refused))
+                cited = refused["params"]["decision_id"]
+                got = await _call("task_lease_acquire", **take, decision_id=cited)
                 offered = await _call("task_offer", task_id=task)
                 wrong = _unsaid(got, "take") + _unsaid(offered, "offer")
             finally:
