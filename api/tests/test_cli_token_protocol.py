@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
+import shlex
 import uuid
 from typing import Any
 
@@ -28,10 +29,12 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 from tests_helpers import rest_handoff
+from typer.testing import CliRunner
 
 from mycelium_api.main import app
 from mycelium_cli.cmds import tasks as tasks_cmd
 from mycelium_cli.http import Client, CLIError
+from mycelium_cli.main import app as cli_app
 from mycelium_core.config import get_settings
 
 
@@ -90,7 +93,13 @@ async def _worker_open(c: AsyncClient, h: dict[str, str]) -> str:
     return str(r.json()["id"])
 
 
-def _as_cli(monkeypatch: pytest.MonkeyPatch, ac: AsyncClient, h: dict[str, str]) -> None:
+def _as_cli(
+    monkeypatch: pytest.MonkeyPatch,
+    ac: AsyncClient,
+    h: dict[str, str],
+    *,
+    worker: str | None = None,
+) -> None:
     loop = asyncio.get_running_loop()
 
     @contextlib.contextmanager
@@ -98,6 +107,7 @@ def _as_cli(monkeypatch: pytest.MonkeyPatch, ac: AsyncClient, h: dict[str, str])
         # The CLI's own client class: it is what puts the shell's worker on
         # a write (``X-Mycelium-Worker``).
         with Client(transport=_Bridge(loop, ac), base_url="http://t", headers=h) as sc:
+            sc.worker = worker
             yield sc
 
     monkeypatch.setattr(tasks_cmd, "client", _client)
@@ -123,9 +133,11 @@ async def _held(c: AsyncClient, h: dict[str, str], task_id: str) -> int:
 
 async def _task(c: AsyncClient, h: dict[str, str]) -> str:
     """A task the CLI's token creates, as the worker a shell opens first: a
-    model's credential writes on a task only as one (docs/adr/0115)."""
+    model's credential writes on a task only as one (docs/adr/0115). With what
+    done means, or no agent may take it (docs/adr/0124)."""
     worker = {"X-Mycelium-Worker": await _worker_open(c, h)}
-    r = await c.post("/tasks", headers=h | worker, json={"title": "t"})
+    contract = {"assertions": [{"number": 1, "kind": "judgment", "statement": "Done."}]}
+    r = await c.post("/tasks", headers=h | worker, json={"title": "t", "contract": contract})
     assert r.status_code == 200, r.text
     return str(r.json()["id"])
 
@@ -290,3 +302,31 @@ async def test_the_cli_token_cannot_write_a_workflow() -> None:
             "/workflows/import", headers={**cli, "X-Workspace-Role": "owner"}, json=doc
         )
         assert r.status_code == 403, r.text
+
+
+async def test_a_task_made_in_a_terminal_says_how_an_agent_may_take_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The credential of ``mycelium auth login`` is an agent's to the server, so
+    a task a person makes with it and no contract is handed to nobody. The
+    person reads that when they make it, with a command that, run as printed,
+    is the one that was missing. Before, the message named the command without
+    the task and without its arguments."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        cli = await _cli_token(c, await _owner(c))
+        me = await _worker_open(c, cli)
+        _as_cli(monkeypatch, c, cli, worker=me)
+        made = await _run("task", "add", "written in a terminal", "--no-editor")
+        assert "no agent takes it until it says what done means" in made
+        command = next(x for x in made.splitlines() if x.startswith("  mycelium "))
+        (tid,) = [t["id"] for t in (await c.get("/tasks", headers=cli)).json()]
+        assert "task.contract_missing" in await _move(tid, "in_progress", me)
+        assert "contract revision 1" in await _run(*shlex.split(command)[1:])
+        assert await _move(tid, "in_progress", me) == "ok"
+
+
+async def _run(*argv: str) -> str:
+    """A command of the CLI in a terminal: what it prints on either stream."""
+    done = await asyncio.to_thread(CliRunner().invoke, cli_app, list(argv))
+    assert done.exit_code == 0, done.output
+    return done.output

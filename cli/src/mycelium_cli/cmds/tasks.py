@@ -466,7 +466,10 @@ def add(
         return
     success(f"Created task [bold]{short_id(created['id'])}[/bold] — {created['title']}")
     if _NotTakeable.contract_missing.value in created.get("not_takeable", []):
-        warn("no agent can take it: it has no contract (mycelium task contract-set).")
+        warn(
+            "no agent takes it until it says what done means. Write it with:\n"
+            f"  mycelium task contract-set {short_id(created['id'])} --judgment '1:WHAT DONE MEANS'"
+        )
 
 
 @app.command()
