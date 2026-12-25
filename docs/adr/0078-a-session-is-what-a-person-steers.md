@@ -545,12 +545,14 @@ applies for Claude Code).
 until it is accepted and built this one describes what runs. What it changes
 here:
 
-- "The hook never fails the session it observes", and the session never waits for
-  it, stay true of observing. A hook that delivers is waited for, and may refuse
-  a call or the end of a turn.
-- "Only `SessionStart` and `SessionEnd` are synchronous" gives way to a list of
-  the events that can answer. It was already untrue: `mycelium-hook --boundary`
-  (ADR-0119) runs on `Stop` synchronously and can keep the turn going.
+- "The hook never fails the session it observes" stays true of observing. So does
+  "makes nobody wait", between the two ends of a session: at its start and at its
+  close the session waits for the hook and for the hub, as this record has it. A
+  hook that delivers is waited for, and may refuse a call or the end of a turn.
+- "Only `SessionStart` and `SessionEnd` are synchronous" gives way to a table of
+  what the session waits for at each event. It was already untrue:
+  `mycelium-hook --boundary` (ADR-0119) runs on `Stop` synchronously and can keep
+  the turn going.
 - The one entry point of the amendment of 2026-12-17 stays. The host contract
   gains the events around a tool call and three outputs, and moves to a package
   of its own.
@@ -558,4 +560,5 @@ here:
   subagent compacts, with the subagent's `agent_id` in the payload, and the hook
   of this record answers with the parent session's start text: 52 of 55
   compactions of subagents on one machine, 24 and 25 December 2026. That is a
-  defect of the code today, whatever becomes of ADR-0134.
+  defect of the code today, whatever becomes of ADR-0134, and task 9f8c986d
+  corrects it.

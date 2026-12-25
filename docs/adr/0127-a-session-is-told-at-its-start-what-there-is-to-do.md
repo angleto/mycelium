@@ -10,6 +10,8 @@ what happens when it does not all fit.
   [0119](0119-a-rule-restarts-a-session-at-a-successful-boundary.md) §6 (what
   the successor of a reset is told)
 - Builds on: [0126](0126-a-task-hands-its-context-to-whoever-takes-it.md)
+- Would be amended by: [0134](0134-delivering-is-not-observing.md) (proposed
+  2026-12-25): who the start text is for, and what limits it on each host
 
 ## Context
 

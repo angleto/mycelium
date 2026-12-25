@@ -34,7 +34,8 @@ when a person answers.
 The promise is no longer whole at 983e654b. `mycelium-hook --boundary` runs on
 `Stop` synchronously, waits for the server up to 4 seconds and answers
 `{"decision": "block"}`: it delivers and refuses, in Claude Code's own words
-written outside the adapter (`session_boundary.py`).
+written outside the adapter (`session_boundary.py`). And the two ends of a
+session have always waited for the hub: a start for two calls, a close for one.
 
 Delivery already exists on one machine, in the hooks of the engineering
 handbook, a separate and private repository. It holds a second implementation of
@@ -53,11 +54,12 @@ machine under heavy load):
 | texts printed at a session's start and found there | 1,560 of 1,560 |
 | texts printed at a subagent's start and found there | 2,522 of 2,607 |
 
-The 85 of the last row are neither crashes nor timeouts. Those looked into, in
-108 of the files, were all of one kind: when a subagent is taken up again its
-start hooks run again, and the host can drop what they print although it records
-the hook as a success. Of 45 new texts printed at a second start, 24 have no
-record of entering the context; at a first start, none of 396 is missing. The
+The 85 of the last row are neither crashes nor timeouts. When a subagent is
+taken up again its start hooks run again. A second count, taken two hours later
+and keeping the order of the records, finds that of 155 new texts printed then
+80 have no record of entering the context, although the host records each hook
+as a success; at a first start none of 1,679 is missing. That the host drops
+them is an inference: what is counted is a record that is not there. The
 sender's own record cannot tell any of these losses from a delivery: the hook
 ran, printed and ended well.
 
@@ -87,23 +89,34 @@ are paired within a round. The deliverer is a prototype that reads a bundle of
 | two processes, in parallel, the observer also asking before it loads | 115 | 113 to 118 |
 
 The observer's cost is what it imports before it can say that nothing changed:
-`importlib.metadata`, read for a version number, is 35 ms of it. For comparison,
-the handbook's hooks spend about 750 ms on one shell call (744 and 781 in two
-measurements of 30 rounds), in six processes. Four of the six are the same
-program: one hook may return one string of 10,000 characters, so a text that
-might be longer is given four hooks, and three of them almost never have
+`importlib.metadata`, read for a version number, is 35 ms of it. The last three
+rows are lower bounds. Their observer reads the session's state file and nothing
+else, where a real one also parses the event through the adapter and asks
+whether the reset shadow (ADR-0081) records this project. The two last rows
+leave out the same, so the difference between one process and two stands.
+
+For comparison, the handbook's hooks spend about 750 ms on one shell call (744
+and 781 in two measurements of 30 rounds), in six processes. Four of the six are
+the same program: one hook may return one string of 10,000 characters, so a text
+that might be longer is given four hooks, and three of them almost never have
 anything to say.
 
 ## Decision
 
 1. **Two roles, two promises.** *Observing* reports to the hub what the session
-   is doing. ADR-0078's promise stands for it: no fault of it fails the session,
-   and the session waits for none of its work, except the one file read of
-   decision 5. *Delivering* puts text in front of the model, or refuses a call
-   or an end. The session waits for it, up to a limit, and it may stop what the
-   model asked for. It promises three other things: it never waits for the
-   network, it never says "delivered" on its own word (decision 6), and when it
-   breaks the session goes on without it (decision 7).
+   is doing. ADR-0078's promise stands for it: no fault of it fails the session.
+   Between the two ends of a session nothing waits for its work, only for the
+   question whether there is any (decision 5). At the two ends the session does
+   wait for it, and for the hub: at the start because the key and the text of
+   ADR-0127 have to be in the context before the first prompt, at the end
+   because the process is exiting. Decision 4 has the limits.
+
+   *Delivering* puts text in front of the model, or refuses a call or an end.
+   The session waits for it, up to a limit, and it may stop what the model asked
+   for. It promises three other things: it hands over only what is already on
+   the machine, so it never waits for the network; it never says "delivered" on
+   its own word (decision 6); and when it breaks the session goes on without it
+   (decision 7).
 
 2. **One vocabulary of events, for adapters and drivers.** Every event names its
    *reader*: the session, or one subagent in it. Two readers share a session and
@@ -111,10 +124,11 @@ anything to say.
 
    | Event | Carries | Claude Code | Codex | agy | Gemini CLI |
    |---|---|---|---|---|---|
-   | `started` | why: startup, resume, clear, compaction, fork | `SessionStart`, `SubagentStart` | same names | `SessionStart`; a subagent has an id other than its root's | `SessionStart` |
+   | `started` | why: startup, resume, clear, compaction, fork | `SessionStart`, `SubagentStart` | same names | `SessionStart`; a subagent has an id other than its root's; no event known for a compaction | `SessionStart`; for a compaction `PreCompress`, which comes before it |
    | `prompted` | | `UserPromptSubmit` | same | `PreInvocation` | `BeforeAgent` |
    | `call_asked` | tool, arguments, call id | `PreToolUse` | same | `PreToolUse` | `BeforeTool` |
    | `calls_settled` | per call: tool, arguments, outcome, files touched | `PostToolBatch` | `PostToolUse`, one call | `PostToolUse`, one call | `AfterTool`, one call |
+   | `asked` | the facets and stacks the model names | a settled call of the kit's own command | same | same | same |
    | `ending` | turn, or subagent; whether an end was already refused | `Stop`, `SubagentStop` | same | `Stop` | `AfterAgent` |
 
    The observer's own kinds (attention, person idle, close) stay as they are. A
@@ -128,6 +142,13 @@ anything to say.
    a file, and methods handed over for a call that was refused are early, not
    wrong.
 
+   `asked` is the one event the model raises on purpose, for work that no file
+   and no command reveals. No hook fires for it: the adapter recognises the
+   kit's command among the settled calls, so the event has its reader, which the
+   command itself cannot know (on Claude Code its environment names the session
+   and not the subagent). What was named joins what is known of that reader's
+   work, and a text the call's result holds whole counts as held.
+
 3. **Four outputs, declared with their limits.** `start_context`;
    `step_context`, text the model reads before its next step; `refuse_call`,
    with a text; `refuse_end`, with a text. The promise of `step_context` is
@@ -135,47 +156,122 @@ anything to say.
    host can keep: Claude Code and Codex put it beside the result, agy hands it
    over at the `PreInvocation` that follows. An adapter declares, as data, which
    it can produce, and for each text the limit, its unit, what the limit is
-   counted on and whether a receipt can be read (decision 6). `HostCapability`
-   gains `step_context`, `call_refusal`, `end_refusal`, `subagent_events` and
-   `delivery_receipt`, so that the sessions page says what a session lacks.
-   `refuse_end` is asked at most once per turn for the same reason, only of a
-   reader that started, and the adapter holds each host's own guard against a
-   loop. Changing a call's arguments, which Claude Code and agy allow, is not an
-   output: what runs would no longer be what a person or a rule approved.
+   counted on and whether a receipt can be read (decision 6). `refuse_end` is
+   asked at most once per turn, only of a reader that started, and the adapter
+   holds each host's own guard against a loop. Changing a call's arguments,
+   which Claude Code and agy allow, is not an output: what runs would no longer
+   be what a person or a rule approved.
 
-4. **The session waits only at events that can answer.** On Claude Code those
-   are the two starts, `UserPromptSubmit`, `PostToolBatch`, the two ends, and
-   `PreToolUse` with a matcher naming the tools a call can be refused for or
-   whose files must be looked at before they run. Never `PreToolUse` on every
+   The sessions page says what a session lacks, and of these it is the deliverer
+   that knows, not whoever reports the session. So the five new names are a
+   closed type of their own, `DeliveryCapability`, sent in a field of its own,
+   `delivery`, beside the `capabilities` of ADR-0078. (`start_context` has its
+   name there already, `context_injection`.)
+
+   | Name | Where the host's hooks run | A driven session without hooks |
+   |---|---|---|
+   | `step_context` | as the adapter declares | lacking: the protocol adds no text during a turn |
+   | `call_refusal` | as the adapter declares | lacking: a permission is answered with one of the options offered, and no text |
+   | `end_refusal` | as the adapter declares | lacking: a turn that ended is followed by another, not held open |
+   | `subagent_events` | as the adapter declares | lacking: no reader but the session is known |
+   | `delivery_receipt` | as the adapter declares, until decision 6 finds none | does not apply: the answer of decision 8 is its own receipt |
+   | *who tells the hub, if the hooks report the session* | the opening, and a later report if the list changes | |
+   | *who tells the hub, if a driver does* | the driver, with a report | the driver, an empty list |
+
+   In a driven session the hooks tell the hub nothing (decision 9). The
+   deliverer writes its list in the reader's ledger at each start, and the
+   driver, which runs on the same machine for the same person, reads it there.
+
+   Two things in the code at 983e654b rule out five more members of
+   `HostCapability`. `_CAPABILITIES_OF` gives each reporter every name but a
+   few, so a new one would apply to both. And an opening that names a capability
+   the server does not know is refused with 422, so a newer CLI would register
+   no session at all on an older server, and the deliverer's names would have
+   taken the observer down. A *field* the server does not know is ignored. That
+   settles unequal versions:
+
+   - newer CLI, older server: the session opens as today, and the page says
+     nothing about delivery;
+   - older CLI, newer server: the field is absent, which means *not declared*
+     and shows no gap, the difference `missing_capabilities` already makes;
+   - a sixth name one day: of `delivery` the server keeps the names it knows and
+     returns the others, which the CLI logs. It refuses no opening for them.
+
+4. **What the session waits for, event by event.** On Claude Code:
+
+   | Event | The session waits for | Over the network | Limit |
+   |---|---|---|---|
+   | start of the session, or its compaction | the opening, and beside it the texts owed (decision 5) | the opening: two calls, each with a timeout of 4 s | 10 s for the opening |
+   | start or compaction of a subagent | the texts owed | nothing | the deliverer's (decision 7) |
+   | `UserPromptSubmit`, `PreToolUse`, `PostToolBatch`, `SubagentStop` | the deliverer, then the observer's question (decision 5) | nothing | the deliverer's |
+   | `Stop` | the same; in arm B of ADR-0119's experiment also what the server answers | that one call, with a timeout of 4 s | 15 s for `--boundary` |
+   | `SessionEnd` | the closing; nothing is delivered | one call, with a timeout of 4 s | 5 s |
+
+   Every other hook is asynchronous. The first and the last row are the
+   observer's two exceptions. What the first costs: of the 660 openings recorded
+   in the week above, the median took 2.0 s, 106 took more than 5 s, and 11 were
+   stopped at 10 s and handed over nothing. (196 of the 660 were a subagent's
+   compaction, which should open nothing.) How long a closing takes is in no
+   transcript, so it is not known here. One that is lost is made good by the
+   next reconcile of the machine, or by the idle sweep where the host lists no
+   sessions (ADR-0078).
+
+   `PreToolUse` is registered with a matcher that names the tools a call can be
+   refused for or whose files must be looked at before they run, never on every
    tool. `PostToolUse` and `PostToolUseFailure` stop being registered for
    delivery: a batch is one process for 1.73 calls on average (92,499 calls in
    53,536 steps of the week above), it covers failures, and two deliveries never
-   race for the same reader. A host without a batch event delivers per call.
+   race for the same reader. With `PreToolUse` on the shell and the file tools
+   that makes about 2.25 processes for a step (67,106 such calls), and at most
+   two around one call, where the handbook's hooks run six for a shell call. A
+   host without a batch event delivers per call.
 
 5. **One process per event, and nothing slow after the text.** `mycelium-hook`
    stays the one entry point. It finds the deliverer by its presence, a module
    looked up by name and not through the metadata of the installed packages,
    whose import alone costs 35 ms; without one it observes as today. In one
    process it delivers, writes its text, and then asks the observer's question:
-   is there anything to report? The answer is one read of the state file. Only
-   when there is, a detached process with none of the hook's streams makes the
-   report. Nothing else may come after the text, because a host that stops a
-   process at its time limit drops what it had already printed. Measured: a
-   complete answer, printed some 20 seconds before the limit, was in the host's
-   own record of the stopped hook and never reached the model.
+   is there anything to report, or for the reset shadow to record? The answer is
+   in two small files, the session's state and the shadow's switches. Only when
+   there is, a detached process with none of the hook's streams does it. Nothing
+   else may come after the text, because a host that stops a process at its time
+   limit drops what it had already printed. Measured: a complete answer, printed
+   some 20 seconds before the limit, was in the host's own record of the stopped
+   hook and never reached the model.
 
    Two savings are in this, and they were measured apart. Asking before loading
-   is the larger: it takes the observer from 205 ms to 43. Sharing the process
-   is worth 44 ms more, the cost of a second interpreter (40 rounds of 40), and
-   leaves the event at what the deliverer costs alone (72 ms against 72). Merged
-   as they are, one process saves 52 ms of processor time (37 of 40) and no
-   waiting.
+   is the larger: it takes the observer from 205 ms to 43, a lower bound (see
+   the table's note). Sharing the process is worth 44 ms more, the cost of a
+   second interpreter (40 rounds of 40), and it is what decides for one process.
+   Merged as they are, one process saves 52 ms of processor time (37 of 40) and
+   no waiting.
 
    A start is the exception. One string holds at most 10,000 characters and the
    median start of a subagent hands over 28,321 (86 starts, 24 and 25 December),
-   so a start registers the same command several times. The copies are alike:
-   each takes from the reader's queue the next texts that fit. A copy that is
-   stopped loses nothing, because what it took is still owed.
+   so a start registers the command several times. The copies are not alike,
+   because an opening that does not present the session's key makes the server
+   mint another and void the last: three copies that open a new session would
+   leave three keys in its context, one of them good, and three relays.
+
+   - **One copy opens.** It is the entry installed today, with its work: it
+     opens the session, writes the key where the agent's shell finds it, starts
+     the relay and the reconcile, and hands over the key and the text of
+     ADR-0127. It takes nothing from the queue, since that text alone may come
+     near the limit. When `SessionStart` is a subagent's compaction it opens
+     nothing and says nothing (decision 11).
+   - **The others only empty the queue.** They carry an option of their own with
+     a number, `--deliver 1`, `--deliver 2`. Each takes, under the ledger's
+     lock, the next texts owed to the reader that fit. It opens nothing, reports
+     nothing and calls nobody. The start of a subagent has only these. The
+     number is there because equal entries would not do: Claude Code documents
+     that a handler defined in more than one settings file runs once, and this
+     CLI's installer tells its own entries apart by their option.
+   - **A copy that is stopped loses nothing that was owed.** Its entry in the
+     ledger is left open (decision 7), so what it took is owed again; and what
+     does not fit in the copies goes with the next event. If the opening copy is
+     stopped, the next event's detached process opens the session if no state
+     says it is open, as a report does today, and puts the key and the text in
+     the reader's queue. Today that key never reaches the agent.
 
 6. **Delivered means the reader's side shows it.** For each reader and each text
    there are three states. *Owed*: the reader should have it. *Sent*: a hook is
@@ -188,27 +284,42 @@ anything to say.
    - It is looked for from the model's next message on, not before. In a session
      made for this, 26 texts of 26 were in the transcript by the following step,
      and 3 of 10 were not yet there when the next hook of the *same* step ran.
-   - A text sent and not found by then, in a transcript where other receipts are
-     found, is owed again, and goes with the next event. After three attempts it
-     is *undeliverable*, and decision 7 says who hears of it.
+   - A text sent and not found by then is owed again, and goes with the next
+     event, if in that transcript a receipt for the *same output* has been
+     found. After three attempts it is *undeliverable*, and decision 7 says who
+     hears of it.
+   - Each output is its own probe, because a host may record the text of a start
+     and that of a step in different ways, and one found says nothing of the
+     other. Until an output has had a receipt its texts stay *sent*; the first
+     one found settles those before it. An output with none after three texts
+     (a number chosen, not measured) has its receipts off for that session:
+     `delivery_receipt` is withdrawn, and the doctor says so.
    - The transcript is read only when something is sent and unconfirmed, or a
      run was left open (decision 7), and only the bytes added since: 26 KB at
      the median step, 0.4 ms of processor time to read (p99 6 ms).
    - What is compared is the whole text, not a token put in it. A text over the
      limit is replaced by a preview of its first 2,000 characters, and a token
      at its head would be found there.
-   - Only a context record counts. A model that prints the ledger, or quotes a
-     text, has the same words elsewhere in its transcript.
-   - A start with cause `compaction` or `clear` empties that reader's held
-     texts, and no other reader's. One with cause `resume` does not: the host
-     puts back what it had saved.
+   - Only a context record counts, and for `asked` the result of that call. A
+     model that prints the ledger, or quotes a text, has the same words
+     elsewhere in its transcript.
+   - A start with cause `compaction` or `clear` returns to *owed* the texts that
+     reader held **and those only sent to it**, with their attempts at zero, and
+     touches no other reader's. What was in the context is gone, confirmed or
+     not, and where no receipt can be read nothing is ever held: emptying only
+     the held texts would leave such a reader without its methods from the first
+     compaction on. It is done once for each start, by the first copy to hold
+     the ledger's lock: a second would send again what the first has just sent.
+     (A copy that finds its own number among those that have answered knows that
+     this is another start.) The hub's start text is not among them, since each
+     start composes a new one. A start with cause `resume` returns nothing: the
+     host puts back what it had saved.
    - A refusal needs no receipt. The call that did not run is one.
    - **Where no receipt can be read, the state stays *sent*,** shown as "sent,
-     unconfirmed" and never as delivered. It is not sent again, because nothing
-     would ever stop it. This is the case of a host whose payload names no
-     transcript, of a run that keeps none, and of a transcript whose form is not
-     recognised. The start text is the probe: if its receipt is not found,
-     receipts are off for that session and the doctor says so.
+     unconfirmed" and never as delivered. It is not sent again into the same
+     context, because nothing would ever stop it. This is the case of a host
+     whose payload names no transcript, of a run that keeps none, and of a
+     transcript whose form is not recognised.
 
 7. **When the deliverer breaks, the session goes on, and the next run says it.**
    No host is asked to block on a failed hook, though Claude Code can
@@ -216,7 +327,7 @@ anything to say.
    at once. A process that is killed cannot log, so nobody waits for its word:
 
    - each run opens an entry in the reader's ledger and closes it. An entry left
-     open is a broken run, seen by the next one;
+     open is a broken run, seen by the next one, and what it took is owed again;
    - the event is not lost with it. The same added bytes of the transcript list
      the calls that no run has recorded, and the next run evaluates them as
      settled. What a shell command changed on disk is then known only from the
@@ -236,38 +347,55 @@ anything to say.
 
 8. **A host without hooks asks.** As ADR-0127 answers a client without a start
    hook with the same text through `whoami`, a session with no delivering hook
-   asks for its methods, naming the facets and stacks of its work. The server
-   answers from the approved bundle with the evaluator the kit uses, the same
-   code. The answer is whole each time and carries the bundle's digest. It is
-   the receipt of itself. Who may ask, and for which bundle, is task b2b4f38b's
-   to say. What such a session lacks is declared, not imitated: no event reveals
-   a stack by itself and nothing is refused.
+   asks for its methods, naming the facets and stacks of its work: the event
+   `asked`, raised through a tool of the hub instead of the kit's command. The
+   server answers from the approved bundle with the evaluator the kit uses, the
+   same code. The answer is whole each time and carries the bundle's digest. It
+   is the receipt of itself. Who may ask, and for which bundle, is task
+   b2b4f38b's to say. What such a session lacks is declared, not imitated: no
+   event reveals a stack by itself and nothing is refused.
 
 9. **In a driven session the driver reports and the host's hooks deliver.**
    ADR-0121 decision 7 stands: one reporter, the driver. Its closed list of
    events gains `call_asked` and `calls_settled`, which a driver over the Agent
    Client Protocol has from `tool_call` and `tool_call_update`, with their
-   locations. That protocol has no way to add text before the next step, so a
-   driver declares no `step_context`. Where the driven program runs its own
-   hooks, as Claude Code does in print mode, they deliver and report nothing;
-   where it does not, decision 8 holds. There is never a second deliverer: the
-   ledger belongs to the reader, and whoever holds its lock is the one that
-   sends.
+   locations. That protocol has no way to add text before the next step, nor a
+   text to a refused permission, so a driver has none of the outputs of its own.
+   (Some services take a message during a turn, `messages_in_turn`. That is the
+   person's voice, and a method handed over through it would pass for theirs.)
+   Where the driven program runs its own hooks, as Claude Code does in print
+   mode, they deliver and report nothing, and the driver passes on what they can
+   do (decision 3); where it does not, decision 8 holds. There is never a second
+   deliverer: the ledger belongs to the reader, and whoever holds its lock is
+   the one that sends.
 
 10. **The contract is a package of its own, now.** `agent_harness_adapters`,
     distribution `agent-harness-adapters`, becomes a member of this repository's
     workspace, with the standard library as its only dependency. It holds the
-    vocabulary, the four adapters, the ledger, the files a command touched, and,
-    as a module that imports none of these, the evaluator of a bundle. `cli` and
-    `core` depend on it. The reason not to wait for a second consumer is that it
-    is here: `HostCapability` is written twice today, in `core` and in `cli`,
-    with a test that holds the copies equal, and decision 8 makes the server run
-    the evaluator, which `core` cannot import from the CLI. What ties the
-    contract to the CLI is two imports: `config.state_dir` in `agent_host.py`
-    and `hook_entry` in `hosts/claude_code.py`; the directory and the command
-    become arguments. The move comes first and changes no behaviour; the new
-    events come after it. When the engine delivers, the handbook's copy of the
-    wire formats is deleted, not kept as a consumer.
+    vocabulary with both closed types of capabilities, the four adapters and
+    their discovery, the ledger, the files a command touched, and, as a module
+    that imports none of these, the evaluator of a bundle. `cli` and `core`
+    depend on it. The reason not to wait for a second consumer is that it is
+    here: `HostCapability` is written twice today, in `core` and in `cli`, with
+    a test that holds the copies equal, and decision 8 makes the server run the
+    evaluator, which `core` cannot import from the CLI.
+
+    One package and not two, though the server needs only the closed types and
+    the evaluator. The package depends on nothing and those two modules import
+    nothing else of it, so a second package would save the server a few files,
+    and cost another distribution to build, to pin and to name in three images.
+    The evaluator takes tags and a bundle, not events, so the cut stays possible
+    if someone ever needs it alone.
+
+    Not everything in `agent_host.py` is the contract. The tmux panes, the git
+    and machine names, and `HookState` with its files stay in the CLI, which is
+    the observer's side. `parse_hook` is given a `HookState` today, and only
+    agy's adapter reads it, for two facts, the last prompt's digest and the last
+    attention sent: the package has a small type for those two. What is left of
+    the tie to the CLI is `hook_entry` in `hosts/claude_code.py` and the
+    ledger's directory, which become arguments. The move comes first and changes
+    no behaviour; the new events come after it. When the engine delivers, the
+    handbook's copy of the wire formats is deleted, not kept as a consumer.
 
     **The licence is open, and it is the person's.** What the decision has to be
     taken knowing:
@@ -276,7 +404,9 @@ anything to say.
       attribution term under section 7(b) and a commercial licence on offer;
     - `git log` over `agent_host.py`, `session_hook.py`, `hook_entry.py` and
       `hosts/` names one author, Angelo Leto, on all 27 commits, and `git blame`
-      gives the same author every line; no commit names a co-author;
+      gives the same author every line. That is what git records and not proof
+      of sole authorship: none of this repository's 1,429 commits carries a
+      co-author trailer, so its absence on these says nothing;
     - the detection of touched files and part of the wire formats come from the
       handbook, whose repository is private and grants no licence at all: moving
       them here is a second licensing act, under either licence. The same single
@@ -300,6 +430,12 @@ anything to say.
     with another hook's text on Claude Code. On Codex the limit is about 2,500
     tokens for each handler, so ADR-0127's text would be cut to a preview there:
     that adapter sets `additionalContextLimit` on the start hook it registers.
+
+    The setting behind those 3,000 tokens (`startup_context_budget_tokens`) has
+    a floor and no ceiling, and the test that holds it to Claude Code's limit
+    reads its default only: a deployment that raises it gets a preview. It takes
+    an upper bound, and the test reads that.
+
     And the start text of ADR-0127 is for the session: at a subagent's start or
     compaction the adapter does not ask for it.
 
@@ -323,7 +459,8 @@ break it, and what changed:
   form of their transcripts is internal and may change with any release. In the
   week it held across ten releases of Claude Code. What protects from the day it
   does not is that a missing receipt never becomes a claim, in either direction:
-  the start text is the probe, and without it nothing is sent twice.
+  each output is its own probe, and one that never had a receipt sends nothing
+  twice.
 - **One process per event.** It does not hold at a start, where the text is
   three times what one process can hand over (decision 5).
 - **Two readers in one session.** The compaction of a subagent, above. In a
@@ -332,13 +469,52 @@ break it, and what changed:
   also ended with a `SubagentStop` of an agent that had never started and had no
   type: the compaction itself. Refusing that end would have held the compaction
   up, so an end is refused only to a reader that started.
-- **A synchronous hook on every step.** It is one process per step where the
-  handbook's hooks run four per call. The session waits for the deliverer alone:
-  at most 74 ms of elapsed time in the fastest tenth of the runs above, 0.8 s at
-  the median with a load of about 95 on 8 cores. The same day the median of
-  4,360 shell calls took 9.6 s from the model's request to its result.
+- **A synchronous hook on every step.** It is about 2.25 processes for a step
+  (decision 4) where the handbook's hooks run six for one shell call. The
+  session waits for the deliverer alone: at most 74 ms of elapsed time in the
+  fastest tenth of the runs above, 0.8 s at the median with a load of about 95
+  on 8 cores. The same day the median of 4,360 shell calls took 9.6 s from the
+  model's request to its result.
 - **A host that gives no transcript.** Nothing was found that proves delivery
   there. The state *sent* says it.
+
+The record written after that was reviewed on the same day by an agent that had
+written none of it. With a script of its own it counted 3,364 stopped of 61,290
+shell calls and 3,393 of 61,473 at two cuts, this record's figure between them,
+and 52 of 55 again, 185 of 196 over the whole week. It overturned no decision,
+and found four places where the text promised what the code at 983e654b
+contradicts. Each was checked in the code before the text changed:
+
+- **Alike copies at a start.** Each would have opened the session, and each
+  opening without the key voids the last one's. Now one opens and the others
+  empty the queue (decision 5). Checking it gave a second reason, the hosts'
+  and the installer's treatment of equal entries.
+- **"It never waits for the network."** False at the two ends of a session.
+  Decision 1 keeps what is true, and decision 4 says it event by event.
+- **Five more names in `HostCapability`.** They had no reporter, and would have
+  kept every session of a newer CLI from opening on an older server. Tried on
+  the input types of 2.6.17, 2.6.18 and 983e654b: an unknown name is refused, an
+  unknown field is ignored, though the docstring of `session_sync.open_session`
+  says it is refused. Hence a type and a field of their own (decision 3).
+- **A compaction that emptied only what was held.** Where nothing can be held,
+  nothing would have come back. It returns what was sent as well (decision 6).
+  That rule was attacked in its turn: with several copies at a start, the second
+  would have sent again what the first had just sent, so it is applied once for
+  each start.
+
+Of its smaller remarks, these changed the text: the count of processes for a
+step; the drop of a text by the host, now called an inference; the observer's 43
+ms, now a lower bound; the event `asked`; what of `agent_host.py` is not the
+contract, and why one package; the upper bound of the start's budget; what a
+missing co-author trailer proves.
+
+One was taken for another reason than the one given: a probe for each output
+instead of the start text for all. That the hub's start text is in none of agy's
+transcripts on that machine says nothing of how agy records a start, because the
+hub's hook is not installed there for agy. The start texts of another hook are
+there, recorded as its step texts are (9 and 34 rows of one type in 37
+transcripts). The probes are separate all the same, because no host promises
+that it stays so.
 
 ## Consequences
 
@@ -348,17 +524,19 @@ break it, and what changed:
   With the hooks on every single call gone, a session that waited for a
   permission is seen working again when its batch ends, not when the first of
   its calls does.
-- **The server takes the new capability names first.** They are an enumerated
-  input and a database check (`ck_agent_sessions_capabilities`), so they need a
-  migration, words on the sessions page, and a release of the server before a
-  CLI that sends them: an older server refuses to open the session.
-- **The package ships with the CLI.** The Homebrew formula installs the CLI from
-  one source archive; the release has to build and pin the package beside it.
+- **The names of decision 3 need no order of release.** They need a migration (a
+  nullable column with its own check, beside `ck_agent_sessions_capabilities`),
+  the field on `sessions.open` and `sessions.report`, and words on the sessions
+  page and in `mycelium sessions`. The CLI may ship before or after.
+- **The package ships with the CLI, and is in the server's images.** The
+  Homebrew formula installs the CLI from one source archive; the release has to
+  build and pin the package beside it. The three images that run Python copy each
+  workspace member by name, so each gains the new one.
 - **ADR-0119**: `--boundary` answers through `refuse_end`. It is the one hook
-  that waits for the server while the session waits for it, for the sessions of
-  its experiment, and it ends with the experiment. Until then the experiment's
-  recorder keeps its own asynchronous hook on `PostToolUseFailure`, since a
-  batch does not say which call failed.
+  within a session that waits for the server while the session waits for it, in
+  one arm of its experiment, and it ends with the experiment. Until then the
+  experiment's recorder keeps its own asynchronous hook on `PostToolUseFailure`,
+  since a batch does not say which call failed.
 - **Task 538a8baa** gets its vocabulary here. Three sentences of it change:
   files touched are not an event but a field; an event before *every* tool,
   whose cost it asks to measure, is not registered; the extraction comes first,
@@ -382,9 +560,10 @@ break it, and what changed:
 - **Task 4fd0eee5** needs nothing new here. A wake enters through the relay, the
   session sees a prompt, and `prompted` is an event at which what is owed goes
   out.
-- A defect to correct apart from all this: `session_hook._start` opens the
-  session again, and hands out its start text, when a subagent compacts. The
-  payload names the subagent, and `parse_hook` already reads it.
+- **Task 9f8c986d** corrects, apart from all this, a defect of the code as it
+  is: `session_hook._start` opens the session again, and hands out its start
+  text, when a subagent compacts. The payload names the subagent, and
+  `parse_hook` already reads it. Decision 5's opening copy relies on it.
 
 ## Alternatives rejected
 
@@ -400,10 +579,19 @@ break it, and what changed:
 - **Delivering from an asynchronous hook.** Claude Code hands its text over at
   the next turn of the conversation: after the work the text was about.
 - **The sender's record as the acknowledgement,** with a longer time limit. It
-  is what runs today. A longer limit removes the kills and not the texts the
-  host drops while calling the hook a success.
+  is what runs today. A longer limit removes the kills and not the texts that
+  have no record in the context although the host calls the hook a success.
 - **The model acknowledges.** It costs tokens at every delivery, and a model
   that did not get a text cannot say so.
+- **Opening the session in the background,** so that a start waits for nothing.
+  The key could be made on the machine, and the start text queued when it comes.
+  It would come after the first prompt, and a session that answers one question
+  without a tool would never see it, while ADR-0127 is for what the model reads
+  before that prompt. The server would also have to take a key it did not mint.
+  Worth a record of its own if the wait of decision 4 is felt.
+- **The five names in `HostCapability`, sent only to a server that knows them.**
+  It takes a question before the opening, or an opening tried twice, at the one
+  event where the session already waits for the network.
 - **Handing a host without hooks everything at its start,** through the text of
   ADR-0127. The bundle built today holds 145,343 characters of methods, more
   than ten times that text, and most of them are about work the session will not
@@ -427,12 +615,13 @@ break it, and what changed:
   context. It does not say that the model read it, or followed it.
 - **Codex and Gemini CLI were not run.** Neither is installed where this was
   measured; what is said of them comes from their references, read on 25
-  December
-  2026. Codex may name no transcript in the payload. Gemini CLI keeps a text
-        added at `BeforeAgent` for that turn only, so its adapter must say how
-        long a text lasts before "held" can mean anything there. agy was
-        measured on 23 December on two conversations (1.6.3): its full
-        transcript keeps an added text whole, one of 10,182 characters included.
+  December 2026. Codex may name no transcript in the payload. Gemini CLI keeps a
+  text added at `BeforeAgent` for that turn only, so its adapter must say how
+  long a text lasts before "held" can mean anything there. agy was measured on
+  23 December on two conversations (1.6.3): its full transcript keeps an added
+  text whole, one of 10,182 characters included.
+- **A compaction on agy.** No event that tells one is known, so a text held or
+  sent before it stays so, and does not come back by itself.
 - **Hooks that are installed and do not run.** agy and Codex run a hook only
   after the person has reviewed it. The adapter says that its host asks for it,
   and the doctor tells "installed, not reviewed" from "installed".
