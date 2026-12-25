@@ -7,11 +7,13 @@ import { deviceTokenFor, rememberDeviceToken } from '../auth/deviceTokens'
 
 // Login is email+password only (never a workspace choice, ADR-0024).
 // /auth/login answers 401 auth.mfa_required when MFA is active: we
-// pivot to the TOTP form and call /auth/login-mfa. 403
-// email_not_verified offers a resend. Too many failures for the address
-// answer 429 with the server's sentence (how long to wait, or to sign in
-// from a known device); the device token this browser holds for the address
-// is sent along so its own attempts are counted apart (docs/adr/0128).
+// pivot to the TOTP form and call /auth/login-mfa. Refused credentials
+// always offer to send the confirmation mail again: the server does not
+// say whether the address waits for one, since that would tell a stranger
+// about it. Too many failures for the address answer 429 with the
+// server's sentence (how long to wait, or to sign in from a known
+// device); the device token this browser holds for the address is sent
+// along so its own attempts are counted apart (docs/adr/0128).
 export function LoginRoute() {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -25,7 +27,7 @@ export function LoginRoute() {
   const [password, setPassword] = useState('')
   const [totp, setTotp] = useState('')
   const [mfa, setMfa] = useState(false)
-  const [notVerified, setNotVerified] = useState(false)
+  const [refused, setRefused] = useState(false)
   const [busy, setBusy] = useState(false)
   const [info, setInfo] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -52,10 +54,8 @@ export function LoginRoute() {
     const code = errCode(error)
     if (response.status === 401 && code === 'auth.mfa_required') {
       setMfa(true)
-    } else if (response.status === 403 && code === 'auth.email_not_verified') {
-      setNotVerified(true)
-      setErr(t('login.emailNotVerified'))
     } else {
+      setRefused(code === 'auth.invalid_credentials')
       setErr(errMessage(error))
     }
   }
@@ -134,7 +134,7 @@ export function LoginRoute() {
       <button type="submit" disabled={busy}>
         {busy ? t('auth.working') : t('auth.signIn')}
       </button>
-      {notVerified && (
+      {refused && (
         <button type="button" onClick={() => void onResend()} disabled={busy}>
           {t('login.resend')}
         </button>

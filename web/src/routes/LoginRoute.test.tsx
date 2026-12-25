@@ -61,6 +61,7 @@ async function sentBody(): Promise<Record<string, unknown>> {
   return (await req.clone().json()) as Record<string, unknown>
 }
 
+const REFUSED = 'Wrong email or password. If you have just signed up, confirm your address first'
 const DELAYED = 'Too many failed sign-ins for this address; try again in 30 seconds'
 
 beforeEach(async () => {
@@ -102,6 +103,24 @@ describe('LoginRoute', () => {
     await signIn(el, 'Owner@example.test')
     expect((await sentBody()).device_token).toBe('dt1.owner')
     expect(el.textContent).toContain(DELAYED)
+  })
+
+  it('offers the confirmation mail again whenever the credentials are refused', async () => {
+    // The page used to wait for a 403 of its own, which told a stranger that the
+    // address had no account before their signup (task 6cdb534f).
+    const el = await render()
+    const offer = () => [...el.querySelectorAll('button')].find((b) => b.textContent === 'Resend verification email')
+    await signIn(el, 'new@example.test')
+    expect(offer()).toBeUndefined()
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ code: 'auth.invalid_credentials', detail: REFUSED }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    await signIn(el, 'new@example.test')
+    expect(el.textContent).toContain(REFUSED)
+    expect(offer()).toBeDefined()
   })
 
   it('sends no token for an address this browser never signed in to', async () => {

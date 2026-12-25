@@ -1424,7 +1424,6 @@ export const it: Catalog = {
     mfaTitle: 'Codice a due fattori',
     mfaCode: 'Codice di autenticazione',
     verify: 'Verifica',
-    emailNotVerified: 'La tua email non e ancora verificata.',
     resend: 'Reinvia email di verifica',
     resent: "Email di verifica inviata se l'indirizzo esiste.",
   },

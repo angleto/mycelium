@@ -17,7 +17,8 @@ import pytest
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
-from mycelium_core.errors import AuthError, ForbiddenError
+from mycelium_core.errors import AuthError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.services import auth as A
 from mycelium_core.services.mailer import LogMailer, OutboundEmail, set_mailer
 
@@ -60,9 +61,10 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
         assert r.token is None
         assert r.email_verification_required is True
 
-        # Login is blocked (403) until the email is verified.
-        with pytest.raises(ForbiddenError):
+        # No login until the email is verified, refused like a wrong password.
+        with pytest.raises(AuthError) as refused:
             await A.login(email=email, password="pw-strong-123")
+        assert refused.value.code is MessageCode.AUTH_INVALID_CREDENTIALS
 
         raw = _token(fake.sent[-1].body, "verify-email")
         async with admin_session() as db:

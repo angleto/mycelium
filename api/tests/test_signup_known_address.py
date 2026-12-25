@@ -13,10 +13,12 @@ import uuid
 from collections.abc import Iterator
 
 import pytest
+from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import func, select, text
 
 from mycelium_api.main import app
+from mycelium_api.route_scopes import PUBLIC, ROUTE_SCOPES
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.models.user import User
@@ -62,7 +64,11 @@ async def _signup(email: str, password: str = _SECOND) -> Response:
 
 def _said(r: Response) -> tuple[int, bytes, dict[str, str]]:
     """All a caller is told, but for the identifier every answer has of its own."""
-    return r.status_code, r.content, {k: v for k, v in r.headers.items() if k != "x-correlation-id"}
+    return (
+        r.status_code,
+        re.sub(rb'"correlation_id":"[0-9a-f]+"', b"", r.content),
+        {k: v for k, v in r.headers.items() if k != "x-correlation-id"},
+    )
 
 
 async def _accounts(email: str) -> tuple[int, int]:
@@ -176,3 +182,46 @@ async def test_the_mails_speak_the_holders_language(mailer: _FakeMailer) -> None
         "Conferma il tuo indirizzo email",
         "Hai già un account",
     ]
+
+
+# ---- what an outsider learns with a signup and the requests after it -------
+
+
+def _open_routes_naming_an_address() -> dict[str, set[str]]:
+    """Each route under /auth that answers without a session and takes an
+    address, with the fields of its body: from the app, so a new one is tried too."""
+    return {
+        route.path: set(route.body_field.field_info.annotation.model_fields)  # type: ignore[union-attr]
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and route.path.startswith("/auth/")
+        and any(ROUTE_SCOPES[(method, route.path)] is PUBLIC for method in route.methods)
+        and route.body_field is not None
+        and "email" in route.body_field.field_info.annotation.model_fields  # type: ignore[union-attr]
+    }
+
+
+@pytest.mark.usefixtures("confirmed_first")
+async def test_no_answer_tells_the_three_kinds_of_address_apart(mailer: _FakeMailer) -> None:
+    """A stranger signs up with an address that has no account, one to confirm or
+    a confirmed one, then sends the same two values to every other open route. On
+    fceaa2c8 both logins answered 403 ``auth.email_not_verified`` for the first
+    kind and 401 for the others."""
+    kinds = {kind: _email() for kind in ("new", "to confirm", "confirmed")}
+    for kind in ("to confirm", "confirmed"):
+        await _signup(kinds[kind], _FIRST)
+    await _confirm(mailer.sent[-1])
+    for email in kinds.values():
+        assert (await _signup(email)).status_code == 200
+    routes = _open_routes_naming_an_address()
+    assert {"/auth/signup", "/auth/login", "/auth/login-mfa"} < set(routes)
+    typed = {"password": _SECOND, "totp_code": "000000"}
+    for path, fields in routes.items():
+        said = {}
+        for kind, email in kinds.items():
+            body = {"email": email, **{k: v for k, v in typed.items() if k in fields}}
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                said[kind] = _said(await c.post(path, json=body))
+        assert said["new"] == said["to confirm"] == said["confirmed"], path
+        if path.startswith("/auth/login"):
+            assert said["new"][0] == 401, path

@@ -1426,7 +1426,6 @@ export const en = {
     mfaTitle: 'Two-factor code',
     mfaCode: 'Authentication code',
     verify: 'Verify',
-    emailNotVerified: 'Your email is not verified yet.',
     resend: 'Resend verification email',
     resent: 'Verification email sent if the address exists.',
   },

@@ -986,7 +986,9 @@ class MessageCode(enum.StrEnum):
 # locale -> code -> template. Templates use str.format named params.
 _CATALOG: dict[str, dict[MessageCode, str]] = {
     "en": {
-        MessageCode.AUTH_INVALID_CREDENTIALS: "Invalid credentials",
+        MessageCode.AUTH_INVALID_CREDENTIALS: (
+            "Wrong email or password. If you have just signed up, confirm your address first"
+        ),
         MessageCode.AUTH_MISSING_BEARER: "Missing Authorization: Bearer header",
         MessageCode.AUTH_TOKEN_INVALID: "Invalid or expired token",
         MessageCode.AUTH_TOKEN_NO_SUB: "Token without subject",
@@ -3170,6 +3172,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.DEPENDENCY_REASON: (
             "Scrivi perché il task deve aspettare, in al massimo {limit} caratteri: chi "
             "incontrerà l'attesa deciderà in base a questo motivo"
+        ),
+        MessageCode.AUTH_INVALID_CREDENTIALS: (
+            "Email o password sbagliata. Dopo una registrazione, conferma prima l'indirizzo"
         ),
         MessageCode.AUTH_LOGIN_DELAYED: (
             "Troppi accessi falliti per questo indirizzo; riprova tra {retry_after} secondi"

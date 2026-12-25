@@ -54,11 +54,34 @@ async function signUp(page: Page, email: string): Promise<string> {
   return page.locator('body').innerText()
 }
 
-test('a known address and a new one end on the same page', async ({ page }) => {
-  await page.route('**/api/auth/signup', async (route) => {
-    await route.fulfill({ response: await route.fetch({ url: `${url}/auth/signup` }) })
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/auth/*', async (route) => {
+    const path = new URL(route.request().url()).pathname.replace('/api', '')
+    await route.fulfill({ response: await route.fetch({ url: `${url}${path}` }) })
   })
+})
+
+test('a known address and a new one end on the same page', async ({ page }) => {
   const email = `known-${Date.now()}@example.com`
   const first = await signUp(page, email)
   expect(await signUp(page, email)).toBe(first)
+})
+
+// The login used to answer 403 to whoever had just signed up, and the page
+// offered the mail on that status alone; it now refuses them in the words it has
+// for everyone (task 6cdb534f, api/tests/test_signup_known_address.py).
+test('whoever has just signed up can have the confirmation mail again from the login page', async ({
+  page,
+}) => {
+  const email = `just-signed-up-${Date.now()}@example.com`
+  await signUp(page, email)
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(email)
+  await page.getByLabel('Password').fill('First-password-1')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByText('confirm your address first')).toBeVisible()
+  const asked = page.waitForResponse('**/api/auth/resend-verification')
+  await page.getByRole('button', { name: 'Resend verification email' }).click()
+  expect((await asked).status()).toBe(202)
+  await expect(page.getByText('Verification email sent if the address exists.')).toBeVisible()
 })

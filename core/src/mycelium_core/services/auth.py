@@ -490,11 +490,10 @@ async def get_user(session: AsyncSession, *, user_id: uuid.UUID) -> User:
     return user
 
 
-def _check_verified(user: User) -> None:
-    if get_settings().require_email_verification and user.email_verified_at is None:
-        # 403 (ForbiddenError), not 401: distinguish "verify your email"
-        # from "wrong password" so the client can react correctly.
-        raise ForbiddenError(MessageCode.AUTH_EMAIL_NOT_VERIFIED)
+def _to_be_confirmed(user: User) -> bool:
+    """Whether the account waits for its address to be confirmed, where that is
+    asked: it opens no session until then."""
+    return get_settings().require_email_verification and user.email_verified_at is None
 
 
 @functools.cache
@@ -548,10 +547,17 @@ async def _authenticate(session: AsyncSession, *, email: str, password: str) -> 
         verify_password(password, _absent_account_hash())
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
     # The password first, whatever the account: a disabled one that answered
-    # without it was told from the others by the time it took.
-    if not verify_password(password, user.password_hash) or not user.is_active:
+    # without it was told from the others by the time it took. An address still
+    # to be confirmed is refused in the same words: its password is of whoever
+    # signed up with it, so knowing it proves nothing. Answered apart (403, on
+    # fceaa2c8), a signup and then a login with the same two values told anyone
+    # whether an address had an account.
+    if (
+        not verify_password(password, user.password_hash)
+        or not user.is_active
+        or _to_be_confirmed(user)
+    ):
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
-    _check_verified(user)
     return user
 
 
@@ -853,7 +859,8 @@ async def _rotate(session: AsyncSession, *, raw_refresh: str) -> TokenPair | Non
     # Refuse to keep a session alive for an unverified account (mirrors the
     # login path's precondition). Failed logins on the address do not touch a
     # session already open: they are somebody else's attempts.
-    _check_verified(user)
+    if _to_be_confirmed(user):
+        raise ForbiddenError(MessageCode.AUTH_EMAIL_NOT_VERIFIED)
 
     row.used_at = now
     new_raw = await _mint_refresh_token(
