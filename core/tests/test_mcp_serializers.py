@@ -1,19 +1,68 @@
 """Unit tests for MCP serializer shaping (no DB).
 
 Exercises the ``_compact`` null-dropping convention on the read
-serializers (``_task_full`` / ``_client`` / ``_project``) with
-duck-typed mocks: an unset nullable column is dropped, but a real falsy
-value (``False`` / ``0`` / ``""`` / ``[]``) is kept.
+serializers (``_task_full`` / ``_client`` / ``_project``) with rows of the
+real models, never saved: an unset nullable column is dropped, but a real
+falsy value (``False`` / ``0`` / ``""`` / ``[]``) is kept.
+
+The rows were hand-written namespaces until task 41a8d1f3, each with the
+columns its serializer read on the day it was written. Three times a serializer
+read one more and these tests failed for a column every row in the database
+has: the economic columns, ``check_round`` and, on 642f704c, ``updated_at``
+(``'types.SimpleNamespace' object has no attribute 'updated_at'``, 5 of 10).
 """
 
 from __future__ import annotations
 
 import datetime as dt
-from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from sqlalchemy import inspect as mapping_of
+
+from mycelium_core.models.base import Base
+from mycelium_core.models.client_profile import ClientProfile
 from mycelium_core.models.index_scope import IndexScope
+from mycelium_core.models.note import Note, NoteKind, NoteStatus
+from mycelium_core.models.project_profile import ProjectProfile
+from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.task import Necessity, Task
 from mycelium_mcp.server import _client, _compact, _note, _project, _task, _task_full
+
+#: What a column that takes no null holds when a test says nothing of it.
+_FILLED: dict[type, Any] = {
+    dt.datetime: dt.datetime(2026, 7, 1, tzinfo=dt.UTC),
+    bool: False,
+    int: 0,
+    str: "",
+    list: [],
+}
+
+
+def _row[M: Base](model: type[M], **given: Any) -> M:
+    """A row of ``model`` with every column it has in the database: those not
+    given are null where the column may be, and a plain value of its type where
+    it may not. A name that is no column is refused by the model."""
+    row = model(**given)
+    for column in mapping_of(model).column_attrs:
+        (stored, *_) = column.columns
+        if column.key not in given and not stored.nullable:
+            kind = stored.type.python_type
+            setattr(row, column.key, _FILLED.get(kind))
+    return row
+
+
+@pytest.mark.parametrize("model", [Task, Note, Tag, ClientProfile, ProjectProfile])
+def test_a_row_lacks_no_column_of_its_model(model: type[Base]) -> None:
+    """The columns are read from the model, so one added to it tomorrow is on
+    these rows too, and a time can be read as a time."""
+    row = _row(model)
+    for column in mapping_of(model).column_attrs:
+        value = getattr(row, column.key)
+        if column.columns[0].type.python_type is dt.datetime and value is not None:
+            assert value.isoformat()
+    with pytest.raises(TypeError):
+        _row(model, no_such_column=1)
 
 
 def test_compact_drops_only_none() -> None:
@@ -51,7 +100,7 @@ def _mock_task(**over: Any) -> Any:
         required_capabilities=[],
         monetary_cost=None,
         location=None,
-        necessity=SimpleNamespace(value="should"),
+        necessity=Necessity.should,
         index_scope=IndexScope.org,
         budget_id=None,
         is_archived=False,
@@ -62,9 +111,10 @@ def _mock_task(**over: Any) -> Any:
         deleted_at=None,
         version=1,
         check_round=0,
+        updated_at=dt.datetime(2026, 7, 3, 9, 30, tzinfo=dt.UTC),
     )
     base.update(over)
-    return SimpleNamespace(**base)
+    return _row(Task, **base)
 
 
 def test_task_full_drops_unset_nullables_keeps_falsy() -> None:
@@ -95,6 +145,7 @@ def test_task_full_drops_unset_nullables_keeps_falsy() -> None:
     # Identity / required scalars always present.
     assert out["id"] and out["title"] and out["state_id"]
     assert out["priority"] == 2 and out["version"] == 1
+    assert out["updated_at"] == "2026-07-03T09:30:00+00:00"
     # The full shape is the read-back an agent confirms a write against,
     # so it states the index scope even at its default.
     assert out["index_scope"] == "org"
@@ -134,6 +185,8 @@ def test_task_lean_enriched_drops_unset_keeps_axes() -> None:
     for k in ("start_date", "due_date", "parent_task_id", "assignee_id", "owner_id"):
         assert k not in out, f"{k} should be dropped when None"
     assert "index_scope" not in out, "the default costs no tokens on the lean row"
+    # Served to a list that asks for them, on no row otherwise (task 41a8d1f3).
+    assert not {"required_capabilities", "offered", "updated_at"} & set(out)
 
 
 def test_task_lean_enriched_surfaces_set_fields() -> None:
@@ -177,8 +230,8 @@ def test_index_scope_costs_a_key_only_when_it_is_not_the_default() -> None:
 def _mock_note(**over: Any) -> Any:
     base = dict(
         id="77777777-7777-7777-7777-777777777777",
-        kind=SimpleNamespace(value="text"),
-        status=SimpleNamespace(value="ready"),
+        kind=NoteKind.text,
+        status=NoteStatus.ready,
         title="A note",
         version=1,
         maturity="seed",
@@ -189,14 +242,10 @@ def _mock_note(**over: Any) -> Any:
         review_state=None,
         summary=None,
         deleted_at=None,
-        # The double carries every column the serializer reads, including
-        # the ones it only emits when set: a mock that omits one turns a
-        # projection change into an AttributeError instead of the
-        # assertion the test is for.
         protected=False,
     )
     base.update(over)
-    return SimpleNamespace(**base)
+    return _row(Note, **base)
 
 
 def test_a_protected_note_says_so_and_an_ordinary_one_costs_nothing() -> None:
@@ -219,13 +268,16 @@ def test_note_states_its_index_scope_at_either_value() -> None:
 
 
 def test_client_drops_unset_card_fields_keeps_falsy() -> None:
-    tag = SimpleNamespace(
+    tag = _row(
+        Tag,
+        kind=TagKind.client,
         id="11111111-1111-1111-1111-111111111111",
         name="ACME",
         status="active",
         version=1,
     )
-    prof = SimpleNamespace(
+    prof = _row(
+        ClientProfile,
         legal_name="ACME S.p.A.",
         country_code="IT",
         vat_number="12345678901",
@@ -260,14 +312,17 @@ def test_client_drops_unset_card_fields_keeps_falsy() -> None:
 
 
 def test_project_drops_unset_fields() -> None:
-    tag = SimpleNamespace(
+    tag = _row(
+        Tag,
+        kind=TagKind.project,
         id="11111111-1111-1111-1111-111111111111",
         name="Website",
         status="active",
         version=1,
         color=None,
     )
-    prof = SimpleNamespace(
+    prof = _row(
+        ProjectProfile,
         client_tag_id=None,
         budget=None,
         description=None,
