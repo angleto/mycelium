@@ -79,11 +79,11 @@ def open_session(
     its messages off. ``reports_person_prompts`` is said the same way, by
     ``SessionStart`` or repeated from the state file.
 
-    ``start`` and ``reports_person_prompts`` go on the wire only when set:
-    a server older than the fields refuses an opening that names them, and
-    the session would not open at all. What the service declares of itself
-    has no such opening to spare: it goes with every one, so this CLI needs
-    a server that has migration 0120.
+    A server older than a field reads past it, here and in ``report``: no
+    field is held back for its sake. What a server refuses, and the whole
+    opening with it, is a value it does not know in a field it has: a start
+    source, a capability. A capability added to the closed set therefore
+    reaches the server before a CLI that declares it.
 
     A state file that does not say what it holds is as none here, and only
     here: what the opening writes takes its place."""
@@ -105,14 +105,12 @@ def open_session(
         "title": title,
         "join_key": previous.join_key if previous else None,
         "accepts_messages": accepts_messages,
+        "start": start,
+        "person_prompts_reported": reports_person_prompts,
     }
     body.update(_declaration(resolved_agent))
     if resolved_model:
         body["model"] = resolved_model
-    if start is not None:
-        body["start"] = start.value
-    if reports_person_prompts:
-        body["person_prompts_reported"] = True
     if succeeds:
         body["succeeds"] = succeeds
         body["succeeds_prompt"] = succeeds_prompt
@@ -198,6 +196,7 @@ def report(
         "attention": attention,
         "blocked_on": blocked_on,
         "title": title,
+        "person_idle": person_idle,
     }
     if model:
         body["model"] = model
@@ -207,10 +206,6 @@ def report(
         body["reply"] = reply
     if turn is not None:
         body["turn"] = turn
-    if person_idle:
-        # Only when true: a server older than the field refuses no report
-        # but this one.
-        body["person_idle"] = True
     if person_prompt_at:
         body["person_prompt_at"] = person_prompt_at
     with client(timeout=HOOK_TIMEOUT_S) as c:

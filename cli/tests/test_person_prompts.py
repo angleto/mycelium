@@ -12,15 +12,18 @@ from __future__ import annotations
 
 import io
 import json
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from mycelium_cli import agent_host, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.hosts import claude_code
 from mycelium_cli.hosts.claude_code import ADAPTER, person_prompt_at
+from mycelium_core.operations.sessions import SessionOpenIn, SessionReportIn
 
 
 @pytest.fixture(autouse=True)
@@ -165,9 +168,26 @@ def test_the_hook_sends_the_start_and_the_prompt_time(
     assert reports[-1]["person_prompt_at"] == "2026-12-21T05:00:00.000Z"
 
 
-def test_the_opening_sends_the_new_fields_only_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A server older than the fields refuses an opening that names them."""
-    sent: list[dict[str, Any]] = []
+@pytest.mark.parametrize(
+    ("model", "said"),
+    [
+        (SessionOpenIn, {"agent": "claude_code", "host_ref": "cc-1"}),
+        (SessionReportIn, {"session_id": str(uuid.uuid4()), "attention": "your_turn"}),
+    ],
+)
+def test_the_server_reads_past_a_field_it_does_not_know(
+    model: type[BaseModel], said: dict[str, Any]
+) -> None:
+    """What lets this CLI send each field to a server older than the field.
+    Seen failing with extra fields forbidden on the two models."""
+    known = model.model_validate(said)
+    assert model.model_validate({**said, "of_a_later_release": True}) == known
+
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The bodies the CLI posts, to a server that answers every one."""
+    bodies: list[dict[str, Any]] = []
 
     class _Resp:
         status_code = 200
@@ -183,11 +203,18 @@ def test_the_opening_sends_the_new_fields_only_when_set(monkeypatch: pytest.Monk
             return None
 
         def post(self, _path: str, json: dict[str, Any]) -> _Resp:
-            sent.append(json)
+            bodies.append(json)
             return _Resp()
 
     monkeypatch.setattr(sync, "client", lambda **_k: _Client())
     monkeypatch.setattr(sync, "get_json", lambda r: r.json())
+    return bodies
+
+
+def test_an_opening_says_every_time_how_it_began_and_what_its_host_reports(
+    sent: list[dict[str, Any]],
+) -> None:
+    """Seen failing on e0b92cb5: the two fields were left out when not set."""
     sync.open_session("cc-2", "/w", agent="codex")
     sync.open_session(
         "cc-3",
@@ -195,8 +222,16 @@ def test_the_opening_sends_the_new_fields_only_when_set(monkeypatch: pytest.Monk
         start=agent_host.StartSource.RESUME,
         reports_person_prompts=True,
     )
-    assert "start" not in sent[0] and "person_prompts_reported" not in sent[0]
+    assert sent[0]["start"] is None and sent[0]["person_prompts_reported"] is False
     assert sent[1]["start"] == "resume" and sent[1]["person_prompts_reported"] is True
+
+
+def test_a_report_says_every_time_whether_its_person_is_idle(sent: list[dict[str, Any]]) -> None:
+    """Seen failing on e0b92cb5: the field was left out when false."""
+    sync.open_session("cc-4", "/w", agent="claude_code")
+    sync.report("cc-4", "/w", "your_turn", None)
+    sync.report("cc-4", "/w", "your_turn", None, person_idle=True)
+    assert [body["person_idle"] for body in sent[1:]] == [False, True]
 
 
 @pytest.mark.parametrize(
