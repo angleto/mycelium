@@ -69,7 +69,7 @@ async def mfa_activate(
 ) -> MfaActivateOut:
     async with admin_session() as s:
         user = await get_user(s, user_id=user_id)
-        res = mfa_svc.activate(user=user, totp_code=body.totp_code)
+        res = await mfa_svc.activate(s, user=user, totp_code=body.totp_code)
     return MfaActivateOut(backup_codes=res.backup_codes, enabled_at=res.enabled_at)
 
 
@@ -80,5 +80,5 @@ async def mfa_disable(
 ) -> Response:
     async with admin_session() as s:
         user = await get_user(s, user_id=user_id)
-        mfa_svc.disable(user=user, code=body.code)
+        await mfa_svc.disable(s, user=user, code=body.code)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

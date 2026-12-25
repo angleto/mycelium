@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import DateTime, LargeBinary, SmallInteger, String, Text, text
+from sqlalchemy import BigInteger, DateTime, LargeBinary, SmallInteger, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -63,6 +63,9 @@ class User(UUIDPKMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     backup_codes_hash: Mapped[list[str] | None] = mapped_column(ARRAY(Text()), nullable=True)
+    # The 30-second step of the last TOTP accepted with this secret: a code of
+    # that step or of one before it is refused (``services/mfa.py``).
+    mfa_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     # Generated mycelium-QR avatar: a real, scannable vCard QR rendered as a
     # mycelial network (migration 0072). Bytes live in a DEFERRED column so

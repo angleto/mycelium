@@ -236,7 +236,9 @@ async def test_a_wrong_second_factor_counts_as_a_failure() -> None:
     async with admin_session() as s:
         secret = M.setup(user=await A.get_user(s, user_id=uid)).secret
     async with admin_session() as s:
-        M.activate(user=await A.get_user(s, user_id=uid), totp_code=pyotp.TOTP(secret).now())
+        await M.activate(
+            s, user=await A.get_user(s, user_id=uid), totp_code=pyotp.TOTP(secret).now()
+        )
     free = get_settings().auth_login_free_failures
     async with _client() as c:
         # The right password on /auth/login only says a second factor is due,

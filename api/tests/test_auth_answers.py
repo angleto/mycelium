@@ -190,10 +190,15 @@ async def _link(user_id: uuid.UUID, kind: type[EmailVerificationToken | Password
     return raw
 
 
-@pytest.mark.parametrize("secret", ["verification link", "reset link", "backup code"])
-async def test_a_secret_good_for_one_use_is_used_once(secret: str) -> None:
+@pytest.mark.parametrize(
+    "secret", ["verification link", "reset link", "backup code", "one-time code"]
+)
+async def test_a_secret_good_for_one_use_is_used_once(
+    secret: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Both requests were let in on 9d0e5dbe: two sessions from one link or one
     code, or two passwords, the last written being the account's."""
+    monkeypatch.setattr(mfa, "_step_now", lambda: 60_000_000)
     email, user_id = await _person()
     if secret == "verification link":
         path, token = "/auth/verify-email", await _link(user_id, EmailVerificationToken)
@@ -205,15 +210,44 @@ async def test_a_secret_good_for_one_use_is_used_once(secret: str) -> None:
         path = "/auth/login-mfa"
         async with admin_session() as s:
             user = await s.get_one(User, user_id)
-            seed = mfa.setup(user=user).secret
-            codes = mfa.activate(user=user, totp_code=pyotp.TOTP(seed).now()).backup_codes
-        bodies = [{"email": email, "password": _PASSWORD, "totp_code": codes[0]}] * 2
+            totp = pyotp.TOTP(mfa.setup(user=user).secret)
+            await s.flush()
+            first = totp.generate_otp(59_999_999)
+            backup = (await mfa.activate(s, user=user, totp_code=first)).backup_codes
+        code = backup[0] if secret == "backup code" else totp.generate_otp(60_000_000)
+        bodies = [{"email": email, "password": _PASSWORD, "totp_code": code}] * 2
     async with _client() as c, asyncio.TaskGroup() as group:
         async with _held(select(User).where(User.id == user_id)) as stopped:
             asked = [group.create_task(c.post(path, json=body)) for body in bodies]
             await stopped(2)
         codes_seen = sorted([(await task).status_code for task in asked])
     assert codes_seen[0] < 300 and codes_seen[1] == 401, codes_seen
+
+
+async def test_one_code_signs_in_or_disables_the_second_factor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same code, at the same instant, on the two routes that take one."""
+    monkeypatch.setattr(mfa, "_step_now", lambda: 60_000_000)
+    email, user_id = await _person()
+    token = (await auth.login(email=email, password=_PASSWORD)).access_token
+    async with admin_session() as s:
+        user = await s.get_one(User, user_id)
+        totp = pyotp.TOTP(mfa.setup(user=user).secret)
+        await s.flush()
+        await mfa.activate(s, user=user, totp_code=totp.generate_otp(59_999_999))
+    code = totp.generate_otp(60_000_000)
+    login = {"email": email, "password": _PASSWORD, "totp_code": code}
+    bearer = {"Authorization": f"Bearer {token}"}
+    async with _client() as c, asyncio.TaskGroup() as group:
+        async with _held(select(User).where(User.id == user_id)) as stopped:
+            asked = [
+                group.create_task(c.post("/auth/login-mfa", json=login)),
+                group.create_task(c.post("/mfa/disable", json={"code": code}, headers=bearer)),
+            ]
+            await stopped(2)
+        seen = sorted([(await task).status_code for task in asked])
+    assert seen[0] < 300 and seen[1] == 401, seen
 
 
 # ---- a body that cannot be repeated ---------------------------------------

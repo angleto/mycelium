@@ -14,9 +14,12 @@ from __future__ import annotations
 import datetime as dt
 import secrets
 import string
+import time
 from dataclasses import dataclass
 
 import pyotp
+from pyotp.utils import strings_equal
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.config import get_settings
 from mycelium_core.errors import AuthError, ConflictError, DomainError
@@ -27,7 +30,8 @@ from mycelium_core.security import hash_password, verify_password
 _ALPHABET = string.ascii_uppercase + string.digits
 _BACKUP_LEN = 8
 _BACKUP_COUNT = 10
-# TOTP verification window in 30s steps; 1 absorbs typical clock skew.
+_STEP_SECONDS = 30
+# TOTP verification window in steps; 1 absorbs typical clock skew.
 _TOTP_WINDOW = 1
 
 
@@ -35,13 +39,35 @@ def _gen_backup_code() -> str:
     return "".join(secrets.choice(_ALPHABET) for _ in range(_BACKUP_LEN))
 
 
-def verify_totp(secret: str | None, code: str) -> bool:
-    if not secret:
+def _step_now() -> int:
+    return int(time.time()) // _STEP_SECONDS
+
+
+async def _hold(session: AsyncSession, user: User) -> None:
+    """Read ``user`` again and hold it until the transaction ends: two requests
+    at once with one code both found it unused (measured on 9d0e5dbe)."""
+    await session.refresh(user, with_for_update={"key_share": True})
+
+
+def _accept_totp(user: User, code: str) -> bool:
+    """Accept a TOTP once. A code is good for its step and the ones beside it,
+    about 90 seconds, so whoever saw it typed could use it again after its
+    owner (RFC 6238, section 5.2). The steps before it are spent with it: the
+    clock of an authenticator does not go back. Every step is compared, spent
+    or not, so that the time does not tell a used code from a wrong one."""
+    if not user.mfa_secret:
         return False
-    code = (code or "").strip()
-    if not code:
+    totp, now = pyotp.TOTP(user.mfa_secret), _step_now()
+    matching = [
+        step
+        for step in range(now - _TOTP_WINDOW, now + _TOTP_WINDOW + 1)
+        if strings_equal(totp.generate_otp(step), code.strip())
+    ]
+    unspent = [s for s in matching if user.mfa_last_step is None or s > user.mfa_last_step]
+    if not unspent:
         return False
-    return bool(pyotp.TOTP(secret).verify(code, valid_window=_TOTP_WINDOW))
+    user.mfa_last_step = unspent[0]
+    return True
 
 
 def _consume_backup_code(user: User, code: str) -> bool:
@@ -58,12 +84,13 @@ def _consume_backup_code(user: User, code: str) -> bool:
     return False
 
 
-def verify_mfa_code(user: User, code: str) -> bool:
-    """A valid TOTP, or a backup code (consumed on match). The caller
-    must flush/commit so a consumed backup code is persisted."""
-    if verify_totp(user.mfa_secret, code):
-        return True
-    return _consume_backup_code(user, code)
+async def spend_code(session: AsyncSession, *, user: User, code: str) -> None:
+    """Let ``code``, a TOTP or a backup code, through once, or refuse it. The
+    refusal is one, whether the code is wrong or already used."""
+    await _hold(session, user)
+    if not (_accept_totp(user, code) or _consume_backup_code(user, code)):
+        raise AuthError(MessageCode.AUTH_INVALID_TOTP)
+    await session.flush()
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +130,7 @@ def setup(*, user: User) -> MfaSetup:
         raise ConflictError(MessageCode.AUTH_MFA_ALREADY_ENABLED)
     secret = pyotp.random_base32()
     user.mfa_secret = secret
+    user.mfa_last_step = None
     user.backup_codes_hash = None
     uri = pyotp.TOTP(secret).provisioning_uri(
         name=user.email, issuer_name=get_settings().mfa_issuer
@@ -110,12 +138,13 @@ def setup(*, user: User) -> MfaSetup:
     return MfaSetup(provisioning_uri=uri, secret=secret)
 
 
-def activate(*, user: User, totp_code: str) -> MfaActivated:
+async def activate(session: AsyncSession, *, user: User, totp_code: str) -> MfaActivated:
+    await _hold(session, user)
     if user.mfa_enabled_at is not None:
         raise ConflictError(MessageCode.AUTH_MFA_ALREADY_ENABLED)
     if user.mfa_secret is None:
         raise DomainError(MessageCode.AUTH_MFA_SETUP_REQUIRED)
-    if not verify_totp(user.mfa_secret, totp_code):
+    if not _accept_totp(user, totp_code):
         raise AuthError(MessageCode.AUTH_INVALID_TOTP)
     plain = [_gen_backup_code() for _ in range(_BACKUP_COUNT)]
     user.backup_codes_hash = [hash_password(c) for c in plain]
@@ -124,13 +153,13 @@ def activate(*, user: User, totp_code: str) -> MfaActivated:
     return MfaActivated(backup_codes=plain, enabled_at=enabled_at)
 
 
-def disable(*, user: User, code: str) -> None:
+async def disable(session: AsyncSession, *, user: User, code: str) -> None:
     """Disable MFA. Requires a currently-valid TOTP or backup code so a
     hijacked session cannot silently lower the account's security."""
     if user.mfa_enabled_at is None:
         raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
-    if not verify_mfa_code(user, code):
-        raise AuthError(MessageCode.AUTH_INVALID_TOTP)
+    await spend_code(session, user=user, code=code)
     user.mfa_secret = None
+    user.mfa_last_step = None
     user.mfa_enabled_at = None
     user.backup_codes_hash = None

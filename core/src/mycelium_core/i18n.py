@@ -1040,7 +1040,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_MFA_ALREADY_ENABLED: "MFA is already enabled",
         MessageCode.AUTH_MFA_NOT_ENABLED: "MFA is not enabled",
         MessageCode.AUTH_MFA_SETUP_REQUIRED: "MFA setup is required first",
-        MessageCode.AUTH_INVALID_TOTP: "Invalid authentication code",
+        MessageCode.AUTH_INVALID_TOTP: (
+            "Invalid authentication code. Each code works once: use the next one"
+        ),
         MessageCode.AUTH_TOKEN_REVOKED: "Token has been revoked",
         MessageCode.AUTH_RESET_TOKEN_INVALID: "Invalid or expired reset token",
         MessageCode.AUTH_VERIFICATION_TOKEN_INVALID: "Invalid or expired token",
@@ -3195,6 +3197,9 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.AUTH_INVALID_CREDENTIALS: (
             "Email o password sbagliata. Dopo una registrazione, conferma prima l'indirizzo"
+        ),
+        MessageCode.AUTH_INVALID_TOTP: (
+            "Codice non valido. Ogni codice vale una volta sola: usa il prossimo"
         ),
         MessageCode.AUTH_LOGIN_DELAYED: (
             "Troppi accessi falliti per questo indirizzo; riprova tra {retry_after} secondi"

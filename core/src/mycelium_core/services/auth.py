@@ -601,21 +601,16 @@ async def login_mfa(
     """Combined password + TOTP/backup-code login (used once MFA is
     active). Consuming a backup code is persisted. Opens its own sessions,
     one after the other: see :func:`_admit`."""
-    from mycelium_core.services.mfa import verify_mfa_code
+    from mycelium_core.services.mfa import spend_code
 
     admission = await _admit(email=email, device_token=device_token)
     async with admin_session() as session:
         user = await _authenticate(session, email=email, password=password)
         if user.mfa_enabled_at is None:
             raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
-        # Read again and held: of two logins at once with one backup code, both
-        # found it unused.
-        await session.refresh(user, with_for_update={"key_share": True})
-        if not verify_mfa_code(user, totp_code):
-            # Charged like a wrong password: the attempt was admitted before
-            # the password check and nothing below clears it.
-            raise AuthError(MessageCode.AUTH_INVALID_TOTP)
-        await session.flush()  # persist backup-code consumption, if any
+        # A refusal is charged like a wrong password: the attempt was admitted
+        # before the password check and nothing below clears it.
+        await spend_code(session, user=user, code=totp_code)
         return await _issue_password_login(
             session, user=user, admission=admission, terminal=terminal
         )
