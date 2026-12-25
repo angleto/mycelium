@@ -23132,16 +23132,10 @@ export interface components {
         };
         /** SignupOut */
         SignupOut: {
-            /**
-             * User Id
-             * Format: uuid
-             */
-            user_id: string;
-            /**
-             * Workspace Id
-             * Format: uuid
-             */
-            workspace_id: string;
+            /** User Id */
+            user_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Token */
             token?: string | null;
             /** Refresh Token */

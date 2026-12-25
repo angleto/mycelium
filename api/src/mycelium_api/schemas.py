@@ -92,10 +92,11 @@ class SignupIn(BaseModel):
 
 
 class SignupOut(BaseModel):
-    user_id: uuid.UUID
-    workspace_id: uuid.UUID
-    # None when email verification is required: the SPA shows a
-    # "check your email" state instead of logging the user in.
+    # All of it None when email verification is required: the SPA shows a "check
+    # your email" state instead of logging the user in, and the answer is the
+    # same for an address that already had an account.
+    user_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     token: str | None = None
     refresh_token: str | None = None
     email_verification_required: bool = False

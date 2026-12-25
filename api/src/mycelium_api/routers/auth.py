@@ -10,7 +10,17 @@ import datetime as dt
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 
 from mycelium_api.deps import _resolve_issuer_client_ip, current_claims, current_user
 from mycelium_api.schemas import (
@@ -64,7 +74,7 @@ def _throttled(route_class: AuthRouteClass) -> Any:
 
 
 @router.post("/signup", response_model=SignupOut, dependencies=[_throttled(AuthRouteClass.account)])
-async def signup_endpoint(body: SignupIn) -> SignupOut:
+async def signup_endpoint(body: SignupIn, after: BackgroundTasks) -> SignupOut:
     # Single-user prod can disable public self-service signup
     # (MYCELIUM_ALLOW_SIGNUP=false). The gate is HTTP-only: the bootstrap
     # (`python -m mycelium_core.bootstrap_admin`) and tests call the
@@ -74,13 +84,19 @@ async def signup_endpoint(body: SignupIn) -> SignupOut:
     # Personal-first: never force "create an organization". A personal
     # workspace is auto-provisioned; naming it is optional.
     workspace_name = body.workspace_name or body.display_name or "Personal"
-    result = await open_signup(email=body.email, password=body.password, org_name=workspace_name)
+    result = await open_signup(
+        email=body.email,
+        password=body.password,
+        org_name=workspace_name,
+        after=after.add_task,
+    )
+    if result is None:
+        return SignupOut(email_verification_required=True)
     return SignupOut(
         user_id=result.user_id,
         workspace_id=result.org_id,
         token=result.token,
         refresh_token=result.refresh_token,
-        email_verification_required=result.email_verification_required,
         device_token=result.device_token,
     )
 

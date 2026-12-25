@@ -47,6 +47,15 @@ class MessageCode(enum.StrEnum):
     AUTH_VERIFICATION_TOKEN_INVALID = "auth.verification_token_invalid"  # noqa: S105 (code, not a secret)
     AUTH_SIGNUP_DISABLED = "auth.signup_disabled"
     AUTH_RATE_LIMITED = "auth.rate_limited"
+    AUTH_ADDRESS_TAKEN = "auth.address_taken"
+    # The mails of signup, confirmation and password reset.
+    AUTH_MAIL_VERIFY_SUBJECT = "auth.mail.verify.subject"
+    AUTH_MAIL_VERIFY = "auth.mail.verify"
+    AUTH_MAIL_VERIFY_AGAIN = "auth.mail.verify_again"
+    AUTH_MAIL_RESET_SUBJECT = "auth.mail.reset.subject"
+    AUTH_MAIL_RESET = "auth.mail.reset"
+    AUTH_MAIL_KNOWN_SUBJECT = "auth.mail.known.subject"
+    AUTH_MAIL_KNOWN = "auth.mail.known"
     AUTH_DEVICE_CODE_INVALID = "auth.device_code_invalid"
     AUTH_DEVICE_PENDING = "auth.device_pending"
     AUTH_DEVICE_EXPIRED = "auth.device_expired"
@@ -1031,6 +1040,24 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_RESET_TOKEN_INVALID: "Invalid or expired reset token",
         MessageCode.AUTH_VERIFICATION_TOKEN_INVALID: "Invalid or expired token",
         MessageCode.AUTH_SIGNUP_DISABLED: "Public sign-up is disabled on this instance",
+        MessageCode.AUTH_ADDRESS_TAKEN: (
+            "This address already has an account: sign in, or choose a new password"
+        ),
+        MessageCode.AUTH_MAIL_VERIFY_SUBJECT: "Verify your email",
+        MessageCode.AUTH_MAIL_VERIFY: "Confirm your email: {url}",
+        MessageCode.AUTH_MAIL_VERIFY_AGAIN: (
+            "Someone signed up again with this address, whose account is still to be "
+            "confirmed.\n\nConfirm your email: {url}\n\nThe password is the one given the first "
+            "time. If you do not know it, or it was not you, choose a new one: {forgot}"
+        ),
+        MessageCode.AUTH_MAIL_RESET_SUBJECT: "Reset your password",
+        MessageCode.AUTH_MAIL_RESET: "Reset your password: {url} (valid {minutes} min)",
+        MessageCode.AUTH_MAIL_KNOWN_SUBJECT: "You already have an account",
+        MessageCode.AUTH_MAIL_KNOWN: (
+            "Someone signed up with this address, which already has an account. Nothing "
+            "has changed.\n\nSign in: {login}\nChoose a new password: {forgot}\n\nIf it was not "
+            "you, there is nothing to do."
+        ),
         MessageCode.AUTH_RATE_LIMITED: (
             "Too many requests from your network or for this address; retry later"
         ),
@@ -3043,6 +3070,24 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     "it": {
         MessageCode.CONFLICT_STALE_VERSION: (
             "È cambiato da quando è stato letto: rileggilo prima di scrivere."
+        ),
+        MessageCode.AUTH_ADDRESS_TAKEN: (
+            "Questo indirizzo ha già un account: accedi, oppure scegli una nuova password"
+        ),
+        MessageCode.AUTH_MAIL_VERIFY_SUBJECT: "Conferma il tuo indirizzo email",
+        MessageCode.AUTH_MAIL_VERIFY: "Conferma il tuo indirizzo email: {url}",
+        MessageCode.AUTH_MAIL_VERIFY_AGAIN: (
+            "Qualcuno si è registrato di nuovo con questo indirizzo, il cui account è ancora "
+            "da confermare.\n\nConferma il tuo indirizzo email: {url}\n\nLa password è quella "
+            "data la prima volta. Se non la conosci, o non eri tu, scegline una nuova: {forgot}"
+        ),
+        MessageCode.AUTH_MAIL_RESET_SUBJECT: "Reimposta la password",
+        MessageCode.AUTH_MAIL_RESET: "Reimposta la password: {url} (vale {minutes} minuti)",
+        MessageCode.AUTH_MAIL_KNOWN_SUBJECT: "Hai già un account",
+        MessageCode.AUTH_MAIL_KNOWN: (
+            "Qualcuno si è registrato con questo indirizzo, che ha già un account. Non è "
+            "cambiato niente.\n\nAccedi: {login}\nScegli una nuova password: {forgot}\n\nSe non "
+            "eri tu, non devi fare niente."
         ),
         MessageCode.EMAIL_ADDRESS_REFUSED: (
             "Il server di posta '{host}' non ha un indirizzo pubblico a cui collegarsi"

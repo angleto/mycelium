@@ -13,6 +13,8 @@ import json
 import os
 import re
 import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 os.environ["MYCELIUM_REQUIRE_EMAIL_VERIFICATION"] = "true"
 os.environ["MYCELIUM_FRONTEND_BASE_URL"] = os.environ.get(
@@ -31,11 +33,19 @@ class _Kept:
         self.links += re.findall(r"https?://\S+", message.body)
 
 
+async def _with_its_mail(ask: Callable[..., Awaitable[object]], **asked: str) -> None:
+    """Ask, then do what the request leaves for after its answer."""
+    left: list[tuple[Any, ...]] = []
+    await ask(**asked, after=lambda *work: left.append(work))
+    for run, *arguments in left:
+        await run(*arguments)
+
+
 async def main() -> dict[str, str]:
     kept = _Kept()
     set_mailer(kept)
     email, password = f"mailed-{uuid.uuid4().hex[:10]}@example.com", "First-password-1"
-    await auth.open_signup(email=email, password=password, org_name="Mailed")
+    await _with_its_mail(auth.open_signup, email=email, password=password, org_name="Mailed")
     await auth.request_password_reset(email=email)
     verify, reset = kept.links
     return {"email": email, "password": password, "verify": verify, "reset": reset}

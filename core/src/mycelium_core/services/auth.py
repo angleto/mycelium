@@ -18,9 +18,12 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import hashlib
+import logging
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
+from typing import Any
 
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -32,11 +35,12 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import (
     AuthError,
+    ConflictError,
     DomainError,
     ForbiddenError,
     NotFoundError,
 )
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.models.attachment import Attachment
 from mycelium_core.models.auth_tokens import (
     EmailVerificationToken,
@@ -50,6 +54,12 @@ from mycelium_core.services import actors as actors_svc
 from mycelium_core.services import auth_throttle
 from mycelium_core.services.mailer import OutboundEmail, get_mailer
 from mycelium_core.services.memberships import list_members
+
+_log = logging.getLogger(__name__)
+
+#: How a caller runs what must not delay its answer: a function and its
+#: arguments, awaited once the answer has left (``BackgroundTasks.add_task``).
+AfterAnswer = Callable[..., None]
 
 # Cosmetic discriminator on the raw refresh token. Lookup is by SHA-256
 # hash, so refresh tokens minted under the old "flow_rt_" brand keep
@@ -180,6 +190,10 @@ async def _provision_org(session: AsyncSession, *, name: str, user_id: uuid.UUID
     return uuid.UUID(str(result.scalar_one()))
 
 
+def _page(page: str) -> str:
+    return f"{get_settings().frontend_base_url.rstrip('/')}/{page}"
+
+
 def _mailed_link(page: str, raw: str) -> str:
     """The page, with the token in the fragment. A browser keeps the fragment to
     itself, so the token is in no access log on the way; the page sends it in
@@ -187,7 +201,19 @@ def _mailed_link(page: str, raw: str) -> str:
     return f"{get_settings().frontend_base_url.rstrip('/')}/{page}#token={raw}"
 
 
-async def _issue_verification(session: AsyncSession, *, user: User) -> None:
+async def _mail(user: User, subject: MessageCode, body: MessageCode, **params: str | int) -> None:
+    """One mail of this module, in the language the person reads Mycelium in."""
+    lang = user.language or DEFAULT_LOCALE
+    await get_mailer().send(
+        OutboundEmail(
+            to=user.email, subject=render(subject, lang), body=render(body, lang, **params)
+        )
+    )
+
+
+async def _issue_verification(
+    session: AsyncSession, *, user: User, body: MessageCode = MessageCode.AUTH_MAIL_VERIFY
+) -> None:
     s = get_settings()
     raw = secrets.token_urlsafe(32)
     expires = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=s.email_verification_ttl_seconds)
@@ -195,33 +221,89 @@ async def _issue_verification(session: AsyncSession, *, user: User) -> None:
         EmailVerificationToken(user_id=user.id, token_hash=_hash_token(raw), expires_at=expires)
     )
     await session.flush()
-    url = _mailed_link("verify-email", raw)
-    await get_mailer().send(
-        OutboundEmail(
-            to=user.email,
-            subject="Verify your email",
-            body=f"Confirm your email: {url}",
-        )
+    await _mail(
+        user,
+        MessageCode.AUTH_MAIL_VERIFY_SUBJECT,
+        body,
+        url=_mailed_link("verify-email", raw),
+        forgot=_page("forgot-password"),
     )
 
 
-async def open_signup(*, email: str, password: str, org_name: str) -> SignupResult:
-    """:func:`signup` for a caller nobody vouches for: the verification mail it
-    sends is charged to its recipient first. Opens its own sessions, one after
-    the other: the charge must not wait for a connection while this request
-    holds one."""
-    if get_settings().require_email_verification:
-        await auth_throttle.charge_recipient(email)
+async def _after_the_answer(what: str, work: Callable[..., Awaitable[None]], *args: Any) -> None:
+    """A failure once the caller has been answered has nobody to be told to but
+    the log. No address in it: only the kind of the failure."""
+    try:
+        await work(*args)
+    except Exception as exc:
+        _log.error("%s failed after the answer (%s)", what, type(exc).__name__)
+
+
+async def open_signup(
+    *, email: str, password: str, org_name: str, after: AfterAnswer
+) -> SignupResult | None:
+    """:func:`signup` for a caller nobody vouches for.
+
+    ``None`` where the address has to be confirmed first. The answer then says
+    nothing of the address, neither in its words nor by the time it takes: what
+    depends on it runs once the answer has left, through ``after``, and the mail
+    tells whoever reads that mailbox. Where nothing is confirmed a signup opens a
+    session, so the two cannot answer alike and a known address is refused.
+
+    Opens its own sessions, one after the other: the mail is charged to its
+    recipient first, and the charge must not wait for a connection while this
+    request holds one."""
+    if not get_settings().require_email_verification:
+        async with admin_session() as session:
+            return await signup(session, email=email, password=password, org_name=org_name)
+    await auth_throttle.charge_recipient(email)
+    after(_after_the_answer, "a signup", _signup_by_mail, email, password, org_name)
+    return None
+
+
+async def _signup_by_mail(email: str, password: str, org_name: str) -> None:
+    """The account and its confirmation link, or, for an address that has one, a
+    mail to its holder and nothing else: the password typed is not kept, or
+    anyone could set it."""
     async with admin_session() as session:
-        return await signup(session, email=email, password=password, org_name=org_name)
+        try:
+            await signup(session, email=email, password=password, org_name=org_name)
+            return
+        except ConflictError as exc:
+            if exc.code is not MessageCode.AUTH_ADDRESS_TAKEN:
+                raise
+        user = (await session.execute(select(User).where(User.email == email.lower()))).scalar_one()
+        if user.email_verified_at is None:
+            await _issue_verification(session, user=user, body=MessageCode.AUTH_MAIL_VERIFY_AGAIN)
+            return
+        await _mail(
+            user,
+            MessageCode.AUTH_MAIL_KNOWN_SUBJECT,
+            MessageCode.AUTH_MAIL_KNOWN,
+            login=_page("login"),
+            forgot=_page("forgot-password"),
+        )
+
+
+async def _insert_user(session: AsyncSession, *, email: str, password_hash: str) -> User | None:
+    """The new user, or None when the address has one. Of two signups at once
+    the second waits here for the first to end, and then sees its user."""
+    return (
+        await session.execute(
+            pg_insert(User)
+            .values(email=email, password_hash=password_hash)
+            .on_conflict_do_nothing(constraint="uq_users_email")
+            .returning(User)
+        )
+    ).scalar_one_or_none()
 
 
 async def signup(
     session: AsyncSession, *, email: str, password: str, org_name: str
 ) -> SignupResult:
-    user = User(email=email.lower(), password_hash=hash_password(password))
-    session.add(user)
-    await session.flush()  # populate user.id
+    user = await _insert_user(session, email=email.lower(), password_hash=hash_password(password))
+    if user is None:
+        raise ConflictError(MessageCode.AUTH_ADDRESS_TAKEN)
     # Mint the actor handle BEFORE provisioning the org. provision_organization
     # inserts the membership, which fires trg_sync_identity_on_membership_insert
     # (migration 0085) — that trigger only creates the identity row when
@@ -229,7 +311,7 @@ async def signup(
     # in the assignee picker (it sources users.handle) but unassignable
     # (lookup_by_handle queries the identities table) → DomainError on
     # self-assign.
-    await actors_svc.mint_user_handle(session, user_id=user.id, seed=email)
+    await actors_svc.mint_user_handle(session, user_id=user.id, seed=user.email)
     org_id = await _provision_org(session, name=org_name, user_id=user.id)
     require_verify = get_settings().require_email_verification
     token: str | None = None
@@ -602,13 +684,12 @@ async def _issue_password_reset(session: AsyncSession, *, user: User, ip: str | 
         )
     )
     await session.flush()
-    url = _mailed_link("reset-password", raw)
-    await get_mailer().send(
-        OutboundEmail(
-            to=user.email,
-            subject="Reset your password",
-            body=f"Reset your password: {url} (valid {s.password_reset_ttl_minutes} min)",
-        )
+    await _mail(
+        user,
+        MessageCode.AUTH_MAIL_RESET_SUBJECT,
+        MessageCode.AUTH_MAIL_RESET,
+        url=_mailed_link("reset-password", raw),
+        minutes=s.password_reset_ttl_minutes,
     )
 
 

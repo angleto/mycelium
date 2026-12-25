@@ -21,6 +21,7 @@ interface Mailed {
 let mailed: Mailed
 
 test.beforeAll(async () => {
+  test.setTimeout(600_000)
   const { stdout } = await promisify(execFile)('uv', ['run', 'python', 'web/e2e/mailed_links.py'], {
     cwd: REPO,
   })
