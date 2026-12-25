@@ -2266,12 +2266,16 @@ async def set_task_state(
 ) -> dict[str, Any]:
     """Transition a task to a workflow state (validated).
 
-    Pass the ``worker_id`` you took the task with. Two things follow from
-    it, and both are silent if you leave it out: a task somebody else
-    holds refuses the move, and moving a task you hold to a different
+    Pass the ``worker_id`` you took the task with: a model's move without one
+    is refused (``task.write.needs_worker``). A task somebody else holds
+    refuses the move, and moving a task you hold to a different
     state RELEASES your lease -- ``handoff`` to a working state, ``done``
     to a terminal one. After that you hold nothing, which is the point:
     the station you moved it to is somebody else's to pick up.
+
+    A move is checked against the workflow's table and against who closes,
+    never against the task's scope: an accepted move does not say that what
+    the task asks for was delivered. Read its points before you move it.
 
     A state with ``closes_work`` (``done``, ``wontfix``, ``duplicated``)
     closes the work, and an agent enters it only as the CHECKER: holding the
@@ -2280,6 +2284,9 @@ async def set_task_state(
     round (held the task outside a station since it was last reopened, or
     handed it into the station), and with no person as the task's verifier
     (``verifier_kind`` = user on ``get_task``: that person asked to check it).
+    A second worker of the author's session, a subagent the author launched
+    and a session that resumes from the author's handoff are the author too:
+    the server cannot see it, so it is yours not to close then.
     Write on the task what you measured, then move it. Your own finished
     work goes to the checking station instead; ``task.close_requires_check``
     says what is missing. The state may ask for more (``close_evidence`` on
@@ -6975,6 +6982,8 @@ async def create_note(
     ``index_scope`` is ``org`` (default) or ``none``, which keeps every
     part of the note out of the automatic search index -- not out of
     ``get_note``, and not out of the ``q=`` filter of ``list_notes``.
+    ``text`` is markdown, and a ``mermaid`` code block in it is drawn as its
+    diagram.
 
     Returns the note with the OUTLINE of its parts, not their bodies:
     you just sent the text, and handing it back would bill the same
@@ -7026,6 +7035,7 @@ async def add_note_part(
     ord: int | None = None,
 ) -> dict[str, Any]:
     """Append a markdown block to a note (task 7070a456 Phase 3).
+    A ``mermaid`` code block in it is drawn as its diagram.
     Pass ``ord`` to insert at a specific position; every part with
     ord >= value is shifted forward. Omit ``ord`` to land at the end.
     ``title`` names the block in the outline.

@@ -49,11 +49,18 @@ from mycelium_mcp.step_key_arg import with_step_key
 
 WORKER_ARG = "worker_id"
 
-# Short on purpose: it is published on every write tool, about 220 of them,
-# and a first wording of 240 bytes added 56,000 to the 176,863 bytes of the
-# registry's input schemas (this one, 33,000). The repair for a missing one is in the refusal
-# (``task.write.needs_worker``) and in the server instructions.
-WORKER_DOC = "Your worker_open id; this write is recorded as that worker's."
+# Short on purpose: it is published on every write tool that does not declare
+# the argument itself. It says what leaving it out does as well as what giving
+# it does (task 60235df3), because an optional argument reads as one that
+# changes nothing: point 6 of docs/adr/0115 refuses a model's write on a task or
+# on its comments, and any other write names the credential alone. The second
+# half took the registry's input schemas from 314,427 bytes to 334,098. The
+# repair for a missing one is in the refusal (``task.write.needs_worker``) and
+# in the server instructions.
+WORKER_DOC = (
+    "Your worker_open id, recorded with the write. Left out, a model's change to a task or "
+    "its comments is refused; any other write names no session."
+)
 
 #: The worker the current tool call named, for ``server._tenant``.
 _WORKER: ContextVar[uuid.UUID | None] = ContextVar("_WORKER", default=None)
