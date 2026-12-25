@@ -32,7 +32,6 @@ import re
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import bindparam, delete, func, or_, select, text
@@ -75,7 +74,7 @@ _EXTRACT_SYSTEM = (
     '"person|organization|project|place|product|event|concept|other"}], '
     '"relations": [{"subject": "<entity name>", "predicate": "<lower_snake_case>", '
     '"object": "<entity name>", "valid_from": "YYYY-MM-DD or null", '
-    '"valid_to": "YYYY-MM-DD or null", "confidence": 0.0}]}\n'
+    '"valid_to": "YYYY-MM-DD or null"}]}\n'
     "Rules: every relation's subject and object MUST also appear in entities. "
     "Use concise canonical entity names and a small consistent predicate "
     "vocabulary (e.g. works_at, located_in, part_of, member_of, knows, "
@@ -141,7 +140,6 @@ class FactView:
     object_name: str
     valid_from: datetime.datetime | None
     valid_to: datetime.datetime | None
-    confidence: Decimal | None
     review_state: str | None
 
 
@@ -183,16 +181,6 @@ def _parse_dt(value: Any) -> datetime.datetime | None:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=datetime.UTC)
-
-
-def _parse_confidence(value: Any) -> Decimal | None:
-    if value is None:
-        return None
-    try:
-        conf = Decimal(str(value))
-    except (InvalidOperation, ValueError, TypeError):
-        return None
-    return max(Decimal("0"), min(Decimal("1"), conf))
 
 
 async def _actor_identity_id(
@@ -289,7 +277,6 @@ async def add_fact(
     object_id: uuid.UUID,
     valid_from: datetime.datetime | None = None,
     valid_to: datetime.datetime | None = None,
-    confidence: Decimal | None = None,
     source_note_id: uuid.UUID | None = None,
     origin_model_id: str | None = None,
     review_state: str | None = None,
@@ -304,7 +291,7 @@ async def add_fact(
     superseded (closed) row no longer shadows a re-assertion of the same triple,
     and an explicitly-windowed historical fact is always inserted (never deduped
     against the live one). Use ``supersede_fact``/``invalidate_fact`` to change
-    an existing fact's window or confidence -- this is a pure get-or-create."""
+    an existing fact's window -- this is a pure get-or-create."""
     pred = normalize_predicate(predicate)
     if valid_from is not None and valid_to is not None and valid_to <= valid_from:
         # A zero-width / inverted window is invisible to every read (the half-open
@@ -332,7 +319,6 @@ async def add_fact(
         predicate=pred,
         valid_from=valid_from,
         valid_to=valid_to,
-        confidence=confidence,
         source_note_id=source_note_id,
         origin_model_id=origin_model_id,
         review_state=review_state,
@@ -575,7 +561,6 @@ async def _write_reading(
                 object_id=obj.id,
                 valid_from=valid_from,
                 valid_to=valid_to,
-                confidence=_parse_confidence(rel.get("confidence")),
                 source_note_id=note_id,
                 origin_model_id=reading.model_id,
                 review_state=_MODEL_REVIEW_STATE,
@@ -707,7 +692,6 @@ async def supersede_fact(
     predicate: str,
     object_id: uuid.UUID,
     valid_from: datetime.datetime | None = None,
-    confidence: Decimal | None = None,
     source_note_id: uuid.UUID | None = None,
     origin_model_id: str | None = None,
 ) -> tuple[KgEdge, KgEdge]:
@@ -742,7 +726,6 @@ async def supersede_fact(
         predicate=predicate,
         object_id=object_id,
         valid_from=cutover,
-        confidence=confidence,
         source_note_id=source_note_id,
         origin_model_id=origin_model_id,
         created_by=identity_id,
@@ -946,7 +929,6 @@ class ProposedFact:
     object_type: str
     valid_from: datetime.datetime | None
     valid_to: datetime.datetime | None
-    confidence: Decimal | None
     origin_model_id: str | None
     source_note_id: uuid.UUID | None
     source_note_title: str | None
@@ -1002,7 +984,6 @@ async def list_proposed_facts(
             object_type=o_.entity_type,
             valid_from=e.valid_from,
             valid_to=e.valid_to,
-            confidence=e.confidence,
             origin_model_id=e.origin_model_id,
             source_note_id=e.source_note_id,
             source_note_title=title,
@@ -1201,7 +1182,6 @@ def _fact_views(rows: Any) -> list[FactView]:
                 object_name=object_name,
                 valid_from=edge.valid_from,
                 valid_to=edge.valid_to,
-                confidence=edge.confidence,
                 review_state=edge.review_state,
             )
         )

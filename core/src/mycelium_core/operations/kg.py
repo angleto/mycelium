@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import datetime
 import uuid
-from decimal import Decimal
 
 from pydantic import BaseModel, Field
 
@@ -45,7 +44,6 @@ class KgProposedFact(BaseModel):
     object: KgEntityRef
     valid_from: datetime.datetime | None = None
     valid_to: datetime.datetime | None = None
-    confidence: Decimal | None = None
     origin_model_id: str | None = None
     source_note_id: uuid.UUID | None = None
     source_note_title: str | None = None
@@ -118,7 +116,6 @@ async def review_pending(ctx: OpCtx, p: KgReviewPendingIn) -> KgReviewPendingPag
                 object=KgEntityRef(id=f.object_id, name=f.object_name, type=f.object_type),
                 valid_from=f.valid_from,
                 valid_to=f.valid_to,
-                confidence=f.confidence,
                 origin_model_id=f.origin_model_id,
                 source_note_id=f.source_note_id,
                 source_note_title=f.source_note_title,

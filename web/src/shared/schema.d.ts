@@ -17629,8 +17629,6 @@ export interface components {
             valid_from?: string | null;
             /** Valid To */
             valid_to?: string | null;
-            /** Confidence */
-            confidence?: string | null;
             /** Origin Model Id */
             origin_model_id?: string | null;
             /** Source Note Id */

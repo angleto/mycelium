@@ -899,10 +899,9 @@ async def whoami(
                     "The text is either a FACT stating where and when it was verified, "
                     "or a LESSON written as 'cue: <the shape of situation it applies to> / "
                     "lesson: <a checkable operation naming the component> / "
-                    "evidence: <the observed contrast it rests on> / "
-                    "confidence: <high|medium|low, and why>'. No observed contrast, no "
-                    "entry. A fact recalled from another project, machine or date is a "
-                    "hypothesis to re-verify before acting on it."
+                    "evidence: <what was observed, where, and against which contrast>'. "
+                    "No observed contrast, no entry. A fact recalled from another project, "
+                    "machine or date is a hypothesis to re-verify before acting on it."
                 ),
             },
             "pointers": {
@@ -6272,7 +6271,6 @@ async def kg_neighbors(
                 "object": {"id": str(f.object_id), "name": f.object_name},
                 "valid_from": f.valid_from.isoformat() if f.valid_from else None,
                 "valid_to": f.valid_to.isoformat() if f.valid_to else None,
-                "confidence": float(f.confidence) if f.confidence is not None else None,
             }
             for f in facts
         ]

@@ -94,12 +94,16 @@ async def test_whoami_plain_principal_is_safe() -> None:
     assert isinstance(me["open_tasks"], list)
     # The hint carries the shape of an entry, not only the call (task 9f4a2fd9):
     # a fact says where and when it was verified, a lesson is cue / lesson /
-    # evidence / confidence, no observed contrast means no entry, and a recalled
-    # fact from elsewhere is a hypothesis. Observed failing against 59bc556b,
-    # whose hint was the bare call signature.
+    # evidence, no observed contrast means no entry, and a recalled fact from
+    # elsewhere is a hypothesis. Observed failing against 59bc556b, whose hint
+    # was the bare call signature.
     hint = me["memory_lane"]["write_hint"]
-    for part in ("FACT", "cue:", "lesson:", "evidence:", "confidence:", "no entry", "hypothesis"):
+    for part in ("FACT", "cue:", "lesson:", "evidence:", "No observed contrast", "hypothesis"):
         assert part in hint, part
+    # What the lesson rests on is what was seen, never how sure its author says
+    # they are (task e482a26c). Observed failing against 983e654b.
+    assert "what was observed, where" in hint
+    assert "confidence" not in hint
 
 
 async def test_whoami_recall_spans_every_project_and_labels_each_entry() -> None:

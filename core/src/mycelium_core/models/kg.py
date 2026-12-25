@@ -140,6 +140,10 @@ class KgEdge(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     # 'proposed' (autonomous, awaiting a person) | 'rejected' (a person turned it
     # down; also invalidated) | NULL/'approved' = effective.
     review_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # What the extracting model said of its own certainty, on facts read before
+    # task e482a26c. Nobody asks for it or shows it any more: a level a model
+    # declares and nobody calibrated reads as a measurement and is not one. The
+    # values stay, because a calibration against real outcomes needs them.
     confidence: Mapped[Decimal | None] = mapped_column(Numeric(4, 3), nullable=True)
     origin_model_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
