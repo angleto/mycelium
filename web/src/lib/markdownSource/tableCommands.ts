@@ -1,9 +1,8 @@
-import type { EditorState, Extension } from '@codemirror/state'
+import type { ChangeSpec, EditorState, Extension } from '@codemirror/state'
 import { Annotation, EditorSelection } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
-import { scanBlocks } from './blockScan'
-import { escapeCell, rowAlignments, splitRow } from './widgets'
+import { cellsOf, contentOf, tableAt, type Row, type Table } from './tables'
 
 // Editing a GFM table as source.
 //
@@ -28,90 +27,23 @@ import { escapeCell, rowAlignments, splitRow } from './widgets'
  *  annotation is one of these commands, and is let through whole. */
 export const tableEdit = Annotation.define<boolean>()
 
-type TableAt = { from: number; to: number; lines: string[] }
-
-/** The table the position sits in, if any. */
-export function tableAt(state: EditorState, pos: number): TableAt | null {
-  for (const b of scanBlocks(state.doc)) {
-    if (b.kind !== 'table') continue
-    if (pos < b.from || pos > b.to) continue
-    // Split on the DOCUMENT's separator: `sliceDoc` hands back CRLF for a
-    // CRLF body, and splitting that on `\n` leaves a `\r` on the end of every
-    // line -- which then travels into the cell text, into the measured widths
-    // and into everything rewritten from them.
-    return {
-      from: b.from,
-      to: b.to,
-      lines: state.sliceDoc(b.from, b.to).split(state.lineBreak),
-    }
-  }
-  return null
-}
-
-/** Cell boundaries of one row line, in document positions. Only the cells:
- *  the pipes themselves are not part of any of them. */
-function cellRanges(lineText: string, lineFrom: number): { from: number; to: number }[] {
-  const out: { from: number; to: number }[] = []
-  let escaped = false
-  // Skip a leading pipe, which delimits rather than opening a cell.
-  const lead = /^[ \t]*\|/.exec(lineText)
-  let i = lead ? lead[0].length : 0
-  let cellStart = i
-  for (; i < lineText.length; i += 1) {
-    const c = lineText[i]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (c === '\\') {
-      escaped = true
-      continue
-    }
-    if (c === '|') {
-      out.push({ from: lineFrom + cellStart, to: lineFrom + i })
-      cellStart = i + 1
-    }
-  }
-  // Trailing pipe already closed the last cell; otherwise the rest is one.
-  if (cellStart < lineText.length) {
-    out.push({ from: lineFrom + cellStart, to: lineFrom + lineText.length })
-  }
-  return out
-}
-
-/** Every cell of the table, in reading order, skipping the delimiter row. */
-function cellsOf(t: TableAt): { from: number; to: number }[] {
-  const out: { from: number; to: number }[] = []
-  let at = t.from
-  t.lines.forEach((text, i) => {
-    if (i !== 1) out.push(...cellRanges(text, at))
-    at += text.length + 1
-  })
-  return out
-}
-
 function moveCell(dir: 1 | -1) {
   return (view: EditorView): boolean => {
     const { state } = view
     const pos = state.selection.main.head
     const t = tableAt(state, pos)
     if (!t) return false
+    // From a pipe, or from the spaces after the last one, the next cell is the
+    // first that starts after the caret and the previous the last that ends
+    // before it.
     const cells = cellsOf(t)
-    if (!cells.length) return false
-    let idx = cells.findIndex((c) => pos >= c.from && pos <= c.to)
-    if (idx < 0) idx = dir > 0 ? -1 : cells.length
-    const next = idx + dir
-    if (next < 0 || next >= cells.length) return false
-    const cell = cells[next]
+    const cell =
+      dir > 0 ? cells.find((c) => c.from > pos) : cells.filter((c) => c.to < pos).pop()
+    if (!cell) return false
     // Select the cell's content (trimmed), so typing replaces it -- the one
     // grid affordance worth keeping, and it needs no reformatting to work.
-    const text = state.sliceDoc(cell.from, cell.to)
-    const lead = /^[ \t]*/.exec(text)?.[0].length ?? 0
-    const trail = /[ \t]*$/.exec(text)?.[0].length ?? 0
-    view.dispatch({
-      selection: EditorSelection.range(cell.from + lead, cell.to - trail),
-      scrollIntoView: true,
-    })
+    const { from, to } = contentOf(state, cell)
+    view.dispatch({ selection: EditorSelection.range(from, to), scrollIntoView: true })
     return true
   }
 }
@@ -119,24 +51,32 @@ function moveCell(dir: 1 | -1) {
 export const nextCell = moveCell(1)
 export const prevCell = moveCell(-1)
 
-function columnCount(delimiterLine: string): number {
-  return splitRow(delimiterLine).length
+/** What a line of the table starts with before its first pipe: the marks of
+ *  the quote or the indentation of the list item it is in. The delimiter row
+ *  says it, being never the line that holds a list item's own marker. */
+function prefixOf(state: EditorState, t: Table): string {
+  return state.sliceDoc(state.doc.lineAt(t.delim.from).from, t.delim.from)
 }
 
-export function addRowAfter(view: EditorView): boolean {
+/** An empty row under the caret's, with the caret in its column `col` when one
+ *  is asked for. */
+export function insertRowAfter(view: EditorView, col?: number): boolean {
   const { state } = view
   const pos = state.selection.main.head
   const t = tableAt(state, pos)
   if (!t) return false
-  const cols = columnCount(t.lines[1] ?? '')
-  const line = state.doc.lineAt(pos)
   // Never above the delimiter row: a row inserted there would become the
   // header separator and the table would lose its shape.
-  const headerEnd = state.doc.lineAt(t.from).number + 1
-  const at = Math.max(line.number, headerEnd)
-  const insertAfter = state.doc.line(at).to
+  const from = Math.max(state.doc.lineAt(pos).to, t.delim.to)
+  const lead = state.lineBreak + prefixOf(state, t) + '|'
+  const cell = '  |'
+  // After the pipe that opens the column and the space that pads it.
+  const caret = col === undefined ? null : Math.min(col, t.align.length - 1)
   view.dispatch({
-    changes: { from: insertAfter, insert: state.lineBreak + '|' + '  |'.repeat(cols) },
+    changes: { from, insert: lead + cell.repeat(t.align.length) },
+    ...(caret === null
+      ? {}
+      : { selection: { anchor: from + lead.length + caret * cell.length + 1 } }),
     userEvent: 'input.format',
     annotations: tableEdit.of(true),
     scrollIntoView: true,
@@ -145,24 +85,28 @@ export function addRowAfter(view: EditorView): boolean {
   return true
 }
 
+export function addRowAfter(view: EditorView): boolean {
+  return insertRowAfter(view)
+}
+
 export function addColumnAfter(view: EditorView): boolean {
   const { state } = view
   const t = tableAt(state, state.selection.main.head)
   if (!t) return false
-  const changes: { from: number; to: number; insert: string }[] = []
-  let at = t.from
-  t.lines.forEach((text, i) => {
-    const trimmed = text.replace(/[ \t]+$/, '')
-    // A row that does not already end with a pipe gets one, so appending a
-    // cell cannot merge into the last existing one.
-    const base = trimmed.endsWith('|') ? trimmed : trimmed + ' |'
-    changes.push({
-      from: at,
-      to: at + text.length,
-      insert: base + (i === 1 ? ' --- |' : '   |'),
-    })
-    at += text.length + 1
-  })
+  // Written after what each row holds, and nothing else is: the spaces that
+  // follow the last pipe stay. A row that no pipe closes gets one first, so the
+  // new cell cannot merge into its last one.
+  const append = (line: { from: number; to: number }, closed: boolean, cell: string) => {
+    const text = state.sliceDoc(line.from, line.to)
+    const at = line.from + text.replace(/[ \t]+$/, '').length
+    return { from: at, insert: (closed ? '' : ' |') + cell }
+  }
+  const delim = state.sliceDoc(t.delim.from, t.delim.to)
+  const changes: ChangeSpec[] = [
+    append(t.header, t.header.closed, '   |'),
+    append(t.delim, /\|[ \t]*$/.test(delim), ' --- |'),
+    ...t.body.map((r) => append(r, r.closed, '   |')),
+  ]
   view.dispatch({
     changes,
     userEvent: 'input.format',
@@ -179,6 +123,10 @@ export function deleteTable(view: EditorView): boolean {
   if (!t) return false
   const firstLine = state.doc.lineAt(t.from).number
   const lastLine = state.doc.lineAt(t.to).number
+  // Its whole lines go, unless the first one also holds the mark of the quote
+  // or the list item the table is in, which stays.
+  const alone = !state.sliceDoc(t.header.line, t.from).trim()
+  const from = alone ? t.header.line : t.from
   let to = Math.min(state.doc.length, state.doc.line(lastLine).to + 1)
   // A table sitting between two blank lines leaves one blank line behind if
   // only its own lines go: the separator above and the separator below would
@@ -190,8 +138,9 @@ export function deleteTable(view: EditorView): boolean {
   if (blankAbove && blankBelow) {
     to = Math.min(state.doc.length, state.doc.line(lastLine + 1).to + 1)
   }
+  if (!alone) to = t.to
   view.dispatch({
-    changes: { from: t.from, to },
+    changes: { from, to },
     userEvent: 'delete',
     annotations: tableEdit.of(true),
   })
@@ -210,45 +159,53 @@ export function formatTable(view: EditorView): boolean {
   const { state } = view
   const t = tableAt(state, state.selection.main.head)
   if (!t) return false
-  // ESCAPED cells throughout: `splitRow` unescapes `\|` so a cell reads as
-  // its text, and joining that back with ` | ` would separate on a pipe the
-  // author had escaped -- the row gains a cell, the last one is destroyed,
-  // and the widths would have been measured on the wrong strings too.
-  const rows = t.lines.map((l, i) => (i === 1 ? null : splitRow(l).map(escapeCell)))
-  const align = rowAlignments(t.lines[1] ?? '')
-  const cols = Math.max(...rows.map((r) => r?.length ?? 0), align.length)
+  // Each cell is the stretch of source it is, escapes included: a cell read as
+  // its text would have to be escaped again to be written back, and the row
+  // would gain a cell wherever the two did not match.
+  const texts = (r: Row) =>
+    r.cells.map((c) => {
+      const inner = contentOf(state, c)
+      return state.sliceDoc(inner.from, inner.to)
+    })
+  const rows = [t.header, ...t.body].map((r) => ({ at: r, cells: texts(r) }))
+  // The table has the columns its delimiter row gives it. A row may hold more
+  // cells, which the read view does not draw: they keep their place, and no
+  // other row is widened to them, because a header with more cells than the
+  // delimiter row is not a table any more.
+  const { align } = t
   // A column is as wide as its widest cell OR its delimiter, whichever is
   // larger: `:---` is four characters, so a column of one-character cells
   // whose width was capped at three would leave the delimiter row sticking
   // out and the whole point of re-padding lost.
   const delimWidth = (a: (typeof align)[number]) => 3 + (a === 'center' ? 2 : a ? 1 : 0)
   const width: number[] = []
-  for (let c = 0; c < cols; c += 1) {
-    let w = delimWidth(align[c] ?? null)
-    for (const r of rows) w = Math.max(w, r?.[c]?.length ?? 0)
+  for (let c = 0; c < align.length; c += 1) {
+    let w = delimWidth(align[c])
+    for (const r of rows) w = Math.max(w, r.cells[c]?.length ?? 0)
     width.push(w)
   }
-  const pad = (s: string, c: number) => s + ' '.repeat(Math.max(0, width[c] - s.length))
-  const out = t.lines.map((_l, i) => {
-    if (i === 1) {
-      const cells = align.map((a, c) => {
-        const dashes = '-'.repeat(Math.max(3, width[c] - (a === 'center' ? 2 : a ? 1 : 0)))
-        if (a === 'center') return `:${dashes}:`
-        if (a === 'right') return `${dashes}:`
-        if (a === 'left') return `:${dashes}`
-        return dashes
-      })
-      return '| ' + cells.join(' | ') + ' |'
-    }
-    const cells = rows[i] ?? []
-    return (
-      '| ' +
-      Array.from({ length: cols }, (_v, c) => pad(cells[c] ?? '', c)).join(' | ') +
-      ' |'
-    )
+  const pad = (s: string, c: number) => s.padEnd(width[c] ?? 0)
+  const dashes = align.map((a, c) => {
+    const run = '-'.repeat(Math.max(3, width[c] - (a === 'center' ? 2 : a ? 1 : 0)))
+    if (a === 'center') return `:${run}:`
+    if (a === 'right') return `${run}:`
+    if (a === 'left') return `:${run}`
+    return run
   })
+  const line = (cells: string[]) => '| ' + cells.join(' | ') + ' |'
   view.dispatch({
-    changes: { from: t.from, to: t.to, insert: out.join(state.lineBreak) },
+    changes: [
+      { from: t.delim.from, to: t.delim.to, insert: line(dashes) },
+      ...rows.map((r) => ({
+        from: r.at.from,
+        to: r.at.to,
+        insert: line(
+          Array.from({ length: Math.max(align.length, r.cells.length) }, (_v, c) =>
+            pad(r.cells[c] ?? '', c),
+          ),
+        ),
+      })),
+    ],
     userEvent: 'input.format',
     annotations: tableEdit.of(true),
   })

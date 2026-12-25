@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { EditorView, runScopeHandlers } from '@codemirror/view'
-import { forceParsing } from '@codemirror/language'
+import { forceParsing, syntaxTree } from '@codemirror/language'
 import { undo } from '@codemirror/commands'
 import { markdownSourceExtensions } from './extensions'
 import { setMarkdownMode, type MarkdownMode } from './mode'
 import { addColumnAfter, nextCell } from './tableCommands'
-import { cellText, gridsOf, rowOf } from './tableGrid'
+import { cellText, gridsOf } from './tableGrid'
 
 // The table of the visual view is a grid you write in (task 93e55255): its
 // lines stay in the editor, drawn as columns, and a keystroke changes one
@@ -148,6 +148,96 @@ describe('a keystroke changes one cell and nothing else', () => {
   it('leaves a pipe its author escaped by hand alone', () => {
     expect(cellText('|', '\\')).toBe('|')
     expect(cellText('a|b', '')).toBe('a\\|b')
+    // Two backslashes are one, written: the pipe after them is not escaped.
+    expect(cellText('|', '\\\\')).toBe('\\|')
+  })
+
+  it('writes what is typed as it is typed where no grid is drawn', () => {
+    // Seen failing: each was taken for a table by the look of its lines, and
+    // the pipe was saved as `\\|`.
+    for (const src of [
+      'costs a | b\n---\n\nfine\n',
+      '| a | b |\n| --- | --- | --- |\n\nfine\n',
+      '<div>\n| a | b |\n| --- | --- |\n</div>\n',
+      '- | a | b |\n  | --- | --- |\n',
+    ]) {
+      const view = open(src)
+      // Counted before the keystroke: the pipe itself may complete a table, as
+      // it does for the header that was a column short of its delimiter row.
+      const drawn = view.contentDOM.querySelectorAll('.cm-md-trow').length
+      const at = src.indexOf('b')
+      type(view, at, at, '|')
+      expect(view.state.sliceDoc()).toBe(src.slice(0, at) + '|' + src.slice(at))
+      expect(drawn).toBe(0)
+    }
+  })
+
+  // Seen failing with the tables read from the tree alone: a parse that ran
+  // out of time left the note with no table for the length of a keystroke, and
+  // the next pipe split the row. Found by a run on a loaded machine.
+  it('guards the table and draws it while the parser has no time to read it', () => {
+    const src = TABLE + '\n| c |\n| --- |\n| 5 |\n'
+    const view = open(src)
+    // Each look at the clock is a second later than the last.
+    let clock = Date.now()
+    const now = vi.spyOn(Date, 'now').mockImplementation(() => (clock += 1000))
+    try {
+      const at = src.indexOf('1 |') + 1
+      type(view, at, at, '|')
+      expect(syntaxTree(view.state).length).toBeLessThan(view.state.doc.length)
+      type(view, at + 2, at + 2, '|')
+      type(view, at + 4, at + 4, 'x\ny', 'input.paste')
+      expect(key(view, 'Enter')).toBe(true)
+      const doc = view.state.sliceDoc()
+      expect(doc).toBe(src.replace('| 1 | 2 |', '| 1\\|\\|x y | 2 |'))
+      expect(rowTexts(view)).toHaveLength(5)
+      // The one below, which no edit touched, has moved with the text.
+      const five = doc.indexOf('5')
+      type(view, five, five, '|')
+      expect(view.state.sliceDoc()).toBe(doc.replace('| 5 |', '| \\|5 |'))
+    } finally {
+      now.mockRestore()
+    }
+    forceParsing(view, view.state.doc.length, 5_000)
+    expect(rowTexts(view)).toHaveLength(5)
+  })
+
+  it('keeps a cell apart from the next one when a backslash ends it', () => {
+    const src = '|a|b|\n|---|---|\n|1|2|\n'
+    const view = open(src)
+    const at = src.indexOf('1') + 1
+    type(view, at, at, '\\')
+    expect(view.state.sliceDoc()).toBe(src.replace('|1|', '|1\\ |'))
+    // The caret is right after it, so a pipe typed next is the escaped one.
+    expect(view.state.selection.main.head).toBe(at + 1)
+    type(view, at + 1, at + 1, '|')
+    expect(view.state.sliceDoc()).toBe(src.replace('|1|', '|1\\| |'))
+  })
+
+  it('refuses to take the backslash off an escaped pipe', () => {
+    const src = '| a | b |\n| --- | --- |\n| x\\|y | 2 |\n'
+    const view = open(src)
+    const at = src.indexOf('\\')
+    type(view, at, at + 1, '', 'delete.backward')
+    expect(view.state.sliceDoc()).toBe(src)
+    // Nor escapes that backslash, which would free the pipe as well.
+    type(view, at, at, '\\')
+    expect(view.state.sliceDoc()).toBe(src)
+  })
+
+  it('keeps an emptied cell of a row written without outer pipes', () => {
+    // Seen failing: the row lost the cell, and what was typed next went into
+    // the one beside it.
+    const src = 'a | b\n--- | ---\n1 | 2\n'
+    const view = open(src)
+    const two = src.indexOf('2')
+    type(view, two, two + 1, '', 'delete.backward')
+    type(view, view.state.selection.main.head, view.state.selection.main.head, '9')
+    expect(view.state.sliceDoc()).toBe('a | b\n--- | ---\n1 | 9 |\n')
+    const one = src.indexOf('1')
+    type(view, one, one + 1, '', 'delete.backward')
+    type(view, view.state.selection.main.head, view.state.selection.main.head, '7')
+    expect(view.state.sliceDoc()).toBe('a | b\n--- | ---\n|7 | 9 |\n')
   })
 
   it('refuses to delete a pipe, a row break or the delimiter row', () => {
@@ -338,14 +428,14 @@ describe('every row of a table is laid out on one column template', () => {
 
 describe('cutting a row', () => {
   it('honours escapes and optional outer pipes', () => {
-    const cells = (t: string) => rowOf(t, 0).cells.map((c) => t.slice(c.from, c.to))
-    expect(cells('| a | b \\| c |')).toEqual([' a ', ' b \\| c '])
-    expect(cells('a | b')).toEqual(['a ', ' b'])
-    expect(cells('  | a |  ')).toEqual([' a '])
-    expect(rowOf('  | a |  ', 0).outside).toEqual([
-      { from: 0, to: 2 },
-      { from: 7, to: 9 },
-    ])
+    const src = '| a | b \\| c |\na | b\n  | a |  \n'.split('\n')
+    const view = open(`${src[0]}\n| --- | --- |\n${src[1]}\n${src[2]}\n`)
+    const [g] = gridsOf(view.state)
+    const cells = (r: number) =>
+      [g.header, ...g.body][r].cells.map((c) => view.state.sliceDoc(c.from, c.to))
+    expect(cells(0)).toEqual([' a ', ' b \\| c '])
+    expect(cells(1)).toEqual(['a ', ' b'])
+    expect(cells(2)).toEqual([' a '])
   })
 })
 

@@ -1,16 +1,23 @@
 import { StateField, type EditorState, type Text } from '@codemirror/state'
 
-// Where the block-level constructs are, found by scanning LINES rather than
-// by walking the syntax tree.
+// Where the fences and the `$$` blocks are, found by scanning LINES rather
+// than by walking the syntax tree.
 //
 // That is a deliberate choice, not a shortcut. CodeMirror time-slices
 // parsing, so `syntaxTree(state)` is only guaranteed over the viewport, and a
 // block widget declares `block: true`, which means it determines the height
 // of the lines it replaces. Deriving block widgets from a viewport-limited
 // tree makes the document's total height change as parsing catches up, and
-// the scroll position jumps under the reader. Every construct here is
-// line-anchored and unambiguous from the line text alone, so an O(lines)
-// scan over the whole document costs less than the bug it avoids.
+// the scroll position jumps under the reader. Both constructs here become
+// widgets of any height and are line-anchored, so an O(lines) scan over the
+// whole document costs less than the bug it avoids.
+//
+// Tables (tables.ts) and setext headings (blockPreview.ts) are not here: they
+// are drawn over their own lines, with one line folded away, and whether a
+// line is one of them is NOT in the line. `costs a | b` over `---` is a
+// heading, a delimiter row with a column too many makes a paragraph, and the
+// same lines in a `<div>` are text. A scan read all three as tables, and the
+// grid's guard then wrote into them (task cb9d19ad).
 //
 // Inline constructs still come from the tree (livePreview.ts), where the
 // viewport limit is exactly right: an inline decoration that is missing
@@ -28,28 +35,9 @@ export type ScannedBlock =
       contentTo: number
     }
   | { kind: 'math'; from: number; to: number; tex: string }
-  | { kind: 'table'; from: number; to: number }
-  | {
-      kind: 'setext'
-      /** The heading text line. */
-      from: number
-      /** End of the underline line. */
-      to: number
-      level: 1 | 2
-      /** Start of the underline line, i.e. what has to be folded away. */
-      underlineFrom: number
-    }
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const MATH_OPEN = /^ {0,3}\$\$/
-const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/
-// A GFM delimiter row: pipes, dashes, colons and spaces, with at least one
-// dash. `| --- | :-: |`, `---|---`, `|:--|--:|`.
-const TABLE_DELIM = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
-
-function isBlank(text: string): boolean {
-  return text.trim() === ''
-}
 
 /**
  * Every block-level construct in `doc`, in document order, non-overlapping.
@@ -115,8 +103,10 @@ export function scanBlocks(doc: Text): ScannedBlock[] {
           continue
         }
       }
+      // What follows an opening `$$` holds no `$`, or it opens nothing: a table
+      // row that starts with a formula, `$$x$$ | 2`, is not a block.
       let close = -1
-      for (let m = n + 1; m <= total; m += 1) {
+      for (let m = n + 1; m <= total && !afterOpen.includes('$'); m += 1) {
         if (doc.line(m).text.trimEnd().endsWith('$$')) {
           close = m
           break
@@ -136,41 +126,6 @@ export function scanBlocks(doc: Text): ScannedBlock[] {
           tex: parts.join('\n').trim(),
         })
         n = close + 1
-        continue
-      }
-    }
-
-    // A table needs its delimiter row on the NEXT line; without it a row of
-    // pipes is just a paragraph.
-    if (text.includes('|') && n + 1 <= total && TABLE_DELIM.test(doc.line(n + 1).text)) {
-      let last = n + 1
-      for (let m = n + 2; m <= total; m += 1) {
-        const t = doc.line(m).text
-        if (isBlank(t) || !t.includes('|')) break
-        last = m
-      }
-      out.push({ kind: 'table', from: line.from, to: doc.line(last).to })
-      n = last + 1
-      continue
-    }
-
-    // A setext underline can only follow a paragraph line, so the previous
-    // line has to exist, be non-blank, and not have been eaten by a block
-    // above (which the `continue`s guarantee: we only reach here line by
-    // line through ordinary paragraph text).
-    const setext = SETEXT.exec(text)
-    if (setext && n > 1) {
-      const prev = doc.line(n - 1)
-      const prevConsumed = out.some((b) => b.to >= prev.from)
-      if (!isBlank(prev.text) && !prevConsumed && !TABLE_DELIM.test(prev.text)) {
-        out.push({
-          kind: 'setext',
-          from: prev.from,
-          to: line.to,
-          level: setext[1][0] === '=' ? 1 : 2,
-          underlineFrom: line.from,
-        })
-        n += 1
         continue
       }
     }

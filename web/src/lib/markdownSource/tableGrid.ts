@@ -4,17 +4,23 @@ import {
   Prec,
   StateField,
   Transaction,
-  type ChangeSpec,
   type Extension,
   type Range,
   type TransactionSpec,
 } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, WidgetType, keymap } from '@codemirror/view'
 import { syntaxTree } from '@codemirror/language'
-import { blocksOf, scannedBlocks } from './blockScan'
 import { overlaps, revealedRanges } from './reveal'
-import { addRowAfter, tableEdit } from './tableCommands'
-import { rowAlignments } from './widgets'
+import { insertRowAfter, tableEdit } from './tableCommands'
+import {
+    contentOf,
+  keepsRow,
+  tablesAfter,
+  tablesOf,
+  type Cell,
+  type Row,
+  type Table,
+} from './tables'
 
 // A GFM table in the visual view, as a grid you write in (task 93e55255,
 // ADR-0098).
@@ -58,83 +64,10 @@ import { rowAlignments } from './widgets'
 // a change with no user event at all, which is a programmatic one (an
 // external update of the body), not a keystroke.
 
-type Cell = { from: number; to: number }
-
-type Row = {
-  from: number
-  to: number
-  cells: Cell[]
-  /** Positions of the unescaped pipes. */
-  pipes: number[]
-  /** Leading and trailing whitespace outside the outer pipes. */
-  outside: Cell[]
-}
-
-export type Grid = {
-  from: number
-  to: number
-  header: Row
-  delim: { from: number; to: number }
-  body: Row[]
-  align: ('left' | 'center' | 'right' | null)[]
+export type Grid = Table & {
   /** Per column, the length of its widest cell in characters, at least 3
    *  and at most MAX_WIDTH: the column's share of the table's width. */
   widths: number[]
-}
-
-/** One row line, cut at its unescaped pipes. A backslash escapes the next
- *  character, as in tableCommands.ts' `cellRanges`, so `\|` stays inside
- *  its cell. */
-export function rowOf(text: string, from: number): Row {
-  const pipes: number[] = []
-  let escaped = false
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text[i]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (c === '\\') {
-      escaped = true
-      continue
-    }
-    if (c === '|') pipes.push(from + i)
-  }
-  const to = from + text.length
-  const lead = /^[ \t]*/.exec(text)?.[0].length ?? 0
-  const trail = /[ \t]*$/.exec(text)?.[0].length ?? 0
-  const startsWithPipe = pipes.length > 0 && pipes[0] === from + lead
-  const endsWithPipe = pipes.length > 0 && pipes[pipes.length - 1] === to - trail - 1
-  const cells: Cell[] = []
-  const outside: Cell[] = []
-  // The stretches between separators. A leading pipe opens the row rather
-  // than closing an empty cell, and a trailing one closes it.
-  const bounds = [startsWithPipe ? pipes[0] + 1 : from]
-  const inner = pipes.filter(
-    (_p, i) => !(startsWithPipe && i === 0) && !(endsWithPipe && i === pipes.length - 1),
-  )
-  for (const p of inner) {
-    bounds.push(p)
-    bounds.push(p + 1)
-  }
-  bounds.push(endsWithPipe ? pipes[pipes.length - 1] : to)
-  for (let i = 0; i + 1 < bounds.length; i += 2) cells.push({ from: bounds[i], to: bounds[i + 1] })
-  if (startsWithPipe && lead > 0) outside.push({ from, to: from + lead })
-  if (endsWithPipe && trail > 0) outside.push({ from: to - trail, to })
-  return { from, to, cells, pipes, outside }
-}
-
-/** The trimmed text of a cell: what the reader sees of it. */
-function inner(state: EditorState, c: Cell): Cell {
-  const text = state.sliceDoc(c.from, c.to)
-  const lead = /^[ \t]*/.exec(text)?.[0].length ?? 0
-  const trail = /[ \t]*$/.exec(text)?.[0].length ?? 0
-  if (lead >= text.length) {
-    // An empty cell: the caret goes after its first space, inside it.
-    const at = c.from + Math.min(1, text.length)
-    return { from: at, to: at }
-  }
-  return { from: c.from + lead, to: c.to - trail }
 }
 
 const MAX_WIDTH = 40
@@ -190,40 +123,32 @@ function pipeTrack(row: Row, p: number): number {
   return 2 * row.cells.filter((c) => c.to <= p).length + 1
 }
 
-/** Every table of the document, cut into rows and cells. */
+/** Every table the visual view can draw as a grid. */
 export function gridsOf(state: EditorState): Grid[] {
-  const out: Grid[] = []
-  for (const b of blocksOf(state)) {
-    if (b.kind !== 'table') continue
-    const first = state.doc.lineAt(b.from)
-    const last = state.doc.lineAt(b.to)
-    if (last.number < first.number + 1) continue
-    const delimLine = state.doc.line(first.number + 1)
-    const header = rowOf(first.text, first.from)
-    const body: Row[] = []
-    for (let n = first.number + 2; n <= last.number; n += 1) {
-      const line = state.doc.line(n)
-      body.push(rowOf(line.text, line.from))
-    }
-    const align = rowAlignments(delimLine.text)
+  return state.field(gridField, false)?.grids ?? measured(state, tablesOf(state))
+}
+
+function measured(state: EditorState, tables: Table[]): Grid[] {
+  return tables.map((t) => {
     const widths: number[] = []
-    for (const row of [header, ...body]) {
+    for (const row of [t.header, ...t.body]) {
       row.cells.forEach((c, i) => {
-        const t = inner(state, c)
-        widths[i] = Math.min(MAX_WIDTH, Math.max(widths[i] ?? 3, t.to - t.from))
+        const inner = contentOf(state, c)
+        widths[i] = Math.min(MAX_WIDTH, Math.max(widths[i] ?? 3, inner.to - inner.from))
       })
     }
-    out.push({
-      from: b.from,
-      to: b.to,
-      header,
-      delim: { from: delimLine.from, to: delimLine.to },
-      body,
-      align,
-      widths,
-    })
-  }
-  return out
+    return { ...t, widths }
+  })
+}
+
+/** The whitespace of a row's line outside its cells: the indentation, and
+ *  what follows the pipe that closes it. */
+function outside(row: Row): Cell[] {
+  const end = row.closed ? row.pipes[row.pipes.length - 1] + 1 : row.to
+  return [
+    { from: row.line, to: row.from },
+    { from: end, to: row.to },
+  ].filter((o) => o.to > o.from)
 }
 
 /** The grid and cell a position is in, edges included. */
@@ -232,11 +157,11 @@ export function cellAt(
   pos: number,
 ): { grid: Grid; row: number; col: number; cell: Cell } | null {
   for (const grid of grids) {
-    if (pos < grid.from || pos > grid.to) continue
+    if (pos < grid.header.line || pos > grid.to) continue
     const rows = [grid.header, ...grid.body]
     for (let r = 0; r < rows.length; r += 1) {
       const row = rows[r]
-      if (pos < row.from || pos > row.to) continue
+      if (pos < row.line || pos > row.to) continue
       const col = row.cells.findIndex((c) => pos >= c.from && pos <= c.to)
       if (col >= 0) return { grid, row: r, col, cell: row.cells[col] }
     }
@@ -310,8 +235,7 @@ function revealsTable(state: EditorState, g: Grid): boolean {
   })
 }
 
-function build(state: EditorState, previous?: Grid[]): Built {
-  const grids = previous ?? gridsOf(state)
+function build(state: EditorState, grids: Grid[]): Built {
   const drawn = grids.filter((g) => !revealsTable(state, g))
   const revealed = revealedRanges(state)
   const deco: Range<Decoration>[] = []
@@ -326,10 +250,10 @@ function build(state: EditorState, previous?: Grid[]): Built {
       if (r === rows.length - 1) classes.push('cm-md-trow--last')
       deco.push(
         Decoration.line({ class: classes.join(' '), attributes: { style: template } }).range(
-          row.from,
+          row.line,
         ),
       )
-      for (const o of row.outside) {
+      for (const o of outside(row)) {
         deco.push(hidden.range(o.from, o.to))
         atomic.push(hidden.range(o.from, o.to))
       }
@@ -378,9 +302,13 @@ function build(state: EditorState, previous?: Grid[]): Built {
 }
 
 const gridField = StateField.define<Built>({
-  create: (state) => build(state),
+  create: (state) => build(state, measured(state, tablesOf(state))),
   update(value, tr) {
-    if (tr.docChanged) return build(tr.state)
+    // The tables come from the syntax tree, which also grows on its own as the
+    // background parse goes through a long note.
+    if (tr.docChanged || syntaxTree(tr.state) !== syntaxTree(tr.startState)) {
+      return build(tr.state, measured(tr.state, tablesAfter(value.grids, tr)))
+    }
     // The selection decides only which escaped pipes show their backslash:
     // the cut of the tables is the same.
     if (tr.selection) return build(tr.state, value.grids)
@@ -406,27 +334,75 @@ function protectedRanges(state: EditorState, g: Grid): Cell[] {
   const rows = [g.header, ...g.body]
   for (const row of rows) {
     for (const p of row.pipes) out.push({ from: p, to: p + 1 })
-    out.push(...row.outside)
+    out.push(...outside(row))
   }
   out.push({ from: g.header.to, to: g.delim.to })
-  for (const row of g.body) out.push({ from: row.from - 1, to: row.from })
-  if (g.from > 0) out.push({ from: g.from - 1, to: g.from })
+  for (const row of g.body) out.push({ from: row.line - 1, to: row.line })
+  if (g.header.line > 0) out.push({ from: g.header.line - 1, to: g.header.line })
   if (g.to < state.doc.length) out.push({ from: g.to, to: g.to + 1 })
   return out
 }
 
-/** A line break or an unescaped pipe written into a cell, made into what a
- *  cell can hold: a space, and `\|`. `before` is the character in front of
- *  the insertion, so a pipe typed right after a backslash the author wrote
- *  is left as the escape they meant. */
+/** A line break or a bare pipe written into a cell, made into what a cell can
+ *  hold: a space, and `\\|`. `before` is the cell's text in front of the
+ *  insertion: a pipe typed right after a backslash the author wrote is left as
+ *  the escape they meant, and one typed after a backslash that is itself
+ *  escaped is not. */
 export function cellText(text: string, before: string): string {
   let out = ''
-  let prev = before
+  let escaped = (/\\*$/.exec(before)?.[0].length ?? 0) % 2 === 1
   for (const ch of text.replace(/\r\n?|\n/g, ' ')) {
-    out += ch === '|' && prev !== '\\' ? '\\|' : ch
-    prev = ch
+    out += ch === '|' && !escaped ? '\\|' : ch
+    escaped = !escaped && ch === '\\'
   }
   return out
+}
+
+type Edit = { from: number; to: number; insert: string }
+
+/**
+ * The edits one cell takes, written so that it stays the one cell it is, with
+ * the caret after what was typed; null when no writing of them does.
+ *
+ * What the pipes around a cell separate is decided by the characters next to
+ * them, so an edit can move a cell's edge without touching a pipe. A backslash
+ * left at the end of a cell escapes the pipe that closes it, and the cell takes
+ * in the next one: a space keeps the two apart. The first or the last cell of a
+ * row written without its outer pipes leaves, once empty, a row that starts or
+ * ends with a separator, which then reads as an outer pipe; and a `-` typed
+ * there starts a list and ends the table: such a cell gets the pipe it lacks.
+ *
+ * A pipe that loses its backslash, or whose backslash is escaped, becomes a
+ * separator whatever is written around it. Like a deleted pipe, that edit is
+ * refused.
+ */
+function editCell(state: EditorState, grid: Grid, row: Row, cell: Cell, edits: Edit[]) {
+  const out: Edit[] = []
+  let content = ''
+  let at = cell.from
+  for (const e of edits) {
+    content += state.sliceDoc(at, e.from)
+    const insert = cellText(e.insert, content)
+    out.push({ ...e, insert })
+    content += insert
+    at = e.to
+  }
+  const caret = cell.from + content.length
+  content += state.sliceDoc(at, cell.to)
+  const col = row.cells.indexOf(cell)
+  const before = state.sliceDoc(row.from, cell.from)
+  const after = state.sliceDoc(cell.to, row.to)
+  const opens = row.pipes.includes(cell.from - 1) ? [''] : ['', '|']
+  const closes = row.pipes.includes(cell.to) ? ['', ' '] : ['', ' |']
+  for (const close of closes) {
+    for (const open of opens) {
+      if (!keepsRow(state, grid, row, col, before + open + content + close + after)) continue
+      if (open) out.unshift({ from: cell.from, to: cell.from, insert: open })
+      if (close) out.push({ from: cell.to, to: cell.to, insert: close })
+      return { out, caret: caret + open.length }
+    }
+  }
+  return null
 }
 
 function guard(tr: Transaction): Transaction | TransactionSpec | readonly TransactionSpec[] {
@@ -438,56 +414,57 @@ function guard(tr: Transaction): Transaction | TransactionSpec | readonly Transa
   const grids = state.field(gridField, false)?.drawn ?? gridsOf(state)
   if (!grids.length) return tr
   let reject = false
-  let rewrote = false
-  let caret: number | null = null
-  const specs: ChangeSpec[] = []
+  let asked = 0
+  const written: Edit[] = []
+  const inCells = new Map<Cell, { grid: Grid; row: Row; edits: Edit[] }>()
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    const text = inserted.toString()
-    const g = grids.find((x) => fromA <= x.to + 1 && toA >= x.from - 1)
+    const edit = { from: fromA, to: toA, insert: inserted.toString() }
+    asked += 1
+    const g = grids.find((x) => fromA <= x.to + 1 && toA >= x.header.line - 1)
     if (!g || (fromA <= g.from && toA >= g.to)) {
-      specs.push({ from: fromA, to: toA, insert: text })
+      written.push(edit)
       return
     }
     if (toA > fromA && protectedRanges(state, g).some((p) => fromA < p.to && toA > p.from)) {
       reject = true
       return
     }
-    if (fromA < g.from || fromA > g.to) {
+    if (fromA < g.header.line || fromA > g.to) {
       // On the far side of the line break before or after the table.
-      specs.push({ from: fromA, to: toA, insert: text })
+      written.push(edit)
       return
     }
-    const where = cellAt([g], fromA)
-    if (!where && toA === fromA) {
+    const row = [g.header, ...g.body].find((r) => fromA >= r.line && fromA <= r.to)
+    let cell = row?.cells.find((c) => fromA >= c.from && fromA <= c.to)
+    if (row && !cell && toA === fromA) {
       // The caret before a row's leading pipe or after its trailing one
       // (Home, End): what is typed goes into the nearest cell, as it reads.
-      const rows = [g.header, ...g.body]
-      const r = rows.findIndex((row) => fromA >= row.from && fromA <= row.to)
-      const row = rows[r]
-      if (row?.cells.length) {
-        const first = fromA <= (row.pipes[0] ?? row.from)
-        const col = first ? 0 : row.cells.length - 1
-        const t = inner(state, row.cells[col])
-        const at = first ? t.from : t.to
-        const fixed = cellText(text, at > 0 ? state.sliceDoc(at - 1, at) : '')
-        specs.push({ from: at, insert: fixed })
-        caret = at + fixed.length
-        rewrote = true
-        return
-      }
+      const first = fromA <= (row.pipes[0] ?? row.from)
+      cell = row.cells[first ? 0 : row.cells.length - 1]
+      const t = contentOf(state, cell)
+      edit.from = edit.to = first ? t.from : t.to
     }
-    if (!where || toA > where.cell.to) {
+    if (!row || !cell || edit.to > cell.to) {
       reject = true
       return
     }
-    const fixed = cellText(text, fromA > 0 ? state.sliceDoc(fromA - 1, fromA) : '')
-    if (fixed !== text) rewrote = true
-    specs.push({ from: fromA, to: toA, insert: fixed })
+    const known = inCells.get(cell)
+    if (known) known.edits.push(edit)
+    else inCells.set(cell, { grid: g, row, edits: [edit] })
   })
   if (reject) return []
-  if (!rewrote) return tr
-  const changes = state.changes(specs)
-  const single = specs.length === 1 && state.selection.ranges.length === 1
+  let caret: number | null = null
+  for (const [cell, { grid, row, edits }] of inCells) {
+    const fixed = editCell(state, grid, row, cell, edits)
+    if (!fixed) return []
+    written.push(...fixed.out)
+    caret = fixed.caret
+  }
+  const changes = state.changes(written)
+  // Nothing had to be written another way: what was asked goes through as it
+  // is, with its own selection and annotations.
+  if (!inCells.size || changes.apply(state.doc).eq(tr.newDoc)) return tr
+  const single = asked === 1 && state.selection.ranges.length === 1
   return {
     changes,
     selection:
@@ -499,13 +476,9 @@ function guard(tr: Transaction): Transaction | TransactionSpec | readonly Transa
 
 // ----------------------------------------------------------- the keyboard
 
-function grids(view: EditorView): Grid[] {
-  return view.state.field(gridField, false)?.grids ?? gridsOf(view.state)
-}
-
 function caretIn(view: EditorView, row: Row, col: number, offset: number): void {
   const cell = row.cells[Math.min(col, row.cells.length - 1)]
-  const t = inner(view.state, cell)
+  const t = contentOf(view.state, cell)
   view.dispatch({
     selection: EditorSelection.cursor(Math.min(t.from + offset, t.to)),
     scrollIntoView: true,
@@ -518,10 +491,10 @@ function verticalMove(dir: 1 | -1) {
   return (view: EditorView): boolean => {
     const sel = view.state.selection.main
     if (!sel.empty) return false
-    const where = cellAt(grids(view), sel.head)
+    const where = cellAt(gridsOf(view.state), sel.head)
     if (!where) return false
     const { grid, row, col } = where
-    const t = inner(view.state, where.cell)
+    const t = contentOf(view.state, where.cell)
     // A cell that wraps is several lines tall: Up and Down go through its
     // lines first, as in a paragraph, and leave the cell from its first or
     // its last one.
@@ -559,8 +532,8 @@ function leave(view: EditorView, grid: Grid, dir: 1 | -1): boolean {
     })
     return true
   }
-  if (grid.from > 0) {
-    view.dispatch({ selection: { anchor: state.doc.lineAt(grid.from - 1).to }, scrollIntoView: true })
+  if (grid.header.line > 0) {
+    view.dispatch({ selection: { anchor: grid.header.line - 1 }, scrollIntoView: true })
     return true
   }
   view.dispatch({
@@ -576,7 +549,7 @@ function leave(view: EditorView, grid: Grid, dir: 1 | -1): boolean {
 /** Enter in a cell: the cell below, and a new row past the last one. */
 function enterInCell(view: EditorView): boolean {
   const sel = view.state.selection.main
-  const where = cellAt(grids(view), sel.head)
+  const where = cellAt(gridsOf(view.state), sel.head)
   if (!where) return false
   const { grid, row, col } = where
   const rows = [grid.header, ...grid.body]
@@ -584,14 +557,7 @@ function enterInCell(view: EditorView): boolean {
     caretIn(view, rows[row + 1], col, 0)
     return true
   }
-  addRowAfter(view)
-  // The new row is the line after the old last one; its leading pipe is no
-  // cell, so the grid is found by where it starts and the row by its line.
-  const fresh = grids(view).find((g) => g.from === grid.from)
-  const line = view.state.doc.lineAt(grid.to + 1)
-  const added = fresh?.body.find((r) => r.from === line.from)
-  if (added) caretIn(view, added, col, 0)
-  return true
+  return insertRowAfter(view, col)
 }
 
 // ----------------------------------------------------------- links
@@ -623,7 +589,6 @@ function openLinkInCell(event: MouseEvent, view: EditorView): boolean {
  */
 export function tableGrid(): Extension {
   return [
-    scannedBlocks,
     gridField,
     EditorState.transactionFilter.of(guard),
     EditorView.domEventHandlers({ mousedown: openLinkInCell }),

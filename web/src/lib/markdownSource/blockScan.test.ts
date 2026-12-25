@@ -82,58 +82,17 @@ describe('math blocks', () => {
   it('ignores an unclosed $$', () => {
     expect(scan('$$\nmai chiuso\n')).toEqual([])
   })
-})
 
-describe('tables', () => {
-  it('needs a delimiter row on the next line', () => {
-    expect(scan('| a | b |\ntesto\n')).toEqual([])
-  })
-
-  it('spans header, delimiter and every consecutive row', () => {
-    const src = 'prima\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\ndopo\n'
-    const [b] = scan(src)
-    expect(b.kind).toBe('table')
-    expect(slice(src, b)).toBe('| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |')
-  })
-
-  it('accepts padded and aligned delimiter rows', () => {
-    for (const delim of ['|---|---|', '| :-- | --: |', '| :-: | --- |', '--- | ---']) {
-      const src = `| a | b |\n${delim}\n| 1 | 2 |\n`
-      const [b] = scan(src)
-      expect(b?.kind, delim).toBe('table')
-    }
+  it('is not opened by a line that starts with a formula', () => {
+    // A table row without its outer pipes; the `$$` further down is what a
+    // scan that opened here would have swallowed everything up to.
+    expect(scan('a | b\n--- | ---\n$$x$$ | 2\n\ntesto $$y$$\n')).toEqual([])
   })
 })
 
-describe('setext headings', () => {
-  it('finds an = underline after a paragraph line', () => {
-    const src = 'Titolo\n======\n\ntesto\n'
-    const [b] = scan(src)
-    expect(b.kind).toBe('setext')
-    if (b.kind === 'setext') {
-      expect(b.level).toBe(1)
-      expect(src.slice(b.underlineFrom, b.to)).toBe('======')
-    }
-  })
-
-  it('finds a - underline, which CommonMark reads as an h2 not a rule', () => {
-    const src = 'Sottotitolo\n-----------\n\ntesto\n'
-    const [b] = scan(src)
-    expect(b.kind).toBe('setext')
-    if (b.kind === 'setext') expect(b.level).toBe(2)
-  })
-
-  it('does not fire on a thematic break after a blank line', () => {
-    expect(scan('testo\n\n---\n\naltro\n')).toEqual([])
-  })
-
-  it('does not fire on a table delimiter row', () => {
-    const blocks = scan('| a | b |\n| --- | --- |\n| 1 | 2 |\n')
-    expect(blocks.map((b) => b.kind)).toEqual(['table'])
-  })
-
-  it('does not fire inside a blockquote, where the line is not all dashes', () => {
-    expect(scan('> testo\n> ---\n')).toEqual([])
+describe('what is not decided by a line', () => {
+  it('leaves tables and setext headings to the parser', () => {
+    expect(scan('| a | b |\n| --- | --- |\n| 1 | 2 |\n\nTitolo\n======\n')).toEqual([])
   })
 })
 

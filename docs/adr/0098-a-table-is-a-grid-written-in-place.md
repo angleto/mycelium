@@ -118,8 +118,8 @@ Limits, stated where people will find them (`docs/markdown-syntax.md`):
   the same reveal every other construct does, on a bigger construct;
 - a table wider than the editor does not scroll sideways: its columns share
   the width and its cells wrap inside them;
-- a table inside a blockquote or a list item is not a grid (the block scanner
-  does not find it) and stays source, as before.
+- a table inside a blockquote or a list item is not a grid and stays source,
+  as before. Tab and the table buttons work on it.
 
 ## Amendment (2026-12-06): why a row is a grid
 
@@ -149,6 +149,32 @@ Rejected while amending: sizing the tracks from the cells' rendered widths.
 It needs a measure pass after every layout and a second write of every row,
 and the rows would disagree for a frame on every keystroke; a share computed
 from the source is the same on every row before anything is drawn.
+
+## Amendment (2026-12-25): one reading of a table
+
+What the grid took for a table was not what the read view draws. A regular
+expression per line found the tables and three functions cut their rows, and
+where they disagreed with the reader the text changed (task cb9d19ad): a `|`
+typed in the heading `costs a | b` was saved as `\|`, Tab stopped on the spaces
+after the last pipe and refused what was typed there, and re-aligning
+`| a \\| b |` wrote its two cells back as one.
+
+The tables and their cells now come from the editor's syntax tree
+(`tables.ts`), for the grid, the guard, Tab and the table commands alike, and
+the editor's parser reads a table by the read view's rule (`gfmTable.ts`)
+rather than by its library's, which took the whole table for a heading when a
+`---` followed it and for a paragraph when spaces followed the delimiter row.
+`tables.agreement.test.ts` holds the two readings together over the shared
+corpus and over the cases that separated them.
+
+The guard asks the parser too. An edit that touches no pipe can still move a
+cell's edge: a backslash typed at the end of a cell escapes the pipe that
+closes it, and the first or last cell of a row written without its outer pipes
+takes its separator with it once it is empty. The row as it would be saved is
+parsed under its header, and when its other cells are not the ones they were
+the cell gets the space or the outer pipe that keeps it apart, or the edit is
+refused. The same test makes six kinds of edit at every offset of every cell of
+the corpus and reads each result with the read view's parser.
 
 ## Alternatives rejected
 

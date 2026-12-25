@@ -268,64 +268,6 @@ export class TaskBoxWidget extends WidgetType {
   }
 }
 
-/** Split a GFM table row into cells, honouring `\|` escapes.
- *  An unescaped pipe separates; `\|` is a literal pipe inside a cell. This
- *  is the case the tiptap serializer got wrong (it unescaped the pipe and
- *  the row gained a cell, destroying the last one). */
-export function splitRow(line: string): string[] {
-  const cells: string[] = []
-  let cur = ''
-  let i = 0
-  // Leading and trailing pipes are optional delimiters, not empty cells.
-  let s = line.trim()
-  if (s.startsWith('|')) s = s.slice(1)
-  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1)
-  while (i < s.length) {
-    const c = s[i]
-    if (c === '\\' && s[i + 1] === '|') {
-      cur += '|'
-      i += 2
-      continue
-    }
-    if (c === '|') {
-      cells.push(cur.trim())
-      cur = ''
-      i += 1
-      continue
-    }
-    cur += c
-    i += 1
-  }
-  cells.push(cur.trim())
-  return cells
-}
-
-/**
- * The inverse of `splitRow`'s unescaping.
- *
- * `splitRow` turns `\|` into a literal `|` so a cell reads as its text. Any
- * path that JOINS cells back into a row has to undo that, or the pipe
- * separates and the row silently gains a cell: `| a \| b | escaped |`
- * becomes a three-cell row against a two-column delimiter and the last cell
- * is destroyed. That is precisely the corruption the retired serializer
- * shipped (see the note at the top of tableCommands.ts).
- */
-export function escapeCell(cell: string): string {
-  return cell.replace(/\|/g, '\\|')
-}
-
-/** Column alignments from a GFM delimiter row. */
-export function rowAlignments(delim: string): ('left' | 'center' | 'right' | null)[] {
-  return splitRow(delim).map((c) => {
-    const left = c.startsWith(':')
-    const right = c.endsWith(':')
-    if (left && right) return 'center'
-    if (right) return 'right'
-    if (left) return 'left'
-    return null
-  })
-}
-
 /**
  * An `![alt](src "title")` embed, as the image.
  *

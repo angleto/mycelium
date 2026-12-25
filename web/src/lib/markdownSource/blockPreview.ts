@@ -1,3 +1,4 @@
+import { syntaxTree } from '@codemirror/language'
 import { StateField, type EditorState, type Extension, type Range } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView } from '@codemirror/view'
 import { blocksOf, scannedBlocks } from './blockScan'
@@ -77,16 +78,22 @@ function build(state: EditorState): DecorationSet {
       )
       continue
     }
+  }
 
-    // A table is not replaced at all: it is a grid you write in, drawn over
-    // its own lines by tableGrid.ts.
+  // A table is not replaced at all: it is a grid you write in, drawn over its
+  // own lines by tableGrid.ts.
 
-    // setext: fold the underline INTO the heading by replacing the newline
-    // before it as well, so the two source lines render as one heading line
-    // instead of a heading followed by a blank.
-    if (b.kind === 'setext' && !shown && b.underlineFrom > 0) {
-      out.push(Decoration.replace({}).range(b.underlineFrom - 1, b.to))
-    }
+  // setext: fold the underline INTO the heading by replacing the newline
+  // before it as well, so the two source lines render as one heading line
+  // instead of a heading followed by a blank. Read from the tree, as the
+  // heading's own style is (livePreview.ts): `---` under a list item or a
+  // table row is a rule, and the line above it does not say which it is.
+  for (let n = syntaxTree(state).topNode.firstChild; n; n = n.nextSibling) {
+    if (!n.name.startsWith('SetextHeading') || overlaps(revealed, n.from, n.to)) continue
+    const mark = n.getChild('HeaderMark')
+    if (!mark) continue
+    const line = state.doc.lineAt(mark.from)
+    out.push(Decoration.replace({}).range(line.from - 1, line.to))
   }
 
   return Decoration.set(out, true)
@@ -97,8 +104,9 @@ const blockField = StateField.define<DecorationSet>({
   update(deco, tr) {
     // Nothing that can change what is previewed: keep the set as is. Its
     // positions are still valid because neither the document nor the
-    // selection moved.
-    if (!tr.docChanged && !tr.selection) return deco
+    // selection moved, and the parser has read no further.
+    const parsed = syntaxTree(tr.state) !== syntaxTree(tr.startState)
+    if (!tr.docChanged && !tr.selection && !parsed) return deco
     return build(tr.state)
   },
   provide: (f) => EditorView.decorations.from(f),

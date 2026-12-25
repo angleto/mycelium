@@ -2,8 +2,9 @@ import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { commonmarkLanguage, markdown } from '@codemirror/lang-markdown'
-import { GFM } from '@lezer/markdown'
+import { Autolink, Strikethrough, TaskList } from '@lezer/markdown'
 import { lineSepFor } from './lineSep'
+import { gfmTable } from './gfmTable'
 import { inlineMath } from './inlineMath'
 import { attachmentRetain } from './attachmentRetain'
 import { tableKeymap } from './tableCommands'
@@ -62,12 +63,15 @@ export function markdownSourceExtensions(opts: SourceOptions): Extension[] {
     // ``<sup>`` are interpreted anywhere in Mycelium, so completing arbitrary
     // HTML tags would be an invitation to write text that stays literal.
     //
+    // The four parts of GFM are listed one by one because tables are read by
+    // ``gfmTable``, which has the read view's rule and not the library's.
+    //
     // ``inlineMath`` is the one addition, and for the opposite reason: the
     // reader DOES typeset ``$x$`` (remark-math), so an editor that did not
     // parse it would show raw TeX where the reader shows a formula.
     markdown({
       base: commonmarkLanguage,
-      extensions: [GFM, inlineMath],
+      extensions: [gfmTable, TaskList, Strikethrough, Autolink, inlineMath],
       completeHTMLTags: false,
     }),
     // The presentation: which preview layers exist, and which typography.

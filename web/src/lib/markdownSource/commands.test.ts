@@ -16,8 +16,7 @@ import {
   toggleTaskList,
   toggleWrap,
 } from './commands'
-import { addColumnAfter, addRowAfter, deleteTable, formatTable, nextCell } from './tableCommands'
-import { splitRow } from './widgets'
+import { addColumnAfter, addRowAfter, deleteTable, formatTable, nextCell, prevCell } from './tableCommands'
 import { hasMixedLineEndings } from './lineSep'
 
 // Every toolbar command is now a total function from (source, selection) to
@@ -416,18 +415,82 @@ describe('tables', () => {
   })
 
   it('formatTable keeps an ESCAPED pipe escaped', () => {
-    // `splitRow` unescapes `\|` so a cell reads as its text; joining that
-    // back with ` | ` separated on it, the row gained a cell against a
-    // two-column delimiter, and the last cell was destroyed. That is the
-    // corruption the retired serializer shipped, reached from a button.
+    // A cell read as its text and joined back with ` | ` separated on the
+    // unescaped pipe, the row gained a cell against a two-column delimiter,
+    // and the last cell was destroyed. That is the corruption the retired
+    // serializer shipped, reached from a button.
     const src = String.raw`| pipe | note |` + '\n| --- | --- |\n' + String.raw`| a \| b | escaped |` + '\n'
     const { doc } = run(src.replace('| pipe', '| pi«»pe'), formatTable)
     const rows = doc.split('\n')
-    expect(splitRow(rows[2])).toEqual(['a | b', 'escaped'])
-    expect(rows[2]).toContain(String.raw`a \| b`)
+    expect(rows[2]).toBe(String.raw`| a \| b | escaped |`)
     // Idempotent: reformatting the reformatted table changes nothing.
     const twice = run(doc.replace('| pipe', '| pi«»pe'), formatTable).doc
     expect(twice).toBe(doc)
+  })
+
+  it('Tab never stops on a cell the row does not have', () => {
+    // Seen failing: the spaces after the last pipe were a stop of their own,
+    // selected but not shown, and what was typed there was refused.
+    const view = open('| a | «b» |  \n| --- | --- |  \n| 1 | 2 |  \n| 3 | 4 |\n')
+    const seen: string[] = []
+    const selected = () => {
+      const { from, to } = view.state.selection.main
+      return view.state.sliceDoc(from, to)
+    }
+    while (nextCell(view)) seen.push(selected())
+    expect(seen).toEqual(['1', '2', '3', '4'])
+    seen.length = 0
+    while (prevCell(view)) seen.push(selected())
+    expect(seen).toEqual(['3', '2', '1', 'b', 'a'])
+  })
+
+  it('Tab from after the last pipe of a row goes to the row below', () => {
+    const view = open('| a | b |\n| --- | --- |\n| 1 | 2 |«»\n| 3 | 4 |\n')
+    nextCell(view)
+    const { from, to } = view.state.selection.main
+    expect(view.state.sliceDoc(from, to)).toBe('3')
+  })
+
+  it('formatTable keeps apart two cells whose first ends in an escaped backslash', () => {
+    // Seen failing: the row was read as one cell, `a \|\| b`, and written back
+    // as that cell and an empty one.
+    const src = String.raw`| h | k |` + '\n| --- | --- |\n' + String.raw`| a \\| b |` + '\n'
+    const { doc } = run(src.replace('| h', '| h«»'), formatTable)
+    expect(doc.split('\n')[2]).toBe(String.raw`| a \\ | b   |`)
+  })
+
+  it('formatTable leaves a table a table when one row has more cells', () => {
+    // Seen failing: the header was padded to the longest row, and a header
+    // with more cells than the delimiter row is a paragraph.
+    const { doc } = run('| a«» | b |\n| --- | --- |\n| 1 | 2 | 3 |\n', formatTable)
+    expect(doc).toBe('| a   | b   |\n| --- | --- |\n| 1   | 2   | 3 |\n')
+  })
+
+  it('addColumnAfter changes nothing but the end of each row', () => {
+    // Seen failing: the spaces after the last pipe were dropped, and a row that
+    // ends with an escaped pipe was taken for a closed one.
+    const src = '| a«» | b |  \n| --- | ---\n| 1 | 2 \\|\n'
+    expect(run(src, addColumnAfter).doc).toBe(
+      '| a | b |   |  \n| --- | --- | --- |\n| 1 | 2 \\| |   |\n',
+    )
+  })
+
+  it('works on a table in a quote and in a list item, and keeps it there', () => {
+    // Seen failing: neither was found, or the new row was written at the start
+    // of the line, outside the list item.
+    const quoted = '> | a«» | b |\n> | --- | --- |\n> | 1 | 2 |\n'
+    expect(run(quoted, addRowAfter).doc).toBe(
+      '> | a | b |\n> | --- | --- |\n> |  |  |\n> | 1 | 2 |\n',
+    )
+    const listed = '- voce\n\n  | a | b |\n  | --- | --- |\n  | 1«» | 2 |\n'
+    expect(run(listed, addRowAfter).doc).toBe(
+      '- voce\n\n  | a | b |\n  | --- | --- |\n  | 1 | 2 |\n  |  |  |\n',
+    )
+    expect(run('> x\n>\n' + quoted + '>\n> y\n', deleteTable).doc).toBe('> x\n>\n> \n>\n> y\n')
+    const view = open(quoted)
+    nextCell(view)
+    const { from, to } = view.state.selection.main
+    expect(view.state.sliceDoc(from, to)).toBe('b')
   })
 
   it('nothing table-shaped fires outside a table', () => {
@@ -467,9 +530,9 @@ describe('a CRLF body stays uniformly CRLF', () => {
     // measured widths, and everything rewritten from them.
     const view = open(CRLF.replace('| 1', '| 1«»'))
     addColumnAfter(view)
-    const rows = view.state.sliceDoc().split('\r\n')
-    expect(splitRow(rows[0])).toEqual(['a', 'b', ''])
-    expect(splitRow(rows[2])).toEqual(['1', '2', ''])
+    expect(view.state.sliceDoc()).toBe(
+      '| a | b |   |\r\n| --- | --- | --- |\r\n| 1 | 2 |   |\r\ndopo |   |\r\n',
+    )
   })
 })
 

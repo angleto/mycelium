@@ -173,7 +173,8 @@ drawn in the cell as in a paragraph. A keystroke changes the cell you are in
 and nothing else: the pipes, the line breaks between rows and the delimiter row
 cannot be deleted, a `|` you type becomes `\|` (the only way a cell holds
 one), a line break you paste becomes a space, and no other row is touched, so
-its padding and its spacing stay as they were. Rows, columns, deleting the
+its padding and its spacing stay as they were. What the editor takes for a
+table, and for its cells, is what the read view draws. Rows, columns, deleting the
 table and re-aligning it are the table buttons. Up and Down move along a
 column, Enter goes to the cell below and in the last row adds a row, and a
 link in a cell opens on a click. In the markdown view a table is plain text
@@ -220,8 +221,9 @@ Honest limits, so you do not have to find them by trial:
   what you delete or copy. With the caret in a cell, or a selection inside one
   cell, the table stays a grid.
 - **A table wider than the page does not scroll sideways**: its columns share
-  the width, and a long cell wraps inside its column. A table inside a blockquote or a list item is not drawn as a
-  grid and stays markdown.
+  the width, and a long cell wraps inside its column. A table inside a
+  blockquote or a list item is not drawn as a grid and stays markdown; Tab and
+  the table buttons work on it.
 - **An inline formula `$ … $` is typeset in place**, also when it wraps across
   a line break, and shows its TeX while the caret is in it.
 - **A `$$` block inside a blockquote or a list item is not previewed** as a

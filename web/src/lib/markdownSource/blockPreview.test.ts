@@ -3,7 +3,6 @@ import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { forceParsing } from '@codemirror/language'
 import { markdownSourceExtensions } from './extensions'
-import { rowAlignments, splitRow } from './widgets'
 import { _clearCacheForTest } from '../prefixLookup'
 
 // The block preview layer. As with the inline one, the first assertion in
@@ -150,6 +149,17 @@ describe('setext folding', () => {
     expect(view.state.sliceDoc()).toBe(src)
   })
 
+  it('leaves a rule after a table row or a list item where it is', () => {
+    // Seen failing with the underline found by a scan of the lines: the `---`
+    // was folded into the item above it, a rule the read view draws.
+    for (const above of ['- voce', '> citato', '| a |\n| --- |\n| 1 |']) {
+      const src = `testo\n\n${above}\n---\n\nfine\n`
+      const view = open(src)
+      putCaret(view, 0)
+      expect(lines(view), above).toContain('---')
+    }
+  })
+
   it('gives the underline back when the caret is on it', () => {
     const src = 'Titolo\n======\n\ntesto\n'
     const view = open(src)
@@ -251,28 +261,5 @@ describe('table cells render their inline markup', () => {
     putCaret(view, src.length)
     expect(view.contentDOM.querySelector('script')).toBeNull()
     expect(cells(view)[1].textContent).toContain('<script>alert(1)</script>')
-  })
-})
-
-describe('table cell splitting', () => {
-  it('treats an escaped pipe as content, not a separator', () => {
-    // The tiptap serializer unescaped this, the row gained a cell, and the
-    // last one was destroyed. Here it is a cell containing a pipe.
-    expect(splitRow('| a \\| b | c |')).toEqual(['a | b', 'c'])
-  })
-
-  it('handles optional leading and trailing pipes', () => {
-    expect(splitRow('| a | b |')).toEqual(['a', 'b'])
-    expect(splitRow('a | b')).toEqual(['a', 'b'])
-    expect(splitRow('| a | b')).toEqual(['a', 'b'])
-  })
-
-  it('reads every GFM alignment', () => {
-    expect(rowAlignments('| :-- | --: | :-: | --- |')).toEqual([
-      'left',
-      'right',
-      'center',
-      null,
-    ])
   })
 })
