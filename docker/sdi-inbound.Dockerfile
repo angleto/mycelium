@@ -6,8 +6,8 @@
 # Always-on SOAP endpoint SdI POSTs RC/MC/NS/AT notifications to
 # (docs/adr/0011). Mutual TLS terminates at the edge (Traefik
 # TLSOption.clientAuth, see deploy/prod/.../ingress/sdi-tlsoption.yaml);
-# this container is plain HTTP behind it. Reuses the same workspace
-# venv as the backend/worker images.
+# this container is plain HTTP behind it. Same uv workspace as the
+# backend's image, without its ML extras.
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -50,6 +50,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends libpq5 \
 
 WORKDIR /app
 COPY --from=builder /app /app
+# The build fails if the module the CMD names does not import from this image. The
+# three keys have no default on purpose, and the module reads the settings as it is
+# imported: these stand in for them in this command alone.
+RUN MYCELIUM_JWT_SECRET=not-a-secret-not-a-secret-not-a-secret \
+    MYCELIUM_SECRET_KEY=not-a-secret-not-a-secret-not-a-secret-not-a-secret \
+    MYCELIUM_ISSUER_KEY_PEPPER=not-a-secret-not-a-secret-not-a-secret \
+    python -c "import mycelium_sdi_inbound.main"
 
 EXPOSE 8000
 # --proxy-headers + --forwarded-allow-ips so uvicorn trusts the

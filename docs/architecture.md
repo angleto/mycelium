@@ -65,6 +65,10 @@ Browser → web/ ─┤          ▲                                    ▲
   (`mycelium`, [payment-connector-contract.md](payment-connector-contract.md)),
   so the vendor's vocabulary never reaches the fiscal code.
 - v1 deploy: Docker Compose on a cloud ARM node; K8s-ready design.
+- The API, the worker and the migration run from one image, the backend's,
+  each with its own command, since they share the source and the
+  environment. The image's build fails if the API or the worker cannot start
+  from it. The commands are in the [README](../README.md#released-images).
 
 ## Monorepo layout (indicative)
 

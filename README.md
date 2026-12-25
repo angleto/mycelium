@@ -121,7 +121,11 @@ MYCELIUM_ADMIN_EMAIL=you@example.com MYCELIUM_ADMIN_PASSWORD='a-strong-pass' \
 # 3. backend (API)
 MYCELIUM_JWT_SECRET=... MYCELIUM_SECRET_KEY=... make run-api
 
-# 4. frontend
+# 4. background jobs (mail and calendar sync, reminders, search indexing,
+#    webhooks), in another shell with the same environment as the API
+make run-worker
+
+# 5. frontend
 cd web && pnpm install && pnpm dev
 ```
 
@@ -130,6 +134,33 @@ account): `cd web && pnpm e2e`.
 
 Architecture, domain model, decisions and ADRs live in
 [`docs/`](docs/README.md).
+
+## Released images
+
+A release publishes its images, for linux/arm64, as
+`ghcr.io/angleto/mycelium/<image>:<tag>`:
+
+| Process | Image | Command |
+|---|---|---|
+| Schema migration, before the others start | `backend` | `alembic -c core/alembic.ini upgrade head` |
+| API and MCP server | `backend` | the image's own |
+| Worker (background jobs) | `backend` | `python -m mycelium_worker.main` |
+| Web app | `frontend` | the image's own |
+| SdI notifications, only for Italian e-invoicing | `sdi-inbound` | the image's own |
+
+The worker has no image of its own. Start a second container from the
+backend's, with the same tag and the same environment as the API and the
+worker's command in place of the image's:
+
+```
+docker run --env-file mycelium.env ghcr.io/angleto/mycelium/backend:<tag> \
+  python -m mycelium_worker.main
+```
+
+Without it the API answers and nothing happens in the background: no mail
+arrives, no reminder leaves, no webhook is delivered. Releases up to 2.6 also
+published a `worker` image; those tags stay in the registry, and an
+installation that uses it changes to the command above when it moves to 2.7.
 
 ## Versioning
 

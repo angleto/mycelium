@@ -34,9 +34,10 @@ services:
       retries: 20
     restart: unless-stopped
 
-# The application services (api, mcp, worker, sdi-inbound) will be added
-# with their Dockerfiles; in F0 they run locally via uv against this
-# infra. Known stateful exceptions: db (here), Proton Bridge, sdi-inbound.
+# The application services are not here: they run locally via uv against
+# this infra (`make run-api`, `make run-worker`, `make run-sdi`). Which image
+# and command start each of them elsewhere: README.md, "Released images".
+# Known stateful exceptions: db (here), Proton Bridge, sdi-inbound.
 
 volumes:
   pgdata:

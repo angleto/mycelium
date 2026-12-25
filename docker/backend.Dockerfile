@@ -1,12 +1,16 @@
-# Mycelium backend (FastAPI) — production image.
+# Mycelium backend — production image of the API and of the worker.
 # Build from the Mycelium repo root:
-#   docker build -f deploy/prod/dockerfiles/backend.Dockerfile \
+#   docker build -f docker/backend.Dockerfile \
 #     -t ghcr.io/angleto/mycelium/backend:<tag> .
 #
-# Also used by the Alembic migrate Job (alembic + core/migrations are
-# inside; core/alembic.ini -> script_location core/migrations,
-# prepend_sys_path core/src, so `alembic -c core/alembic.ini upgrade
-# head` works from /app).
+# One image, three commands:
+#  - the API: the CMD below (uvicorn, port 8000);
+#  - the worker: `python -m mycelium_worker.main`. It has no image of its own:
+#    the one it had until 2.6 held the same source and a subset of the same
+#    environment, so a node pulled the ML layer twice at every release;
+#  - the Alembic migrate Job: `alembic -c core/alembic.ini upgrade head` from
+#    /app (core/alembic.ini -> script_location core/migrations,
+#    prepend_sys_path core/src).
 FROM python:3.12-slim AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -33,9 +37,10 @@ COPY sdi-inbound/pyproject.toml sdi-inbound/pyproject.toml
 # installed (``--no-install-package`` below), the image has no use for it.
 COPY cli/pyproject.toml cli/pyproject.toml
 # Heavy ML extras, installed from the lock like everything else: bge-m3
-# (``local-embedder``: sentence-transformers), faster-whisper / CTranslate2
-# (``stt``: voice transcription, task 44ba3f14), igraph/leidenalg
-# (``clustering``: garden /clusters Leiden + ADR-0035 modularity, task
+# (``local-embedder``: sentence-transformers, for the API's searches and the
+# worker's embedding backfill), faster-whisper / CTranslate2 (``stt``: voice
+# transcription, task 44ba3f14), igraph/leidenalg (``clustering``: garden
+# /clusters and the worker's garden loop, Leiden + ADR-0035 modularity, task
 # 8c0a8f08). They used to come from an unpinned ``uv pip install`` outside the
 # lock, which resolved whatever was newest on the day of the build: from 2.4.1
 # that was av 19, with which faster-whisper cannot decode a single file.
@@ -62,11 +67,10 @@ COPY docs docs
 # The same extras again, so this exact sync keeps them rather than pruning them.
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --no-dev --locked \
       --no-install-package mycelium-cli --extra local-embedder --extra stt --extra clustering
-# Build-time guards. The import catches a sync that dropped an extra or a
-# workspace install that broke one. The STT smoke decodes the containers the
-# channels deliver (ogg/opus, webm/opus, mp4/aac, wav) through faster-whisper's
-# own decoder: an import alone passed on the images that could not transcribe.
-RUN /app/.venv/bin/python -c "import sentence_transformers, faster_whisper, igraph, leidenalg, mycelium_api; print('backend ml deps ok')"
+# Build-time guard: the STT smoke decodes the containers the channels deliver
+# (ogg/opus, webm/opus, mp4/aac, wav) through faster-whisper's own decoder. An
+# import alone passed on the images that could not transcribe. The imports are
+# checked in the final stage, on what ships.
 COPY docker/stt_smoke.py /tmp/stt_smoke.py
 RUN /app/.venv/bin/python /tmp/stt_smoke.py
 
@@ -133,6 +137,25 @@ COPY --from=builder /app/docs /app/docs
 # Copied from the build context (the repo root), not the builder stage, and
 # kept in this thin trailing layer so it never busts the cached venv blob.
 COPY deploy/local/harden_function_acls.sql /app/deploy/local/harden_function_acls.sql
+
+# The build fails if a process this image runs cannot start from it: the module
+# the API's CMD names, the one the worker's command names, and the ML extras they
+# load only when a job needs them (a sync that dropped one would otherwise show
+# in production). It names the `.main` modules because the packages above them
+# hold a docstring each and import with everything else missing. It is here, after
+# the last copy, because this stage ships only what it names: in the builder the
+# check would pass with the worker's COPY gone.
+# The three keys have no default on purpose, and the API reads its settings as it is
+# imported: these stand in for them in this command alone, and are not in the
+# environment of the image.
+# Run on 2026-12-25 on a tree holding only what this stage copies, with no network:
+# as shipped it passes; without the worker's COPY it ends in "No module named
+# 'mycelium_worker'"; without the three keys it failed with everything in place.
+# What it does not show is a process starting with the settings of production.
+RUN MYCELIUM_JWT_SECRET=not-a-secret-not-a-secret-not-a-secret \
+    MYCELIUM_SECRET_KEY=not-a-secret-not-a-secret-not-a-secret-not-a-secret \
+    MYCELIUM_ISSUER_KEY_PEPPER=not-a-secret-not-a-secret-not-a-secret \
+    python -c "import sentence_transformers, faster_whisper, igraph, leidenalg, mycelium_api.main, mycelium_worker.main"
 
 # Build identity LAST (bake into env so /api/buildinfo can return it). These args
 # change EVERY build; keeping them below the COPYs lets buildkit reuse the cached

@@ -76,7 +76,7 @@ the FROM domain moved to `mycelium.xeno.garden`.
 This repo is external; mirror these renames there.
 
 - [ ] Image refs: `ghcr.io/angleto/flow/*` -> `ghcr.io/angleto/mycelium/*`
-      (backend, worker, frontend, sdi-inbound).
+      (backend, frontend, sdi-inbound; the worker runs from the backend's).
 - [ ] Secrets/ConfigMaps: rename every `FLOW_*` env key to `MYCELIUM_*`
       (VALUES unchanged). Includes `MYCELIUM_DATABASE_URL(_SYNC)`,
       `MYCELIUM_DB_APP_PASSWORD`, `MYCELIUM_JWT_SECRET`, `MYCELIUM_SECRET_KEY`,

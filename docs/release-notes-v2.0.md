@@ -21,7 +21,7 @@ that v1.x already shipped is joined by a **passive (inbound) router**:
 `POST /sdi/notification` accepts SdI-delivered XML, validates it,
 records it into `received_invoices`, and rejects malformed bodies with
 a 400 (no more 500 on XMLSyntaxError). A dedicated `mycelium-sdi-inbound`
-image is built alongside backend / worker / frontend in CI.
+image is built in CI alongside the others.
 
 ## Tasks
 

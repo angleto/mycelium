@@ -6680,7 +6680,7 @@ async def memory_migrate(token: str, org_id: str, batch_size: int = 100) -> dict
     report coverage. Incremental + idempotent: embeds up to ``batch_size``
     rows under an IS-NULL guard and returns ``{embedded, status}``; re-call
     until ``status.pending`` is 0. Runs in the API process (which has the
-    embedder), so it works even when the background worker image can't embed.
+    embedder), so it works even when the background worker's process can't embed.
     The autonomous worker loop does the same on a timer; this is the
     on-demand escape hatch. Member-level."""
     async with _tenant(token, org_id) as (s, org, _user):

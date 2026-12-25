@@ -408,7 +408,8 @@ anything to say.
     One package and not two, though the server needs only the closed types and
     the evaluator. The package depends on nothing and those two modules import
     nothing else of it, so a second package would save the server a few files,
-    and cost another distribution to build, to pin and to name in three images.
+    and cost another distribution to build, to pin and to name in every image
+    that runs Python.
     The evaluator takes tags and a bundle, not events, so the cut stays possible
     if someone ever needs it alone.
 
@@ -574,7 +575,7 @@ that it stays so.
   page and in `mycelium sessions`. The CLI may ship before or after.
 - **The package ships with the CLI, and is in the server's images.** The
   Homebrew formula installs the CLI from one source archive; the release has to
-  build and pin the package beside it. The three images that run Python copy each
+  build and pin the package beside it. The images that run Python copy each
   workspace member by name, so each gains the new one.
 - **ADR-0119**: `--boundary` answers through `refuse_end`. It is the one hook
   within a session that waits for the server while the session waits for it, in

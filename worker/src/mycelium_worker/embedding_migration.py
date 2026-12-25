@@ -97,8 +97,9 @@ async def run_forever() -> None:
         _log.warning(
             "embedding backfill: local embedder UNAVAILABLE in the worker process "
             "(no 'sentence-transformers' extra) -- the dense tier will NOT be "
-            "backfilled and model_id='none' rows stay keyword-only. Build the "
-            "worker image with the embedder extra (task WS-A / 0a96ba96)."
+            "backfilled and model_id='none' rows stay keyword-only. Install the "
+            "local-embedder extra where the worker runs; the backend's image, "
+            "which production starts it from, has it (task WS-A / 0a96ba96)."
         )
     _log.info("embedding backfill worker started (interval=%ds)", interval)
     while True:

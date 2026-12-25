@@ -1,10 +1,12 @@
 # Mycelium — image build & push (public repo, free CI).
 # ==================================================
-# Builds linux/arm64 images (backend, worker, frontend) from this repo
-# at a chosen ref and pushes them to GHCR using the workflow's own
-# GITHUB_TOKEN. The cluster rollout (`kubectl apply`) is done locally
-# by the operator via `./redeploy.sh` against a gitignored kubeconfig
-# and a secrets bundle that never leaves the operator's machine.
+# Builds the linux/arm64 images of this repo, one per docker/*.Dockerfile
+# (backend, frontend, sdi-inbound), at a chosen ref and pushes them to GHCR
+# using the workflow's own GITHUB_TOKEN. The worker has no image of its own:
+# it runs from the backend's, with `python -m mycelium_worker.main`. The
+# cluster rollout (`kubectl apply`) is done locally by the operator via
+# `./redeploy.sh` against a gitignored kubeconfig and a secrets bundle that
+# never leaves the operator's machine.
 #
 # The Dockerfiles always come from the workflow ref (this commit on
 # the default branch). The app source comes from the user-supplied
@@ -106,7 +108,7 @@ jobs:
       (needs.gate.outputs.ci_green == 'true' || needs.ci.result == 'success')
     # Native arm64 hosted runner (free for public repos): builds the
     # linux/arm64 images directly, no QEMU. The previous QEMU-on-amd64
-    # emulation made the 3-image build heavy and flaky (~15 min, periodic
+    # emulation made the build heavy and flaky (~15 min, periodic
     # resource-exhaustion failures needing manual re-runs).
     runs-on: ubuntu-24.04-arm
     steps:
@@ -184,7 +186,7 @@ jobs:
           EXT_ORIGIN: ${{ github.event.inputs.extension_origin || 'https://mycelium.xeno.garden' }}
         run: |
           set -euo pipefail
-          for c in backend worker frontend sdi-inbound; do
+          for c in backend frontend sdi-inbound; do
             echo "::group::build $c:$TAG"
             # Registry layer cache (per component): the ephemeral runner has
             # no local cache, so without this every build recompiles every
@@ -211,4 +213,4 @@ jobs:
               --push .
             echo "::endgroup::"
           done
-          echo "Pushed: ghcr.io/angleto/mycelium/{backend,worker,frontend,sdi-inbound}:$TAG"
+          echo "Pushed: ghcr.io/angleto/mycelium/{backend,frontend,sdi-inbound}:$TAG"
