@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { openEntity, targetOfPath } from '../lib/open'
@@ -160,8 +160,14 @@ export function CommandPalette() {
     setRecent([])
   }
 
+  // The focus is in the box as soon as it is on the page: put there in the next
+  // frame, it lost the first character typed after the shortcut (task f1b33203).
+  useLayoutEffect(() => {
+    if (open) inputRef.current?.focus()
+  }, [open])
+
   // Load the title-search corpus once per open (async setState in the
-  // promise callback) and focus the input.
+  // promise callback).
   useEffect(() => {
     if (!open) return
     let active = true
@@ -181,7 +187,6 @@ export function CommandPalette() {
     void resolveRecents().then((rows) => {
       if (active) setRecent(rows)
     })
-    requestAnimationFrame(() => inputRef.current?.focus())
     return () => {
       active = false
     }

@@ -114,6 +114,22 @@ describe('CommandPalette order', () => {
     expect(document.activeElement).toBe(input)
   })
 
+  // Seen failing while the focus waited for the next frame: a browser run typed
+  // a code right after the shortcut and the box held it without its first
+  // character (task f1b33203).
+  it('has the focus in the box as soon as it is on the page', async () => {
+    let focused: Element | null = null
+    const seen = new MutationObserver(() => {
+      if (document.querySelector('.cmdk__input')) focused ??= document.activeElement
+    })
+    seen.observe(host, { childList: true, subtree: true })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true }))
+    })
+    seen.disconnect()
+    expect(focused).toBe(document.querySelector('.cmdk__input'))
+  })
+
   it('puts the note whose code is the query first, before 25 tasks citing it', async () => {
     serverHits = [
       ...Array.from({ length: 25 }, (_, i) => ({
