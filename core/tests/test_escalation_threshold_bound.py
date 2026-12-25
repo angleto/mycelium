@@ -3,12 +3,14 @@ where it is stored (task 30a95707).
 
 Seen on 983e654b: ``set_threshold`` and a raw UPDATE took 101, and the
 document exported from that workflow was refused by the import, as an
-"invalid workflow: exactly one initial state is required".
+"invalid workflow: exactly one initial state is required". Each of the three
+doors, tried apart on b5b723a3, fails its own case.
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ from test_escalation import _threshold, _workflow  # type: ignore[import-not-fou
 from test_task_close_check import (  # type: ignore[import-not-found]
     PERSON,
     _embedder,  # noqa: F401 - the fixture, used by name
+    _Org,
     _org,
 )
 from test_workflow_io import _normalize  # type: ignore[import-not-found]
@@ -33,24 +36,37 @@ from mycelium_core.services import workflow_io as wf_io
 _CFG = Config(str(Path(__file__).resolve().parents[2] / "core" / "alembic.ini"))
 
 
+async def _set(o: _Org, failures: int) -> None:
+    await _threshold(o, failures)
+
+
+async def _import(o: _Org, failures: int) -> None:
+    _normalize(escalate_after_failures=failures)
+
+
 @pytest.mark.usefixtures("_embedder")
-async def test_a_threshold_past_the_bound_is_refused_by_every_door() -> None:
+@pytest.mark.parametrize("failures", [0, 101])
+@pytest.mark.parametrize("door", [_set, _import])
+async def test_a_threshold_past_the_bound_is_refused_with_the_range(
+    door: Callable[[_Org, int], Awaitable[None]], failures: int
+) -> None:
+    with pytest.raises(DomainError) as refused:
+        await door(await _org(), failures)
+    assert refused.value.code == MessageCode.TASK_ESCALATION_INVALID
+    assert refused.value.params == {"reason": "threshold_out_of_range"}
+
+
+@pytest.mark.usefixtures("_embedder")
+@pytest.mark.parametrize("failures", [0, 101])
+async def test_the_database_holds_no_threshold_past_the_bound(failures: int) -> None:
     o = await _org()
-    for failures in (0, 101):
-        with pytest.raises(DomainError) as set_:
-            await _threshold(o, failures)
-        with pytest.raises(DomainError) as imported:
-            _normalize(escalate_after_failures=failures)
-        for refused in (set_, imported):
-            assert refused.value.code == MessageCode.TASK_ESCALATION_INVALID
-            assert refused.value.params == {"reason": "threshold_out_of_range"}
-        with pytest.raises(DBAPIError, match="escalate_after_failures_range"):
-            async with o.session(PERSON) as s:
-                await s.execute(
-                    sa.update(WorkflowDefinition)
-                    .where(WorkflowDefinition.id == await _workflow(o))
-                    .values(escalate_after_failures=failures)
-                )
+    with pytest.raises(DBAPIError, match="escalate_after_failures_range"):
+        async with o.session(PERSON) as s:
+            await s.execute(
+                sa.update(WorkflowDefinition)
+                .where(WorkflowDefinition.id == await _workflow(o))
+                .values(escalate_after_failures=failures)
+            )
 
 
 @pytest.mark.usefixtures("_embedder")
