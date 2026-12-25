@@ -7,8 +7,10 @@ from __future__ import annotations
 import uuid
 
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 
 from mycelium_api.main import app
+from mycelium_core.db import tenant_session
 
 
 def _email() -> str:
@@ -65,6 +67,16 @@ async def test_f4_api_flow() -> None:
 
         started = await c.post("/time/start", headers=h, json={"task_id": t["id"]})
         assert started.status_code == 200 and started.json()["ended_at"] is None
+        # A timer that has been running for a while: the report below has to
+        # count it, and the machine's speed must not decide whether it does.
+        async with tenant_session(a["workspace_id"], a["user_id"]) as s:
+            await s.execute(
+                text(
+                    "UPDATE time_entries SET started_at = started_at - interval '90 seconds', "
+                    "resumed_at = resumed_at - interval '90 seconds' WHERE id = :id"
+                ),
+                {"id": started.json()["id"]},
+            )
         assert started.json()["parallel"] is False
         # Same task can't be double-tracked simultaneously.
         dup = await c.post("/time/start", headers=h, json={"task_id": t["id"], "parallel": True})
@@ -112,6 +124,11 @@ async def test_f4_api_flow() -> None:
         # e1 (auto-stopped), s2, par (stopped) + the manual entry.
         entries = (await c.get("/time/entries", headers=h)).json()
         assert len(entries) == 4
+        # What the timers on the project's task recorded. Taken to be zero until
+        # 2026-12-25, when on a loaded machine one ran for a second (3601).
+        on_t = [e for e in entries if e["task_id"] == t["id"] and e["id"] != me["id"]]
+        timed = [e["duration_seconds"] for e in on_t]
+        assert len(timed) == 2 and max(timed) >= 90
 
         patched = await c.patch(
             f"/time/entries/{me['id']}",
@@ -130,7 +147,8 @@ async def test_f4_api_flow() -> None:
 
         rep = (await c.get("/time/report?group_by=project", headers=h)).json()
         prow = next(r for r in rep if r["key"] == proj["id"])
-        assert prow["seconds"] == 3600 and prow["billable_seconds"] == 0  # now non-billable
+        assert prow["seconds"] == 3600 + sum(timed)
+        assert prow["billable_seconds"] == sum(timed)  # the manual entry no longer is
 
         # group_by=task_memo is accepted end-to-end (guards the report()
         # branch ordering) and the memoed entry is its own (task, memo)

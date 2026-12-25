@@ -42,6 +42,7 @@ from typing import Any
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from tests_helpers import seed_ai_assistant_identity
 
 from mycelium_api.main import app
@@ -562,6 +563,27 @@ _IN_FLIGHT = {
 }
 
 
+async def _comes_to_wait(mint: asyncio.Task[str], blocker: AsyncSession) -> bool:
+    """Whether the mint waits on a lock the transaction of ``blocker`` holds, as
+    PostgreSQL tells it. False when it ended without. Half a second was given to
+    it instead, until the suite of 2026-12-25 ran at a load of 120 on 8 cores:
+    the lapse was committed before the mint had reached the row, and the test
+    judged a mint that had met no lapse in flight."""
+    pid = await blocker.scalar(text("SELECT pg_backend_pid()"))
+    blocked = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE wait_event_type = 'Lock' AND :pid = ANY(pg_blocking_pids(pid))"
+    )
+    # Not how long a mint may take: what ends the test if it hangs elsewhere.
+    async with asyncio.timeout(120):
+        while not mint.done():
+            async with admin_session() as s:
+                if await s.scalar(blocked, {"pid": pid}):
+                    return True
+            await asyncio.sleep(0.02)
+    return False
+
+
 @pytest.mark.parametrize("source", sorted(_IN_FLIGHT))
 async def test_a_mint_waits_for_a_lapse_in_flight_and_is_refused_by_it(source: str) -> None:
     """The lapse is written and not committed when the mint starts: the mint
@@ -577,11 +599,10 @@ async def test_a_mint_waits_for_a_lapse_in_flight_and_is_refused_by_it(source: s
             {"assistant": assistant, "token": token_id, "user": member},
         )
         mint = asyncio.create_task(_grant(org, member, token_id))
-        await asyncio.sleep(0.5)
-        waited = not mint.done()
-    with pytest.raises(AuthError):
-        await mint
-    assert waited, "the mint did not wait for the lapse in flight"
+        waited = await _comes_to_wait(mint, lapse)
+    [outcome] = await asyncio.gather(mint, return_exceptions=True)
+    assert waited, f"the mint did not wait for the lapse in flight: {outcome!r}"
+    assert isinstance(outcome, AuthError), outcome
 
 
 async def test_a_mint_waits_for_a_reactivation_in_flight_and_lives_after_it() -> None:
@@ -596,11 +617,11 @@ async def test_a_mint_waits_for_a_reactivation_in_flight_and_lives_after_it() ->
             text("UPDATE ai_assistants SET is_active = true WHERE id = :a"), {"a": assistant}
         )
         mint = asyncio.create_task(_grant(org, user, token_id))
-        await asyncio.sleep(0.5)
-        waited = not mint.done()
-    cap = await mint
-    assert waited, "the mint did not wait for the reactivation in flight"
-    assert await _usable(cap)
+        waited = await _comes_to_wait(mint, reactivation)
+    [outcome] = await asyncio.gather(mint, return_exceptions=True)
+    assert waited, f"the mint did not wait for the reactivation in flight: {outcome!r}"
+    assert isinstance(outcome, str), outcome
+    assert await _usable(outcome)
 
 
 # --- What a grant is does not change after the mint ---------------------------

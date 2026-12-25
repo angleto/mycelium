@@ -322,10 +322,13 @@ async def test_a_concurrent_second_use_of_a_streaming_capability_is_refused_at_o
     on the claimed row would hold a database connection for the length of
     the upload. Observed failing (2026-12-02) both ways: with the claim after
     the stream (two objects stored) and with a claim that waits on the row
-    (the refusal arrived only after the first upload's 1.5 s).
+    (the refusal arrived only after the first upload's 1.5 s). At once is an
+    order and not a number of seconds: the first does not end until the second
+    is answered. As "within a second" it failed on a machine at a load of 120
+    (1.51 s and 2.64 s, 2026-12-25) while the answer came before the first ended.
     Capability.sym, ``SECOND_SPEND_REFUSED``, the first still open."""
     import asyncio
-    import time
+    import contextlib
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         h, ws, token = await _signup(c)
@@ -335,24 +338,31 @@ async def test_a_concurrent_second_use_of_a_streaming_capability_is_refused_at_o
         )
         up = out["uploads"][0]
         first_is_streaming = asyncio.Event()
+        second_is_answered = asyncio.Event()
+        order: list[str] = []
 
-        async def slow_body() -> AsyncIterator[bytes]:
+        async def held_body() -> AsyncIterator[bytes]:
             yield _AUDIO[:1000]
             first_is_streaming.set()
-            await asyncio.sleep(1.5)
+            # A second use that waits for the first waits for ever here: the
+            # bound lets the first go on, and the order below says what happened.
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(second_is_answered.wait(), 60)
+            order.append("the first ends")
             yield _AUDIO[1000:]
 
-        async def second() -> tuple[Any, float]:
+        async def second() -> Any:
             await first_is_streaming.wait()
-            t0 = time.monotonic()
             r = await c.post(_target(up), headers=up["headers"], content=_AUDIO)
-            return r, time.monotonic() - t0
+            order.append("the second is answered")
+            second_is_answered.set()
+            return r
 
-        r1, (r2, waited) = await asyncio.gather(
-            c.post(_target(up), headers=up["headers"], content=slow_body()), second()
+        r1, r2 = await asyncio.gather(
+            c.post(_target(up), headers=up["headers"], content=held_body()), second()
         )
         assert (r1.status_code, r2.status_code) == (201, 401), (r1.text, r2.text)
-        assert waited < 1.0, f"the second use waited {waited:.2f}s on the first"
+        assert order == ["the second is answered", "the first ends"]
         assert len((await c.get(f"/notes/{nid}/attachments", headers=h)).json()) == 1
         assert len(_streaming_store.objects) == 1
 
