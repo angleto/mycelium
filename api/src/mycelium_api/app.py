@@ -85,6 +85,7 @@ from mycelium_api.routers import (
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core import process_logging
 from mycelium_core.ai_providers import set_llm_override
+from mycelium_core.build_identity import build_identity
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import (
     AuthError,
@@ -336,7 +337,7 @@ def create_app() -> FastAPI:
     _report_oauth_production_gaps(get_settings())
     app = FastAPI(
         title="Mycelium API",
-        version="0.0.0",
+        version=build_identity().version,
         lifespan=_make_lifespan(mcp_app),
         # App-level dependency: runs before every route's own dependencies, so
         # a scoped assistant is confined to the routes its scope covers on THIS

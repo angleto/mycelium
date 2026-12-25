@@ -33,6 +33,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from mycelium_core import process_logging
+from mycelium_core.build_identity import build_identity
 from mycelium_core.config import get_settings
 from mycelium_core.readiness import not_ready_because
 from mycelium_core.schema_revision import verify_schema_revision
@@ -80,7 +81,9 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Mycelium SDI inbound", version="0.1.0", lifespan=_lifespan)
+    app = FastAPI(
+        title="Mycelium SDI inbound", version=build_identity().version, lifespan=_lifespan
+    )
 
     @app.get("/healthz", tags=["meta"])
     async def healthz() -> dict[str, str]:

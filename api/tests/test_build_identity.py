@@ -8,13 +8,16 @@ release.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.app import create_app
 from mycelium_mcp import gateway, server
+from mycelium_sdi_inbound.app import create_app as create_sdi_app
 
 ROOT = Path(__file__).resolve().parents[2]
 _VARIABLES = ("MYCELIUM_VERSION", "MYCELIUM_GIT_SHA", "MYCELIUM_BUILD_AT")
@@ -40,6 +43,15 @@ async def test_ping_answers_the_build_the_endpoint_answers(monkeypatch: pytest.M
     for ping in (gateway.ping, server.ping):
         said = ping()
         assert [value for value in given if value not in said] == []
+
+
+@pytest.mark.parametrize("make", [create_app, create_sdi_app])
+def test_the_openapi_document_is_of_the_build_that_serves_it(
+    monkeypatch: pytest.MonkeyPatch, make: Callable[[], FastAPI]
+) -> None:
+    """Seen failing on 95126e42: the documents said 0.0.0 and 0.1.0."""
+    monkeypatch.setenv("MYCELIUM_VERSION", "2.7.3")
+    assert make().version == "2.7.3"
 
 
 @pytest.mark.parametrize("given", [None, "", "dev"])
@@ -79,3 +91,11 @@ def test_no_shipped_package_carries_a_version_of_its_own() -> None:
     ]
     assert len(packages) == 5
     assert [p.parent.name for p in packages if constant.search(p.read_text())] == []
+    literal = re.compile(r"\bversion=\"\d")
+    assert literal.search('FastAPI(title="Mycelium API", version="0.0.0")')
+    assert [
+        str(source.relative_to(ROOT))
+        for package in packages
+        for source in package.parent.rglob("*.py")
+        if literal.search(source.read_text())
+    ] == []
