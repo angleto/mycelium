@@ -116,7 +116,7 @@ def _render_qr_ascii(uri: str, *, fallback_png_b64: str | None) -> str | None:
     prints the URI/secret as text.
     """
     try:
-        import qrcode  # type: ignore[import-not-found]
+        import qrcode
 
         qr = qrcode.QRCode(border=1)
         qr.add_data(uri)

@@ -12,6 +12,9 @@ lint:
 fmt:
 	uv run ruff format .
 
+# The one list of what the type gate reads: the quality job runs this target,
+# and core/tests/test_type_gate_covers_every_package.py holds the first line to
+# the workspace members, because the CLI was once in neither list.
 # Two invocations, because they check different things. The first is the
 # shipped code under `strict`. The second covers the trees that used to sit
 # outside the gate entirely -- the tests, the conftest, and scripts/ -- where
@@ -20,7 +23,7 @@ fmt:
 # off). A test that no longer matches the signature it calls is invisible to
 # ruff and costs a full suite run to find; this is the cheap way to see it.
 type:
-	uv run mypy -p mycelium_core -p mycelium_api -p mycelium_mcp -p mycelium_worker -p mycelium_sdi_inbound
+	uv run mypy -p mycelium_core -p mycelium_api -p mycelium_mcp -p mycelium_worker -p mycelium_sdi_inbound -p mycelium_cli
 	uv run mypy core/tests api/tests worker/tests cli/tests scripts
 
 # Parallel by default (pytest-xdist): each worker gets its own database,

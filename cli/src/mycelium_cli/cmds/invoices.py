@@ -10,6 +10,8 @@ profile, so a transmitted invoice needs a client with one of those set.
 
 from __future__ import annotations
 
+from typing import Any
+
 import typer
 
 from mycelium_cli.cmds._common import client, get_json, resolve_id, short_id
@@ -51,7 +53,7 @@ def _resolve_client_tag(c: object, name_or_id: str) -> str:
     return str(match.get("id") or match.get("tag_id"))
 
 
-def _show_invoice(inv: dict) -> None:
+def _show_invoice(inv: dict[str, Any]) -> None:
     if json_mode():
         emit_json(inv)
         return
