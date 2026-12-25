@@ -150,6 +150,23 @@ export function pinnedScopeCases(opts: {
       expect(hiddenCounter()).toBeUndefined()
     })
 
+    // Without a focus the name, the rows and the count are the same whatever a
+    // click does, so what it must not touch is read under the next focus. Seen
+    // failing with the `inert` guard taken off PinnedBox.
+    it('an inert icon does not change the breadth chosen under a focus', async () => {
+      await mount()
+      await focusOn(C1, P1)
+      await press(icon())
+      expect(icon().getAttribute('aria-label')).toBe(NAMES.client)
+      await act(async () => {
+        focus.setFocus('', '', '')
+      })
+      expect(icon().getAttribute('aria-disabled')).toBe('true')
+      await press(icon())
+      await focusOn(C1, P1)
+      expect(icon().getAttribute('aria-label')).toBe(NAMES.client)
+    })
+
     it('red on a project shows that project only; yellow its whole client; grey every pin', async () => {
       await mount()
       await focusOn(C1, P1)
