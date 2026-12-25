@@ -29,7 +29,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
-import inspect
 import json
 import logging
 import math
@@ -38,6 +37,7 @@ import re
 import uuid
 from collections.abc import Mapping
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -60,8 +60,9 @@ from mycelium_mcp.arg_shape import (
     ClosedArgsFastMCP,
     Nested,
     Shape,
+    argument_error,
+    read_values,
     render_call,
-    unknown_argument_error,
 )
 from mycelium_mcp.op_tools import TOOL_OPERATIONS
 from mycelium_mcp.server import (
@@ -116,6 +117,7 @@ def _target_shape(outer: Mapping[str, Any]) -> Shape:
         accepted=[p for p in tool.parameters.get("properties", {}) if p not in AUTH_PARAMS],
         required=tool.parameters.get("required", ()),
         injected=AUTH_PARAMS,
+        read=partial(read_values, tool),
     )
 
 
@@ -1008,8 +1010,8 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
       "detail", "example"}}``: it is refused, never ignored. ``example``
       is your call in the right shape, present only when nothing you wrote
       had to be left out of it. Keys are case-sensitive.
-    - a missing argument -> the same code, pointing back at ``describe_tools``
-      for the schema
+    - a missing argument, or a value of another type than the schema's ->
+      the same code, with ``missing`` or ``wrong_values``
     - a domain/validation failure -> ``{"error": {"code", "detail", "params"}}``
       mirroring the HTTP adapter's envelope: ``code`` is the stable
       ``MessageCode`` (e.g. ``note.link.kind_invalid``) and ``params``
@@ -1032,10 +1034,11 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     refusal = scope_refusal(name, args)
     if refusal is not None:
         return refusal
-    # Keys first, against the schema describe_tools publishes, so what a client
-    # reads and what is enforced are one list (task 675955a7). After the scope
-    # gate, because the refusal lists the accepted keys and a caller that may
-    # not run the tool must not get its schema from an error either; before
+    # Keys and types first, against the schema describe_tools publishes, so what
+    # a client reads and what is enforced are one (tasks 675955a7, a868ed13).
+    # After the scope gate, because the refusal lists the accepted keys and a
+    # caller that may not run the tool must not get its schema from an error
+    # either; before
     # prefix expansion, which would otherwise look ids up for a call that is
     # about to be refused.
     #
@@ -1047,7 +1050,7 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     props = (tool.parameters or {}).get("properties", {})
     auth = [p for p in AUTH_PARAMS if p in props]
     bound = _PRINCIPAL.get() is not None
-    refusal = unknown_argument_error(
+    refusal = argument_error(
         args,
         Shape(
             tool=name,
@@ -1055,6 +1058,7 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
             required=(tool.parameters or {}).get("required", ()),
             injected=auth if bound else (),
             tolerated=() if bound else auth,
+            read=partial(read_values, tool, types_only=name in TOOL_OPERATIONS),
         ),
         render=lambda fixed: render_call("execute_tool", {"name": name, "arguments": fixed}),
         hint=f"call describe_tools(['{name}']) for the input schema",
@@ -1064,33 +1068,20 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     # Short ids are expanded here, AFTER the scope gate on purpose: a caller
     # that may not run this tool must not learn from the refusal whether an id
     # exists, which is the same reasoning that puts the gate before argument
-    # validation.
+    # validation. A list written as JSON text is read first: its ids are short too.
+    args = tool.fn_metadata.pre_parse_json(args)
     prefix_error = await _expand_prefixes(args)
     if prefix_error is not None:
         return prefix_error
     for p in auth:
         args.setdefault(p, "")
-    # Validate the call shape against the real signature BEFORE running:
-    # a missing argument otherwise leaks as a raw Python ``TypeError`` from
-    # ``fn(**args)`` (an extra one was refused above, by name). Point the caller at describe_tools
-    # (the schema), not at search_tools (names only). ``signature`` can
-    # fail on exotic callables -> skip the precheck rather than block.
-    try:
-        sig: inspect.Signature | None = inspect.signature(tool.fn)
-    except (TypeError, ValueError):
-        sig = None
-    if sig is not None:
-        try:
-            sig.bind(**args)
-        except TypeError as exc:
-            return {
-                "error": {
-                    "code": "invalid_arguments",
-                    "detail": str(exc),
-                    "tool": name,
-                    "hint": f"call describe_tools(['{name}']) for the input schema",
-                }
-            }
+    # The function runs here without FastMCP around it, so its arguments are
+    # read here too, now that a short id is the id it names: ``"5"`` is 5 for an
+    # integer, and a JSON text is the list it holds. An operation's own tool is
+    # given them as written: it parses them itself, bounds included, and a step
+    # key's claim is over what the caller wrote.
+    values = read_values(tool, args)
+    args = values.written if name in TOOL_OPERATIONS else values.read
     try:
         result = tool.fn(**args)
         if tool.is_async:

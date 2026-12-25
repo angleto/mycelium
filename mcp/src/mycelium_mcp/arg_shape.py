@@ -1,5 +1,6 @@
-"""One rule for argument keys, on every MCP level: a key the tool does not
-publish is refused by name, never dropped.
+"""One rule for the arguments of a call, on every MCP level: a key the tool does
+not publish is refused by name, never dropped, and a value of another type than
+the one published is refused with the type the key takes.
 
 Why this exists (task 675955a7). Both MCP servers here are FastMCP, and a
 FastMCP argument model ignores a key it does not declare. ``execute_tool`` has
@@ -16,21 +17,32 @@ So the rule lives here, once:
 
 - :func:`closed_schema` puts ``additionalProperties: false`` on every schema a
   server publishes, so a client reading the schema is told the truth;
-- :func:`unknown_argument_error` is the check, against the same property set
+- :func:`argument_error` is the check, against the same property set
   the schema publishes, so the two cannot disagree (parity is tested over
   every tool);
+- :func:`read_values` reads the values with the model that schema was generated
+  from (task a868ed13). The gateway runs a tool's function without going
+  through FastMCP, so nothing compared a value with its type: a list given for
+  an id was answered ``'list' object has no attribute 'replace'``, and the
+  registry surface answered the same mistake in FastMCP's own words;
 - :class:`ClosedArgsFastMCP` applies both to everything a FastMCP server
   registers and calls; the gateway reuses the function for the inner level,
   which it dispatches without going through FastMCP.
 
 The refusal is written for a model to correct itself in one step: which key,
 where it belonged, and the call in the right shape with the caller's own
-values. Nothing is folded or moved silently -- a case-insensitive match or a
-key lifted into ``arguments`` would be a second, unpublished calling
-convention -- the refusal only suggests.
+values. The example is held to the same check as the call, so what it shows is
+not refused in turn: a value the right key does not take is shown unwrapped or
+wrapped when that is all it needs (``tag_ids=['x']`` for ``tag_id='x'``), and
+otherwise there is no example. Nothing is folded or moved silently -- a
+case-insensitive match or a key lifted into ``arguments`` would be a second,
+unpublished calling convention -- the refusal only suggests.
 
-Only top-level keys are checked. A parameter whose value is itself an object
-is validated by the tool (or by its argument model) as before.
+Only top-level keys are checked. A key inside a parameter whose value is itself
+an object is validated by the tool (or by its argument model) as before. A bound
+or a format is refused here too, except for a tool bound to a registry operation
+when the gateway runs it: ``Operation.parse`` refuses those, with the code REST
+gives (``types_only``).
 """
 
 from __future__ import annotations
@@ -39,15 +51,26 @@ import difflib
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.fastmcp.tools.base import Tool
+from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+from pydantic import ValidationError
 
 #: The code every argument-shape refusal carries, on both levels and both
 #: transports. It is the one ``execute_tool`` already returned for a missing
 #: or mistyped argument, so a client has one code to branch on.
 INVALID_ARGUMENTS = "invalid_arguments"
+
+#: What pydantic calls a value of another type, beside every code that ends in
+#: ``_type``. The other refusals of a model (a bound, a format, a key inside an
+#: object) are not about the type.
+_TYPE_ERRORS = frozenset(
+    {"bool_parsing", "float_parsing", "int_from_float", "int_parsing", "none_required"}
+)
 
 #: How long a caller's own value may be before the example abbreviates it. The
 #: example is there to show a shape, and a pasted note body would bury it.
@@ -61,6 +84,186 @@ def closed_schema(schema: Mapping[str, Any] | None) -> dict[str, Any]:
     out.setdefault("properties", {})
     out["additionalProperties"] = False
     return out
+
+
+def _json_type(value: Any) -> str:
+    """The JSON name of a value's type; a Python name for what is not JSON."""
+    if value is None:
+        return "null"
+    names: tuple[tuple[type | tuple[type, ...], str], ...] = (
+        (bool, "boolean"),
+        (int, "integer"),
+        (float, "number"),
+        (str, "string"),
+        ((list, tuple), "array"),
+        (Mapping, "object"),
+    )
+    return next((name for t, name in names if isinstance(value, t)), type(value).__name__)
+
+
+def _resolved(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``schema``, or the definition it points at."""
+    ref = schema.get("$ref")
+    if not isinstance(ref, str):
+        return schema
+    found = root.get("$defs", {}).get(ref.rsplit("/", 1)[-1], {})
+    return found if isinstance(found, Mapping) else {}
+
+
+def _branches(schema: Mapping[str, Any], root: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The alternatives a published schema admits, itself when it has one."""
+    schema = _resolved(schema, root)
+    for union in ("anyOf", "oneOf", "allOf"):
+        if union in schema:
+            return [b for part in schema[union] for b in _branches(part, root)]
+    return [schema]
+
+
+def _admitted(schema: Mapping[str, Any], root: Mapping[str, Any]) -> frozenset[str] | None:
+    """The JSON types a published schema admits, or None when it admits any."""
+    out: set[str] = set()
+    for branch in _branches(schema, root):
+        declared = branch.get("type")
+        if declared is None:
+            values = branch.get("enum", [branch["const"]] if "const" in branch else None)
+            if values is None:
+                return None
+            out |= {_json_type(v) for v in values}
+        else:
+            out |= {declared} if isinstance(declared, str) else set(declared)
+    return frozenset(out)
+
+
+def _type_words(schema: Mapping[str, Any], root: Mapping[str, Any]) -> str:
+    """The type a published schema asks for, in the words of JSON Schema."""
+    words: list[str] = []
+    for branch in _branches(schema, root):
+        declared = branch.get("type")
+        if "enum" in branch or "const" in branch:
+            values = branch.get("enum", [branch.get("const")])
+            word = "one of " + ", ".join(repr(v) for v in values)
+        elif declared == "array" and "items" in branch:
+            word = f"array of {_type_words(branch['items'], root)}"
+        elif isinstance(declared, str):
+            word = f"{declared} ({branch['format']})" if "format" in branch else declared
+        else:
+            word = " or ".join(declared) if declared else "any value"
+        if word not in words:
+            words.append(word)
+    return " or ".join(words)
+
+
+@dataclass(frozen=True, slots=True)
+class WrongValue:
+    """A value its key does not take."""
+
+    #: The type the key takes, and the JSON type written.
+    expected: str
+    given: str
+    #: Whether the call may leave the key out, which is what a null written for
+    #: a key that has a default but no null most likely meant.
+    optional: bool
+    #: What is wrong with a value of the right type, and where inside it: a
+    #: number in an array of ids, a bound, a format.
+    why: str | None = None
+    at: str | None = None
+
+    def sentence(self, key: str) -> str:
+        if self.why is not None:
+            place = f"at {self.at}, " if self.at is not None else ""
+            return f"'{key}' takes {self.expected}: {place}{self.why}"
+        omit = ": leave it out" if self.given == "null" and self.optional else ""
+        return f"'{key}' takes {self.expected}, not {self.given}{omit}"
+
+    def fields(self) -> dict[str, str]:
+        if self.why is None:
+            return {"expected": self.expected, "given": self.given}
+        place = {"at": self.at} if self.at is not None else {}
+        return {"expected": self.expected, **place, "why": self.why}
+
+
+@dataclass(frozen=True, slots=True)
+class Values:
+    """What the values of a call are, read with the tool's argument model."""
+
+    #: As written, a JSON text read as the array or object it holds.
+    written: dict[str, Any]
+    #: As the model reads them (``"5"`` is 5 for an integer), for the keys given;
+    #: ``written`` when the model refuses one.
+    read: dict[str, Any]
+    wrong: Mapping[str, WrongValue]
+    #: Required keys the call does not carry.
+    missing: Sequence[str]
+    #: Every key whose value the model refuses, those of ``wrong`` and those
+    #: left for the tool to refuse.
+    refused: frozenset[str]
+
+
+class _Metadata(FuncMetadata):
+    """FastMCP's reading of a call, but a text stays a text where one is asked.
+
+    FastMCP reads the value of every parameter that is not exactly ``str`` as
+    JSON when it can be, so for a ``str | None`` a description that happens to
+    be a JSON object became that object and was refused."""
+
+    takes_text: frozenset[str] = frozenset()
+
+    def pre_parse_json(self, data: dict[str, Any]) -> dict[str, Any]:
+        out = dict(data)
+        for key, value in data.items():
+            if not isinstance(value, str) or key in self.takes_text:
+                continue
+            try:
+                parsed = json.loads(value)
+            except (ValueError, RecursionError):
+                continue
+            if parsed is None or isinstance(parsed, list | dict):
+                out[key] = parsed
+        return out
+
+
+def read_values(tool: Tool, given: Mapping[str, Any], *, types_only: bool = False) -> Values:
+    """The values of a call to ``tool``, and which of them it does not take.
+
+    Read with the model FastMCP built from the tool's signature, the one its
+    published schema was generated from, so the schema and this cannot
+    disagree. A key the model does not have is not reported here.
+
+    ``types_only`` is for a tool whose function parses its own arguments: a
+    value of the right type outside a bound or a format is left to it."""
+    schema = tool.parameters or {}
+    properties = schema.get("properties", {})
+    written = tool.fn_metadata.pre_parse_json(dict(given))
+    try:
+        model = tool.fn_metadata.arg_model.model_validate(written)
+    except ValidationError as exc:
+        wrong: dict[str, WrongValue] = {}
+        missing: list[str] = []
+        refused: set[str] = set()
+        for e in exc.errors(include_url=False, include_context=False, include_input=False):
+            loc = [str(x) for x in e["loc"]]
+            if e["type"] == "missing" and len(loc) == 1:
+                missing.append(loc[0])
+                continue
+            key = loc[0] if loc else ""
+            refused.add(key)
+            published = properties.get(key, {})
+            admitted = _admitted(published, schema)
+            given_type = _json_type(written.get(key))
+            right_type = admitted is None or given_type in admitted
+            about_type = e["type"].endswith("_type") or e["type"] in _TYPE_ERRORS
+            if key in wrong or (types_only and right_type and not about_type):
+                continue
+            wrong[key] = WrongValue(
+                expected=_type_words(published, schema),
+                given=given_type,
+                optional=key not in schema.get("required", ()),
+                why=f"{e['msg'][:1].lower()}{e['msg'][1:]}" if right_type else None,
+                at=".".join(loc) if right_type and len(loc) > 1 else None,
+            )
+        return Values(written, written, wrong, missing, frozenset(refused))
+    read = model.model_dump_one_level()
+    return Values(written, {k: read.get(k, v) for k, v in written.items()}, {}, (), frozenset())
 
 
 def _closest(key: str, accepted: Sequence[str], required: Collection[str] = ()) -> str | None:
@@ -116,6 +319,12 @@ class Shape:
     #: the in-process path where no principal is bound and the pair is how the
     #: call authenticates.
     tolerated: Collection[str] = ()
+    #: Reads the values of a call (:func:`read_values`); None when the tool is
+    #: not known, and then no value is checked.
+    read: Callable[[Mapping[str, Any]], Values] | None = None
+
+    def takes(self, key: str, value: Any) -> bool:
+        return self.read is None or key not in self.read({key: value}).refused
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +369,25 @@ def _corrected(
     return fixed, reasons, strays
 
 
+def _fitted(args: Mapping[str, Any], shape: Shape) -> tuple[dict[str, Any], bool]:
+    """``args`` with each value in the type its key takes, and whether every
+    one could be. A one-element array is the element where one is asked, and an
+    element is an array of it where an array is: no other value is changed, and
+    a null never is, because it would say that nothing was asked for."""
+    out: dict[str, Any] = {}
+    whole = True
+    for key, value in args.items():
+        out[key] = value
+        if key in shape.tolerated or shape.takes(key, value):
+            continue
+        other = value[0] if isinstance(value, list) and len(value) == 1 else [value]
+        if value is None or other is None or not shape.takes(key, other):
+            whole = False
+        else:
+            out[key] = other
+    return out, whole
+
+
 def _object(value: Any) -> Mapping[str, Any] | None:
     """``value`` as the object it is or, written as JSON text, that it holds:
     a tool takes its object arguments in both forms."""
@@ -171,7 +399,7 @@ def _object(value: Any) -> Mapping[str, Any] | None:
     return value if isinstance(value, Mapping) else None
 
 
-def unknown_argument_error(
+def argument_error(
     given: Mapping[str, Any],
     shape: Shape,
     *,
@@ -179,7 +407,9 @@ def unknown_argument_error(
     nested: Nested | None = None,
     hint: str | None = None,
 ) -> dict[str, Any] | None:
-    """The refusal for the keys of ``given`` the tool does not take, or None.
+    """The refusal of a call ``shape`` does not take, or None: a key it does not
+    have (``unknown``), a value its key does not take (``wrong_values``), a key
+    it cannot do without (``missing``).
 
     ``nested`` names the parameter that holds another tool's arguments: a key
     that is not one of ours most likely belongs in there, and the example moves
@@ -190,10 +420,14 @@ def unknown_argument_error(
     corrected arguments into the example call; it defaults to ``tool(k=v, ...)``.
 
     A key is a key whatever its value: ``{"q": None}`` was still written, so it
-    is refused like any other. An absent key is not checked here at all.
+    is refused like any other.
     """
     fixed, reasons, strays = _corrected(given, shape)
-    if not reasons:
+    typed = shape.read(fixed) if shape.read is not None else None
+    supplied = {*shape.injected, *shape.tolerated}
+    wrong = dict(typed.wrong) if typed is not None else {}
+    missing = [k for k in typed.missing if k not in supplied] if typed is not None else []
+    if not reasons and not wrong and not missing:
         return None
     lost = len(fixed) + len(strays) < sum(k not in shape.injected for k in given)
     if nested is not None:
@@ -233,24 +467,40 @@ def unknown_argument_error(
             )
         for k, why in inner_reasons.items():
             reasons.setdefault(k, why)
+        if target.read is not None:
+            values = target.read(inner)
+            wrong |= {k: w for k, w in values.wrong.items() if k not in wrong}
+            lost = lost or bool(set(values.missing) - set(target.injected))
+        inner, whole_inner = _fitted(inner, target)
+        lost = lost or not whole_inner
         if moved or into in fixed:
             fixed[into] = inner
     else:
         lost = lost or bool(strays)
-    unknown = list(reasons)
-    accepted = list(shape.accepted or ())
-    takes = ", ".join(accepted) if accepted else "no arguments"
-    error: dict[str, Any] = {
-        "code": INVALID_ARGUMENTS,
-        "tool": shape.tool,
-        "unknown": unknown,
-        "accepted": accepted,
-        "detail": f"{'; '.join(reasons.values())}. {shape.tool} takes: {takes}.",
-    }
+    fixed, whole_outer = _fitted(fixed, shape)
+    lost = lost or not whole_outer or bool(missing)
+    error: dict[str, Any] = {"code": INVALID_ARGUMENTS, "tool": shape.tool}
+    said = list(reasons.values())
+    if reasons:
+        error["unknown"] = list(reasons)
+        error["accepted"] = list(shape.accepted or ())
+    if wrong:
+        error["wrong_values"] = {k: w.fields() for k, w in wrong.items()}
+        said += [w.sentence(k) for k, w in wrong.items()]
+    if missing:
+        error["missing"] = missing
+        said.append(f"{shape.tool} is missing {', '.join(repr(k) for k in missing)}")
+    detail = "; ".join(said) + "."
+    if reasons:
+        takes = ", ".join(error["accepted"]) or "no arguments"
+        detail += f" {shape.tool} takes: {takes}."
+    error["detail"] = detail
     # An example is the caller's own call, so it is given only when it says
     # everything the call said, a credential aside. One that left a value out
     # was a different call that runs: with the filter gone it answered the
-    # unfiltered total, 3 for 0 (check of 21 December 2026).
+    # unfiltered total, 3 for 0 (check of 21 December 2026). And only when the
+    # tool would take it: one that kept a list under a name that takes an id
+    # was refused in turn, with an internal error (25 December 2026).
     if not lost:
         error["example"] = (render or (lambda a: render_call(shape.tool, a)))(fixed)
     if hint is not None:
@@ -265,14 +515,16 @@ def refusal_text(envelope: Mapping[str, Any]) -> str:
 
 
 class ClosedArgsFastMCP(FastMCP):
-    """A FastMCP server whose tools take exactly the keys they publish.
+    """A FastMCP server whose tools take exactly the keys they publish, with
+    values of the types they publish.
 
     Every tool registered here publishes ``additionalProperties: false``, and
     every call through :meth:`call_tool` -- which is what the gateway and
     the registry surface dispatch to -- is checked against that same
     property list before FastMCP's argument model gets the chance to drop a
-    key. The refusal is raised as a ``ToolError``, which the MCP layer turns
-    into an ``isError`` result whose text is the envelope.
+    key, or to refuse a value in a text of its own. The refusal is raised as a
+    ``ToolError``, which the MCP layer turns into an ``isError`` result whose
+    text is the envelope.
     """
 
     def __init__(
@@ -289,6 +541,18 @@ class ClosedArgsFastMCP(FastMCP):
         tool = self._tool_manager.get_tool(name or fn.__name__)
         if tool is not None:
             tool.parameters = closed_schema(tool.parameters)
+            meta = tool.fn_metadata
+            tool.fn_metadata = _Metadata(
+                arg_model=meta.arg_model,
+                output_schema=meta.output_schema,
+                output_model=meta.output_model,
+                wrap_output=meta.wrap_output,
+                takes_text=frozenset(
+                    key
+                    for key, published in tool.parameters["properties"].items()
+                    if "string" in (_admitted(published, tool.parameters) or ())
+                ),
+            )
 
     def argument_refusal(
         self, name: str, arguments: Mapping[str, Any], *, injected: Collection[str] = ()
@@ -300,13 +564,14 @@ class ClosedArgsFastMCP(FastMCP):
         if tool is None:
             return None  # FastMCP's own unknown-tool error says it better
         published = [p for p in tool.parameters.get("properties", {}) if p not in injected]
-        return unknown_argument_error(
+        return argument_error(
             arguments,
             Shape(
                 tool=name,
                 accepted=published,
                 required=tool.parameters.get("required", ()),
                 injected=injected,
+                read=partial(read_values, tool),
             ),
             nested=self._nested_arguments.get(name),
         )
@@ -323,8 +588,9 @@ __all__ = [
     "ClosedArgsFastMCP",
     "Nested",
     "Shape",
+    "argument_error",
     "closed_schema",
+    "read_values",
     "refusal_text",
     "render_call",
-    "unknown_argument_error",
 ]

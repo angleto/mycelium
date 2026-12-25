@@ -22,23 +22,34 @@ Observed failing before the change (2026-12-08, on 8d8d3452):
 ``test_a_filter_written_beside_name_is_refused_not_dropped`` counted 1 task
 for a string that matches none, and every stdio and parity test found the
 extra key accepted.
+
+A value of another type than its key takes is refused the same way since task
+a868ed13, with the type expected. Observed failing on 983e654b: the example
+for ``list_tasks(tag_ids=['<id>'])`` was ``{'tag_id': ['<id>']}``, and following
+it answered ``'list' object has no attribute 'replace'``; the walk over the
+registry stopped at its first value with ``'dict' object has no attribute
+'strip'``, raised by the tool; and the registry surface refused in FastMCP's
+own text, with no envelope.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.memory import create_connected_server_and_client_session
+from pydantic import Field
 from tests_helpers import live_api, stdio_agent, stdio_params
 
 from mycelium_core.db import admin_session
 from mycelium_core.services.auth import signup
+from mycelium_mcp.arg_shape import ClosedArgsFastMCP
 from mycelium_mcp.gateway import describe_tools, execute_tool, gateway, search_tools
 from mycelium_mcp.server import _PRINCIPAL, AUTH_PARAMS
 from mycelium_mcp.server import mcp as registry
@@ -362,3 +373,180 @@ async def test_a_credential_beside_name_is_never_repeated(name: str) -> None:
     err = _envelope(caught.value)
     assert secret not in json.dumps(err)
     assert "omit it" in err["detail"]
+
+
+# --- the values: the type a key takes ----------------------------------------
+
+#: One value of each JSON type, objects first: a text or a number is read as
+#: another scalar where it can be (``"5"`` for an integer), an object never is.
+_ONE_OF_EACH: dict[str, Any] = {"object": {"zz": 1}, "array": [[1]], "integer": 7}
+
+
+def _types(schema: dict[str, Any], root: dict[str, Any]) -> set[str]:
+    """The JSON types a published property admits, read here from the schema a
+    client is shown, not from the check under test. Empty: any."""
+    if "$ref" in schema:
+        return _types(root["$defs"][schema["$ref"].rsplit("/", 1)[-1]], root)
+    for union in ("anyOf", "oneOf"):
+        if union in schema:
+            found = [_types(b, root) for b in schema[union]]
+            return set() if set() in found else set().union(*found)
+    declared = schema.get("type", [])
+    return {declared} if isinstance(declared, str) else set(declared)
+
+
+def _wrong_values() -> list[tuple[str, str, Any, set[str]]]:
+    """``(tool, parameter, a value it does not take, the types it takes)`` for
+    every parameter of the registry that says what it takes."""
+    out = []
+    for tool in registry._tool_manager.list_tools():
+        for key, published in tool.parameters["properties"].items():
+            types = _types(published, tool.parameters)
+            if key in AUTH_PARAMS or not types:
+                continue
+            value = next(v for t, v in _ONE_OF_EACH.items() if t not in types)
+            out.append((tool.name, key, value, types - {"null"}))
+    return out
+
+
+async def test_a_value_of_the_wrong_type_is_an_argument_error_for_every_tool() -> None:
+    """Every parameter of every tool, on both surfaces. No principal is bound,
+    so a call the check let through would fail for its credential instead."""
+    wrong = _wrong_values()
+    # The instrument sees the whole registry, but for the parameters that take
+    # anything, and those are not many.
+    assert len({tool for tool, *_ in wrong}) > 280 and len(wrong) > 1500
+    for tool, key, value, types in wrong:
+        inner = await execute_tool(name=tool, arguments={key: value})
+        with pytest.raises(ToolError) as caught:
+            await registry.call_tool(tool, {key: value})
+        for err in (inner["error"], _envelope(caught.value)):
+            assert err["code"] == "invalid_arguments", (tool, key, err)
+            assert "unknown" not in err, (tool, key, err)
+            said = err["wrong_values"][key]
+            assert said["given"] in _ONE_OF_EACH and f"'{key}' takes" in err["detail"]
+            # The type expected is the published one: an enumeration is named
+            # by its values, every other type by its name.
+            assert any(t in said["expected"] for t in (*types, "one of")), (tool, key, said)
+
+
+async def _call_example(example: str) -> Any:
+    """The example of a refusal, run as it is written."""
+    call = ast.parse(example, mode="eval").body
+    assert isinstance(call, ast.Call)
+    given = {k.arg: ast.literal_eval(k.value) for k in call.keywords if k.arg}
+    res = await gateway.call_tool("execute_tool", given)
+    return json.loads(res[0].text)  # type: ignore[index, union-attr]
+
+
+async def test_the_example_can_be_sent_as_it_is() -> None:
+    """The right name may want another type than the one written: an id where a
+    list was written, a list where an id was, on both levels."""
+    tok = _PRINCIPAL.set(await _principal())
+    try:
+        tag = await execute_tool("create_tag", {"kind": "generic", "name": "one"})
+        made = await execute_tool("create_task", {"title": "mine", "tag_ids": [tag["id"]]})
+        await execute_tool("create_task", {"title": "other"})
+        for refused in (
+            await execute_tool("list_tasks", {"tag_ids": [tag["id"]]}),
+            await execute_tool("list_tasks", {"tag_id": [tag["id"]]}),
+        ):
+            assert refused["error"]["wrong_values"] == {
+                "tag_id": {"expected": "string or null", "given": "array"}
+            }
+            listed = await _call_example(refused["error"]["example"])
+            assert [t["id"] for t in listed["items"]] == [made["id"]]
+        with pytest.raises(ToolError) as caught:
+            await gateway.call_tool("execute_tool", {"name": "list_tasks", "tag_ids": [tag["id"]]})
+        listed = await _call_example(_envelope(caught.value)["example"])
+        assert [t["id"] for t in listed["items"]] == [made["id"]]
+        # The other way round: one id where the right key takes a list.
+        refused = await execute_tool("create_task", {"title": "x", "tag_id": tag["id"]})
+        again = await _call_example(refused["error"]["example"])
+        assert "id" in again, again
+    finally:
+        _PRINCIPAL.reset(tok)
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        # Two ids do not fit where one goes, and either alone is another call.
+        ("list_tasks", {"tag_ids": ["a", "b"]}),
+        # A null inside a list is not the null that means no filter.
+        ("list_tasks", {"tag_ids": [None]}),
+        ("list_tasks", {"Limit": "many"}),
+        # The right key, but the call still lacks what the tool cannot do without.
+        ("set_task_state", {"task": "x"}),
+    ],
+)
+async def test_no_example_where_it_would_be_refused_or_mean_less(
+    tool: str, args: dict[str, Any]
+) -> None:
+    err = (await execute_tool(tool, args))["error"]
+    assert err["code"] == "invalid_arguments" and err["unknown"] == list(args)
+    assert "example" not in err, err
+
+
+async def test_a_null_for_a_key_with_no_null_says_to_leave_it_out() -> None:
+    err = (await execute_tool("add_comment", {"task_id": "x", "body": "y", "worker_id": None}))[
+        "error"
+    ]
+    assert err["wrong_values"] == {"worker_id": {"expected": "string", "given": "null"}}
+    assert "leave it out" in err["detail"]
+
+
+async def test_a_wrong_value_inside_a_list_is_placed() -> None:
+    err = (await execute_tool("create_task", {"title": "x", "tag_ids": ["a", 2]}))["error"]
+    assert err["wrong_values"]["tag_ids"] == {
+        "expected": "array of string or null",
+        "at": "tag_ids.1",
+        "why": "input should be a valid string",
+    }
+
+
+async def test_a_value_is_read_as_its_key_takes_it_on_both_surfaces() -> None:
+    """What the model reads is what the tool gets: a number written as text, a
+    list written as JSON text, and a text that happens to be JSON left alone.
+
+    Observed failing on 983e654b: the gateway passed ``"1"`` on as text, and the
+    registry surface read the description ``[1]`` as a list and refused it."""
+    tok = _PRINCIPAL.set(await _principal())
+    try:
+        tag = await execute_tool("create_tag", {"kind": "generic", "name": "one"})
+        ids = json.dumps([tag["id"]])
+        for run in (
+            lambda a: execute_tool("create_task", a),
+            lambda a: registry.call_tool("create_task", {**a, "token": "", "org_id": ""}),
+        ):
+            await run({"title": "read", "description": "[1]", "importance": "1", "tag_ids": ids})
+        listed = await execute_tool("list_tasks", {"tag_id": tag["id"], "limit": "10"})
+        assert len(listed["items"]) == 2
+        for row in listed["items"]:
+            task = await execute_tool("get_task", {"task_id": row["id"]})
+            assert (task["description"], task["importance"]) == ("[1]", 1)
+    finally:
+        _PRINCIPAL.reset(tok)
+
+
+async def test_a_bound_is_refused_once_by_whoever_reads_it() -> None:
+    """A value of the right type outside a bound: here for a hand-written tool,
+    which has nothing else to check it when the gateway runs it, and for every
+    tool on the registry surface; by the operation's own parse, with the code
+    REST answers, for a bound tool on the gateway."""
+    server = ClosedArgsFastMCP("bounds")
+
+    @server.tool()
+    def page(limit: Annotated[int, Field(ge=1)] = 1) -> int:
+        return limit
+
+    with pytest.raises(ToolError) as caught:
+        await server.call_tool("page", {"limit": 0})
+    wrong = _envelope(caught.value)["wrong_values"]["limit"]
+    assert wrong["expected"] == "integer" and "greater than or equal to 1" in wrong["why"]
+
+    with pytest.raises(ToolError) as caught:
+        await registry.call_tool("garden_review_pending", {"limit": 0, "token": "", "org_id": ""})
+    assert "greater than or equal to 1" in _envelope(caught.value)["detail"]
+    res = await execute_tool("garden_review_pending", {"limit": 0})
+    assert res["error"]["code"] == "operation.invalid_argument"
