@@ -1,11 +1,31 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage } from '../api/client'
+import { useLinkToken } from '../auth/linkToken'
 
 export function ResetPasswordRoute() {
+  const token = useLinkToken()
+  // Keyed by the token: a second link opened in the same tab changes only the
+  // fragment, and the page must not still say how the first one ended.
+  return token ? <ResetPassword key={token} token={token} /> : <NoToken />
+}
+
+function NoToken() {
   const { t } = useTranslation()
-  const [params] = useSearchParams()
+  return (
+    <section className="card">
+      <h1>{t('reset.title')}</h1>
+      <p className="err">{t('reset.noToken')}</p>
+      <p className="hint">
+        <Link to="/forgot-password">{t('auth.forgotLink')}</Link>
+      </p>
+    </section>
+  )
+}
+
+function ResetPassword({ token }: { token: string }) {
+  const { t } = useTranslation()
   const [newPassword, setNewPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [done, setDone] = useState(false)
@@ -16,7 +36,7 @@ export function ResetPasswordRoute() {
     setBusy(true)
     setErr(null)
     const { error, response } = await api.POST('/auth/reset-password', {
-      body: { token: params.get('token') ?? '', new_password: newPassword },
+      body: { token, new_password: newPassword },
     })
     setBusy(false)
     if (response.ok) {

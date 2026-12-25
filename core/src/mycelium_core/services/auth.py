@@ -180,6 +180,13 @@ async def _provision_org(session: AsyncSession, *, name: str, user_id: uuid.UUID
     return uuid.UUID(str(result.scalar_one()))
 
 
+def _mailed_link(page: str, raw: str) -> str:
+    """The page, with the token in the fragment. A browser keeps the fragment to
+    itself, so the token is in no access log on the way; the page sends it in
+    the body of its request."""
+    return f"{get_settings().frontend_base_url.rstrip('/')}/{page}#token={raw}"
+
+
 async def _issue_verification(session: AsyncSession, *, user: User) -> None:
     s = get_settings()
     raw = secrets.token_urlsafe(32)
@@ -188,7 +195,7 @@ async def _issue_verification(session: AsyncSession, *, user: User) -> None:
         EmailVerificationToken(user_id=user.id, token_hash=_hash_token(raw), expires_at=expires)
     )
     await session.flush()
-    url = f"{s.frontend_base_url.rstrip('/')}/verify-email?token={raw}"
+    url = _mailed_link("verify-email", raw)
     await get_mailer().send(
         OutboundEmail(
             to=user.email,
@@ -595,7 +602,7 @@ async def _issue_password_reset(session: AsyncSession, *, user: User, ip: str | 
         )
     )
     await session.flush()
-    url = f"{s.frontend_base_url.rstrip('/')}/reset-password?token={raw}"
+    url = _mailed_link("reset-password", raw)
     await get_mailer().send(
         OutboundEmail(
             to=user.email,

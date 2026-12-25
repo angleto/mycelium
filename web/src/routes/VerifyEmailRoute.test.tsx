@@ -40,8 +40,8 @@ const calls = (path: string) => fetchMock.mock.calls.filter(([r]) => pathOf(r) =
 let root: Root | null = null
 let host: HTMLDivElement | null = null
 
-async function open(strict = false): Promise<HTMLDivElement> {
-  window.history.replaceState(null, '', '/verify-email?token=once')
+async function open(strict = false, link = '/verify-email#token=once'): Promise<HTMLDivElement> {
+  window.history.replaceState(null, '', link)
   const el = document.createElement('div')
   host = el
   document.body.appendChild(el)
@@ -125,6 +125,29 @@ describe('VerifyEmailRoute', () => {
     )
     const el = await open()
     expect(el.querySelector('.err')?.textContent).toContain('invalid or expired')
+  })
+
+  // The page used to take the token from the query, which is written in the
+  // access logs on the way: a link sent then is refused, unsent and unread.
+  it('does not take a token from the query', async () => {
+    const el = await open(false, '/verify-email?token=once')
+    expect(calls('/api/auth/verify-email')).toBe(0)
+    expect(el.querySelector('.err')?.textContent).toContain('invalid or expired')
+  })
+
+  it('takes a second link opened in the same tab', async () => {
+    const sent: string[] = []
+    fetchMock.mockImplementation(async (input) => {
+      if (pathOf(input) !== '/api/auth/verify-email') return json(200, [])
+      sent.push(((await (input as Request).json()) as { token: string }).token)
+      return json(401, { code: 'auth.verification_token_invalid', detail: 'no' })
+    })
+    await open()
+    await act(async () => {
+      window.location.hash = '#token=twice'
+      await new Promise((r) => setTimeout(r, 50))
+    })
+    expect(sent).toEqual(['once', 'twice'])
   })
 
   it('does not wait for ever on a server it cannot reach', async () => {

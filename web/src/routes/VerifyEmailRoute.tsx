@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, establishSession } from '../api/client'
 import { rememberDeviceToken } from '../auth/deviceTokens'
+import { useLinkToken } from '../auth/linkToken'
 
 // The device token is kept by address, and the link does not say which one:
 // the account does. Without an answer nothing is kept, and the next password
@@ -18,10 +19,11 @@ async function rememberThisBrowser(token: string, deviceToken: string | null | u
 
 type Outcome = 'in' | 'verified' | 'refused'
 
-// Consumes ?token= from the verification link, then logs the user in.
+// Consumes the token of the verification link, then logs the user in.
 // 'verified' is the address confirmed with no session opened: the link is
 // spent, and the way in is the login form.
 async function confirm(token: string): Promise<Outcome> {
+  if (!token) return 'refused'
   try {
     const { data, response } = await api.POST('/auth/verify-email', { body: { token } })
     if (!response.ok || !data) return 'refused'
@@ -40,9 +42,11 @@ async function confirm(token: string): Promise<Outcome> {
 export function VerifyEmailRoute() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const [params] = useSearchParams()
-  const [failed, setFailed] = useState(false)
-  const token = params.get('token') ?? ''
+  const token = useLinkToken()
+  // Which link was refused: a second one opened in the same tab changes only the
+  // fragment, so the page is not loaded anew.
+  const [refused, setRefused] = useState<string | null>(null)
+  const failed = refused === token
   // The server takes a token once, and an effect may run more than once: the
   // answer is kept with its token, and a second run waits for the same one.
   const sent = useRef<{ token: string; outcome: Promise<Outcome> } | null>(null)
@@ -52,7 +56,7 @@ export function VerifyEmailRoute() {
     if (sent.current?.token !== token) sent.current = { token, outcome: confirm(token) }
     void sent.current.outcome.then((outcome) => {
       if (!active) return
-      if (outcome === 'refused') setFailed(true)
+      if (outcome === 'refused') setRefused(token)
       else navigate(outcome === 'in' ? '/' : '/login', { replace: true })
     })
     return () => {

@@ -1419,6 +1419,7 @@ export const it: Catalog = {
     newPassword: 'Nuova password',
     submit: 'Imposta password',
     done: 'Password aggiornata. Ora puoi accedere.',
+    noToken: 'Questo link è incompleto o è stato inviato da una versione precedente. Chiedine uno nuovo.',
   },
   avatar: {
     title: 'Avatar',

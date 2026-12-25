@@ -1421,6 +1421,7 @@ export const en = {
     newPassword: 'New password',
     submit: 'Set password',
     done: 'Password updated. You can sign in now.',
+    noToken: 'This link is incomplete or was sent by an earlier version. Ask for a new one.',
   },
   avatar: {
     title: 'Avatar',

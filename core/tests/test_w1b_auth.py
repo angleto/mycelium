@@ -29,7 +29,7 @@ class _FakeMailer:
 
 
 def _token(body: str, path: str) -> str:
-    m = re.search(rf"/{path}\?token=(\S+)", body)
+    m = re.search(rf"/{path}#token=(\S+)", body)
     assert m is not None
     return m.group(1)
 
