@@ -15,6 +15,7 @@ import { useAddressParams } from '../lib/currentAddress'
 import { periodRange, type Period } from '../lib/period'
 import { PeriodPicker } from '../components/PeriodPicker'
 import { ConnectorTriage } from '../components/ConnectorTriage'
+import { ModalShell } from '../components/ModalShell'
 import { CopyXmlButton, XmlView } from '../components/XmlView'
 import type { components } from '../shared'
 
@@ -707,23 +708,11 @@ export function InvoicesRoute() {
   }, [writeParams])
 
   // Close the window and drop ``?id=``: one place, so every dismissal path
-  // (Escape, backdrop, Close, Cancel) keeps the URL in sync.
+  // (Escape, backdrop, Close, trash) keeps the URL in sync.
   const closeInvoice = useCallback(() => {
     setSel(null)
     writeParams((params) => params.delete('id'), { replace: true })
   }, [writeParams])
-
-  // The open invoice shows in a modal (no scrolling to the bottom of the
-  // page): Escape dismisses it, alongside the backdrop click and the Close
-  // button in the header.
-  useEffect(() => {
-    if (!sel) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeInvoice()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [sel, closeInvoice])
 
   // Deep-link: ``?id=<invoice>`` opens that invoice once on load (a shareable
   // URL that lands straight on the document, no searching).
@@ -1540,29 +1529,14 @@ export function InvoicesRoute() {
         const counter =
           sel.number ?? preview?.number?.match(/(\d+)$/)?.[1] ?? '–'
         return (
-        <div
-          className="modal__backdrop"
-          role="dialog"
-          aria-modal="true"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) closeInvoice()
-          }}
+        <ModalShell
+          title={
+            <>
+              {t('invoices.title')} {sel.series}/{preview?.year ?? sel.year}/{counter}
+            </>
+          }
+          onClose={closeInvoice}
         >
-        <div className="modal__panel">
-          <div className="modal__head">
-            <strong>
-              {t('invoices.title')} {sel.series}/{preview?.year ?? sel.year}/
-              {counter}
-            </strong>
-            <span className="modal__sp" />
-            <button
-              type="button"
-              className="btn--ghost btn--sm"
-              onClick={() => closeInvoice()}
-            >
-              {t('notes.close')}
-            </button>
-          </div>
           <div className="modal__body">
           {/* The page's own error line sits under this dialog, so a write
               refused while the invoice is open (a stale version after
@@ -2546,8 +2520,7 @@ export function InvoicesRoute() {
             )}
           </div>
           </div>
-        </div>
-        </div>
+        </ModalShell>
         )
       })()}
     </section>

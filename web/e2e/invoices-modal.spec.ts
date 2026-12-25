@@ -138,3 +138,29 @@ test('open invoice shows in a modal, not inline; closes via button / Esc / backd
 
   expect(errors, errors.join('\n')).toEqual([])
 })
+
+// The key is pressed by the page itself, in the instant the window is put in
+// it, because a person's hand (and the test above, on a loaded machine) comes
+// some milliseconds later and hits the gap only at times: 3 runs in 8 lost it
+// (task f1b33203). Seen failing with the listener of a passive effect.
+test('an Escape pressed the moment the window appears closes it', async ({ page }) => {
+  await seedInvoice()
+  await login(page)
+  await page.goto('/invoices')
+  const openBtn = page.locator('.list li button').first()
+  await expect(openBtn).toBeVisible({ timeout: 15_000 })
+  await page.evaluate(() => {
+    new MutationObserver((_records, self) => {
+      if (!document.querySelector('[role="dialog"]')) return
+      self.disconnect()
+      document.body.dataset.pressed = 'yes'
+      const at = document.activeElement ?? document.body
+      at.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      )
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  await openBtn.click()
+  await expect(page.locator('body[data-pressed="yes"]')).toHaveCount(1)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})

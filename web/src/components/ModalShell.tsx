@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
@@ -59,8 +59,13 @@ export function ModalShell({
   // chip inside a peeked task peeks another one), every one of them listens
   // on the document, and stopPropagation does not stop the other listeners
   // on the same node: without the stack one Escape closed them all.
+  //
+  // Both are layout effects, which run before the browser paints the dialog: a
+  // passive one runs some time after, and an Escape pressed in between, on a
+  // dialog that is on screen, went nowhere and the dialog stayed (task
+  // f1b33203).
   const self = useRef({})
-  useEffect(() => {
+  useLayoutEffect(() => {
     const me = self.current
     open.push(me)
     return () => {
@@ -68,7 +73,7 @@ export function ModalShell({
       if (i >= 0) open.splice(i, 1)
     }
   }, [])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       // Something inside already closed on it: a popover, a menu, the

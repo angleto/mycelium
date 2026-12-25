@@ -145,6 +145,40 @@ describe('ModalShell', () => {
   })
 })
 
+describe('a dialog that has just come on screen', () => {
+  it('closes on an Escape pressed at once', async () => {
+    // Pressed by an observer of the page, so right after the commit that puts
+    // the dialog in it and before anything React does later. Seen failing with
+    // the listener added by a passive effect: the key was lost.
+    const closed = vi.fn()
+    const seen = new Promise<void>((done) => {
+      new MutationObserver((_records, self) => {
+        if (!document.querySelector('.modal__backdrop')) return
+        self.disconnect()
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        )
+        done()
+      }).observe(document.body, { childList: true, subtree: true })
+    })
+    // Not in `act`, which would run every effect before returning.
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const before = env.IS_REACT_ACT_ENVIRONMENT
+    env.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      root.render(
+        <ModalShell title="x" onClose={closed}>
+          corpo
+        </ModalShell>,
+      )
+      await seen
+    } finally {
+      env.IS_REACT_ACT_ENVIRONMENT = before
+    }
+    expect(closed).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('dialogs over dialogs', () => {
   it('Escape closes the one on top, then the one under it', () => {
     const box = document.createElement('div')
