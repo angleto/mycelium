@@ -427,6 +427,7 @@ def argument_error(
     supplied = {*shape.injected, *shape.tolerated}
     wrong = dict(typed.wrong) if typed is not None else {}
     missing = [k for k in typed.missing if k not in supplied] if typed is not None else []
+    lacking = {shape.tool: missing} if missing else {}
     if not reasons and not wrong and not missing:
         return None
     lost = len(fixed) + len(strays) < sum(k not in shape.injected for k in given)
@@ -470,7 +471,9 @@ def argument_error(
         if target.read is not None:
             values = target.read(inner)
             wrong |= {k: w for k, w in values.wrong.items() if k not in wrong}
-            lost = lost or bool(set(values.missing) - set(target.injected))
+            absent = [k for k in values.missing if k not in target.injected]
+            if absent:
+                lacking[target.tool] = absent
         inner, whole_inner = _fitted(inner, target)
         lost = lost or not whole_inner
         if moved or into in fixed:
@@ -478,7 +481,7 @@ def argument_error(
     else:
         lost = lost or bool(strays)
     fixed, whole_outer = _fitted(fixed, shape)
-    lost = lost or not whole_outer or bool(missing)
+    lost = lost or not whole_outer or bool(lacking)
     error: dict[str, Any] = {"code": INVALID_ARGUMENTS, "tool": shape.tool}
     said = list(reasons.values())
     if reasons:
@@ -487,9 +490,9 @@ def argument_error(
     if wrong:
         error["wrong_values"] = {k: w.fields() for k, w in wrong.items()}
         said += [w.sentence(k) for k, w in wrong.items()]
-    if missing:
-        error["missing"] = missing
-        said.append(f"{shape.tool} is missing {', '.join(repr(k) for k in missing)}")
+    if lacking:
+        error["missing"] = [k for keys in lacking.values() for k in keys]
+        said += [f"{t} is missing {', '.join(map(repr, keys))}" for t, keys in lacking.items()]
     detail = "; ".join(said) + "."
     if reasons:
         takes = ", ".join(error["accepted"]) or "no arguments"

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
+from mycelium_mcp.arg_shape import Nested, Shape, argument_error
 from mycelium_mcp.gateway import gateway
 
 SECRET = "not-a-real-credential"
@@ -65,7 +66,27 @@ async def test_the_example_is_a_call_the_inner_level_takes(call: dict[str, Any])
 async def test_an_object_parameter_is_not_read_as_arguments(value: dict[str, Any]) -> None:
     error = await _refused({"name": "set_task_state", "report": value})
     assert "did you mean 'arguments'" not in error["detail"]
-    assert _example(error)["arguments"] == {"report": value}
+    # Nor is it offered as a call that would be refused again for what it lacks
+    # (task a868ed13); what it lacks is said.
+    assert "example" not in error
+    assert error["missing"] == ["task_id", "expected_version", "state_id"]
+
+
+def test_an_object_parameter_is_moved_whole_into_arguments() -> None:
+    """The same slip where the tool can do without its other arguments, which
+    no published tool with an object parameter can today: the example holds
+    the object under its own name."""
+    refused = argument_error(
+        {"name": "review", "report": {"sha": "abc"}},
+        Shape(tool="execute_tool", accepted=["name", "arguments"], required=["name"]),
+        nested=Nested("arguments", lambda _: Shape(tool="review", accepted=["report", "note"])),
+    )
+    assert refused is not None
+    assert "did you mean 'arguments'" not in refused["error"]["detail"]
+    assert _example(refused["error"]) == {
+        "name": "review",
+        "arguments": {"report": {"sha": "abc"}},
+    }
 
 
 @pytest.mark.parametrize(
