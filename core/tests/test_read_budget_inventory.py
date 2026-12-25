@@ -313,6 +313,10 @@ WRITES_BOUNDED: dict[str, tuple[str, ...]] = {
         "report_withdraw_question",
         "task_report",
     ),
+    "the task it made and why the queue keeps it, one of five reasons": (
+        "derive_task_from_note",
+        "promote_note_to_task",
+    ),
     "no list: an id, a version or a recipe read as one by the source": (
         "add_comment_instructions",
         "propose_suggestion_instructions",
