@@ -102,6 +102,8 @@ def check_sources(sources: dict[str, str]) -> tuple[list[str], int]:
                 if off and any(_last_name(t) == "check_hostname" for t in node.targets):
                     findings.append(f"{label}:{node.lineno}: the server's name is not verified")
         for node in ast.walk(tree):
+            if not isinstance(node, ast.Name | ast.Attribute):
+                continue
             name = _last_name(node)
             if name == "CERT_NONE":
                 findings.append(f"{label}:{node.lineno}: CERT_NONE verifies nothing")
