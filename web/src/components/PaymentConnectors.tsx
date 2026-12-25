@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { authFetch, errMessage } from '../api/client'
 import { CopyXmlButton, XmlView } from './XmlView'
 import { mailtoHref } from '../lib/mailto'
+import { fmtDateTime } from '../lib/tz'
 
 // Inbound payment connectors (ADR-0051), org-facing surface. A connector turns
 // a payment provider's webhooks into FatturaPA documents for ONE issuer
@@ -197,7 +198,7 @@ function message(e: unknown): string {
 }
 
 function stamp(iso: string | null): string {
-  return iso ? new Date(iso).toLocaleString() : '—'
+  return iso ? fmtDateTime(iso) : '—'
 }
 
 /** The subset of connector settings this card edits, held as form strings.

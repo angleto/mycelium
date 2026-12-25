@@ -14,6 +14,7 @@ import { useMyWorkspace } from '../auth/useMyWorkspace'
 import { currentUserId } from '../auth/session'
 import { ScopePicker } from '../components/ScopePicker'
 import { type ScopeSelection, selectedKeys, selectionOf } from '../lib/scopeSelection'
+import { fmtClock } from '../lib/tz'
 
 // The OAuth consent page (ADR-0069): the only thing standing between a
 // registered client and a credential.
@@ -220,7 +221,7 @@ export function OAuthConsentRoute({ navigate = leave }: { navigate?: Navigate })
         <dt>{t('oauthConsent.workspace')}</dt>
         <dd>{ws?.name ?? t('common.dashEmpty')}</dd>
         <dt>{t('oauthConsent.expiresAt')}</dt>
-        <dd>{new Date(consent.expires_at).toLocaleTimeString()}</dd>
+        <dd>{fmtClock(consent.expires_at)}</dd>
       </dl>
       <p className="hint">{t('oauthConsent.workspaceHint')}</p>
 

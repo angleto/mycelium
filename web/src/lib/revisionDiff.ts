@@ -1,4 +1,6 @@
 import type { TFunction } from 'i18next'
+import { formatNumber } from './formatDate'
+import { fmtDateTime, fmtDay } from './tz'
 
 /** Type of a revision field, used to drive both display formatting
  * and equality comparison.
@@ -132,17 +134,17 @@ export function display(value: unknown, type: FieldType, t: TFunction): string {
     case 'date': {
       const ms = parseDateMs(value)
       if (ms === null) return String(value)
-      return new Date(ms).toLocaleDateString()
+      return fmtDay(ms)
     }
     case 'datetime': {
       const ms = parseDateMs(value)
       if (ms === null) return String(value)
-      return new Date(ms).toLocaleString()
+      return fmtDateTime(ms)
     }
     case 'decimal': {
       const n = parseNumber(value)
       if (n === null) return String(value)
-      return n.toLocaleString(undefined, {
+      return formatNumber(n, {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       })

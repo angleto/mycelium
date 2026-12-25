@@ -12,6 +12,8 @@ import type { Possession, components } from '../shared'
 import { formatDueDate } from '../lib/time'
 import type { TaskMoves, TransitionGraph } from '../lib/taskMoves'
 import { TaskStateControl } from './TaskStateControl'
+import { fmtDateTime } from '../lib/tz'
+import { formatDate } from '../lib/formatDate'
 
 type Task = components['schemas']['TaskOut']
 type State = components['schemas']['StateOut']
@@ -198,12 +200,12 @@ export function TaskKanban({
                         <span
                           className="muted"
                           title={t('tasks.eventTitle', {
-                            when: new Date(tk.start_at).toLocaleString(),
+                            when: fmtDateTime(tk.start_at),
                             minutes: tk.duration_minutes,
                           })}
                         >
                           🕒{' '}
-                          {new Date(tk.start_at).toLocaleString([], {
+                          {formatDate(tk.start_at, {
                             month: 'short',
                             day: '2-digit',
                             hour: '2-digit',

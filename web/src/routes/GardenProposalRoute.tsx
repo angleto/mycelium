@@ -7,6 +7,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { CopyIdButton } from '../components/CopyIdButton'
 import { MarkdownView } from '../components/Markdown'
 import type { components } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 // ADR-0075 decision 2: a proposal is read before it is decided. The review
 // gate keeps a generated note out of search, listings and agents until a
@@ -65,7 +66,7 @@ type Busy = 'approve' | 'decline' | 'reopen' | 'remove' | null
 
 export function GardenProposalRoute() {
   const { noteId = '' } = useParams<{ noteId: string }>()
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const [reading, setReading] = useState<Reading | null>(null)
   const [loading, setLoading] = useState(true)
@@ -114,7 +115,7 @@ export function GardenProposalRoute() {
 
   const when = (iso: string | null | undefined) =>
     iso
-      ? new Date(iso).toLocaleString(i18n.language, {
+      ? formatDate(iso, {
           day: 'numeric',
           month: 'short',
           year: 'numeric',

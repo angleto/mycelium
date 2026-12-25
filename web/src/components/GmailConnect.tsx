@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { fmtDateTime } from '../lib/tz'
 
 type EmailAccount = components['schemas']['EmailAccountOut']
 
@@ -123,7 +124,7 @@ export function GmailConnect() {
             {account.last_sync_at && (
               <>
                 <dt>{t('connectors.gmail.since')}</dt>
-                <dd>{new Date(account.last_sync_at).toLocaleString()}</dd>
+                <dd>{fmtDateTime(account.last_sync_at)}</dd>
               </>
             )}
           </dl>

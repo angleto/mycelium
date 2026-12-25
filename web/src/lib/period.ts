@@ -4,6 +4,8 @@
 // consumer can render navigation + a previous-period diff fetch. The
 // anchor is a Date stamped at noon local to avoid DST edge cases when
 // stepping by 1 month / 1 week.
+import { formatDate } from './formatDate'
+
 export type Period = 'day' | 'week' | 'month' | 'custom'
 
 export function pad2(n: number): string {
@@ -65,7 +67,7 @@ export function periodRange(period: Period, anchor: Date): PeriodRange {
   if (period === 'day') {
     const from = ymdLocal(a)
     const to = ymdLocal(a)
-    const label = a.toLocaleDateString(undefined, {
+    const label = formatDate(a, {
       weekday: 'short',
       day: '2-digit',
       month: 'short',
@@ -92,7 +94,7 @@ export function periodRange(period: Period, anchor: Date): PeriodRange {
     start.setDate(a.getDate() - (day - 1))
     const end = new Date(start)
     end.setDate(start.getDate() + 6)
-    const label = `${start.toLocaleDateString(undefined, { day: '2-digit', month: 'short' })} – ${end.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' })}`
+    const label = `${formatDate(start, { day: '2-digit', month: 'short' })} – ${formatDate(end, { day: '2-digit', month: 'short', year: 'numeric' })}`
     const prevStart = new Date(start)
     prevStart.setDate(prevStart.getDate() - 7)
     const prevEnd = new Date(prevStart)
@@ -112,7 +114,7 @@ export function periodRange(period: Period, anchor: Date): PeriodRange {
   // month
   const start = new Date(a.getFullYear(), a.getMonth(), 1, 12)
   const end = new Date(a.getFullYear(), a.getMonth() + 1, 0, 12)
-  const label = start.toLocaleDateString(undefined, {
+  const label = formatDate(start, {
     month: 'long',
     year: 'numeric',
   })

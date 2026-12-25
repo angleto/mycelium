@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { authFetch } from '../api/client'
 import { mcpRegistryUrl } from '../lib/aiAssistants'
+import { fmtDateTime } from '../lib/tz'
 
 // /agent-tokens endpoints are being added by the v1.1.0 A backend
 // agent; types may not yet be in schema.d.ts. We use authFetch + the
@@ -177,18 +178,18 @@ export function McpConnect() {
               </code>{' '}
               <span>
                 {t('connectors.mcp.createdAt')}:{' '}
-                {new Date(r.created_at).toLocaleString()}
+                {fmtDateTime(r.created_at)}
               </span>{' '}
               {r.last_used_at && (
                 <span>
                   | {t('connectors.mcp.lastUsedAt')}:{' '}
-                  {new Date(r.last_used_at).toLocaleString()}
+                  {fmtDateTime(r.last_used_at)}
                 </span>
               )}{' '}
               {r.expires_at && (
                 <span>
                   | {t('connectors.mcp.expires')}:{' '}
-                  {new Date(r.expires_at).toLocaleString()}
+                  {fmtDateTime(r.expires_at)}
                 </span>
               )}{' '}
               {r.revoked_at ? (

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 // Garden health sensors (ADR-0035): one card per structural metric, with
 // its reading, health floor, a 30-day sparkline, and a plain-language
@@ -407,7 +408,7 @@ function MetricDrillDown({
 // live from the audit + feedback streams; empty until something actually
 // changed. "Show, never judge": facts, never a verdict.
 function WhatChangedTimeline() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const [events, setEvents] = useState<HealthEvent[] | null | undefined>(undefined)
 
   useEffect(() => {
@@ -436,7 +437,7 @@ function WhatChangedTimeline() {
   }
 
   const fmtDay = (iso: string): string =>
-    new Date(iso).toLocaleDateString(i18n.language, {
+    formatDate(iso, {
       year: 'numeric',
       month: 'short',
       day: 'numeric',

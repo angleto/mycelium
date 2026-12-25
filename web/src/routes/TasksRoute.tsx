@@ -43,6 +43,8 @@ import { usePossessions } from '../lib/usePossessions'
 import type { Lease } from '../shared'
 import type { components } from '../shared'
 import { Toggle } from '../components/Toggle'
+import { fmtDateTime } from '../lib/tz'
+import { formatDate } from '../lib/formatDate'
 
 
 type View = 'kanban' | 'list'
@@ -1634,11 +1636,11 @@ export function TasksRoute() {
                     <span
                       className="muted"
                       title={t('tasks.eventTitle', {
-                        when: new Date(tk.start_at).toLocaleString(),
+                        when: fmtDateTime(tk.start_at),
                         minutes: tk.duration_minutes,
                       })}
                     >
-                      🕒 {new Date(tk.start_at).toLocaleString([], {
+                      🕒 {formatDate(tk.start_at, {
                         month: 'short',
                         day: '2-digit',
                         hour: '2-digit',

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { CopyIdButton } from '../components/CopyIdButton'
 import type { components, NoteLinkKind } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 // The garden's proposals, in one place (ADR-0075).
 //
@@ -42,7 +43,7 @@ const KIND_FILTERS: readonly KindFilter[] = ['all', 'synthesis', 'link', 'fact']
 type Done = { kind: Kind; id: string; verdict: 'accept' | 'decline' }
 
 export function GardenReviewRoute() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const tab: Tab = (TABS as readonly string[]).includes(params.get('tab') ?? '')
@@ -248,7 +249,7 @@ export function GardenReviewRoute() {
 
   const when = (iso: string | null | undefined) =>
     iso
-      ? new Date(iso).toLocaleString(i18n.language, {
+      ? formatDate(iso, {
           day: 'numeric',
           month: 'short',
           hour: '2-digit',

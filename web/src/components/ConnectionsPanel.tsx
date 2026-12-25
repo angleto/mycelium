@@ -39,6 +39,9 @@ type Tag = components['schemas']['TagOut']
 // (docs/adr/0129).
 const DEP_TYPES = ['FS', 'SS'] as const
 
+/** Who waits: `out`, the task the page is on; `in`, the other one. */
+const sideOf = (c: { direction: string }) => (c.direction === 'in' ? 'in' : 'out')
+
 function choiceKey(c: Choice): string {
   return `${c.relation}:${c.direction}:${c.other_kind}`
 }
@@ -266,12 +269,12 @@ export function ConnectionsPanel({
                     <OtherItem c={c} />
                     {c.wait && (
                       <span className="muted">
-                        {t(`itemConnections.depType.${c.wait.type}`)}
+                        {t(`itemConnections.depType.${sideOf(c)}.${c.wait.type}`)}
                         {c.wait.lag_working_minutes
                           ? ` · ${t('itemConnections.lag', { minutes: c.wait.lag_working_minutes })}`
                           : ''}
                         {c.wait.holding &&
-                          ` · ${t(`itemConnections.holding.${c.direction === 'in' ? 'in' : 'out'}`)}`}
+                          ` · ${t(`itemConnections.holding.${sideOf(c)}`)}`}
                       </span>
                     )}
                     {c.wait && <WaitWhy wait={c.wait} />}
@@ -356,7 +359,7 @@ export function ConnectionsPanel({
                 >
                   {DEP_TYPES.map((d) => (
                     <option key={d} value={d}>
-                      {t(`itemConnections.depType.${d}`)}
+                      {t(`itemConnections.depType.${sideOf(choice)}.${d}`)}
                     </option>
                   ))}
                 </select>

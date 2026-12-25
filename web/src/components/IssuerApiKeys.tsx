@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { fmtDateTime, fmtDay } from '../lib/tz'
 
 type ApiKey = components['schemas']['IssuerApiKeyOut']
 // The mint / rotate response is the only place the plaintext secret appears.
@@ -232,13 +233,13 @@ export function IssuerApiKeys({ profileId }: { profileId: string }) {
               <strong>{k.name}</strong> <code>{k.prefix}</code>{' '}
               <span className="muted">{k.permissions.join(', ')}</span>{' '}
               <span>
-                {t('issuerApiKeys.expiresAt')}: {new Date(k.expires_at).toLocaleDateString()} (
+                {t('issuerApiKeys.expiresAt')}: {fmtDay(k.expires_at)} (
                 {k.days_to_expiry}
                 {t('issuerApiKeys.daysSuffix')})
               </span>{' '}
               {k.last_used_at && (
                 <span className="muted">
-                  | {t('issuerApiKeys.lastUsedAt')}: {new Date(k.last_used_at).toLocaleString()}
+                  | {t('issuerApiKeys.lastUsedAt')}: {fmtDateTime(k.last_used_at)}
                 </span>
               )}{' '}
               {k.ip_allowlist && k.ip_allowlist.length > 0 && (

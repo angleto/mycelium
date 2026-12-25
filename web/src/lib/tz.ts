@@ -1,32 +1,37 @@
+import { formatDate } from './formatDate'
+
 // Format a UTC ISO timestamp in a target IANA timezone (the client's
 // tz when set, else the browser's). Used by the time report/entries so
 // corrections and totals read in the client's local time.
-export function fmtDateTime(iso: string, tz?: string | null): string {
-  const d = new Date(iso)
+export function fmtDateTime(iso: string | number, tz?: string | null): string {
   try {
-    return d.toLocaleString([], {
+    return formatDate(iso, {
       dateStyle: 'medium',
       timeStyle: 'short',
       ...(tz ? { timeZone: tz } : {}),
     })
   } catch {
     // Invalid IANA tz → fall back to local.
-    return d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+    return formatDate(iso, { dateStyle: 'medium', timeStyle: 'short' })
   }
 }
 
 export function fmtClock(iso: string | null | undefined, tz?: string | null): string {
   if (!iso) return '…'
-  const d = new Date(iso)
   try {
-    return d.toLocaleTimeString([], {
+    return formatDate(iso, {
       hour: '2-digit',
       minute: '2-digit',
       ...(tz ? { timeZone: tz } : {}),
     })
   } catch {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    return formatDate(iso, { hour: '2-digit', minute: '2-digit' })
   }
+}
+
+/** The day alone, in the browser's time zone. */
+export function fmtDay(iso: string | number): string {
+  return formatDate(iso, { dateStyle: 'medium' })
 }
 
 // For <input type="datetime-local"> (no tz; local wall time of the

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { fmtDateTime, fmtDay } from '../lib/tz'
 
 // The OAuth connections of one inbound connector (ADR-0091).
 //
@@ -101,13 +102,13 @@ export function IngestOAuthGrants({ connectorId }: { connectorId: string }) {
                 {t('ingestConnectors.grantLine', {
                   client: g.client_name,
                   target: g.redirect_target,
-                  approved: new Date(g.approved_at).toLocaleDateString(),
+                  approved: fmtDay(g.approved_at),
                 })}
               </span>{' '}
               <span className="muted">
                 {g.last_used_at
                   ? t('ingestConnectors.grantLastUsed', {
-                      when: new Date(g.last_used_at).toLocaleString(),
+                      when: fmtDateTime(g.last_used_at),
                     })
                   : t('ingestConnectors.grantNeverUsed')}
               </span>{' '}
@@ -140,11 +141,11 @@ export function IngestOAuthGrants({ connectorId }: { connectorId: string }) {
               {t('ingestConnectors.grantLine', {
                 client: g.client_name,
                 target: g.redirect_target,
-                approved: new Date(g.approved_at).toLocaleDateString(),
+                approved: fmtDay(g.approved_at),
               })}{' '}
               <em>
                 {t('ingestConnectors.grantRevoked', {
-                  when: new Date(g.revoked_at ?? g.approved_at).toLocaleString(),
+                  when: fmtDateTime(g.revoked_at ?? g.approved_at),
                 })}
               </em>
             </li>

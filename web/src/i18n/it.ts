@@ -479,7 +479,7 @@ export const it: Catalog = {
     disconnect: 'Scollega',
     pickNote: 'Cerca una nota…',
     pickTask: 'Cerca un task…',
-    depTypeLabel: 'Aspetta',
+    depTypeLabel: 'Fino a quando',
     lagLabel: 'E poi altri minuti',
     lag: '{{minutes}} min di attesa',
     holding: {
@@ -499,11 +499,21 @@ export const it: Catalog = {
     },
     mentionsTitle: 'Citazioni nel testo',
     mentionsHint: 'Cambiano modificando il testo.',
+    // The page's task is "questo": under "Aspettato da X", a "finché non
+    // finisce" read as X, and it is this task that has to finish.
     depType: {
-      FS: 'finché non finisce',
-      SS: 'finché non inizia',
-      FF: 'solo per le date: non finisce prima che finisca',
-      SF: 'solo per le date: non finisce prima che inizi',
+      out: {
+        FS: 'questo task aspetta che l’altro finisca',
+        SS: 'questo task aspetta che l’altro inizi',
+        FF: 'solo per le date: questo task non finisce prima che finisca l’altro',
+        SF: 'solo per le date: questo task non finisce prima che inizi l’altro',
+      },
+      in: {
+        FS: 'l’altro task aspetta che questo finisca',
+        SS: 'l’altro task aspetta che questo inizi',
+        FF: 'solo per le date: l’altro task non finisce prima che finisca questo',
+        SF: 'solo per le date: l’altro task non finisce prima che inizi questo',
+      },
     },
     // Seen from the item the page is on, which each side of the pair says
     // its own way; "nota" is feminine and "task" masculine.

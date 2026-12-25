@@ -6,6 +6,7 @@ import type { components } from '../shared'
 import { ingestEndpointUrl } from '../lib/ingest'
 import { IngestOAuthGrants } from './IngestOAuthGrants'
 import { TagPicker } from './TagPicker'
+import { fmtDateTime, fmtDay } from '../lib/tz'
 
 // Settings -> Connections -> Inbound connectors (docs/adr/0086).
 //
@@ -285,7 +286,7 @@ export function IngestConnectors() {
     const counts = c.last_sync_counts ?? {}
     return [
       t('ingestConnectors.pull.lastSync', {
-        when: new Date(c.last_sync_at).toLocaleString(),
+        when: fmtDateTime(c.last_sync_at),
         outcome: t(`ingestConnectors.pull.outcome.${c.last_sync_outcome}`),
       }),
       t('ingestConnectors.pull.counts', {
@@ -505,13 +506,13 @@ export function IngestConnectors() {
                 {c.expires_at && (
                   <>
                     {' · '}
-                    {t('ingestConnectors.expiresAt')}: {new Date(c.expires_at).toLocaleDateString()}
+                    {t('ingestConnectors.expiresAt')}: {fmtDay(c.expires_at)}
                   </>
                 )}
                 {c.last_used_at && (
                   <>
                     {' · '}
-                    {t('ingestConnectors.lastUsedAt')}: {new Date(c.last_used_at).toLocaleString()}
+                    {t('ingestConnectors.lastUsedAt')}: {fmtDateTime(c.last_used_at)}
                   </>
                 )}
               </p>
@@ -522,7 +523,7 @@ export function IngestConnectors() {
                     <>
                       {' · '}
                       {t('ingestConnectors.pull.nextSync', {
-                        when: new Date(c.next_sync_at).toLocaleString(),
+                        when: fmtDateTime(c.next_sync_at),
                       })}
                     </>
                   )}

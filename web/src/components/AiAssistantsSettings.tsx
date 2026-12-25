@@ -19,6 +19,7 @@ import {
   type Scope,
   aiApi,
 } from '../lib/aiAssistants'
+import { fmtDay } from '../lib/tz'
 
 export function AiAssistantsSettings() {
   const { t } = useTranslation()
@@ -339,7 +340,7 @@ function AssistantCard({
           <>
             {' · '}
             {t('aiAssistants.tokenExpires', {
-              date: new Date(assistant.token_expires_at).toLocaleDateString(),
+              date: fmtDay(assistant.token_expires_at),
             })}
           </>
         )}
@@ -353,7 +354,7 @@ function AssistantCard({
           {t('aiAssistants.oauthProvenance', {
             client: assistant.oauth.client_name,
             target: assistant.oauth.redirect_target,
-            date: new Date(assistant.oauth.approved_at).toLocaleDateString(),
+            date: fmtDay(assistant.oauth.approved_at),
           })}
         </div>
       )}

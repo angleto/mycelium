@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next'
 import { hhmm, hhmmss } from '../lib/time'
 import type { ChartSeries, DayBucket } from './timeChartColors'
+import { formatDate } from '../lib/formatDate'
 
 // The donut and the per-day histogram are ONE instrument: they take the
 // same ordered `series` array and the same `colorOf` map (built once by
@@ -155,7 +156,7 @@ export function DayBars({
   colorOf: (key: string) => string
   legendId?: string
 }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
 
   const cols = days.map((d) => {
     const parts = series
@@ -177,22 +178,14 @@ export function DayBars({
   const fmtDay = (ymd: string): string => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd)
     if (!m) return ymd
-    return new Date(
-      Number(m[1]),
-      Number(m[2]) - 1,
-      Number(m[3]),
-      12,
-    ).toLocaleDateString(i18n.language, { day: '2-digit', month: '2-digit' })
+    const noon = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)
+    return formatDate(noon, { day: '2-digit', month: '2-digit' })
   }
   const fmtDayLong = (ymd: string): string => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd)
     if (!m) return ymd
-    return new Date(
-      Number(m[1]),
-      Number(m[2]) - 1,
-      Number(m[3]),
-      12,
-    ).toLocaleDateString(i18n.language, {
+    const noon = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12)
+    return formatDate(noon, {
       weekday: 'short',
       day: '2-digit',
       month: 'short',

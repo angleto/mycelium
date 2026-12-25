@@ -18,5 +18,29 @@ export default defineConfig([
     languageOptions: {
       globals: globals.browser,
     },
+    rules: {
+      // Dates follow the language the person chose, not the browser's: one
+      // function writes them (src/lib/formatDate.ts). `Intl.DateTimeFormat()`
+      // stays allowed for reading the browser's time zone.
+      'no-restricted-properties': [
+        'error',
+        ...['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].map((property) => ({
+          property,
+          message: 'Write dates with src/lib/tz.ts or src/lib/formatDate.ts.',
+        })),
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            "MemberExpression[property.name=/^format/] > :matches(CallExpression, NewExpression)[callee.object.name='Intl'][callee.property.name='DateTimeFormat']",
+          message: 'Write dates with src/lib/tz.ts or src/lib/formatDate.ts.',
+        },
+        {
+          selector: "NewExpression[callee.object.name='Intl'][callee.property.name='DateTimeFormat']",
+          message: 'Write dates with src/lib/tz.ts or src/lib/formatDate.ts.',
+        },
+      ],
+    },
   },
 ])

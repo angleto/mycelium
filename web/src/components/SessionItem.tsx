@@ -139,7 +139,7 @@ function Composer({
   messages: SessionMessage[]
   onSent: () => void
 }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const [body, setBody] = useState('')
   const [sending, setSending] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -191,7 +191,7 @@ function Composer({
               <span className="sessionmsg__body">
                 {m.kind === 'close' ? t('sessions.close.message') : m.body}
               </span>
-              <span className="sessionmsg__state">{messageState(m, t, i18n.language)}</span>
+              <span className="sessionmsg__state">{messageState(m, t)}</span>
             </li>
           ))}
         </ul>

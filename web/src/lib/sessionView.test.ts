@@ -184,11 +184,11 @@ describe('messageState', () => {
   })
 
   it('says each state in words, and never "delivered" for what may not have arrived', () => {
-    const say = (over: Partial<SessionMessage>) => messageState(msg(over), t, 'en-GB')
+    const say = (over: Partial<SessionMessage>) => messageState(msg(over), t)
     expect(say({ status: 'queued' })).toBe('Waiting to be delivered')
     expect(say({ status: 'claimed' })).toBe('Being delivered')
     expect(say({ status: 'uncertain' })).toBe('May not have arrived: check the terminal')
-    expect(say({ status: 'delivered' })).toMatch(/^Delivered \d\d:41$/)
+    expect(say({ status: 'delivered' })).toMatch(/^Delivered \d\d:41 [AP]M$/)
     expect(say({ status: 'not_delivered' })).toBe('Not delivered: the session ended first')
     expect(say({ status: 'failed', failure: 'connection refused' })).toBe(
       'Not delivered: connection refused',

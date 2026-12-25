@@ -1,4 +1,5 @@
 // Shared elapsed/time formatting (timer chips, running indicator).
+import { fmtDay } from './tz'
 
 // Render a task's due_date (timestamptz since migration 0005) for the
 // SPA's compact surfaces (kanban card, list rows, graph nodes). When
@@ -84,5 +85,5 @@ export function relTime(iso: string, locale: string, nowMs: number = Date.now())
   if (Math.abs(hr) < 24) return rtf.format(hr, 'hour')
   const day = Math.round(sec / 86400)
   if (Math.abs(day) < 30) return rtf.format(day, 'day')
-  return new Date(iso).toLocaleDateString(locale, { dateStyle: 'medium' })
+  return fmtDay(iso)
 }

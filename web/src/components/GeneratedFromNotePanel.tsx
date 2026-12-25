@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { api, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 // ADR-0075 decision 5: a note tells what happened to it. What the garden
 // generated from this note (a distillation, a pattern, a season) is held out
@@ -19,7 +20,7 @@ import type { components } from '../shared'
 type Item = components['schemas']['GardenReviewForSourceItem']
 
 export function GeneratedFromNotePanel({ noteId }: { noteId: string }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const [items, setItems] = useState<Item[]>([])
 
   useEffect(() => {
@@ -38,7 +39,7 @@ export function GeneratedFromNotePanel({ noteId }: { noteId: string }) {
   if (items.length === 0) return null
 
   const when = (iso: string | null | undefined) =>
-    iso ? new Date(iso).toLocaleDateString(i18n.language, { day: 'numeric', month: 'short' }) : ''
+    iso ? formatDate(iso, { day: 'numeric', month: 'short' }) : ''
 
   return (
     <section className="generated" aria-labelledby={`generated-${noteId}`}>

@@ -4,6 +4,7 @@ import { notesByIds } from '../api/notes'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
 import { GardenIcon, type GardenIconName } from './GardenIcon'
+import { fmtDateTime } from '../lib/tz'
 
 type Classify = components['schemas']['GardenClassifyOut']
 type SuggestionType = 'tag' | 'link' | 'maturity'
@@ -175,7 +176,7 @@ export function GardenSuggestionsPanel({
           <span
             className="muted"
             title={t('gardenSuggest.computedAt', {
-              when: new Date(data.generated_at).toLocaleString(),
+              when: fmtDateTime(data.generated_at),
             })}
           >
             {t(

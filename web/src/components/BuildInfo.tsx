@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { fmtDateTime } from '../lib/tz'
 
 type BuildInfo = {
   version: string
@@ -12,7 +13,7 @@ function formatBuildAt(iso: string): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString()
+  return fmtDateTime(iso)
 }
 
 export function BuildInfo() {

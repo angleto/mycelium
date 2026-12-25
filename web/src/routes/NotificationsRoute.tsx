@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
+import { fmtDateTime } from '../lib/tz'
 
 type Notif = components['schemas']['NotificationOut']
 type Task = components['schemas']['TaskOut']
@@ -413,7 +414,7 @@ export function NotificationsRoute() {
                 {n.created_at && (
                   <span className="muted">
                     {' '}
-                    · {new Date(n.created_at).toLocaleString()}
+                    · {fmtDateTime(n.created_at)}
                   </span>
                 )}
               </span>

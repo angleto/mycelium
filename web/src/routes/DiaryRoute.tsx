@@ -16,6 +16,7 @@ import { useFocus } from '../lib/focus'
 import { useLinkedClientProject } from '../lib/linkedClientProject'
 import { periodRange, type Period } from '../lib/period'
 import type { components } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 type Tag = components['schemas']['TagOut']
 type Project = components['schemas']['ProjectOut']
@@ -229,7 +230,7 @@ export function DiaryRoute() {
                   {task.events.map((e, i) => (
                     <li key={i} className={`diary__event diary__event--${e.kind}`}>
                       <time dateTime={e.at} className="muted">
-                        {new Date(e.at).toLocaleString(undefined, {
+                        {formatDate(e.at, {
                           weekday: 'short',
                           day: '2-digit',
                           month: 'short',

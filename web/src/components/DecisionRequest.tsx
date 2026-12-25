@@ -8,6 +8,7 @@ import type { components } from '../shared'
 import { DecisionAsker, DecisionTask } from './DecisionWords'
 import { Said, Worded, Written } from './Said'
 import { WaitWhy } from './Waits'
+import { formatDate } from '../lib/formatDate'
 
 // A question to a person is a record, answered once, from the person's own
 // session (docs/adr/0122). This is the one place the SPA shows one and
@@ -139,16 +140,8 @@ function refusal(t: TFunction, error: unknown): { text: string; reread: boolean 
   }
 }
 
-function useWhen() {
-  const { i18n } = useTranslation()
-  return (iso: string) =>
-    new Date(iso).toLocaleString(i18n.language, {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-}
+const when = (iso: string) =>
+  formatDate(iso, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 function FieldValue({ f }: { f: Field }) {
   const { t } = useTranslation()
@@ -367,7 +360,6 @@ export function DecisionRequest({
   onReread?: () => void
 }) {
   const { t } = useTranslation()
-  const when = useWhen()
   // The request as last read: the parent's until a refusal or an answer
   // brings back a newer one, which is then the one shown.
   const [fresh, setD] = useState<Decision | null>(null)

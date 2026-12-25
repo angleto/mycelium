@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { authFetch } from '../api/client'
+import { fmtDateTime } from '../lib/tz'
 
 // /telegram/link* endpoints are not yet in schema.d.ts; we use
 // authFetch with the contract shapes. schema regen pending.
@@ -133,7 +134,7 @@ export function TelegramLink() {
             {status.linked_at && (
               <>
                 <dt>{t('connectors.telegram.linkedAt')}</dt>
-                <dd>{new Date(status.linked_at).toLocaleString()}</dd>
+                <dd>{fmtDateTime(status.linked_at)}</dd>
               </>
             )}
           </dl>
@@ -174,7 +175,7 @@ export function TelegramLink() {
               </button>
             </dd>
             <dt>{t('connectors.telegram.expiresAt')}</dt>
-            <dd>{new Date(pending.expires_at).toLocaleString()}</dd>
+            <dd>{fmtDateTime(pending.expires_at)}</dd>
           </dl>
           <p>{t('connectors.telegram.waiting')}</p>
         </div>

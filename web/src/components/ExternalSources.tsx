@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { fmtDay } from '../lib/tz'
 
 // Settings -> Connections -> External sources (docs/adr/0095).
 //
@@ -218,7 +219,7 @@ export function ExternalSources() {
                   <>
                     {' · '}
                     {t('externalSources.connectedAt', {
-                      when: new Date(c.connected_at).toLocaleDateString(),
+                      when: fmtDay(c.connected_at),
                     })}
                   </>
                 )}
@@ -226,7 +227,7 @@ export function ExternalSources() {
                   <>
                     {' · '}
                     {t('externalSources.secretExpires', {
-                      when: new Date(c.client_secret_expires_at).toLocaleDateString(),
+                      when: fmtDay(c.client_secret_expires_at),
                     })}
                   </>
                 )}

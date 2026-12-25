@@ -15,6 +15,7 @@ import {
   deviceApi,
 } from '../lib/aiAssistants'
 import { buildCommandsFor, loadRelease } from '../lib/extensionPackage'
+import { fmtClock, fmtDateTime } from '../lib/tz'
 
 // Settings -> Browser extension.
 //
@@ -294,11 +295,11 @@ export function SettingsExtensionRoute() {
             <p className="muted">{t('ext.connect.compare')}</p>
             <dl className="ext__facts">
               <dt>{t('ext.connect.openedAt')}</dt>
-              <dd>{new Date(pending.opened_at).toLocaleString()}</dd>
+              <dd>{fmtDateTime(pending.opened_at)}</dd>
               <dt>{t('ext.connect.from')}</dt>
               <dd>{pending.origin_ip ?? t('common.dashEmpty')}</dd>
               <dt>{t('ext.connect.expiresAt')}</dt>
-              <dd>{new Date(pending.expires_at).toLocaleTimeString()}</dd>
+              <dd>{fmtClock(pending.expires_at)}</dd>
             </dl>
             <p className="muted">{t('ext.connect.grantIntro')}</p>
             <ul className="ext__scopes">

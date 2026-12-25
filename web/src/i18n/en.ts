@@ -480,7 +480,7 @@ export const en = {
     disconnect: 'Disconnect',
     pickNote: 'Search a note…',
     pickTask: 'Search a task…',
-    depTypeLabel: 'Waits',
+    depTypeLabel: 'Until when',
     lagLabel: 'And then this many minutes',
     lag: '{{minutes}} min wait',
     holding: {
@@ -500,11 +500,21 @@ export const en = {
     },
     mentionsTitle: 'Mentions in the text',
     mentionsHint: 'They change when the text changes.',
+    // The page's task is "this one": under "Waited for by X", an "until it
+    // finishes" read as X, and it is this task that has to finish.
     depType: {
-      FS: 'until it finishes',
-      SS: 'until it starts',
-      FF: 'planned dates only: finishes no earlier than it finishes',
-      SF: 'planned dates only: finishes no earlier than it starts',
+      out: {
+        FS: 'this task waits until the other one finishes',
+        SS: 'this task waits until the other one starts',
+        FF: 'planned dates only: this task finishes no earlier than the other one finishes',
+        SF: 'planned dates only: this task finishes no earlier than the other one starts',
+      },
+      in: {
+        FS: 'the other task waits until this one finishes',
+        SS: 'the other task waits until this one starts',
+        FF: 'planned dates only: the other task finishes no earlier than this one finishes',
+        SF: 'planned dates only: the other task finishes no earlier than this one starts',
+      },
     },
     // Seen from the item the page is on, which each side of the pair says
     // its own way.

@@ -12,6 +12,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { AiAssistantsSettings } from './AiAssistantsSettings'
 import { setSession } from '../auth/session'
 import i18n from '../i18n'
+import { fmtDay } from '../lib/tz'
 
 let host: HTMLDivElement
 let root: Root
@@ -86,7 +87,7 @@ describe('AiAssistantsSettings', () => {
     }
     const text = host.textContent ?? ''
     expect(text).toContain('Connected through OAuth by Claude (https://claude.ai)')
-    expect(text).toContain(`token expires ${new Date('2027-11-13T10:00:00Z').toLocaleDateString()}`)
+    expect(text).toContain(`token expires ${fmtDay('2027-11-13T10:00:00Z')}`)
     // An assistant made by hand has no provenance line.
     expect(text.match(/Connected through OAuth/g)?.length).toBe(1)
   })

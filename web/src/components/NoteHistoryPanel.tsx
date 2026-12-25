@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 
 import { api, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 // ADR-0075 decision 5: a note tells what happened to it. The garden moves a
 // note on its own (the maturity sweep, the dormancy of a superseded note, the
@@ -39,7 +40,7 @@ function who(actorKind: string): 'person' | 'agent' | 'garden' {
 }
 
 export function NoteHistoryPanel({ noteId }: { noteId: string }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const [items, setItems] = useState<Event[]>([])
   const [next, setNext] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -65,7 +66,7 @@ export function NoteHistoryPanel({ noteId }: { noteId: string }) {
 
 
   const when = (iso: string) =>
-    new Date(iso).toLocaleString(i18n.language, {
+    formatDate(iso, {
       day: 'numeric',
       month: 'short',
       year: 'numeric',

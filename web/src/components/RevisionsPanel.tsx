@@ -5,6 +5,7 @@ import { api, errMessage, workspaceHeader } from '../api/client'
 import { useReadsEconomics } from '../auth/useReadsEconomics'
 import type { components } from '../shared'
 import { display, equal, fieldType } from '../lib/revisionDiff'
+import { fmtDateTime } from '../lib/tz'
 
 type Revision = components['schemas']['RevisionOut']
 
@@ -54,7 +55,7 @@ function formatTime(iso: string | null): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString()
+  return fmtDateTime(iso)
 }
 
 // ``parts[N].<what>``: a body field, or a structural lifecycle tag

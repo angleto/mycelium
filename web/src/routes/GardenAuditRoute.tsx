@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, workspaceHeader } from '../api/client'
 import type { components } from '../shared'
+import { formatDate } from '../lib/formatDate'
 
 // ADR-0036 audit panel: the coordinated event stream on this workspace's
 // graph -- read/propose/commit/reject/snapshot events, newest first. A
@@ -14,9 +15,9 @@ type Ev = components['schemas']['GardenEventOut']
 
 const APPLIED = ['committed', 'rejected', 'merged'] as const
 
-function GardenAuditRow({ e, locale }: { e: Ev; locale: string }) {
+function GardenAuditRow({ e }: { e: Ev }) {
   const { t } = useTranslation()
-  const when = new Date(e.ts).toLocaleString(locale, {
+  const when = formatDate(e.ts, {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
@@ -52,7 +53,7 @@ function GardenAuditRow({ e, locale }: { e: Ev; locale: string }) {
 }
 
 export function GardenAuditRoute() {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const [events, setEvents] = useState<Ev[] | null | undefined>(undefined)
 
   useEffect(() => {
@@ -85,7 +86,7 @@ export function GardenAuditRoute() {
       {events && events.length > 0 && (
         <ul className="ghaudit__list">
           {events.map((e) => (
-            <GardenAuditRow key={e.id} e={e} locale={i18n.language} />
+            <GardenAuditRow key={e.id} e={e} />
           ))}
         </ul>
       )}

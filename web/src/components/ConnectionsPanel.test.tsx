@@ -217,6 +217,37 @@ describe('ConnectionsPanel', () => {
     expect(missing).toEqual([])
   })
 
+  // Seen failing on 983e654b: both directions said "until it finishes", which
+  // under "Waited for by Ship" reads as Ship, and the task that has to finish
+  // is the one the page is on (task e348127a).
+  it.each([
+    ['en', 'Waits for', 'this task waits until the other one finishes'],
+    ['en', 'Waited for by', 'the other task waits until this one finishes'],
+    ['it', 'Aspetta', 'questo task aspetta che l’altro finisca'],
+    ['it', 'Aspettato da', 'l’altro task aspetta che questo finisca'],
+  ])('the line of a wait says who has to finish: %s, %s', async (lng, relation, says) => {
+    await i18n.changeLanguage(lng)
+    const wait = ITEMS.find((i) => i.relation === 'depends_on')!
+    listed = [wait, { ...wait, handle: 'dep:in', direction: 'in', other_id: id(4) }]
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root: Root = createRoot(host)
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <ConnectionsPanel kind="task" id={ME} />
+        </MemoryRouter>,
+      ),
+    )
+    await settle()
+    const row = [...host.querySelectorAll('li')].find(
+      (li) => li.querySelector('.connections__relation')?.textContent === relation,
+    )
+    expect(row?.textContent).toContain(says)
+    act(() => root.unmount())
+    host.remove()
+  })
+
   it('says the relation on every row, and offers Disconnect only where it works', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
@@ -234,7 +265,7 @@ describe('ConnectionsPanel', () => {
       i18n.t('itemConnections.relation.task.depends_on.out'),
       i18n.t('itemConnections.relation.task.mentions.in'),
     ])
-    expect(host.textContent).toContain(i18n.t('itemConnections.depType.FS'))
+    expect(host.textContent).toContain(i18n.t('itemConnections.depType.out.FS'))
     expect(host.textContent).toContain(i18n.t('itemConnections.lag', { minutes: 30 }))
     // The server says the dependency still holds this task back.
     expect(host.textContent).toContain(i18n.t('itemConnections.holding.out'))

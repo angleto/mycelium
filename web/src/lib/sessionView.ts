@@ -1,5 +1,6 @@
 import type { TFunction } from 'i18next'
 import type { components } from '../shared'
+import { fmtClock } from './tz'
 
 // How one session reads to a person: what it is, what it is doing in words,
 // and the quieter facts after. Pure, so the wording is tested without a
@@ -128,7 +129,7 @@ export type SessionMessage = components['schemas']['SessionMessageOut']
  * "Delivered" says only that it was written into the session: the session
  * answers nothing either way, and its row moving to working is the sign
  * that it was read. */
-export function messageState(m: SessionMessage, t: TFunction, locale: string): string {
+export function messageState(m: SessionMessage, t: TFunction): string {
   switch (m.status) {
     case 'queued':
       return t('sessions.message.queued')
@@ -138,10 +139,7 @@ export function messageState(m: SessionMessage, t: TFunction, locale: string): s
       return t('sessions.message.uncertain')
     case 'delivered':
       return t('sessions.message.delivered', {
-        when: new Date(m.status_since).toLocaleTimeString(locale, {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
+        when: fmtClock(m.status_since),
       })
     case 'failed':
       return m.failure
