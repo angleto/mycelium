@@ -27,6 +27,7 @@ from mycelium_cli.http import (
     jwt_client,
     raise_for_response,
 )
+from mycelium_cli.ui import info, plain
 
 #: The shell variable holding this shell's worker (``mycelium worker open``).
 WORKER_ENV_VAR = "MYCELIUM_WORKER"
@@ -290,6 +291,18 @@ def post_create(
         except CLIError as exc:
             raise CLIError(str(exc), hint=hint) from exc
     raise CLIError(f"the create's outcome is unknown: {lost}", hint=hint) from lost
+
+
+def print_similar(created: dict[str, Any]) -> None:
+    """What the server says the item just created resembles, one per line.
+    Nothing when there is none, or when nothing was compared."""
+    found = created.get("similar_existing")
+    if not found:
+        return
+    info("Nearest that already exist (if one is the same, go on there):")
+    for row in found:
+        state = f" [{row['state']}]" if row.get("state") else ""
+        info(plain(f"  {short_id(row['id'])}  {row['title']}{state}"))
 
 
 def _is_in_progress(resp: httpx.Response) -> bool:

@@ -40,6 +40,7 @@ from mycelium_api.schemas import (
     EditSessionSealOut,
     ExpectedVersionIn,
     NoteAppendIn,
+    NoteCreatedOut,
     NoteCreateIn,
     NoteDeriveTaskIn,
     NoteEraseKeptOut,
@@ -79,6 +80,7 @@ from mycelium_api.schemas import (
     TaskChecklistReorderIn,
     VersionOut,
 )
+from mycelium_api.similar import similar_notes, similar_tasks
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
@@ -93,6 +95,7 @@ from mycelium_core.models.note import NoteKind, NoteTurn
 from mycelium_core.models.note_link import NoteTaskLink
 from mycelium_core.models.project_profile import ProjectProfile
 from mycelium_core.models.tag import Tag, TagKind
+from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.operations import notes as notes_ops
 from mycelium_core.services import agent_tokens as agent_tokens_svc
@@ -146,14 +149,14 @@ def _turn(t: NoteTurn) -> NoteTurnOut:
     return NoteTurnOut(id=t.id, role=t.role, content=t.content, ord=t.ord)
 
 
-@router.post("", response_model=NoteOut)
+@router.post("", response_model=NoteCreatedOut)
 async def create_note(
     body: NoteCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     # Optional; claimed by the service in the create's transaction, so a
     # retry returns the first note instead of writing a second one.
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
-) -> NoteOut:
+) -> NoteCreatedOut:
     n = await svc.create_note(
         ctx.session,
         org_id=ctx.org_id,
@@ -192,7 +195,7 @@ async def create_note(
         derived_task_ids=derived.get(n.id, []),
         transcript=await svc.get_body(ctx.session, note_id=n.id),
     )
-    return out
+    return NoteCreatedOut(**dict(out), similar_existing=await similar_notes(ctx, n, body.text))
 
 
 @router.get(
@@ -1491,10 +1494,13 @@ async def set_note_maturity(
     )
 
 
-async def _derived(ctx: TenantCtx, task_id: uuid.UUID, link: NoteTaskLink) -> DerivedTaskOut:
-    why = await takeable_svc.why_not(ctx.session, task_ids=[task_id])
+async def _derived(ctx: TenantCtx, task: Task, link: NoteTaskLink) -> DerivedTaskOut:
+    why = await takeable_svc.why_not(ctx.session, task_ids=[task.id])
     return DerivedTaskOut(
-        task_id=task_id, link=_task_link_out(link), not_takeable=why.get(task_id, [])
+        task_id=task.id,
+        link=_task_link_out(link),
+        not_takeable=why.get(task.id, []),
+        similar_existing=await similar_tasks(ctx, task),
     )
 
 
@@ -1515,7 +1521,7 @@ async def promote_note(
         note_id=note_id,
         title=body.title,
     )
-    return await _derived(ctx, task.id, link)
+    return await _derived(ctx, task, link)
 
 
 @router.post(
@@ -1538,7 +1544,7 @@ async def derive_task(
         estimate_effort_h=body.estimate_effort_h,
         extra_tag_ids=list(body.extra_tag_ids),
     )
-    return await _derived(ctx, task.id, link)
+    return await _derived(ctx, task, link)
 
 
 @router.post(

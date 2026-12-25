@@ -18,6 +18,12 @@ export const en = {
     broken: 'Broken reference: it names nothing in this workspace',
     others: '{{count}} other matches',
   },
+  similar: {
+    task_one: 'This looks like a task you already have:',
+    task_other: 'This looks like tasks you already have:',
+    note_one: 'This looks like a note you already have:',
+    note_other: 'This looks like notes you already have:',
+  },
   today: {
     nav: 'Today',
     title: 'Today',

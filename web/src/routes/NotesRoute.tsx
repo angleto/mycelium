@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type FormEv
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { openEntity } from '../lib/open'
+import { rememberSimilar } from '../lib/similar'
 import {
   api,
   authFetch,
@@ -315,6 +316,7 @@ export function NotesRoute() {
       }
     }
     closeCreate()
+    rememberSimilar(data.id, data.similar_existing)
     // Continue editing it, over the list.
     openEntity({ kind: 'note', id: data.id })
   }
@@ -361,6 +363,7 @@ export function NotesRoute() {
       return
     }
     setConverting(null)
+    rememberSimilar(data.task_id, data.similar_existing)
     openEntity({ kind: 'task', id: data.task_id })
   }
 
@@ -382,6 +385,7 @@ export function NotesRoute() {
       return
     }
     setConverting(null)
+    rememberSimilar(data.task_id, data.similar_existing)
     openEntity({ kind: 'task', id: data.task_id })
   }
 

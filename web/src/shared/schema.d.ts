@@ -13725,6 +13725,11 @@ export interface components {
              * @description Why the queue hands the task to no agent now, as on the task itself.
              */
             not_takeable: components["schemas"]["NotTakeable"][];
+            /**
+             * Similar Existing
+             * @description What the new item resembles among those of its kind that already exist, nearest first: the three nearest for an agent's credential, whatever their distance; for a person only the ones near enough to be worth a word, so usually none. Null when nothing was compared.
+             */
+            similar_existing: components["schemas"]["SimilarOut"][] | null;
         };
         /** DeviceAnswerIn */
         DeviceAnswerIn: {
@@ -19064,6 +19069,85 @@ export interface components {
             /** @default org */
             index_scope?: components["schemas"]["IndexScope"];
         };
+        /** NoteCreatedOut */
+        NoteCreatedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Project Id */
+            project_id: string | null;
+            /** Task Id */
+            task_id?: string | null;
+            /** Task Title */
+            task_title?: string | null;
+            kind: components["schemas"]["NoteKind"];
+            status: components["schemas"]["NoteStatus"];
+            /** Title */
+            title: string | null;
+            /** Summary */
+            summary: string | null;
+            /** Audio Ref */
+            audio_ref: string | null;
+            /** Audio Seconds */
+            audio_seconds?: number | null;
+            /**
+             * Is Archived
+             * @default false
+             */
+            is_archived?: boolean;
+            /**
+             * Protected
+             * @default false
+             */
+            protected?: boolean;
+            /** Deleted At */
+            deleted_at?: string | null;
+            /**
+             * Tags
+             * @default []
+             */
+            tags?: components["schemas"]["TagBrief"][];
+            /** Version */
+            version: number;
+            /**
+             * Maturity
+             * @default seed
+             */
+            maturity?: string;
+            /** @default org */
+            index_scope?: components["schemas"]["IndexScope"];
+            /** Promoted At */
+            promoted_at?: string | null;
+            /** Humus Kind */
+            humus_kind?: string | null;
+            /** Derived Task Ids */
+            derived_task_ids?: string[];
+            /**
+             * Linked Task Count
+             * @default 0
+             */
+            linked_task_count?: number;
+            /** Created At */
+            created_at?: string | null;
+            /** Updated At */
+            updated_at?: string | null;
+            /** Review State */
+            review_state?: string | null;
+            /** Transcript */
+            transcript: string | null;
+            /** Parts */
+            parts?: components["schemas"]["NotePartOut"][];
+            /** Outline */
+            outline?: components["schemas"]["NotePartRow"][] | null;
+            ingest_routing?: components["schemas"]["NoteRoutingOut"] | null;
+            /**
+             * Similar Existing
+             * @description What the new item resembles among those of its kind that already exist, nearest first: the three nearest for an agent's credential, whatever their distance; for a person only the ones near enough to be worth a word, so usually none. Null when nothing was compared.
+             */
+            similar_existing: components["schemas"]["SimilarOut"][] | null;
+        };
         /** NoteDeriveTaskIn */
         NoteDeriveTaskIn: {
             /** Title */
@@ -23304,6 +23388,18 @@ export interface components {
             /** Device Token */
             device_token?: string | null;
         };
+        /** SimilarOut */
+        SimilarOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** State */
+            state: string | null;
+        };
         /**
          * SnapshotMessage
          * @description A message the receiver's operators wrote to the reporter.
@@ -23992,6 +24088,132 @@ export interface components {
             } | null;
             /** @description What done means, written with the task as its first contract; as in ``POST /tasks/contract``. A task an agent creates without one is taken by no agent until somebody writes it. */
             contract?: components["schemas"]["ContractIn"] | null;
+        };
+        /** TaskCreatedOut */
+        TaskCreatedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string | null;
+            /**
+             * State Id
+             * Format: uuid
+             */
+            state_id: string;
+            /** State */
+            state: string;
+            /** Priority */
+            priority: number;
+            /** Importance */
+            importance: number;
+            /** Urgency */
+            urgency: number;
+            /** Start Date */
+            start_date: string | null;
+            /** Due Date */
+            due_date: string | null;
+            /** Parent Task Id */
+            parent_task_id: string | null;
+            /** Assignee Id */
+            assignee_id?: string | null;
+            /** Assignee Handle */
+            assignee_handle?: string | null;
+            /** Assignee Kind */
+            assignee_kind?: string | null;
+            /** Verifier Id */
+            verifier_id?: string | null;
+            /** Verifier Handle */
+            verifier_handle?: string | null;
+            /** Verifier Kind */
+            verifier_kind?: string | null;
+            /** Created By Identity Id */
+            created_by_identity_id?: string | null;
+            /** Created By Handle */
+            created_by_handle?: string | null;
+            /** Created By Kind */
+            created_by_kind?: string | null;
+            /** Created By Label */
+            created_by_label?: string | null;
+            /**
+             * Owner Id
+             * Format: uuid
+             */
+            owner_id: string;
+            executor_kind: components["schemas"]["ExecKind"];
+            /** Estimate Effort H */
+            estimate_effort_h: string | null;
+            /** Required Capabilities */
+            required_capabilities?: string[];
+            /** Monetary Cost */
+            monetary_cost: string | null;
+            /** Location */
+            location: string | null;
+            necessity: components["schemas"]["Necessity"];
+            index_scope: components["schemas"]["IndexScope"];
+            /** Budget Id */
+            budget_id: string | null;
+            /** Billable */
+            billable?: boolean | null;
+            /** Is Archived */
+            is_archived: boolean;
+            /**
+             * Offered
+             * @default false
+             */
+            offered?: boolean;
+            /** Deleted At */
+            deleted_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+            /**
+             * Check Round
+             * @default 0
+             */
+            check_round?: number;
+            /** Tags */
+            tags?: components["schemas"]["TagBrief"][];
+            /** Start At */
+            start_at?: string | null;
+            /** Duration Minutes */
+            duration_minutes?: number | null;
+            /** Recurrence */
+            recurrence?: {
+                [key: string]: unknown;
+            } | null;
+            /** Checklist */
+            checklist?: components["schemas"]["TaskChecklistItemOut"][];
+            /**
+             * Held Back By
+             * @description The waits that keep this task from starting, each with its reason; empty when it may be started.
+             */
+            held_back_by?: components["schemas"]["Hold"][];
+            /** @description A person's decision that this task is not to be done, while it stands: not revoked, and of the round of work the task is in. Null when there is none. */
+            decided_against?: components["schemas"]["StandingDecision"] | null;
+            /**
+             * Not Takeable
+             * @description Why the queue hands this task to no agent now: somebody holds it, it waits for a person or for another task (named in ``held_back_by``), a person decided it is not to be done (``decided_against``), or it has no contract. Empty when it would hand it out.
+             */
+            not_takeable?: components["schemas"]["NotTakeable"][];
+            /**
+             * Similar Existing
+             * @description What the new item resembles among those of its kind that already exist, nearest first: the three nearest for an agent's credential, whatever their distance; for a person only the ones near enough to be worth a word, so usually none. Null when nothing was compared.
+             */
+            similar_existing: components["schemas"]["SimilarOut"][] | null;
         };
         /**
          * TaskDescriptionAppendIn
@@ -29390,7 +29612,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["TaskOut"];
+                    "application/json": components["schemas"]["TaskCreatedOut"];
                 };
             };
             /** @description Validation Error */
@@ -31035,7 +31257,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NoteOut"];
+                    "application/json": components["schemas"]["NoteCreatedOut"];
                 };
             };
             /** @description Validation Error */
@@ -38866,7 +39088,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NoteOut"];
+                    "application/json": components["schemas"]["NoteCreatedOut"];
                 };
             };
             /** @description Validation Error */

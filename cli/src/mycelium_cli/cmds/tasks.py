@@ -18,6 +18,7 @@ from mycelium_cli.cmds._common import (
     client,
     get_json,
     post_create,
+    print_similar,
     resolve_id,
     short_id,
     upload_attachments,
@@ -470,6 +471,7 @@ def add(
             "no agent takes it until it says what done means. Write it with:\n"
             f"  mycelium task contract-set {short_id(created['id'])} --judgment '1:WHAT DONE MEANS'"
         )
+    print_similar(created)
 
 
 @app.command()

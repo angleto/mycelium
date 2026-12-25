@@ -13,6 +13,7 @@ import {
   type NotePartsEditorHandle,
 } from '../components/NotePartsEditor'
 import { RefreshHint } from '../components/RefreshHint'
+import { SimilarExisting } from '../components/SimilarExisting'
 import { MarkdownView } from '../components/Markdown'
 import { TagPicker } from '../components/TagPicker'
 import { IngestRoutingNotice } from '../components/IngestRoutingNotice'
@@ -30,6 +31,7 @@ import { RevisionsPanel } from '../components/RevisionsPanel'
 import { CopyIdButton } from '../components/CopyIdButton'
 import { FocusHereButton } from '../components/FocusHereButton'
 import { PinButton } from '../components/PinButton'
+import { rememberSimilar } from '../lib/similar'
 import { useEditSession } from '../lib/useEditSession'
 import { useUnsavedGuard } from '../lib/unsavedGuard'
 import { useStaleWatch } from '../lib/useStaleWatch'
@@ -400,6 +402,7 @@ export function NoteDetailRoute({
       setErr(errMessage(error))
       return
     }
+    rememberSimilar(data.task_id, data.similar_existing)
     leave(`/tasks/${data.task_id}`)
   }
 
@@ -419,6 +422,7 @@ export function NoteDetailRoute({
       setErr(errMessage(error))
       return
     }
+    rememberSimilar(data.task_id, data.similar_existing)
     leave(`/tasks/${data.task_id}`)
   }
 
@@ -447,6 +451,7 @@ export function NoteDetailRoute({
       setErr(errMessage(error))
       return
     }
+    rememberSimilar(data.task_id, data.similar_existing)
     leave(`/tasks/${data.task_id}`)
   }
 
@@ -616,6 +621,7 @@ export function NoteDetailRoute({
           onDismiss={resetNoteStale}
         />
       )}
+      <SimilarExisting kind="note" id={id} />
       <header className="notedetail__header">
         <div className="notedetail__headeractions">
           <span

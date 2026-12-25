@@ -45,6 +45,7 @@ from mycelium_core.models.note_title_index_pointer import (
     NOTE_TITLE_SOURCE_KIND,
     NoteTitleIndexPointer,
 )
+from mycelium_core.services import index_ahead
 from mycelium_core.services.chunker import Chunk
 from mycelium_core.services.fts_language import detect_fts_language
 
@@ -171,7 +172,7 @@ async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
     if pointer is not None and pointer.content_hash == digest:
         return
 
-    [chunk] = await note_search.embed_chunks([Chunk(text=title, index=0)])
+    chunk = index_ahead.take(session, title) or await _embedded(title)
     if pointer is not None:
         # In place, so a rename keeps the blob's access counters and tags.
         await session.execute(
@@ -236,6 +237,22 @@ async def _resync(session: AsyncSession, note_id: uuid.UUID) -> None:
         NoteTitleIndexPointer(note_id=note_id, org_id=org_id, blob_id=blob_id, content_hash=digest)
     )
     await session.flush()
+
+
+async def _embedded(title: str) -> index_ahead.Embedded:
+    from mycelium_core.services import note_search
+
+    [chunk] = await note_search.embed_chunks([Chunk(text=title, index=0)])
+    return index_ahead.Embedded(chunk.vector, chunk.model_id)
+
+
+async def vector_ahead_of_index(session: AsyncSession, note: Note) -> index_ahead.Embedded | None:
+    """The vector this transaction's commit will index the note's title under;
+    None for a note with no title or that the index leaves out."""
+    title = (note.title or "").strip()
+    if not title or IndexScope(note.index_scope) == IndexScope.none:
+        return None
+    return await index_ahead.embed(session, title, _embedded)
 
 
 # ---------------------------------------------------------------- backfill

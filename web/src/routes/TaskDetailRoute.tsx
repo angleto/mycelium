@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { takeSeed } from '../lib/open'
+import { rememberSimilar } from '../lib/similar'
+import { SimilarExisting } from '../components/SimilarExisting'
 import { useTaskMoves, useTransitionGraph } from '../lib/taskMoves'
 import { TaskStateControl } from '../components/TaskStateControl'
 import { AnnotationsPanel } from '../components/AnnotationsPanel'
@@ -835,6 +837,7 @@ export function TaskDetailRoute({
       setErr(errMessage(error))
       return
     }
+    rememberSimilar(data.id, data.similar_existing)
     leave(`/notes/${data.id}`)
   }
 
@@ -920,6 +923,7 @@ export function TaskDetailRoute({
           onDismiss={resetStale}
         />
       )}
+      <SimilarExisting kind="task" id={id} />
       <header className="taskdetail__header">
         {/* The two most-used controls (advance the state, start/stop the
             clock) plus the autosave status live in the header so they

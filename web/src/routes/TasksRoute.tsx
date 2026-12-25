@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import i18n from '../i18n'
 import { api, errMessage, errParam, searchTasksByText, workspaceHeader } from '../api/client'
 import { openEntity, seedEntity } from '../lib/open'
+import { rememberSimilar } from '../lib/similar'
+import { SimilarExisting } from '../components/SimilarExisting'
 import { useChangeWatch, watermarkProbe } from '../lib/useChangeWatch'
 import { useSession } from '../auth/useSession'
 import { TagChip } from '../components/TagChip'
@@ -618,6 +620,7 @@ export function TasksRoute() {
     }
   }, [activeId])
 
+  const [createdId, setCreatedId] = useState<string | null>(null)
   async function onCreate(e: FormEvent, openAfter = false) {
     e.preventDefault()
     setBusy(true)
@@ -650,6 +653,9 @@ export function TasksRoute() {
     }
     setTitle('')
     setDue('')
+    rememberSimilar(data.id, data.similar_existing)
+    // Said here when the person stays, and in the task when it opens.
+    setCreatedId(openAfter ? null : data.id)
     if (openAfter) {
       // Skip the loadTasks() round-trip: we're leaving /tasks and the
       // detail route doesn't depend on the list cache. Navigation lands
@@ -1145,6 +1151,7 @@ export function TasksRoute() {
           {t('tasks.createAndOpen')}
         </button>
       </form>
+      <SimilarExisting kind="task" id={createdId} />
       <p className="hint">
         <span id="quickadd-project">
           {client &&

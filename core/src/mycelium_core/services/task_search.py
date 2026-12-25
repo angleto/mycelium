@@ -101,7 +101,7 @@ from mycelium_core.models.note_title_index_pointer import NoteTitleIndexPointer
 from mycelium_core.models.task import Task
 from mycelium_core.models.task_checklist_item import TaskChecklistItem
 from mycelium_core.models.task_index_pointer import TaskIndexPointer
-from mycelium_core.services import body_references, comment_search
+from mycelium_core.services import body_references, comment_search, index_ahead
 from mycelium_core.services.blob_locks import lock_blobs_for_tagging
 from mycelium_core.services.fts_language import detect_fts_language
 from mycelium_core.services.note_effective import note_is_effective
@@ -430,8 +430,7 @@ async def _resync_task_blob(session: AsyncSession, task_id: uuid.UUID) -> None:
     if pointer is not None and pointer.content_hash == new_hash:
         return
 
-    embedder = _TimeoutEmbedder(get_embedder(), _EMBED_TIMEOUT_S)
-    vector, model_id, _tokens = await _safe_embed(embedder, text_body)
+    vector, model_id = index_ahead.take(session, text_body) or await _embedded(text_body)
 
     if pointer is None:
         await _create_blob_and_pointer(
@@ -451,6 +450,23 @@ async def _resync_task_blob(session: AsyncSession, task_id: uuid.UUID) -> None:
             vector=vector,
             model_id=model_id,
         )
+
+
+async def _embedded(text_body: str) -> index_ahead.Embedded:
+    embedder = _TimeoutEmbedder(get_embedder(), _EMBED_TIMEOUT_S)
+    vector, model_id, _tokens = await _safe_embed(embedder, text_body)
+    return index_ahead.Embedded(vector, model_id)
+
+
+async def vector_ahead_of_index(
+    session: AsyncSession, task_id: uuid.UUID
+) -> index_ahead.Embedded | None:
+    """The vector this transaction's commit will index the task under; None
+    for a task that is gone or that the index leaves out."""
+    loaded = await _load_task_with_items(session, task_id)
+    if loaded is None or loaded[0].index_scope == IndexScope.none:
+        return None
+    return await index_ahead.embed(session, render_task_for_search(*loaded), _embedded)
 
 
 async def _safe_embed(

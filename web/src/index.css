@@ -9033,6 +9033,33 @@ button.btn--danger:hover {
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
 }
+/* In the page before it has anything to say, so out of the flow until then: an
+   empty child still takes the card's gap. */
+.similar:empty {
+  position: absolute;
+}
+.similar__box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-8) var(--sp-12);
+  background: var(--accent-weak);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+}
+.similar__box p,
+.similar__box ul {
+  margin: 0;
+}
+.similar__box ul {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: 0;
+  list-style: none;
+}
 .sessionactions__confirm {
   display: flex;
   flex-wrap: wrap;

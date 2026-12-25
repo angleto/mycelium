@@ -42,6 +42,7 @@ from mycelium_api.schemas import (
     LeaseReleaseIn,
     LeaseRenewIn,
     LeaseTakenOut,
+    NoteCreatedOut,
     NoteOut,
     NoteTaskLinkOut,
     ParticipantIn,
@@ -60,6 +61,7 @@ from mycelium_api.schemas import (
     TaskChecklistItemOut,
     TaskChecklistItemPatchIn,
     TaskChecklistReorderIn,
+    TaskCreatedOut,
     TaskCreateIn,
     TaskDescriptionAppendIn,
     TaskDescriptionPrependIn,
@@ -76,6 +78,7 @@ from mycelium_api.schemas import (
     WorkerOpenIn,
     WorkerOut,
 )
+from mycelium_api.similar import similar_notes, similar_tasks
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_api.textstream import (
     read_capped_text,
@@ -482,14 +485,14 @@ async def _state_names(ctx: TenantCtx, state_ids: set[uuid.UUID]) -> dict[uuid.U
     return {sid: name for sid, name in rows}
 
 
-@router.post("", response_model=TaskOut)
+@router.post("", response_model=TaskCreatedOut)
 async def create_task(
     body: TaskCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
     # Optional; claimed by the service (services/idempotency), so this
     # header, the MCP argument and the CLI share one claim per key.
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
-) -> TaskOut:
+) -> TaskCreatedOut:
     # docs/adr/0003: the structural pair is stated by name, ``tag_ids``
     # carries the free-form facets. create_task hands the whole set to
     # the choke-point (tag_assignment.resolve_structural), which
@@ -565,7 +568,7 @@ async def create_task(
         decided_against=(await _decided(ctx, {task.id})).get(task.id),
         not_takeable=await _why_not(ctx, task.id),
     )
-    return out
+    return TaskCreatedOut(**dict(out), similar_existing=await similar_tasks(ctx, task))
 
 
 @router.get("", response_model=list[TaskOut])
@@ -1760,12 +1763,12 @@ async def get_or_create_task_note(
     )
 
 
-@router.post("/{task_id}/notes", response_model=NoteOut)
+@router.post("/{task_id}/notes", response_model=NoteCreatedOut)
 async def create_task_note(
     task_id: uuid.UUID,
     body: TaskNoteCreateIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
-) -> NoteOut:
+) -> NoteCreatedOut:
     # TASK-side of the bidirectional Proposal A link: create a *fresh*
     # work note pre-linked to the task (NOT idempotent, unlike the
     # singleton /note above). Member-level, org-scoped via RLS. Time
@@ -1786,13 +1789,14 @@ async def create_task_note(
     titles = await note_links_svc.task_titles_for_ids(
         ctx.session, org_id=ctx.org_id, task_ids=[pid] if pid else []
     )
-    return _note_out(
+    out = _note_out(
         n,
         tagmap.get(n.id, []),
         primary_task_id=pid,
         task_title=titles.get(pid) if pid else None,
         transcript=await notes_svc.get_body(ctx.session, note_id=n.id),
     )
+    return NoteCreatedOut(**dict(out), similar_existing=await similar_notes(ctx, n, body.text))
 
 
 def _note_task_link_out(link: Any) -> NoteTaskLinkOut:

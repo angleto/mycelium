@@ -17,6 +17,12 @@ export const it: Catalog = {
     broken: 'Riferimento rotto: non nomina niente in questo workspace',
     others: 'altre {{count}} corrispondenze',
   },
+  similar: {
+    task_one: 'Somiglia a un task che esiste già:',
+    task_other: 'Somiglia a task che esistono già:',
+    note_one: 'Somiglia a una nota che esiste già:',
+    note_other: 'Somiglia a note che esistono già:',
+  },
   today: {
     nav: 'Oggi',
     title: 'Oggi',

@@ -1152,6 +1152,31 @@ class TaskOut(BaseModel):
     )
 
 
+class SimilarOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    #: The name of a task's state; null for a note.
+    state: str | None
+
+
+_SIMILAR_EXISTING = Field(
+    description=(
+        "What the new item resembles among those of its kind that already exist, nearest "
+        "first: the three nearest for an agent's credential, whatever their distance; for a "
+        "person only the ones near enough to be worth a word, so usually none. Null when "
+        "nothing was compared."
+    ),
+)
+
+
+class TaskCreatedOut(TaskOut):
+    similar_existing: list[SimilarOut] | None = _SIMILAR_EXISTING
+
+
+class NoteCreatedOut(NoteOut):
+    similar_existing: list[SimilarOut] | None = _SIMILAR_EXISTING
+
+
 class CommentCreateIn(BaseModel):
     body: str = Field(min_length=1)
 
@@ -2999,6 +3024,7 @@ class DerivedTaskOut(BaseModel):
     not_takeable: list[NotTakeable] = Field(
         description="Why the queue hands the task to no agent now, as on the task itself."
     )
+    similar_existing: list[SimilarOut] | None = _SIMILAR_EXISTING
 
 
 class NotePatchIn(BaseModel):

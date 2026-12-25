@@ -21,6 +21,7 @@ from mycelium_cli.cmds._common import (
     get_json,
     list_rows,
     post_create,
+    print_similar,
     resolve_id,
     short_id,
     upload_attachments,
@@ -211,6 +212,7 @@ def add(
         emit_json(created)
         return
     success(f"created note [bold]{short_id(note_id)}[/bold]")
+    print_similar(created)
 
 
 @app.command("list")

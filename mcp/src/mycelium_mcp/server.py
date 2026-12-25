@@ -122,6 +122,7 @@ from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import notifications as notif_svc
 from mycelium_core.services import participants as part_svc
 from mycelium_core.services import person_decisions as person_decisions_svc
+from mycelium_core.services import similar_existing as similar_svc
 from mycelium_core.services import startup_context as startup_context_svc
 from mycelium_core.services import takeable as takeable_svc
 from mycelium_core.services import task_checklist as checklist_svc
@@ -1544,6 +1545,12 @@ async def create_task(
     projectless tasks. Everything else in the bag (generic tags, memory
     channels) is a free-form facet with no cardinality rule.
 
+    ``similar_existing`` in the answer: the three tasks nearest in meaning
+    that already exist, always given, so being there is not being the same.
+    Read the titles. If one is the same work, go on there: comment on it what
+    yours adds and ``delete_task`` yours. If one is related, ``connect_items``.
+    ``null``: not compared.
+
     ``idempotency_key``: retrying after a timeout or a lost answer, pass the
     key of the first call and you get its task back, not a second one; the
     same key with different arguments is refused."""
@@ -1581,14 +1588,37 @@ async def create_task(
         # Read back, not echoed from ``tag_ids``: the client is derived from
         # the project, and with no project the task lands in the defaults.
         tagmap = await tasks.tags_by_task(s, task_ids=[task.id])
-        return _task(
-            task,
-            tagmap.get(task.id, []),
-            state=state,
-            assignee_handle=amap.get(task.assignee_id) if task.assignee_id else None,
-            owner_handle=omap.get(task.owner_id) if task.owner_id else None,
-            not_takeable=(await takeable_svc.why_not(s, task_ids=[task.id])).get(task.id),
-        )
+        return {
+            **_task(
+                task,
+                tagmap.get(task.id, []),
+                state=state,
+                assignee_handle=amap.get(task.assignee_id) if task.assignee_id else None,
+                owner_handle=omap.get(task.owner_id) if task.owner_id else None,
+                not_takeable=(await takeable_svc.why_not(s, task_ids=[task.id])).get(task.id),
+            ),
+            **await _similar_tasks(s, task),
+        }
+
+
+async def _similar_tasks(s: AsyncSession, task: Task) -> dict[str, Any]:
+    """What an answer that made ``task`` says it resembles. None is said and
+    not left out: not compared is not "nothing near"."""
+    found = await similar_svc.to_task(s, task, may_read=scope_gate.permits("get_task"))
+    if found is None:
+        return {"similar_existing": None}
+    return {
+        "similar_existing": [
+            {"task_id": str(x.id), "title": x.title, "state": x.state} for x in found
+        ]
+    }
+
+
+async def _similar_notes(s: AsyncSession, note: Note, text: str | None) -> dict[str, Any]:
+    found = await similar_svc.to_note(s, note, text=text, may_read=scope_gate.permits("get_note"))
+    if found is None:
+        return {"similar_existing": None}
+    return {"similar_existing": [{"note_id": str(x.id), "title": x.title} for x in found]}
 
 
 async def _caller_tz(s: AsyncSession, user_id: uuid.UUID) -> dt.tzinfo:
@@ -7070,6 +7100,10 @@ async def create_note(
     byte-exact confirmation of what landed. Use ``get_note`` to read a
     body back.
 
+    ``similar_existing``: the three notes whose titles are nearest to this
+    one, always given. If one is on the same thing, ``add_note_part`` there
+    and ``delete_note`` this one, or ``connect_items``. ``null``: not compared.
+
     ``idempotency_key``: a retry with the first call's key returns that note
     instead of capturing it twice."""
     async with _tenant(token, org_id) as (s, org, user):
@@ -7099,6 +7133,7 @@ async def create_note(
                 parts=parts,
                 part_bodies=False,
             ),
+            **await _similar_notes(s, n, text),
             **_big_body_hint(text, alternative=_STREAM_PART_HINT),
         }
 
@@ -7789,6 +7824,7 @@ async def create_task_note(
                 parts=parts,
                 part_bodies=False,
             ),
+            **await _similar_notes(s, n, text),
             **_big_body_hint(text, alternative=_STREAM_PART_HINT),
         }
 
@@ -10471,19 +10507,20 @@ async def unlink_notes(
         return {"removed": removed}
 
 
-async def _task_from_note(
-    s: AsyncSession, task_id: uuid.UUID, link: NoteTaskLink
-) -> dict[str, Any]:
+async def _task_from_note(s: AsyncSession, task: Task, link: NoteTaskLink) -> dict[str, Any]:
     """The answer of the two acts that make a task out of a note, with why no
-    agent can take it, as ``create_task`` says it."""
-    return _compact(
-        {
-            "task_id": str(task_id),
-            "link_id": str(link.id),
-            "kind": link.kind,
-            "not_takeable": (await takeable_svc.why_not(s, task_ids=[task_id])).get(task_id),
-        }
-    )
+    agent can take it and what it resembles, as ``create_task`` says them."""
+    return {
+        **_compact(
+            {
+                "task_id": str(task.id),
+                "link_id": str(link.id),
+                "kind": link.kind,
+                "not_takeable": (await takeable_svc.why_not(s, task_ids=[task.id])).get(task.id),
+            }
+        ),
+        **await _similar_tasks(s, task),
+    }
 
 
 @mcp.tool()
@@ -10510,7 +10547,7 @@ async def derive_task_from_note(
             description=description,
             estimate_effort_h=eff,
         )
-        return await _task_from_note(s, task.id, link)
+        return await _task_from_note(s, task, link)
 
 
 @mcp.tool()
@@ -10531,7 +10568,7 @@ async def promote_note_to_task(
             note_id=uuid.UUID(note_id),
             title=title,
         )
-        return await _task_from_note(s, task.id, link)
+        return await _task_from_note(s, task, link)
 
 
 @mcp.tool()
