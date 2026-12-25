@@ -189,7 +189,12 @@ test('Cancelling "delete permanently" deletes nothing', async ({ page }) => {
   }
   await login(page)
   await page.goto('/invoices')
-  await page.getByRole('button', { name: /^(Trash|Cestino)$/ }).click()
+  // The view's own button, the one that can be pressed: each draft's row has
+  // a "Trash" too, and whether the list is there yet is a race.
+  await page
+    .getByRole('button', { name: /^(Trash|Cestino)$/ })
+    .and(page.locator('[aria-pressed]'))
+    .click()
   const row = page.locator('li').filter({ hasText: seeded.client })
   await expect(row).toBeVisible({ timeout: 15_000 })
 
