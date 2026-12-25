@@ -725,7 +725,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("DELETE", "/telegram/link"): HUMAN_ONLY,
     ("POST", "/telegram/link/request"): HUMAN_ONLY,
     ("GET", "/telegram/link/status"): HUMAN_ONLY,
-    ("POST", "/telegram/webhook/{secret}"): PUBLIC,
+    ("POST", "/telegram/webhook"): PUBLIC,
     # --- time_tracking ---
     ("GET", "/time/entries"): "time:read",
     ("POST", "/time/entries"): "time:log",

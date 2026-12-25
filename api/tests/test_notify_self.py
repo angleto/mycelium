@@ -121,7 +121,8 @@ async def _dispatch(org: str, user: str) -> RecordingSender:
 async def _link_telegram(c: AsyncClient, h: dict[str, str], chat_id: int) -> None:
     issued = (await c.post("/telegram/link/request", headers=h)).json()
     wh = await c.post(
-        "/telegram/webhook/wh-secret-1234",
+        "/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
         json={
             "update_id": uuid.uuid4().int & ((1 << 62) - 1),
             "message": {

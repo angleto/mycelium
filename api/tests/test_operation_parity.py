@@ -890,7 +890,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/telegram/link"),
         ("POST", "/telegram/link/request"),
         ("GET", "/telegram/link/status"),
-        ("POST", "/telegram/webhook/{secret}"),
+        ("POST", "/telegram/webhook"),
         ("GET", "/time/entries"),
         ("POST", "/time/entries"),
         ("GET", "/time/entries.csv"),

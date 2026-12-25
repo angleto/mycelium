@@ -786,7 +786,8 @@ async def _link(c: AsyncClient, who: dict[str, str], org: str, chat_id: int) -> 
     issued = await c.post("/telegram/link/request", headers=_h(who["token"], org))
     assert issued.status_code == 200, issued.text
     wh = await c.post(
-        "/telegram/webhook/wh-secret-1234",
+        "/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
         json={
             "update_id": uuid.uuid4().int & ((1 << 62) - 1),
             "message": {

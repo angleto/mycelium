@@ -32,6 +32,8 @@ import lxml.etree as ET
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from mycelium_core import process_logging
+from mycelium_core.config import get_settings
 from mycelium_core.readiness import not_ready_because
 from mycelium_core.schema_revision import verify_schema_revision
 from mycelium_core.services.sdi_inbound import ingest_notification
@@ -72,6 +74,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     record it -- and SdI does not redeliver on our schedule. Refusing to
     start leaves the previous pod serving instead.
     """
+    process_logging.configure(get_settings().log_level)
     await verify_schema_revision()
     yield
 

@@ -201,7 +201,8 @@ async def test_telegram_destination_is_the_linked_chat(_fake_tg: FakeTelegramApi
         h = _h(a["token"], a["workspace_id"])
         issued = (await c.post("/telegram/link/request", headers=h)).json()
         wh = await c.post(
-            "/telegram/webhook/wh-secret-1234",
+            "/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
             json={
                 "update_id": uuid.uuid4().int & ((1 << 62) - 1),
                 "message": {

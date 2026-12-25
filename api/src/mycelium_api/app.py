@@ -83,6 +83,7 @@ from mycelium_api.routers import (
     annotations as annotations_router,
 )
 from mycelium_api.step_keys import StepKeyRoute
+from mycelium_core import process_logging
 from mycelium_core.ai_providers import set_llm_override
 from mycelium_core.config import Settings, get_settings
 from mycelium_core.errors import (
@@ -253,6 +254,7 @@ def _make_lifespan(mcp_app: Any) -> Any:
         from mycelium_mcp.gateway import prewarm as prewarm_mcp_gateway
 
         settings = get_settings()
+        process_logging.configure(settings.log_level)
         # Before anything is wired and before uvicorn serves: refuse to
         # come up against a schema this build does not expect, naming the
         # revision that is missing. A deploy that skipped the migrate step

@@ -9,11 +9,12 @@ Four endpoints:
 - ``DELETE /telegram/link`` (authenticated): unlink. Also disables
   the caller's telegram NotificationPref so the dispatcher does not
   keep trying to deliver to a no-longer-bound chat.
-- ``POST /telegram/webhook/{secret}`` (public): Telegram's bot
-  webhook. Authentication is two-factor: the path secret AND the
-  optional ``X-Telegram-Bot-Api-Secret-Token`` header (Telegram's
-  standard mechanism, registered via ``setWebhook``). Mismatch on
-  either: 403. Idempotent by Telegram's ``update_id``.
+- ``POST /telegram/webhook`` (public): Telegram's bot webhook. It is
+  authenticated by the ``X-Telegram-Bot-Api-Secret-Token`` header
+  (Telegram's standard mechanism, registered via ``setWebhook``);
+  absent or different: 403. The secret is never in the address, which
+  every proxy on the way writes in its log. Idempotent by Telegram's
+  ``update_id``.
 
 The bot's webhook reply (``sendMessage`` back to the user) is a
 side-effect, not the HTTP response. We respond 200 quickly so
@@ -23,6 +24,7 @@ background via the injected ``TelegramApi``.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from typing import Annotated, Any
 
@@ -85,13 +87,12 @@ async def unlink(ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")
 
 
 @router.post(
-    "/webhook/{secret}",
+    "/webhook",
     response_model=TelegramWebhookOut,
     include_in_schema=False,
 )
 async def webhook(
     request: Request,
-    secret: str,
     x_telegram_bot_api_secret_token: Annotated[str | None, Header()] = None,
 ) -> TelegramWebhookOut:
     """Telegram webhook. Telegram retries a non-2xx delivery
@@ -107,16 +108,12 @@ async def webhook(
         # the path was not reached via the i18n surface; this is the
         # unauthenticated edge.
         raise HTTPException(status_code=404, detail="not found")
-    expected_secret = settings.telegram_webhook_secret
-    if not expected_secret or secret != expected_secret:
-        raise HTTPException(status_code=403, detail="forbidden")
-    # Telegram's optional header re-asserts the secret. When the deploy
-    # registered the webhook with ``secret_token``, every legitimate
-    # update carries it. If the deploy did NOT register one, the
-    # header is absent and we accept (the path-secret already auth'd).
-    if (
-        x_telegram_bot_api_secret_token is not None
-        and x_telegram_bot_api_secret_token != expected_secret
+    # ``telegram_configured`` holds only with a secret set, so an absent
+    # header never equals it. Compared as bytes: ``compare_digest`` refuses
+    # a string outside ASCII, which a caller may send.
+    if not hmac.compare_digest(
+        (x_telegram_bot_api_secret_token or "").encode(),
+        settings.telegram_webhook_secret.encode(),
     ):
         raise HTTPException(status_code=403, detail="forbidden")
 

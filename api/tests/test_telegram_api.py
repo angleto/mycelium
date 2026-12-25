@@ -112,7 +112,8 @@ async def test_link_status_reflects_redeemed_code(_fake_tg: FakeTelegramApi) -> 
         assert status["linked"] is False
 
         wh = await c.post(
-            "/telegram/webhook/wh-secret-1234",
+            "/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
             json={
                 "update_id": uuid.uuid4().int & ((1 << 62) - 1),
                 "message": {
@@ -136,11 +137,11 @@ async def test_link_status_reflects_redeemed_code(_fake_tg: FakeTelegramApi) -> 
         assert status["linked"] is False
 
 
-async def test_webhook_rejects_bad_secret(_fake_tg: FakeTelegramApi) -> None:
+async def test_webhook_rejects_an_absent_secret(_fake_tg: FakeTelegramApi) -> None:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         wh = await c.post(
-            "/telegram/webhook/wrong-secret",
+            "/telegram/webhook",
             json={
                 "update_id": uuid.uuid4().int & ((1 << 62) - 1),
                 "message": {"chat": {"id": 1}, "text": "/start x"},
@@ -153,7 +154,7 @@ async def test_webhook_rejects_bad_header_secret(_fake_tg: FakeTelegramApi) -> N
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         wh = await c.post(
-            "/telegram/webhook/wh-secret-1234",
+            "/telegram/webhook",
             headers={"X-Telegram-Bot-Api-Secret-Token": "different"},
             json={
                 "update_id": uuid.uuid4().int & ((1 << 62) - 1),
@@ -171,7 +172,8 @@ async def test_webhook_404s_when_telegram_not_configured() -> None:
     try:
         async with AsyncClient(transport=transport, base_url="http://t") as c:
             wh = await c.post(
-                "/telegram/webhook/wh-secret-1234",
+                "/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
                 json={
                     "update_id": uuid.uuid4().int & ((1 << 62) - 1),
                     "message": {"chat": {"id": 1}, "text": "/start x"},

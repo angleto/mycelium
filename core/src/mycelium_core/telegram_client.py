@@ -70,7 +70,13 @@ class HttpxTelegramApi:
     isolating per-item failures, matching the existing notification
     dispatch contract (one failure never aborts the batch)."""
 
-    def __init__(self, *, bot_token: str, timeout_seconds: float) -> None:
+    def __init__(
+        self,
+        *,
+        bot_token: str,
+        timeout_seconds: float,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         if not bot_token:
             # Fail-closed: the seam (the Protocol) is always available,
             # but instantiating the *real* impl with no token is a
@@ -80,14 +86,27 @@ class HttpxTelegramApi:
             raise ValueError("HttpxTelegramApi requires a non-empty bot token")
         self._base = f"https://api.telegram.org/bot{bot_token}"
         self._timeout = timeout_seconds
+        # The network, for a test to replace: the rest stays real.
+        self._transport = transport
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(timeout=self._timeout, transport=self._transport)
+
+    @staticmethod
+    def _require_success(resp: httpx.Response, method: str) -> None:
+        """``Response.raise_for_status`` writes the address in its error, and
+        this address holds the token: the error is logged, and kept on the
+        notification that failed. This one says the method and the status."""
+        if not resp.is_success:
+            raise httpx.HTTPError(f"telegram {method} failed: HTTP {resp.status_code}")
 
     async def send_message(self, *, chat_id: int, text: str) -> TelegramSendResult:
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with self._client() as client:
             resp = await client.post(
                 f"{self._base}/sendMessage",
                 json={"chat_id": chat_id, "text": text},
             )
-        resp.raise_for_status()
+        self._require_success(resp, "sendMessage")
         payload = resp.json()
         if not payload.get("ok"):
             # Telegram returns 200 + {"ok": false} on application errors
@@ -109,7 +128,7 @@ class HttpxTelegramApi:
             # webhook delivery -- the webhook handler asserts it.
             body["secret_token"] = secret_token
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
+            async with self._client() as client:
                 resp = await client.post(f"{self._base}/setWebhook", json=body)
                 payload = resp.json()
             return TelegramSetWebhookResult(
@@ -125,9 +144,9 @@ class HttpxTelegramApi:
         ``file_path`` we can pass to ``download_file``. Telegram
         returns this from ``getFile``; the file_path embeds Telegram's
         bucket layout and is valid for ~1 hour."""
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with self._client() as client:
             resp = await client.get(f"{self._base}/getFile", params={"file_id": file_id})
-        resp.raise_for_status()
+        self._require_success(resp, "getFile")
         payload = resp.json()
         if not payload.get("ok"):
             raise httpx.HTTPError(
@@ -151,9 +170,9 @@ class HttpxTelegramApi:
             "https://api.telegram.org/file/bot",
             1,
         )
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        async with self._client() as client:
             resp = await client.get(f"{download_base}/{file_path}")
-        resp.raise_for_status()
+        self._require_success(resp, "file download")
         return resp.content
 
 

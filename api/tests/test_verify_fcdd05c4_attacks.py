@@ -720,7 +720,8 @@ async def _mint(c: AsyncClient, who: dict[str, str], org: str) -> str:
 
 async def _start(c: AsyncClient, chat: int, code: str) -> httpx.Response:
     return await c.post(
-        "/telegram/webhook/wh-secret-1234",
+        "/telegram/webhook",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
         json={
             "update_id": uuid.uuid4().int & ((1 << 62) - 1),
             "message": {

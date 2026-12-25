@@ -15,6 +15,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 
+from mycelium_core import process_logging
 from mycelium_core.config import get_settings
 from mycelium_core.notification_channel import set_sender_override
 from mycelium_core.schema_revision import verify_schema_revision
@@ -133,7 +134,7 @@ async def _run() -> None:
 
 def main() -> None:
     settings = get_settings()
-    logging.basicConfig(level=settings.log_level)
+    process_logging.configure(settings.log_level)
     # Process-global mailer wiring for the real worker process (mirrors
     # the API lifespan). Only swap when SMTP is configured; unconfigured
     # the module default LogMailer stands. main() is the process entry,

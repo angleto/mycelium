@@ -10,9 +10,10 @@ Run: ``python -m mycelium_core.bootstrap_telegram`` from the backend
 image at deploy time (same shape as ``bootstrap_admin``).
 
 The webhook URL is composed as ``{telegram_webhook_base_url || frontend_base_url}
-/api/telegram/webhook/{telegram_webhook_secret}``. The base URL must
-be the public origin of the API (which is the SPA origin in the
-co-host OSS deploy, hence the fallback to ``frontend_base_url``).
+/api/telegram/webhook``; the secret is registered beside it, and Telegram
+sends it back in a header. The base URL must be the public origin of
+the API (which is the SPA origin in the co-host OSS deploy, hence the
+fallback to ``frontend_base_url``).
 """
 
 from __future__ import annotations
@@ -24,11 +25,10 @@ from mycelium_core.config import get_settings
 from mycelium_core.telegram_client import get_telegram_api
 
 
-def _build_webhook_url(base: str, secret: str) -> str:
+def _build_webhook_url(base: str) -> str:
     """Compose the webhook URL. Tolerant of trailing slashes on the
-    base; the secret is the path-segment auth factor (also re-asserted
-    in the optional Telegram header)."""
-    return f"{base.rstrip('/')}/api/telegram/webhook/{secret}"
+    base."""
+    return f"{base.rstrip('/')}/api/telegram/webhook"
 
 
 async def run() -> str:
@@ -45,7 +45,7 @@ async def run() -> str:
             "Telegram webhook base URL is not set: provide "
             "MYCELIUM_TELEGRAM_WEBHOOK_BASE_URL or MYCELIUM_FRONTEND_BASE_URL"
         )
-    url = _build_webhook_url(base, settings.telegram_webhook_secret)
+    url = _build_webhook_url(base)
     api = get_telegram_api()
     res = await api.set_webhook(url=url, secret_token=settings.telegram_webhook_secret)
     if not res.ok:

@@ -117,15 +117,19 @@ To enable the bot in prod:
    - `MYCELIUM_TELEGRAM_BOT_USERNAME` = the bot's @username, e.g.
      `mycelium_garden_bot` (your free choice in BotFather)
    - `MYCELIUM_TELEGRAM_WEBHOOK_SECRET` = a long random string
-3. Restart the backend; the `/telegram/webhook/{secret}` route comes
+3. Restart the backend; the `/telegram/webhook` route comes
    alive (it 404s when the bot is unconfigured).
-4. Register the webhook with Telegram:
+4. Register the webhook with Telegram, from the backend's image, which
+   holds the settings already:
 
    ```bash
-   curl -s "https://api.telegram.org/bot$TOKEN/setWebhook" \
-     -d "url=https://mycelium.xeno.garden/api/telegram/webhook/$SECRET" \
-     -d "secret_token=$SECRET"
+   python -m mycelium_core.bootstrap_telegram
    ```
+
+   Telegram sends the secret back in a header with every update. Repeat
+   this step whenever the token or the secret changes, and after an
+   update from a version earlier than 2.6.18, which had the secret in
+   the address.
 
 ### STT provider
 
