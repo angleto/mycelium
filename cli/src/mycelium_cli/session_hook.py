@@ -378,6 +378,16 @@ def handle(
     parsed = resolved.parse_hook(payload, state=None)
     if not parsed.host_ref:
         return 0
+    if parsed.kind is HookEventKind.START and parsed.agent_id is not None:
+        # A subagent's start, under the id of its session. Claude Code runs
+        # SessionStart again when a subagent compacts: every one of the 919
+        # hook records in 1,153 subagent transcripts of one machine, up to 25
+        # December 2026, is a compaction. The session itself goes on as it
+        # was. Opening it again wrote the directory and the model of this
+        # payload on its row, and the text for its agent told the subagent to
+        # go on with the session's tasks. Only a start is left out: a
+        # subagent's wait for a permission is its session's too.
+        return 0
     is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
     state, unread = None, False
     try:

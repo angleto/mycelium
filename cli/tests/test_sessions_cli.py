@@ -10,10 +10,12 @@ The server's behaviour is tested against Postgres in core/tests.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import io
 import json
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from mycelium_cli import agent_host, reset_shadow, session_hook
+from mycelium_cli import agent_host, launcher, reset_shadow, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.cmds import worker as worker_cmd
@@ -140,11 +142,13 @@ def test_a_project_is_named_after_its_repository_and_a_worktree_after_both(
 # ---------------------------------------------------------------------------
 
 
-def _run_hook(payload: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> tuple[int, str]:
+def _run_hook(
+    payload: dict[str, Any], monkeypatch: pytest.MonkeyPatch, *args: str
+) -> tuple[int, str]:
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
     buf = io.StringIO()
     monkeypatch.setattr("sys.stdout", buf)
-    code = session_hook.main([])
+    code = session_hook.main(list(args))
     return code, buf.getvalue()
 
 
@@ -342,6 +346,209 @@ def test_a_start_context_that_cannot_be_read_leaves_the_key_and_says_how_to_ask(
     assert "join_key='k3y-value'" in context
     assert "could not be read" in context and "whoami(project=" in context
     assert "ReadTimeout" in (_state / "hooks.log").read_text(encoding="utf-8")
+
+
+class _Start:
+    """A session this machine has open, and what one start of it leaves:
+    the requests, the processes the hook starts and the files it writes. The
+    server is replaced at the transport and answers as it does for a session
+    still open: the key it was shown, and the attention it had."""
+
+    def __init__(self, tmp_path: Path, state_dir: Path) -> None:
+        self.cwd = tmp_path / "humus"
+        self.cwd.mkdir()
+        self.shell = tmp_path / "shell-env"
+        self.asked: list[tuple[str, dict[str, Any]]] = []
+        self.launched: list[str] = []
+        self._state_dir = state_dir
+        agent_host.save_state(
+            agent_host.HookState(
+                "s-6", "sid", "working:", join_key="k3y", cwd=str(self.cwd), model="m-session"
+            )
+        )
+        reset_shadow.allow(str(self.cwd))
+        reset_shadow.set_enabled(True)
+        self._before = self._files()
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sessions/open":
+            body = json.loads(request.content)
+            self.asked.append(("open", body))
+            session = {
+                "id": "sid",
+                "project": body["project"],
+                "attention": "working",
+                "blocked_on": None,
+            }
+            return httpx.Response(200, json={"session": session, "join_key": body["join_key"]})
+        assert request.url.path == "/sessions/start-context"
+        self.asked.append(("start-context", dict(request.url.params)))
+        return httpx.Response(200, json={"text": "This session holds task 1a2b3c4d. Go on."})
+
+    def _files(self) -> dict[str, bytes]:
+        found = {
+            str(p.relative_to(self._state_dir)): p.read_bytes()
+            for p in self._state_dir.rglob("*")
+            if p.is_file()
+        }
+        if self.shell.exists():
+            found["shell"] = self.shell.read_bytes()
+        return found
+
+    def written(self) -> list[str]:
+        now = self._files()
+        return sorted(
+            k for k in now.keys() | self._before.keys() if now.get(k) != self._before.get(k)
+        )
+
+
+@pytest.fixture
+def start(tmp_path: Path, _state: Path, monkeypatch: pytest.MonkeyPatch) -> _Start:
+    seen = _Start(tmp_path, _state)
+
+    @contextlib.contextmanager
+    def client(**_k: Any) -> Iterator[httpx.Client]:
+        transport = httpx.MockTransport(seen.answer)
+        with httpx.Client(transport=transport, base_url="http://t") as c:
+            yield c
+
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "profile_name", lambda: "default")
+    monkeypatch.setattr(sync, "client", client)
+    monkeypatch.setattr(session_hook, "_detached", lambda mode, **_k: seen.launched.append(mode))
+    monkeypatch.delenv(launcher.ENV, raising=False)
+    monkeypatch.delenv(reset_shadow.ENV_SWITCH, raising=False)
+    monkeypatch.setenv("CLAUDE_ENV_FILE", str(seen.shell))
+    monkeypatch.setenv("CLAUDE_CODE_MESSAGING_SOCKET", str(tmp_path / "inbox.sock"))
+    monkeypatch.setenv("CLAUDE_CODE_MESSAGING_TOKEN", "t")
+    monkeypatch.setenv("CLAUDE_PID", "4242")
+    return seen
+
+
+#: What Claude Code 2.1.358 sends when a subagent compacts: the keys of the
+#: payload it sent three times out of three, with invented values. The session
+#: is named by its own id, as when it starts itself.
+_A_SUBAGENT_COMPACTS = {
+    "hook_event_name": "SessionStart",
+    "source": "compact",
+    "session_id": "s-6",
+    "transcript_path": "/t/s-6.jsonl",
+    "prompt_id": "p-1",
+    "agent_id": "a-1",
+    "agent_type": "general-purpose",
+    "model": "m-subagent",
+}
+_OF_THE_SUBAGENT = ("agent_id", "agent_type")
+
+
+@pytest.mark.parametrize("source", [s.value for s in agent_host.StartSource])
+def test_a_subagents_start_is_not_a_start_of_its_session(
+    source: str, start: _Start, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subagent that compacted was handed the text composed for its
+    session, with the session's tasks to go on with and its key; and the
+    session was opened again, with the directory and the model of the payload.
+
+    Seen failing on 95126e42, for every source: two requests (the opening and
+    the start context), two processes, the text printed, and four files
+    written (the session's state, the shell's variables, the relay's pointer,
+    the reset shadow's log). Only ``compact`` was ever seen from a subagent;
+    the rule does not rest on that."""
+    payload = {**_A_SUBAGENT_COMPACTS, "source": source, "cwd": str(start.cwd)}
+
+    code, out = _run_hook(payload, monkeypatch, "--with-relay")
+
+    assert code == 0
+    assert {
+        "asked": [name for name, _ in start.asked],
+        "launched": start.launched,
+        "written": start.written(),
+        "printed": out,
+    } == {"asked": [], "launched": [], "written": [], "printed": ""}
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        *((s.value, s.value) for s in agent_host.StartSource),
+        # A cause the server does not know is left unsaid.
+        ("fork", None),
+    ],
+)
+def test_a_start_of_the_session_itself_opens_it_and_tells_its_agent(
+    source: str, said: str | None, start: _Start, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same payload without the subagent's two keys, for each cause."""
+    own = {k: v for k, v in _A_SUBAGENT_COMPACTS.items() if k not in _OF_THE_SUBAGENT}
+    payload = {**own, "source": source, "cwd": str(start.cwd), "model": "m-new"}
+
+    code, out = _run_hook(payload, monkeypatch, "--with-relay")
+
+    assert code == 0
+    told = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "join_key='k3y'" in told
+    assert told.endswith("\n\nThis session holds task 1a2b3c4d. Go on.")
+    [(first, body), (second, asked)] = start.asked
+    assert (first, second, asked) == ("open", "start-context", {"session_id": "sid"})
+    assert (body["host_ref"], body["project"], body["model"]) == ("s-6", "humus", "m-new")
+    assert (body.get("start"), body["join_key"]) == (said, "k3y")
+    assert body["accepts_messages"] is True and body["person_prompts_reported"] is True
+    assert start.launched == ["--relay", "--reconcile"]
+    assert start.shell.read_text(encoding="utf-8") == "export MYCELIUM_SESSION_KEY=k3y\n"
+    assert start.written() == [
+        *(["hooks.log"] if said is None else []),
+        "relay/4242.session",
+        "reset_shadow/log.jsonl",
+        "sessions/s-6.json",
+        "shell",
+    ]
+
+
+def test_a_session_run_as_a_named_agent_starts_as_any_other(
+    start: _Start, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``claude --agent <name>`` sends ``agent_type`` with the session's own
+    start: what tells a subagent is its id."""
+    own = {k: v for k, v in _A_SUBAGENT_COMPACTS.items() if k != "agent_id"}
+
+    _, out = _run_hook({**own, "source": "startup", "cwd": str(start.cwd)}, monkeypatch)
+
+    assert [name for name, _ in start.asked] == ["open", "start-context"]
+    assert "join_key='k3y'" in out
+
+
+@pytest.mark.parametrize(
+    ("event", "shown", "expected"),
+    [
+        (
+            {"hook_event_name": "Notification", "notification_type": "permission_prompt"},
+            "working:",
+            ("blocked", "permission"),
+        ),
+        ({"hook_event_name": "PostToolUse"}, "blocked:permission", ("working", None)),
+    ],
+)
+def test_a_subagents_permission_and_its_next_call_still_reach_the_session(
+    event: dict[str, Any],
+    shown: str,
+    expected: tuple[str, str | None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subagent's start is not the session's; its wait for a permission is,
+    since the same person answers it, and so is the call that follows the
+    answer: without it the row would stay blocked until the subagent ends.
+    Seen failing with every event of a subagent left out."""
+    sent: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "report", lambda _r, _c, a, b, **_k: sent.append((a, b)))
+    agent_host.save_state(agent_host.HookState("s-7", "sid", shown))
+
+    _run_hook(
+        {**event, "session_id": "s-7", "agent_id": "a-1", "agent_type": "general-purpose"},
+        monkeypatch,
+    )
+
+    assert sent == [expected]
 
 
 def test_without_a_login_the_hook_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:

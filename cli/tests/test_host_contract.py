@@ -507,6 +507,63 @@ def test_agy_subagent_and_preinvocation_dedupe_and_fully_idle_and_transcript_rep
     assert reports[1]["model"] == "gemini-4-neon-high"
 
 
+#: Each host's start of a session, and what its payload carries besides when a
+#: subagent is meant. Which hosts send one, 25 December 2026:
+#: - Claude Code does, at a subagent's compaction (recorded).
+#: - Codex does not: its start hook runs for a root thread alone, and the
+#:   payload has no field for a subagent (``hook_runtime.rs`` and
+#:   ``schema.rs``, rev. f8cc658d).
+#: - Gemini CLI has no field for one in any payload, and starts nothing for a
+#:   subagent (``hooks/types.ts`` and the callers of the start, rev. 65067659).
+#: - agy names the subagent's own conversation beside its root (1.5.32).
+#: The two that send none are held to the rule all the same: a release that
+#: began to would otherwise bring the defect back.
+_STARTS: dict[HostId, tuple[dict[str, Any], dict[str, Any]]] = {
+    HostId.CLAUDE_CODE: (
+        {"hook_event_name": "SessionStart", "session_id": "h-1", "source": "compact"},
+        {"agent_id": "a-1", "agent_type": "general-purpose"},
+    ),
+    HostId.CODEX: (
+        {"hook_event_name": "SessionStart", "session_id": "h-1", "source": "compact"},
+        {"agent_id": "a-1", "agent_type": "default"},
+    ),
+    HostId.GEMINI_CLI: (
+        {"hook_event_name": "SessionStart", "session_id": "h-1", "source": "startup"},
+        {"agent_id": "a-1"},
+    ),
+    HostId.AGY: (
+        {"hookEventName": "SessionStart", "conversationId": "h-1", "rootConversationId": "h-1"},
+        {"conversationId": "a-1"},
+    ),
+}
+
+
+@pytest.mark.parametrize("host", list(HostId))
+def test_a_start_that_names_a_subagent_opens_nothing_on_any_host(
+    host: HostId, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seen failing on 95126e42 for every host but agy, whose adapter answers
+    no event of a subagent."""
+    opened: list[str] = []
+
+    def fake_open(ref: str, _cwd: str, **_k: Any) -> tuple[dict[str, Any], str, None]:
+        opened.append(ref)
+        return {"id": "sid", "project": "mycelium"}, "k3y", None
+
+    monkeypatch.setattr(sync, "logged_in", lambda: True)
+    monkeypatch.setattr(sync, "open_session", fake_open)
+    monkeypatch.setattr(sync, "start_context", lambda _sid: "composed")
+    monkeypatch.setattr(session_hook, "_detached", lambda *_a, **_k: None)
+    monkeypatch.delenv("CLAUDE_ENV_FILE", raising=False)
+    own, of_a_subagent = _STARTS[host]
+
+    _, told = _run_hook(own, monkeypatch, argv=["--host", host.value])
+    assert opened == ["h-1"] and "k3y" in told
+
+    code, out = _run_hook({**own, **of_a_subagent}, monkeypatch, argv=["--host", host.value])
+    assert (code, out, opened) == (0, "", ["h-1"])
+
+
 def test_unknown_host_flag_in_hook_logs_and_never_fails_session(
     monkeypatch: pytest.MonkeyPatch, _state: Path
 ) -> None:
