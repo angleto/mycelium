@@ -49,7 +49,6 @@ async def sends(*_):
         await bot.send_message(chat_id=1, text="refused")
     except httpx.HTTPError:
         log.exception("reply failed")
-        logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
     url = "https://hooks.example.com/services/{_IN_PATH}"
     sent = await DefaultSender(inner=net, resolve=public).send(
         url=url, headers={{}}, body=b"{{}}", timeout_s=5
@@ -60,6 +59,9 @@ async def sends(*_):
             (await c.post(url, content=b"refused")).raise_for_status()
         except httpx.HTTPError:
             log.exception("delivery failed")
+            # An error whose own text quotes the address, on the logger whose
+            # handler is uvicorn's and not the root's.
+            logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
     logging.getLogger("uvicorn.access").info(
         '%s - "%s %s HTTP/%s" %d', "203.0.113.7:1", "POST", "/telegram/webhook", "1.1", 200
     )
@@ -114,6 +116,8 @@ def test_a_process_logs_no_address_of_what_it_sends(process: str) -> None:
     assert "telegram sendMessage failed: HTTP 401" in out
     assert "delivery failed" in out and "https://hooks.example.com/..." in out
     assert out.count("Traceback (most recent call last)") >= 2
+    # The HTTP clients do not announce their requests, even with the address cut.
+    assert "HTTP Request:" not in out
     # Neither the secrets nor the addresses that hold them.
     assert _TOKEN not in out
     assert "api.telegram.org/" not in out.replace("api.telegram.org/...", "")

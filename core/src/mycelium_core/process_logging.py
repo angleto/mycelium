@@ -23,9 +23,10 @@ webhook a person registers may hold its own secret there. Read in production on
 What it does not cover: a handler a library adds to its own logger after the
 start; a secret written outside an address; a password holding an unescaped
 ``/``, ``?`` or ``#`` (``scheme://user:pa/ss@host``), where the address ends
-early and the part before the sign stays; and the logs of the proxies in front
-of the service, which write the address of the requests that come in. That is
-why no address of ours carries a secret in its path.
+early and the part before the sign stays; an address with a quote, an angle
+bracket or a space in its path, which is cut only up to there; and the logs of
+the proxies in front of the service, which write the address of the requests
+that come in. That is why no address of ours carries a secret in its path.
 """
 
 from __future__ import annotations
