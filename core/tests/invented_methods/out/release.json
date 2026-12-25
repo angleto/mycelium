@@ -1,0 +1,26 @@
+{
+ "bundle": {
+  "path": "bundle.json",
+  "schema": 4,
+  "sha256": "6de42261420f3ffcb3c33d92b8294a9d55c1dc7cfe7cebd10cf14028c0c1c408"
+ },
+ "cases": {
+  "path": "cases.jsonl",
+  "schema": 4,
+  "sha256": "ae405a3d1d827f476614b2185ae28bf34da3c5c0c4f6d43c4aa7ba676843eab2"
+ },
+ "commit": "edb82770b25d39b0315915008cc3c189c70683ae",
+ "format": 1,
+ "lock": {
+  "path": "lock.json",
+  "schema": 2,
+  "sha256": "509a8bd3d0412c448b521f583e63087506df2ba5eb85b6b440cccf514a9a4224"
+ },
+ "secret_examples": [
+  {
+   "path": "stories/the-key-under-the-mat.txt",
+   "sha256": "3575943dee10921301862849ed863d0eef2d384523090c00795c2fa749b8f4d6"
+  }
+ ],
+ "version": "3.1.4"
+}

@@ -8615,6 +8615,237 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/methods/active": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Active Methods
+         * @description The release your sessions and machines receive, in every workspace, or
+         *     why there is none. It follows the person this session acts for, not the
+         *     workspace.
+         */
+        get: operations["get_active_methods_methods_active_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Method Releases
+         * @description The releases of your methods made in this workspace, newest first.
+         */
+        get: operations["list_method_releases_methods_releases_get"];
+        put?: never;
+        /**
+         * Build Method Release
+         * @description Build a release from a tar.gz of the files that come from no note and
+         *     the notes the lock among them names. Bearer, or a single-use
+         *     ``methods:build`` capability (``methods_release_build``). Nobody receives
+         *     it until the person activates it.
+         */
+        post: operations["build_method_release_methods_releases_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/releases/{release_id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Diff Method Release
+         * @description What a release changes against the active one: each file, for one made
+         *     from a note the parts that differ, and first the files declared to hold an
+         *     invented example of a secret that the active release does not declare. The
+         *     server does not read what a rule in it says.
+         */
+        get: operations["diff_method_release_methods_releases__release_id__diff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate Method Release
+         * @description Give a release of your methods to your sessions and machines, in every
+         *     workspace. It names the release by the digest of its manifest and the
+         *     activation it takes the place of, so that neither can change between the
+         *     reading and the answer. Yours to decide: over MCP it is a proposal you
+         *     confirm.
+         */
+        post: operations["activate_method_release_methods_activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop Methods
+         * @description Stop the active release and put none in its place: no session and no
+         *     machine of yours receives methods from then on. Yours to decide: over MCP
+         *     it is a proposal you confirm.
+         */
+        post: operations["stop_methods_methods_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Method Machines
+         * @description The machines that may ask for your methods, with when each last did and
+         *     what it was given.
+         */
+        get: operations["list_method_machines_methods_machines_get"];
+        put?: never;
+        /**
+         * Collect Method Machine
+         * @description Collect the credential of a machine, once the person approved the
+         *     request it opened at ``/auth/device/authorize`` as ``methods_kit``. The
+         *     refusals are those of ``/auth/device/token``.
+         */
+        post: operations["collect_method_machine_methods_machines_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/machines/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Method Machine
+         * @description Take back the credential of a machine: it reads nothing from here on. A
+         *     machine that is off does not know until it asks.
+         */
+        post: operations["revoke_method_machine_methods_machines_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export Notes
+         * @description The files a lock names, made from the notes of this project: a tar.gz
+         *     with ``manifest.json`` first. The body is the lock. Bearer, or a
+         *     single-use ``methods:export`` capability (``notes_export_capability``).
+         */
+        post: operations["export_notes_methods_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Method Manifest
+         * @description The manifest of your active release, byte for byte as you approved it:
+         *     its sha256 is the release's digest. For your sessions, your agents and
+         *     your machines, each with its own credential.
+         */
+        get: operations["read_method_manifest_methods_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Method Archive
+         * @description Your active release whole: a tar.gz with ``manifest.json`` first and
+         *     every file it lists.
+         */
+        get: operations["read_method_archive_methods_archive_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/today": {
         parameters: {
             query?: never;
@@ -11477,6 +11708,37 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** ActivateIn */
+        ActivateIn: {
+            /**
+             * Release Id
+             * Format: uuid
+             */
+            release_id: string;
+            /**
+             * Manifest Sha256
+             * @description The digest of the release that was read.
+             */
+            manifest_sha256: string;
+            /**
+             * Replaces
+             * @description The activation_id of methods_active; null when no release is active.
+             */
+            replaces?: string | null;
+        };
+        /** ActiveOut */
+        ActiveOut: {
+            release: components["schemas"]["ReleaseOut"] | null;
+            /**
+             * Activation Id
+             * @description What an activation of another release names in replaces; null when none is.
+             */
+            activation_id: string | null;
+            /** Since */
+            since: string | null;
+            /** @description never_activated, stopped by the person, or withdrawn by the erasure of a note. */
+            why_none: components["schemas"]["NoBundle"] | null;
+        };
         /**
          * ActorOut
          * @description One row of the directory. The kind discriminator lets the
@@ -12418,6 +12680,11 @@ export interface components {
          * @enum {string}
          */
         BlockedOn: "permission" | "question";
+        /** Body_build_method_release_methods_releases_post */
+        Body_build_method_release_methods_releases_post: {
+            /** Archive */
+            archive: string;
+        };
         /** Body_upload_avatar_endpoint_auth_me_avatar_post */
         Body_upload_avatar_endpoint_auth_me_avatar_post: {
             /** File */
@@ -12662,6 +12929,11 @@ export interface components {
             /** Revoked */
             revoked: boolean;
         };
+        /**
+         * Change
+         * @enum {string}
+         */
+        Change: "added" | "removed" | "changed";
         /** ChangesOut */
         ChangesOut: {
             /** Cursor */
@@ -13830,6 +14102,42 @@ export interface components {
             /** Expires At */
             expires_at: string | null;
         };
+        /** DiffOut */
+        DiffOut: {
+            release: components["schemas"]["ReleaseOut"];
+            /** @description The active release; null when there is none. */
+            against: components["schemas"]["ReleaseOut"] | null;
+            /**
+             * Activation Id
+             * @description What an activation of this release names in replaces.
+             */
+            activation_id: string | null;
+            /** Files Changed */
+            files_changed: number;
+            /**
+             * Executables Changed
+             * @description Of the files changed, those with the execution bit. What an executable reads or imports counts among the files only.
+             */
+            executables_changed: number;
+            /**
+             * Secret Examples
+             * @description Files the release declares to hold an invented example of a secret.
+             */
+            secret_examples: number;
+            /** Secret Examples New */
+            secret_examples_new: number;
+            /**
+             * Findings
+             * @description Of those files, on the first page only.
+             */
+            findings: components["schemas"]["SecretExampleOut"][];
+            /** Files */
+            files: components["schemas"]["FileChangeOut"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** DigestEventOut */
         DigestEventOut: {
             /**
@@ -14396,6 +14704,12 @@ export interface components {
             api_key?: string | null;
         };
         /**
+         * Emptied
+         * @description Why a release holds nothing any more.
+         * @enum {string}
+         */
+        Emptied: "withdrawn" | "expired";
+        /**
          * Ended
          * @description A wait that was ended and can be put back as it was, under ``id``.
          */
@@ -14911,6 +15225,23 @@ export interface components {
              * @description Whether the person may change it when answering.
              */
             editable: boolean;
+        };
+        /** FileChangeOut */
+        FileChangeOut: {
+            /** Path */
+            path: string;
+            change: components["schemas"]["Change"];
+            /** Executable */
+            executable: boolean;
+            /** Size */
+            size: number;
+            /** Note Id */
+            note_id?: string | null;
+            /**
+             * Parts
+             * @description For a file made from a note, the parts that differ.
+             */
+            parts?: components["schemas"]["PartChangeOut"][];
         };
         /** FileIn */
         FileIn: {
@@ -18138,6 +18469,33 @@ export interface components {
              */
             machine_id: string;
         };
+        /** MachineOut */
+        MachineOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Machine */
+            machine: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Last Asked At */
+            last_asked_at: string | null;
+            /**
+             * Last Served Sha256
+             * @description The manifest it was last given. Given, not applied: the machine does that.
+             */
+            last_served_sha256: string | null;
+        };
         /** MachinePollIn */
         MachinePollIn: {
             /**
@@ -18186,13 +18544,33 @@ export interface components {
             /** Services */
             services: components["schemas"]["AgentService"][];
         };
-        /** MachinesOut */
-        MachinesOut: {
+        /** MachineTokenIn */
+        MachineTokenIn: {
+            /** Device Code */
+            device_code: string;
             /**
-             * Machines
-             * @description Yours first, then the last heard.
+             * Machine
+             * @description The name of the machine, for its person to tell it from the others.
              */
-            machines: components["schemas"]["AgentMachineOut"][];
+            machine: string;
+        };
+        /** MachineTokenOut */
+        MachineTokenOut: {
+            /**
+             * Secret
+             * @description Given once. It reads the active release and nothing else.
+             */
+            secret: string;
+            /**
+             * Machine Id
+             * Format: uuid
+             */
+            machine_id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
         };
         /**
          * McpConnectionConsentOut
@@ -19024,6 +19402,12 @@ export interface components {
              */
             started_at: string;
         };
+        /**
+         * NoBundle
+         * @description Why no release answers.
+         * @enum {string}
+         */
+        NoBundle: "never_activated" | "stopped" | "withdrawn";
         /**
          * NotTakeable
          * @description Why the queue hands a task to no agent now.
@@ -20379,6 +20763,15 @@ export interface components {
             /** Accepts */
             accepts: string[];
         };
+        /** PartChangeOut */
+        PartChangeOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            change: components["schemas"]["Change"];
+        };
         /**
          * ParticipantIn
          * @description Body of POST /tasks/{id}/participants. Pass either
@@ -21697,6 +22090,59 @@ export interface components {
              */
             removed: boolean;
         };
+        /** ReleaseOut */
+        ReleaseOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /**
+             * Version
+             * @description As its release.json declares it; not checked here.
+             */
+            version: string;
+            /**
+             * Commit
+             * @description As its release.json declares it; not checked here.
+             */
+            commit: string;
+            /**
+             * Manifest Sha256
+             * @description What a person approves: it names every byte of it.
+             */
+            manifest_sha256: string;
+            /** Files */
+            files: number;
+            /** Bytes */
+            bytes: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Emptied At
+             * @description Since when it holds nothing: only this row is left.
+             */
+            emptied_at?: string | null;
+            /** @description withdrawn: a note it was made from was erased. expired: the days a release is kept after its last activation passed; the same notes can make it again. */
+            emptied_why?: components["schemas"]["Emptied"] | null;
+        };
+        /** ReleasesOut */
+        ReleasesOut: {
+            /** Items */
+            items: components["schemas"]["ReleaseOut"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** ReminderIn */
         ReminderIn: {
             /** Offset Minutes */
@@ -22533,6 +22979,37 @@ export interface components {
             /** Created */
             created: boolean;
         };
+        /**
+         * SecretExampleOut
+         * @description What looks like a secret in a file the release declares to hold an
+         *     invented example of one.
+         */
+        SecretExampleOut: {
+            /** Path */
+            path: string;
+            /**
+             * New
+             * @description Not declared by the active release, or with other bytes.
+             */
+            new: boolean;
+            /**
+             * Line
+             * @description Null where the check here finds nothing in the file.
+             */
+            line: number | null;
+            kind: components["schemas"]["SecretKind"] | null;
+            /**
+             * Text
+             * @description What is around it, with the value taken out.
+             */
+            text: string | null;
+        };
+        /**
+         * SecretKind
+         * @description What a rule above recognises, for whoever is told where one was found.
+         * @enum {string}
+         */
+        SecretKind: "private_key" | "known_prefix" | "signed_token" | "bearer" | "url_credentials" | "named_value" | "netrc" | "basic";
         /** SelfIdentityOut */
         SelfIdentityOut: {
             /** Id */
@@ -23649,6 +24126,14 @@ export interface components {
         };
         /** StopAllIn */
         StopAllIn: Record<string, never>;
+        /** StopIn */
+        StopIn: {
+            /**
+             * Activation Id
+             * Format: uuid
+             */
+            activation_id: string;
+        };
         /** StopOut */
         StopOut: {
             /**
@@ -26450,6 +26935,14 @@ export interface components {
             /** Project Tag Ids */
             project_tag_ids?: string[];
         };
+        /** MachinesOut */
+        mycelium_core__operations__agents__MachinesOut: {
+            /**
+             * Machines
+             * @description Yours first, then the last heard.
+             */
+            machines: components["schemas"]["AgentMachineOut"][];
+        };
         /** AnswerIn */
         mycelium_core__operations__decisions__AnswerIn: {
             /**
@@ -26576,6 +27069,11 @@ export interface components {
              * @description Where the person reads and answers it.
              */
             url: string;
+        };
+        /** MachinesOut */
+        mycelium_core__operations__methods__MachinesOut: {
+            /** Machines */
+            machines: components["schemas"]["MachineOut"][];
         };
         /** DecisionOut */
         mycelium_core__operations__person_decisions__DecisionOut: {
@@ -44505,7 +45003,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MachinesOut"];
+                    "application/json": components["schemas"]["mycelium_core__operations__agents__MachinesOut"];
                 };
             };
             /** @description Validation Error */
@@ -44938,6 +45436,478 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoppedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_active_methods_methods_active_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_method_releases_methods_releases_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    build_method_release_methods_releases_post: {
+        parameters: {
+            query: {
+                project_id: string;
+            };
+            header?: {
+                "x-workspace-id"?: string | null;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_build_method_release_methods_releases_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    diff_method_release_methods_releases__release_id__diff_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path: {
+                release_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiffOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activate_method_release_methods_activate_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_methods_methods_stop_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_method_machines_methods_machines_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mycelium_core__operations__methods__MachinesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    collect_method_machine_methods_machines_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineTokenOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_method_machine_methods_machines_revoke_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineRefIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["mycelium_core__operations__methods__MachinesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_notes_methods_export_post: {
+        parameters: {
+            query: {
+                project_id: string;
+            };
+            header?: {
+                "x-workspace-id"?: string | null;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": unknown;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_method_manifest_methods_manifest_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "if-none-match"?: string | null;
+                "x-workspace-id"?: string | null;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description The active release is the one If-None-Match names. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No release is active; ``params.reason`` says why. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_method_archive_methods_archive_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                "x-workspace-id"?: string | null;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": unknown;
                 };
             };
             /** @description Validation Error */

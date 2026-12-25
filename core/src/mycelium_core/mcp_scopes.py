@@ -58,6 +58,12 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
     ),
     ScopeDef("budgets:read", "read", "Read budgets", "Read budget envelopes and balances."),
     ScopeDef(
+        "methods:read",
+        "read",
+        "Read the methods",
+        "Read the releases of the person's methods, their files and which one is active.",
+    ),
+    ScopeDef(
         "invoices:read",
         "read",
         "Read invoices",
@@ -106,6 +112,13 @@ SCOPE_CATALOG: tuple[ScopeDef, ...] = (
     ),
     ScopeDef("notes:write", "write", "Write notes", "Create and edit notes."),
     ScopeDef("memory:write", "write", "Write memory", "Append to the memory store."),
+    ScopeDef(
+        "methods:write",
+        "write",
+        "Build a release of the methods",
+        "Make a release of the person's methods from notes and uploaded files. "
+        "No session and no machine receives it until the person confirms it.",
+    ),
     ScopeDef(
         "comments:write",
         "write",

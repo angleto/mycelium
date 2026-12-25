@@ -116,6 +116,7 @@ module = [
     "cli.tests.*",
     "conftest",
     "tests_helpers",
+    "tests_methods",
 ]
 disable_error_code = [
     "arg-type",

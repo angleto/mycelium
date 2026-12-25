@@ -30,6 +30,7 @@ the right code.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -45,7 +46,7 @@ from mycelium_api.schemas import (
 )
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.db import admin_session
-from mycelium_core.errors import ForbiddenError
+from mycelium_core.errors import ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.mcp_scopes import EXTENSION_PROVIDER, EXTENSION_SCOPES
 from mycelium_core.models.organization import Organization
@@ -54,18 +55,42 @@ from mycelium_core.services import device_authorization as svc
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/auth/device", tags=["auth"])
 
+
 # The surfaces allowed to open a request, and what each one is granted.
 # A closed set rather than a free-text label: ``client`` decides the scope
 # that will be minted, so an unrecognised value must be refused rather
 # than defaulted (a default here would be a credential nobody specified).
-_CLIENTS: dict[str, tuple[str, str, tuple[str, ...]]] = {
-    # key -> (label on the credential, provider, scope granted)
-    "extension": ("Browser extension", EXTENSION_PROVIDER, EXTENSION_SCOPES),
-}
+@dataclass(frozen=True, slots=True)
+class Client:
+    """``scope`` is what the person is told they grant."""
 
-# Where a person goes to answer. A path, resolved by the device against
-# the deployment it already talks to.
-VERIFICATION_PATH = "/settings/extension"
+    scope: tuple[str, ...]
+    #: Where a person goes to answer. A path, resolved by the device against
+    #: the deployment it already talks to.
+    verification_path: str
+
+
+@dataclass(frozen=True, slots=True)
+class AssistantClient(Client):
+    """One whose credential is an assistant's, collected at ``/token``."""
+
+    label: str
+    provider: str
+
+
+#: A machine that asks for its person's methods (task b2b4f38b). It collects a
+#: credential of another kind, at ``/methods/machines``.
+KIT = Client(scope=("methods:read",), verification_path="/settings/methods")
+
+_CLIENTS: dict[str, Client] = {
+    "extension": AssistantClient(
+        scope=EXTENSION_SCOPES,
+        verification_path="/settings/extension",
+        label="Browser extension",
+        provider=EXTENSION_PROVIDER,
+    ),
+    "methods_kit": KIT,
+}
 
 # How many UNANSWERED requests one network origin may have waiting in the
 # window. Answered ones do not count: completing a ceremony is not the
@@ -81,7 +106,7 @@ _OPEN_LIMIT = 30
 _OPEN_WINDOW_SECONDS = 600
 
 
-def _client_or_refuse(client: str) -> tuple[str, str, tuple[str, ...]]:
+def client_of(client: str) -> Client:
     spec = _CLIENTS.get(client)
     if spec is None:
         # Not NotFound: the caller named something, and what is wrong is
@@ -98,7 +123,7 @@ async def device_authorize_endpoint(
     """Open a request. Unauthenticated: the caller is a device holding
     nothing, and what it receives here grants nothing until a person
     approves it."""
-    _client_or_refuse(body.client)
+    client = client_of(body.client)
     # The address the SERVER resolved, never one the client declared.
     # Shared with the issuer-key allowlist rather than re-derived, so
     # there is one answer to "who is calling" and not two that can
@@ -115,7 +140,7 @@ async def device_authorize_endpoint(
     return DeviceAuthorizeOut(
         device_code=opened.device_code,
         user_code=opened.user_code,
-        verification_path=VERIFICATION_PATH,
+        verification_path=client.verification_path,
         expires_at=opened.expires_at,
         interval=opened.interval,
     )
@@ -135,13 +160,15 @@ async def device_token_endpoint(body: DeviceTokenIn) -> DeviceTokenOut:
         # is being granted was decided when the request was opened and
         # approved, and a caller must not be able to re-specify it here.
         pending = await svc.describe(session, device_code=body.device_code)
-        label, provider, scope = _client_or_refuse(pending.client)
+        client = client_of(pending.client)
+        if not isinstance(client, AssistantClient):
+            raise NotFoundError(MessageCode.AUTH_DEVICE_CODE_INVALID)
         granted = await svc.redeem(
             session,
             device_code=body.device_code,
-            label=label,
-            scope=list(scope),
-            provider=provider,
+            label=client.label,
+            scope=list(client.scope),
+            provider=client.provider,
         )
         org = await session.get(Organization, granted.org_id)
     return DeviceTokenOut(
@@ -173,14 +200,14 @@ async def device_pending_endpoint(
     screen cannot disclose one thing while the mint does another."""
     async with admin_session() as session:
         row = await svc.find_open(session, user_code=user_code)
-        _, _, scope = _client_or_refuse(row.client)
+        client = client_of(row.client)
         return DevicePendingOut(
             user_code=row.user_code,
             client=row.client,
             opened_at=row.created_at,
             expires_at=row.expires_at,
             origin_ip=row.origin_ip,
-            scope=list(scope),
+            scope=list(client.scope),
         )
 
 

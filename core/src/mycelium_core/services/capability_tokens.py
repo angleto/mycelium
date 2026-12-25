@@ -65,6 +65,7 @@ RESOURCE_NOTE_PART = "note_part"
 ACTION_ATTACHMENT_READ = "attachment:read"
 RESOURCE_NOTE = "note"
 RESOURCE_TASK = "task"
+RESOURCE_PROJECT = "project"
 
 # Symmetric block surface (token-free upload / download / patch over MCP).
 # The literal scheme stays "<resource>:<verb>" so the verifier keeps its
@@ -82,6 +83,11 @@ RESOURCE_TASK = "task"
 #   in the conversation that ran the curl, and multi-use left it a working key
 #   for the rest of the TTL), write and patch on the first successful write.
 ACTION_ATTACHMENT_WRITE = "attachment:write"
+
+# A person's methods (task b2b4f38b), each on one project: the files its notes
+# make, and the building of a release from them. Single-use.
+ACTION_METHODS_EXPORT = "methods:export"
+ACTION_METHODS_BUILD = "methods:build"
 
 ACTION_NOTE_PART_BODY_READ = "note_part_body:read"
 ACTION_NOTE_PART_BODY_PATCH = "note_part_body:patch"

@@ -61,6 +61,9 @@ _ACTS: tuple[tuple[str, str], ...] = (
     ("set_project_workflow", "workflows.set_project"),
     # erasure
     ("gdpr_erase_note", "notes.gdpr_erase"),
+    # which release of the methods the person's sessions receive
+    ("methods_activate", "methods.activate"),
+    ("methods_stop", "methods.stop"),
 )
 
 TOOLS: dict[str, Any] = {name: bind_tool(mcp, op_ctx, op_id, name=name) for name, op_id in _ACTS}

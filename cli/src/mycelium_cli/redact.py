@@ -82,7 +82,9 @@ digit lies past its end (``password: abcdefgh,1``) is no longer taken.
 
 from __future__ import annotations
 
+import enum
 import re
+from typing import NamedTuple
 
 #: What a redacted secret is replaced with.
 MARK = "[redacted]"
@@ -233,3 +235,57 @@ def redact(text: str) -> str:
     for pattern, replacement in _PATTERNS:
         text = pattern.sub(replacement, text)
     return text
+
+
+class SecretKind(enum.StrEnum):
+    """What a rule above recognises, for whoever is told where one was found."""
+
+    private_key = "private_key"
+    #: A credential with a published prefix.
+    known_prefix = "known_prefix"
+    signed_token = "signed_token"  # noqa: S105 (the name of a kind, not a secret)
+    bearer = "bearer"
+    url_credentials = "url_credentials"
+    #: A value given to a name that says it is a secret.
+    named_value = "named_value"
+    netrc = "netrc"
+    basic = "basic"
+
+
+#: The kind of each rule of :data:`_PATTERNS`, in its order.
+_KINDS: tuple[SecretKind, ...] = (
+    SecretKind.private_key,
+    *(SecretKind.known_prefix,) * 9,
+    SecretKind.signed_token,
+    SecretKind.bearer,
+    SecretKind.url_credentials,
+    *(SecretKind.named_value,) * 3,
+    SecretKind.netrc,
+    SecretKind.basic,
+)
+
+
+class Finding(NamedTuple):
+    """A recognisable secret in a text: where it begins, what it is, and the
+    piece around it with the secret taken out."""
+
+    line: int
+    kind: SecretKind
+    masked: str
+
+
+def findings(text: str) -> list[Finding]:
+    """What :func:`redact` would take out of ``text``, in its order there. A
+    value two rules match is told once, by the first."""
+    taken: list[tuple[int, int, SecretKind, str]] = []
+    for kind, (pattern, replacement) in zip(_KINDS, _PATTERNS, strict=True):
+        for match in pattern.finditer(text):
+            masked = match.expand(replacement)
+            start, end = match.span()
+            if masked == match.group() or any(a < end and start < b for a, b, _, _ in taken):
+                continue
+            taken.append((start, end, kind, masked))
+    return [
+        Finding(text.count("\n", 0, start) + 1, kind, redact(masked))
+        for start, _, kind, masked in sorted(taken, key=lambda t: t[:2])
+    ]

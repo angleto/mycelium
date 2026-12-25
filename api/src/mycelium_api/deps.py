@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -22,7 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_api import route_scopes, step_keys
 from mycelium_api.step_keys import opens_workspace_session
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session, arm_lease_fence, tenant_session
+from mycelium_core.db import (
+    admin_session,
+    arm_lease_fence,
+    method_machine_session,
+    tenant_session,
+)
 from mycelium_core.errors import AuthError, ConflictError, ForbiddenError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import WorkspaceBinding
@@ -38,6 +43,7 @@ from mycelium_core.services import (
     ingest_connectors,
     ingest_oauth,
     issuer_api_keys,
+    method_machines,
 )
 from mycelium_core.services.auth import require_open_session
 from mycelium_core.services.economics import EconomicGrant
@@ -912,6 +918,79 @@ async def attachment_read_ctx(
 # alike, so the spend commits with the work or not at all.
 # The attachment-write deps key on the parent note/task in the path --
 # itself the scoped resource -- so they need no extra row read.
+
+
+def _methods_ctx(action: str) -> Callable[..., AsyncIterator[TenantCtx]]:
+    """A route on the methods of one project: a bearer, or the single-use
+    capability for ``action`` on it."""
+
+    @opens_workspace_session
+    async def ctx(
+        project_id: Annotated[uuid.UUID, Query()],
+        token: Annotated[str, Depends(_bearer_token)],
+        x_workspace_id: Annotated[str | None, Header()] = None,
+        x_project_id: Annotated[str | None, Header()] = None,
+        x_workspace_role: Annotated[str | None, Header()] = None,
+        x_admin_mode: Annotated[str | None, Header()] = None,
+        x_mycelium_worker: Annotated[str | None, Header()] = None,
+    ) -> AsyncIterator[TenantCtx]:
+        async with _capability_or_bearer(
+            token,
+            expected_actions=(action,),
+            expected_resource_kinds=(capability_tokens.RESOURCE_PROJECT,),
+            resource_id=project_id,
+            single_use=True,
+            x_workspace_id=x_workspace_id,
+            x_project_id=x_project_id,
+            x_workspace_role=x_workspace_role,
+            x_admin_mode=x_admin_mode,
+            x_mycelium_worker=x_mycelium_worker,
+        ) as (found, _princ):
+            yield found
+
+    return ctx
+
+
+methods_export_ctx = _methods_ctx(capability_tokens.ACTION_METHODS_EXPORT)
+methods_build_ctx = _methods_ctx(capability_tokens.ACTION_METHODS_BUILD)
+
+
+@dataclass(frozen=True, slots=True)
+class MethodsReader:
+    session: AsyncSession
+    #: The credential of a machine asks, and is noted as heard.
+    machine: bool
+
+
+async def methods_reader(
+    token: Annotated[str, Depends(_bearer_token)],
+    x_workspace_id: Annotated[str | None, Header()] = None,
+    x_project_id: Annotated[str | None, Header()] = None,
+    x_workspace_role: Annotated[str | None, Header()] = None,
+    x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
+) -> AsyncIterator[MethodsReader]:
+    """Whoever may read the active release: a person's session or agent, in
+    any workspace, or one of the person's machines. This is the one door that
+    knows a machine's credential: everywhere else it is no bearer at all."""
+    if method_machines.is_machine_token(token):
+        async with method_machine_session(method_machines.digest(token)) as session:
+            await method_machines.person_of(session)
+            yield MethodsReader(session, machine=True)
+        return
+    async with _capability_or_bearer(
+        token,
+        expected_actions=(),
+        expected_resource_kinds=(),
+        resource_id=None,
+        single_use=False,
+        x_workspace_id=x_workspace_id,
+        x_project_id=x_project_id,
+        x_workspace_role=x_workspace_role,
+        x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
+    ) as (ctx, _princ):
+        yield MethodsReader(ctx.session, machine=False)
 
 
 @opens_workspace_session

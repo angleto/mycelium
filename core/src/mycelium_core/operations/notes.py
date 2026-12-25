@@ -472,6 +472,10 @@ class NoteErasedOut(BaseModel):
     audio_ref: str | None = Field(
         description="The stored audio to delete out of band, if the note had one."
     )
+    method_releases_withdrawn: int = Field(
+        description="Releases of methods made from the note, of any member: emptied, and no "
+        "longer given to anyone."
+    )
     kept: list[KeptOut] = Field(
         description="What was written from the note and stays: words of it may be there."
     )
@@ -498,5 +502,6 @@ async def gdpr_erase_note(ctx: OpCtx, p: NoteEraseIn) -> NoteErasedOut:
         note_id=p.note_id,
         memory_blobs_deleted=res.memory_blobs_deleted,
         audio_ref=res.audio_ref,
+        method_releases_withdrawn=res.method_releases_withdrawn,
         kept=[KeptOut(kind=kind, id=i) for kind, i in res.kept],
     )

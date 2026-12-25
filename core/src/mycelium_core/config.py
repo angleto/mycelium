@@ -299,6 +299,18 @@ class Settings(BaseSettings):
     # deleted: a rejected draft's text, a reply and a conversation of a chat
     # no longer bound (docs/adr/0106). Valid content has no time limit.
     deleted_output_retention_days: int = 90
+    # The releases of a person's methods (task b2b4f38b): how long one that
+    # was active is kept after another took its place, how long one nobody
+    # activated, the bytes a person may lay down in a day, once each is
+    # stored, and how long the credential of a machine lives. The database
+    # holds a floor under the first two (``method_releases_expire``). The
+    # day's bytes are 21 releases like the largest measured on 25 December
+    # 2026 (3.9 MB), all of files never stored before; 14 were made that day,
+    # sharing most of theirs.
+    method_release_retention_days: int = 90
+    method_release_unused_days: int = 30
+    method_release_daily_bytes: int = 64 * 1024 * 1024
+    method_machine_ttl_days: int = 90
 
     # Inbound payment connectors: provider events -> FatturaPA (ADR-0051).
     # Fail-closed like the outbound side: OFF by default, so an unconfigured

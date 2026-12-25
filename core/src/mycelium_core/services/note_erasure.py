@@ -62,6 +62,7 @@ from mycelium_core.services import (
     audit,
     comment_search,
     idempotency,
+    methods,
     note_derivation,
     note_lineage,
     note_title_search,
@@ -170,6 +171,7 @@ class NoteErasure:
     email_message_ids: tuple[uuid.UUID, ...]
     # Rows of the activity log whose ``diff`` became the marker.
     activity_rows_redacted: int
+    method_releases_withdrawn: int
     # What is recorded as written from what went, and stays: words of the note
     # may be in it, and the person decides what to do with each.
     kept: tuple[tuple[KeptKind, uuid.UUID], ...]
@@ -537,6 +539,9 @@ async def gdpr_erase_note(
     # Every blob citing them went above, so this finds none left.
     await trash.purge_rows(session, task_ids=[], note_ids=erased_ids)
     await session.flush()
+    # The releases of the workspace that hold these notes' text, whoever they
+    # are of: after the delete, which the database checks.
+    withdrawn = await methods.withdraw_erased(session)
     erasure_row = await audit.log(
         session,
         org_id=org_id,
@@ -553,6 +558,7 @@ async def gdpr_erase_note(
             "ingest_items": len(item_ids),
             "email_messages": len(message_ids),
             "kept": len(kept),
+            "method_releases": withdrawn,
         },
     )
     # The rows about what went: the database takes the ids from the row just
@@ -573,5 +579,6 @@ async def gdpr_erase_note(
         ingest_item_ids=tuple(sorted(item_ids, key=str)),
         email_message_ids=tuple(message_ids),
         activity_rows_redacted=int(redacted),
+        method_releases_withdrawn=withdrawn,
         kept=tuple(sorted(kept, key=lambda k: (k[0].value, str(k[1])))),
     )

@@ -1117,6 +1117,28 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
 
 
 @asynccontextmanager
+async def method_machine_session(token_sha256: bytes) -> AsyncIterator[AsyncSession]:
+    """A session for a machine that asks for its person's methods with the
+    credential of this digest (migration 0199). It names no workspace and no
+    user: the policies of the method tables find the person from the digest,
+    on every read, and no other table opens to it."""
+    async with _session_on_one_connection() as (session, conn):
+        async with session.begin():
+            await session.execute(
+                text(
+                    "SELECT set_config('app.current_actor_kind', 'method_machine', true),"
+                    "       set_config('app.current_actor_subject', '', true),"
+                    "       set_config('app.current_org', '', true),"
+                    "       set_config('app.current_user', '', true),"
+                    "       set_config('app.current_method_token', :digest, true)"
+                ),
+                {"digest": token_sha256.hex()},
+            )
+            yield session
+        await _after_commit(session, conn)
+
+
+@asynccontextmanager
 async def as_report_source(session: AsyncSession, source_id: uuid.UUID) -> AsyncIterator[None]:
     """Read and write as the paired installation ``source_id`` for a window
     of the current transaction: the policies of ``user_reports`` and its

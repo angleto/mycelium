@@ -56,6 +56,7 @@ from mycelium_api.routers import (
     mcp_connections,
     memory,
     memory_channels,
+    methods,
     mfa,
     notes,
     notifications,
@@ -462,6 +463,7 @@ def create_app() -> FastAPI:
     app.include_router(connections.router)
     app.include_router(sessions.router)
     app.include_router(agents.router)
+    app.include_router(methods.router)
     app.include_router(today.router)
     app.include_router(decisions.router)
     app.include_router(attachments.router)

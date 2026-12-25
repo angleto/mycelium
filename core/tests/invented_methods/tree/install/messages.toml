@@ -1,0 +1,224 @@
+# When the baker says what, in which order, and how a long speech is cut.
+
+[units]
+rules = ["started", "calls_settled", "asked"]
+bindings = ["calls_settled", "asked"]
+
+[restarts]
+startup = "anew"
+clear = "anew"
+compaction = "anew"
+resume = "keep"
+fork = "keep"
+
+[heads]
+rules = { first = "head.first", more = "head.more", again = "head.again" }
+bindings = { first = "head.stack", more = "head.stack", again = "head.stack" }
+
+[facts]
+listed = "whoever sent the helper wrote a list"
+storm = "the barometer fell since yesterday"
+promise = "the words sound like a promise"
+hurry = "the words sound hasty"
+knife = "the bread knife is about to leave the kitchen"
+crumbs = "the floor was not swept"
+leaving = "this helper will not be back"
+
+[given]
+reason = "why the shop is open"
+side = "where the wind comes from"
+outside = "what stands outside, one thing to a line"
+things = "what was put on the table"
+complaint = "what is wrong with taking it"
+crumbs = "where the crumbs are"
+
+[variables."head.first"]
+register = [{ own = "name" }]
+selected = [{ own = "selected" }]
+total = [{ own = "total" }]
+
+[variables."head.more"]
+register = [{ own = "name" }]
+fresh = [{ own = "owed" }]
+
+[variables."head.again"]
+register = [{ own = "name" }]
+fresh = [{ own = "owed" }]
+
+[variables."head.stack"]
+stack = [{ own = "name" }]
+
+[variables."morning.hello"]
+reason = [{ given = "reason" }]
+
+[variables."morning.books"]
+books = [{ each = "registers", own = "name", join = " and " }]
+glossary = [{ each = "vocabulary", text = "morning.word", join = "\n" }]
+
+[variables."morning.word"]
+word = [{ own = "name" }]
+book = [{ own = "register_name" }]
+sense = [{ own = "means" }]
+
+[variables."morning.page"]
+page = [{ number = "part" }]
+pages = [{ number = "parts" }]
+
+[variables."morning.storm"]
+side = [{ given = "side" }]
+
+[variables."helper.hello"]
+words = [{ each = "facets", own = "name", join = ", ", none = "nothing special" }]
+tools = [{ each = "stacks", own = "name", join = ", ", none = "bare hands" }]
+
+[variables."helper.page"]
+page = [{ number = "part" }]
+pages = [{ number = "parts" }]
+
+[variables."work.new"]
+things = [{ given = "things" }]
+fresh = [{ each = "brought", own = "label", join = ", " }]
+later = [{ text = "work.later", if = [["more", "steady"]], before = " " }]
+
+[variables."work.changed"]
+what = [
+  { text = "work.rewritten", if = [["replaced"]], before = " " },
+  { text = "work.added", if = [["gained"]], before = " " },
+  { text = "work.dropped", if = [["gone"]], before = " " },
+]
+later = [{ text = "work.later", if = [["more"]], before = " " }]
+
+[variables."work.rewritten"]
+names = [{ each = "replaced", own = "name", join = ", " }]
+
+[variables."work.dropped"]
+names = [{ each = "gone", own = "name", join = ", " }]
+
+[variables."work.owed"]
+later = [{ text = "work.later", if = [["more"]], before = " " }]
+
+[variables."knife.no"]
+complaint = [{ given = "complaint" }]
+topics = [{ each = "facets", own = "name", join = " or ", none = "nothing" }]
+tools = [{ each = "all_stacks", own = "name", join = ", " }]
+
+[variables."evening.crumbs"]
+crumbs = [{ given = "crumbs" }]
+
+[[messages]]
+id = "storm"
+on = ["started"]
+output = "start_context"
+alone = true
+if = [["storm"]]
+say = [
+  { text = "morning.storm" },
+  { given = "outside", gap = "\n" },
+  { text = "morning.shutters", gap = "\n", before = "  " },
+]
+
+[[messages]]
+id = "morning"
+on = ["started"]
+output = "start_context"
+if = [["session", "startup"], ["session", "clear"], ["session", "compaction"]]
+say = [
+  { text = "morning.hello" },
+  { text = "morning.books", gap = " " },
+  { units = true, gap = "\n\n" },
+  { text = "work.later", if = [["more"]], gap = "\n\n" },
+]
+next = [
+  { text = "morning.page" },
+  { units = true, gap = "\n\n" },
+  { text = "work.later", if = [["more"]], gap = "\n\n" },
+]
+
+[[messages]]
+id = "helper"
+on = ["started"]
+output = "start_context"
+if = [["agent", "listed"]]
+say = [
+  { text = "helper.hello" },
+  { units = true, gap = "\n\n" },
+  { text = "work.later", if = [["more"]], gap = "\n\n" },
+]
+next = [
+  { text = "helper.page" },
+  { units = true, gap = "\n\n" },
+  { text = "work.later", if = [["more"]], gap = "\n\n" },
+]
+
+# After the one above: a helper with a list has already had the units.
+[[messages]]
+id = "helper.unlisted"
+on = ["started"]
+output = "start_context"
+if = [["agent", "startup"]]
+say = [{ text = "helper.lost" }, { units = true, gap = "\n\n" }]
+
+[[messages]]
+id = "bell"
+on = ["prompted"]
+output = "step_context"
+if = [["promise"], ["hurry"]]
+say = [
+  { text = "bell.promise", if = [["promise"]] },
+  { text = "bell.hurry", if = [["hurry"]], gap = "\n\n" },
+]
+
+[[messages]]
+id = "knife"
+on = ["call_asked"]
+output = "refuse_call"
+if = [["knife", "register:garden"]]
+say = [{ text = "knife.no" }]
+
+[[messages]]
+id = "work"
+on = ["calls_settled"]
+output = "step_context"
+if = [["units"], ["gone"]]
+say = [
+  { text = "work.new", if = [["brought", "units"]] },
+  { text = "work.changed", if = [["replaced"], ["gained"], ["gone"]], gap = "\n\n" },
+  { text = "work.owed", if = [["waited"]], gap = "\n\n" },
+  { units = true, gap = "\n\n" },
+]
+
+[[messages]]
+id = "owed"
+on = ["prompted", "call_asked"]
+output = "step_context"
+if = [["units"]]
+say = [
+  { text = "work.changed", if = [["replaced"], ["gone"]], gap = "\n\n" },
+  { text = "work.owed", if = [["waited"]], gap = "\n\n" },
+  { units = true, gap = "\n\n" },
+]
+
+[[messages]]
+id = "answer"
+on = ["asked"]
+output = "step_context"
+if = [["units"]]
+say = [{ units = true }]
+
+[[messages]]
+id = "crumbs"
+on = ["ending"]
+output = "refuse_end"
+if = [["crumbs"]]
+say = [{ text = "evening.crumbs" }]
+
+[[messages]]
+id = "last"
+on = ["ending"]
+output = "refuse_end"
+if = [["leaving", "units"]]
+say = [
+  { text = "evening.last" },
+  { units = true, gap = "\n\n" },
+  { text = "work.later", if = [["more"]], gap = "\n\n" },
+]

@@ -1,0 +1,5 @@
+# The key under the mat
+
+Long ago the baker had an oven that listened to letters, and whoever wrote to
+https://baker:crumbs-on-the-floor@oven.example.org/bread got a warm loaf by return of post.
+There never was such an oven, and the word in the middle opens no door.

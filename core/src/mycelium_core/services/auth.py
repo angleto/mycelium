@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from mycelium_core import device_trust
 from mycelium_core.attachment_store import get_attachment_store
 from mycelium_core.config import get_settings
-from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.db import admin_session, as_tenant, tenant_session
 from mycelium_core.errors import (
     AuthError,
     ConflictError,
@@ -51,7 +51,7 @@ from mycelium_core.models.auth_tokens import (
 from mycelium_core.models.user import User
 from mycelium_core.security import create_access_token, hash_password, verify_password
 from mycelium_core.services import actors as actors_svc
-from mycelium_core.services import auth_throttle
+from mycelium_core.services import auth_throttle, methods
 from mycelium_core.services.mailer import OutboundEmail, get_mailer
 from mycelium_core.services.memberships import list_members
 
@@ -479,6 +479,14 @@ async def set_workspace_personal(
         members = await list_members(session, org_id=org_id, actor_id=user_id)
         if any(m.user_id != user_id for m in members):
             raise DomainError(MessageCode.WORKSPACE_PERSONAL_NOT_SOLE)
+        # The owner is the only member, so an active release here is theirs. The
+        # database refuses it too (migration 0199); this says which one.
+        async with as_tenant(session, org_id=org_id, user_id=user_id):
+            active = await methods.active_release(session)
+        if active is not None and active.org_id == org_id:
+            raise DomainError(
+                MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE, version=active.declared_version
+            )
     await session.execute(
         text("SELECT set_organization_personal(:o, :u, :p)"),
         {"o": str(org_id), "u": str(user_id), "p": personal},

@@ -37,7 +37,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -54,7 +54,7 @@ from mycelium_core.models.base import Base
 from mycelium_core.models.task import Task
 from mycelium_core.models.time_entry import TimeEntry
 from mycelium_core.models.user import User
-from mycelium_core.services import act_words, economics, link_ends, workflow
+from mycelium_core.services import act_words, economics, link_ends, methods, workflow
 from mycelium_core.services.act_words import Reader
 from mycelium_core.services.entry_terms import corrected, counted, rate_of
 from mycelium_core.services.shown_text import Said, clean, compose, joined, plain, quote, separated
@@ -156,6 +156,13 @@ _NAMES: dict[str, _Name] = {
             "t.service",
         ),
         cites=("t.task_id", "NULL", "NULL", "NULL"),
+    ),
+    "method_releases": _Name((_cut("t.declared_version"), "left(t.declared_commit, 12)")),
+    "method_activations": _Name(
+        tuple(
+            f"(SELECT {column} FROM method_releases x WHERE x.id = t.release_id)"  # noqa: S608 (above)
+            for column in (_cut("x.declared_version"), "left(x.declared_commit, 12)")
+        )
     ),
     "agent_sessions": _Name(
         (_cut("t.title"), "coalesce(t.agent_name, t.agent)", "t.project", "t.machine")
@@ -476,6 +483,71 @@ class Term:
     label: str
 
 
+type _Effect = tuple[str, str, list[Said]]
+
+
+def _effect(name: str, label: MessageCode, said: MessageCode, lang: str, **counts: int) -> _Effect:
+    return name, render(label, lang), [Said(render(said, lang, **counts))]
+
+
+async def _of_activation(session: AsyncSession, params: dict[str, Any], lang: str) -> list[_Effect]:
+    """Counts and nothing else: the request is kept, and the whole workspace
+    reads it. What the files are is on the release's own page."""
+    try:
+        release = await methods.get(session, release_id=uuid.UUID(str(params["release_id"])))
+        diff = await methods.diff(session, release, await methods.active_release(session))
+    except DomainError:
+        return []  # the act would be refused, and says so when it runs
+    return [
+        _effect(
+            "methods_files",
+            MessageCode.ACT_EFFECT_METHODS_FILES,
+            MessageCode.ACT_EFFECT_METHODS_FILES_COUNT,
+            lang,
+            files=len(diff.files),
+            executables=diff.executables,
+        ),
+        _effect(
+            "methods_examples",
+            MessageCode.ACT_EFFECT_METHODS_EXAMPLES,
+            MessageCode.ACT_EFFECT_METHODS_EXAMPLES_COUNT,
+            lang,
+            examples=diff.examples,
+            new=len(diff.new_examples),
+        ),
+    ]
+
+
+async def _of_stopping(session: AsyncSession, params: dict[str, Any], lang: str) -> list[_Effect]:
+    label, said = MessageCode.ACT_EFFECT_METHODS_STOP, MessageCode.ACT_EFFECT_METHODS_STOP_SAID
+    return [_effect("methods_stop", label, said, lang)]
+
+
+async def _of_erasing(session: AsyncSession, params: dict[str, Any], lang: str) -> list[_Effect]:
+    held = await methods.holding(session, [uuid.UUID(str(params["note_id"]))])
+    if not held.releases:
+        return []
+    return [
+        _effect(
+            "methods_withdrawn",
+            MessageCode.ACT_EFFECT_METHODS_WITHDRAWN,
+            MessageCode.ACT_EFFECT_METHODS_WITHDRAWN_COUNT,
+            lang,
+            releases=held.releases,
+            active=held.active,
+            others=held.of_others,
+        )
+    ]
+
+
+#: What an act does that no argument of it says, by operation.
+_EFFECTS: dict[str, Callable[[AsyncSession, dict[str, Any], str], Awaitable[list[_Effect]]]] = {
+    "methods.activate": _of_activation,
+    "methods.stop": _of_stopping,
+    "notes.gdpr_erase": _of_erasing,
+}
+
+
 #: What a term says when there is no rate.
 _NO_RATE = ""
 
@@ -498,6 +570,8 @@ async def _terms(
     question, which is stored and sent, never has them. ``hold``: see
     ``entry_terms.rate_of``."""
     nothing = _Terms(None, [], [])
+    if op.id in _EFFECTS:
+        return _Terms(None, await _EFFECTS[op.id](session, params, who.lang), [])
     if op.id != "time.entry.update":
         return nothing
     entry = await session.get(TimeEntry, uuid.UUID(str(params["entry_id"])))

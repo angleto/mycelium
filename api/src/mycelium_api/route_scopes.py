@@ -263,6 +263,13 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("POST", "/attachments/capability"): "attachments:write",
     ("POST", "/attachments/capability/write"): "attachments:write",
     ("POST", "/attachments/stream"): "attachments:write",
+    ("POST", "/methods/export"): "notes:read",
+    ("POST", "/methods/releases"): "methods:write",
+    ("GET", "/methods/manifest"): "methods:read",
+    ("GET", "/methods/archive"): "methods:read",
+    # A machine holding a device code collects its credential, as at
+    # ``/auth/device/token``.
+    ("POST", "/methods/machines"): PUBLIC,
     ("DELETE", "/attachments/{attachment_id}"): "attachments:write",
     ("GET", "/attachments/{attachment_id}/download"): "attachments:write",
     # --- auth ---

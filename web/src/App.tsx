@@ -41,6 +41,7 @@ import { SettingsLayout } from './routes/SettingsLayout'
 import { SettingsAccountRoute } from './routes/SettingsAccountRoute'
 import { SettingsWorkspaceRoute } from './routes/SettingsWorkspaceRoute'
 import { SettingsExtensionRoute } from './routes/SettingsExtensionRoute'
+import { SettingsMethodsRoute } from './routes/SettingsMethodsRoute'
 import { SettingsPlatformRoute } from './routes/SettingsPlatformRoute'
 import { SettingsConnectionsRoute } from './routes/SettingsConnectionsRoute'
 import { OAuthConsentRoute } from './routes/OAuthConsentRoute'
@@ -146,6 +147,9 @@ function App() {
                   being granted cannot differ between the two paths. */}
               <Route path="extension" element={<SettingsExtensionRoute />} />
               <Route path="connections" element={<SettingsConnectionsRoute />} />
+              {/* A machine opens it with ?code= to be let in, as the
+                  extension opens its own. */}
+              <Route path="methods" element={<SettingsMethodsRoute />} />
             </Route>
             {/* The workspace surface moved into Settings; the old
                 top-level route stays as a redirect. */}

@@ -61,7 +61,7 @@ from mycelium_core.errors import DomainError, NotFoundError, QuotaExceededError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.agent_token import WorkspaceBinding
 from mycelium_core.models.device_authorization import DeviceAuthorization
-from mycelium_core.services import ai_assistants, personal_workspace
+from mycelium_core.services import ai_assistants, method_machines, personal_workspace
 
 # No character that can be read as another one: I/1, L, O/0, U/V are all
 # out. What is left is 30 symbols, and the code a person compares is 8 of
@@ -342,16 +342,17 @@ async def deny(session: AsyncSession, *, user_code: str, actor_id: uuid.UUID) ->
     )
 
 
-async def redeem(
-    session: AsyncSession,
-    *,
-    device_code: str,
-    label: str,
-    scope: list[str],
-    provider: str,
-    credential_ttl_days: int = DEFAULT_CREDENTIAL_TTL_DAYS,
-) -> RedeemedCredential:
-    """Collect. This is where the credential comes into existence.
+@dataclass(frozen=True, slots=True)
+class _Claimed:
+    """An answered request, spent: who approved it and where."""
+
+    request_id: uuid.UUID
+    org_id: uuid.UUID
+    person_id: uuid.UUID
+
+
+async def _claim(session: AsyncSession, *, device_code: str) -> _Claimed:
+    """Spend the request behind ``device_code``, if its person said yes.
 
     Raises ``DomainError`` (400) for the three answers below, never
     ``AuthError`` (401), and the difference is the contract rather than a
@@ -414,19 +415,44 @@ async def redeem(
     ).scalar_one_or_none()
     if claimed is None:
         raise NotFoundError(MessageCode.AUTH_DEVICE_CODE_INVALID)
+    return _Claimed(row.id, row.approved_org_id, row.answered_by_id)
 
+
+async def redeem_machine(
+    session: AsyncSession, *, device_code: str, machine: str
+) -> method_machines.Registered:
+    """Collect for a machine that asks for its person's methods. Refuses as
+    :func:`_claim` does. The credential is not an assistant's: it names no
+    workspace, and reads the methods and nothing else."""
+    claimed = await _claim(session, device_code=device_code)
+    async with as_tenant(session, org_id=claimed.org_id, user_id=claimed.person_id):
+        return await method_machines.register(session, person_id=claimed.person_id, machine=machine)
+
+
+async def redeem(
+    session: AsyncSession,
+    *,
+    device_code: str,
+    label: str,
+    scope: list[str],
+    provider: str,
+    credential_ttl_days: int = DEFAULT_CREDENTIAL_TTL_DAYS,
+) -> RedeemedCredential:
+    """Collect. This is where the credential comes into existence. Refuses as
+    :func:`_claim` does."""
+    claimed = await _claim(session, device_code=device_code)
     # The collecting request is unauthenticated -- a device holding a
     # code and nothing else -- so it carries no tenant, and the insert
     # below is under row-level security. The window is opened as the
     # person who APPROVED, read from the row rather than from anything
     # the caller sent, and it closes before this function returns.
-    async with as_tenant(session, org_id=row.approved_org_id, user_id=row.answered_by_id):
+    async with as_tenant(session, org_id=claimed.org_id, user_id=claimed.person_id):
         created = await ai_assistants.create_assistant(
             session,
-            org_id=row.approved_org_id,
+            org_id=claimed.org_id,
             # The authority is the approver's, recorded when they
             # answered. Never the caller's.
-            actor_id=row.answered_by_id,
+            actor_id=claimed.person_id,
             label=label,
             scope=scope,
             provider=provider,
@@ -435,14 +461,14 @@ async def redeem(
         )
     await session.execute(
         update(DeviceAuthorization)
-        .where(DeviceAuthorization.id == row.id)
+        .where(DeviceAuthorization.id == claimed.request_id)
         .values(assistant_id=created.assistant.id)
     )
     token_expiry = created.token_expires_at
     return RedeemedCredential(
         secret=created.raw_secret,
         assistant_id=created.assistant.id,
-        org_id=row.approved_org_id,
+        org_id=claimed.org_id,
         scope=list(created.assistant.scope_list()),
         expires_at=token_expiry,
     )
@@ -484,5 +510,6 @@ __all__ = [
     "find_open",
     "open_request",
     "redeem",
+    "redeem_machine",
     "sweep_expired",
 ]

@@ -1,21 +1,14 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useSearchParams } from 'react-router-dom'
-import {
-  CONNECT_CODE_PARAM,
-  EXTENSION_PACKAGE_DIR,
-  type ExtensionRelease,
-} from '../shared'
+import { DeviceRequest } from '../components/DeviceRequest'
+import { EXTENSION_PACKAGE_DIR, type ExtensionRelease } from '../shared'
 import {
   type Assistant,
-  type DevicePending,
   EXTENSION_PROVIDER,
   type Scope,
   aiApi,
-  deviceApi,
 } from '../lib/aiAssistants'
 import { buildCommandsFor, loadRelease } from '../lib/extensionPackage'
-import { fmtClock, fmtDateTime } from '../lib/tz'
 
 // Settings -> Browser extension.
 //
@@ -56,10 +49,6 @@ const STORE_URL: string | null = null
 
 export function SettingsExtensionRoute() {
   const { t } = useTranslation()
-  const [params, setParams] = useSearchParams()
-
-  const requestCode = params.get(CONNECT_CODE_PARAM)
-
   const [catalog, setCatalog] = useState<Scope[]>([])
   const [connections, setConnections] = useState<Assistant[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -69,18 +58,6 @@ export function SettingsExtensionRoute() {
   // opposite instructions on the screen, so rendering either one early
   // would show a reader steps for the wrong path and then swap them.
   const [release, setRelease] = useState<ExtensionRelease | null | undefined>(undefined)
-  // The answer, TAGGED with the code it answers. Tagged rather than bare
-  // so the three display states can be derived at render instead of
-  // written by an effect: a page with no code has nothing pending without
-  // anyone having to store that, and a code whose answer has not arrived
-  // is distinguishable from one whose answer was "nothing". Storing it
-  // instead meant an effect that set state synchronously to reset between
-  // codes, which is the cascading-render shape the linter refuses and the
-  // stale-answer bug it stands in front of.
-  const [answer, setAnswer] = useState<{ code: string; value: DevicePending | null } | null>(
-    null,
-  )
-  const [typedCode, setTypedCode] = useState('')
 
   const reload = useCallback(async () => {
     try {
@@ -104,27 +81,6 @@ export function SettingsExtensionRoute() {
   }, [])
 
   useEffect(() => {
-    if (!requestCode) return
-    let live = true
-    void (async () => {
-      try {
-        const found = await deviceApi.pending(requestCode)
-        if (live) setAnswer({ code: requestCode, value: found })
-      } catch {
-        // Every shape of "not a live request" is one answer from the
-        // server, on purpose: a person deciding has no use for the
-        // difference between never-existed, already-answered and
-        // expired, and the distinctions are only useful to somebody
-        // sweeping the space. So the page says what the server says.
-        if (live) setAnswer({ code: requestCode, value: null })
-      }
-    })()
-    return () => {
-      live = false
-    }
-  }, [requestCode])
-
-  useEffect(() => {
     let live = true
     void (async () => {
       await reload()
@@ -146,74 +102,11 @@ export function SettingsExtensionRoute() {
 
   const buildCommands = useMemo(() => buildCommandsFor(window.location.origin), [])
 
-  // null: nothing to approve (no code, or the code matched no live
-  // request). undefined: a code whose answer has not come back yet.
-  const pending: DevicePending | null | undefined = !requestCode
-    ? null
-    : answer?.code === requestCode
-      ? answer.value
-      : undefined
-
-  // What the SERVER says it will grant for this request, decorated with
-  // the catalogue's wording. Not a list in this bundle: the page that
-  // discloses and the code that mints must not be able to disagree, and
-  // the only way to guarantee that is to render the minting side's answer.
-  const granted = useMemo(() => {
-    const byKey = new Map(catalog.map((s) => [s.key, s]))
-    return (pending?.scope ?? []).map((key) => ({ key, def: byKey.get(key) }))
-  }, [catalog, pending])
-
-  function clearRequest() {
-    const next = new URLSearchParams(params)
-    next.delete(CONNECT_CODE_PARAM)
-    setParams(next, { replace: true })
-  }
-
-  async function onApprove() {
-    if (!pending) return
-    setBusy(true)
-    setErr(null)
-    setNotice(null)
-    try {
-      await deviceApi.approve(pending.user_code)
-      // Nothing was minted by this click. The extension is still asking,
-      // and what it collects will be created by that call -- which is why
-      // this says "approved" and not "connected": the panel is the thing
-      // that can report the second half, and it will, within seconds.
-      setNotice(t('ext.connect.approved'))
-      clearRequest()
-      await reload()
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function onDeny() {
-    if (!pending) return
-    setBusy(true)
-    setErr(null)
-    try {
-      await deviceApi.deny(pending.user_code)
-      // Told, rather than left to time out: somebody decided something,
-      // and the extension should stop asking instead of showing a
-      // spinner for ten minutes.
-      setNotice(t('ext.connect.denied'))
-      clearRequest()
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function onLookUp(e: FormEvent) {
-    e.preventDefault()
-    const next = new URLSearchParams(params)
-    next.set(CONNECT_CODE_PARAM, typedCode.trim())
-    setParams(next, { replace: true })
-  }
+  // What the SERVER says it will grant for a request, decorated with the
+  // catalogue's wording. Not a list in this bundle: the page that discloses
+  // and the code that mints must not be able to disagree, and the only way
+  // to guarantee that is to render the minting side's answer.
+  const wording = useMemo(() => new Map(catalog.map((s) => [s.key, s])), [catalog])
 
   async function onRevoke(a: Assistant) {
     setBusy(true)
@@ -279,72 +172,42 @@ export function SettingsExtensionRoute() {
 
       <section className="card">
         <h2>{t('ext.connect.title')}</h2>
-        {pending === undefined ? (
-          <p className="hint">{t('common.loading')}</p>
-        ) : pending ? (
-          <>
-            <p>{t('ext.connect.asking')}</p>
-            {/* The comparison, and it is the whole defence against
-                approving somebody else's request: a page that opened a
-                request of its own and sent you here shows a code that is
-                not the one on your screen. Rendered large and on its own,
-                because a control nobody reads defends nothing. */}
-            <p className="ext__code" aria-label={t('ext.connect.codeLabel')}>
-              {pending.user_code}
-            </p>
-            <p className="muted">{t('ext.connect.compare')}</p>
-            <dl className="ext__facts">
-              <dt>{t('ext.connect.openedAt')}</dt>
-              <dd>{fmtDateTime(pending.opened_at)}</dd>
-              <dt>{t('ext.connect.from')}</dt>
-              <dd>{pending.origin_ip ?? t('common.dashEmpty')}</dd>
-              <dt>{t('ext.connect.expiresAt')}</dt>
-              <dd>{fmtClock(pending.expires_at)}</dd>
-            </dl>
-            <p className="muted">{t('ext.connect.grantIntro')}</p>
-            <ul className="ext__scopes">
-              {granted.map(({ key, def }) => (
-                <li key={key}>
-                  <code>{key}</code>
-                  {def ? <span className="muted"> — {def.description}</span> : null}
-                </li>
-              ))}
-            </ul>
-            <p className="hint">{t('ext.connect.reach')}</p>
-            <p className="hint">{t('ext.connect.notGranted')}</p>
-            <p className="hint">{t('ext.connect.lifetime')}</p>
-            <button type="button" disabled={busy} onClick={() => void onApprove()}>
-              {t('ext.connect.approve')}
-            </button>
-            <button type="button" disabled={busy} onClick={() => void onDeny()}>
-              {t('ext.connect.deny')}
-            </button>
-          </>
-        ) : (
-          <>
-            <p className="muted">{t('ext.connect.startFromExtension')}</p>
-            {/* Typing the code by hand is the path that always works. The
-                extension opens this page with ?code= as a convenience, and
-                a convenience is exactly the thing that can fail: a browser
-                that would not open the tab, a link opened in another
-                profile, a reader who closed it. */}
-            <form onSubmit={onLookUp} className="ext__codeform">
-              <label htmlFor="ext-code">{t('ext.connect.enterCode')}</label>
-              <input
-                id="ext-code"
-                value={typedCode}
-                onChange={(e) => setTypedCode(e.target.value)}
-                placeholder={t('ext.connect.codePlaceholder')}
-                autoComplete="off"
-                spellCheck={false}
-              />
-              <button type="submit" disabled={busy || !typedCode.trim()}>
-                {t('ext.connect.lookUp')}
-              </button>
-            </form>
-            {requestCode && <p className="hint">{t('ext.connect.noSuchRequest')}</p>}
-          </>
-        )}
+        <DeviceRequest
+          client="extension"
+          start={t('ext.connect.startFromExtension')}
+          asking={t('ext.connect.asking')}
+          startAgain={t('ext.connect.startAgain')}
+          // Nothing was minted by the click. The extension is still asking,
+          // and what it collects is created by that call, which is why this
+          // says "approved" and not "connected".
+          approved={t('ext.connect.approved')}
+          denied={t('ext.connect.denied')}
+          approve={t('ext.connect.approve')}
+          onApproved={() => void reload()}
+          grant={(pending) => (
+            <>
+              <p className="muted">{t('ext.connect.grantIntro')}</p>
+              <ul className="ext__scopes">
+                {pending.scope.map((key) => (
+                  <li key={key}>
+                    <code>{key}</code>
+                    {wording.has(key) ? (
+                      <span className="muted">: {wording.get(key)?.description}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+              <p className="hint">{t('ext.connect.reach')}</p>
+              <p className="hint">{t('ext.connect.notGranted')}</p>
+              <p className="hint">{t('ext.connect.lifetime')}</p>
+            </>
+          )}
+        />
+      </section>
+
+      <section className="card">
+        <h2>{t('ext.connections.title')}</h2>
+        <p className="muted">{t('ext.connections.help')}</p>
         {notice && (
           <p className="ok" role="status">
             {notice}
@@ -355,11 +218,6 @@ export function SettingsExtensionRoute() {
             {err}
           </p>
         )}
-      </section>
-
-      <section className="card">
-        <h2>{t('ext.connections.title')}</h2>
-        <p className="muted">{t('ext.connections.help')}</p>
         {connections === null && <p className="hint">{t('common.loading')}</p>}
         {connections !== null && connections.length === 0 && (
           <p className="hint">{t('ext.connections.empty')}</p>

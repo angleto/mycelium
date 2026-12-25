@@ -32,6 +32,7 @@ from mycelium_worker import (
     garden,
     google_calendar,
     ingest_routing,
+    methods_retention,
     note_search_backfill,
     oauth_sweep,
     payment_connectors,
@@ -71,6 +72,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
      - revisions snapshot and retention sweeps;
      - fuel-path retention (ADR-0048: retrieval_trace / search_clicks
        windows -- hygiene, so NOT gated on the garden loop);
+     - retention of the releases of a person's methods (task b2b4f38b);
      - written-reference drift repair (ADR-0073: re-projects bodies whose
        projection does not match the text; no model, so NOT gated either);
      - embedding backfill (both tiers, per-org hosted via resolver);
@@ -101,6 +103,7 @@ def _enabled_jobs() -> list[Callable[[], Awaitable[None]]]:
         revisions.run_forever,
         revisions_retention.run_forever,
         fuel_retention.run_forever,
+        methods_retention.run_forever,
         body_references.run_forever,
         embedding_migration.run_forever,
         source_sync.run_forever,

@@ -1,0 +1,1409 @@
+{
+ "events": {
+  "asked": [
+   "step_context"
+  ],
+  "call_asked": [
+   "step_context",
+   "refuse_call"
+  ],
+  "calls_settled": [
+   "step_context"
+  ],
+  "ending": [
+   "refuse_end"
+  ],
+  "prompted": [
+   "step_context"
+  ],
+  "started": [
+   "start_context"
+  ]
+ },
+ "facets": [
+  {
+   "means": "something is baked, warmed or burnt",
+   "name": "oven",
+   "register": "register:bakery",
+   "register_name": "bakery",
+   "tag": "facet:oven"
+  },
+  {
+   "means": "something rises",
+   "name": "dough",
+   "register": "register:bakery",
+   "register_name": "bakery",
+   "tag": "facet:dough"
+  },
+  {
+   "means": "a stranger will eat it",
+   "name": "guests",
+   "register": "register:bakery",
+   "register_name": "bakery",
+   "tag": "facet:guests"
+  },
+  {
+   "means": "the work goes on after sunset",
+   "name": "night",
+   "register": "register:bakery",
+   "register_name": "bakery",
+   "tag": "facet:night"
+  },
+  {
+   "means": "water that stands still",
+   "name": "pond",
+   "register": "register:garden",
+   "register_name": "garden",
+   "tag": "facet:pond"
+  },
+  {
+   "means": "the ground may freeze",
+   "name": "frost",
+   "register": "register:garden",
+   "register_name": "garden",
+   "tag": "facet:frost"
+  },
+  {
+   "means": "plants are looked after in the dark",
+   "name": "night",
+   "register": "register:garden",
+   "register_name": "garden",
+   "tag": "facet:night"
+  }
+ ],
+ "facts": {
+  "event": [
+   "session",
+   "agent",
+   "startup",
+   "resume",
+   "clear",
+   "compaction",
+   "fork"
+  ],
+  "given": {
+   "crumbs": "the floor was not swept",
+   "hurry": "the words sound hasty",
+   "knife": "the bread knife is about to leave the kitchen",
+   "leaving": "this helper will not be back",
+   "listed": "whoever sent the helper wrote a list",
+   "promise": "the words sound like a promise",
+   "storm": "the barometer fell since yesterday"
+  },
+  "worked_out": [
+   "units",
+   "brought",
+   "gone",
+   "more",
+   "replaced",
+   "gained",
+   "steady",
+   "waited"
+  ]
+ },
+ "given": {
+  "complaint": "what is wrong with taking it",
+  "crumbs": "where the crumbs are",
+  "outside": "what stands outside, one thing to a line",
+  "reason": "why the shop is open",
+  "side": "where the wind comes from",
+  "things": "what was put on the table"
+ },
+ "groups": [
+  {
+   "family": "rules",
+   "heads": {
+    "again": "head.again",
+    "first": "head.first",
+    "more": "head.more"
+   },
+   "id": "register:bakery",
+   "name": "bakery",
+   "separator": "\n",
+   "units": [
+    {
+     "id": "BKR-01",
+     "name": "BKR-01",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-01** Whoever lights the oven sweeps the ashes of yesterday first.",
+     "when": [
+      [
+       "register:bakery"
+      ]
+     ],
+     "wording": "b5273e03e757"
+    },
+    {
+     "id": "BKR-02",
+     "name": "BKR-02",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-02** `all` A loaf that fell on the floor feeds the hens, and nobody argues about it.",
+     "when": [
+      [
+       "register:bakery"
+      ]
+     ],
+     "wording": "156ea1c23798"
+    },
+    {
+     "id": "BKR-03",
+     "name": "BKR-03",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-03** Knock on the crust: a dull sound sends the loaf back in.",
+     "when": [
+      [
+       "facet:oven",
+       "register:bakery"
+      ]
+     ],
+     "wording": "805fb12dcf20"
+    },
+    {
+     "id": "BKR-04",
+     "name": "BKR-04",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-04** Dough that has waited goes in before dough that has not.",
+     "when": [
+      [
+       "facet:dough",
+       "facet:oven",
+       "register:bakery"
+      ]
+     ],
+     "wording": "330265564cd4"
+    },
+    {
+     "id": "BKR-05",
+     "name": "BKR-05",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-05** Guests hear the price before they smell the bread.",
+     "when": [
+      [
+       "facet:guests",
+       "register:bakery"
+      ],
+      [
+       "facet:night",
+       "register:bakery"
+      ]
+     ],
+     "wording": "9a41cf918f02"
+    },
+    {
+     "id": "BKR-06",
+     "name": "BKR-06",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-06** After dark, one lamp stays lit beside whatever is hot or rising.",
+     "when": [
+      [
+       "facet:dough",
+       "facet:night",
+       "register:bakery"
+      ],
+      [
+       "facet:night",
+       "facet:oven",
+       "register:bakery"
+      ]
+     ],
+     "wording": "a35f2da166d3"
+    },
+    {
+     "id": "BKR-07",
+     "name": "BKR-07",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **BKR-07** Flour, water, salt and patience are weighed in that order, and patience is weighed twice, because on Mondays the scale leans to the left, on Tuesdays the baker does, and by Wednesday no one in the village remembers which of the two was repaired; so write down what the scale said, what the baker said, and what the bread said when it was cut, and believe the bread.",
+     "when": [
+      [
+       "facet:dough",
+       "register:bakery"
+      ]
+     ],
+     "wording": "ceb87952f433"
+    }
+   ]
+  },
+  {
+   "family": "rules",
+   "heads": {
+    "again": "head.again",
+    "first": "head.first",
+    "more": "head.more"
+   },
+   "id": "register:garden",
+   "name": "garden",
+   "separator": "\n",
+   "units": [
+    {
+     "id": "GDN-01",
+     "name": "GDN-01",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **GDN-01** Count the frogs before cleaning the pond, and again after.",
+     "when": [
+      [
+       "facet:pond",
+       "register:garden"
+      ]
+     ],
+     "wording": "d3451e7abf06"
+    },
+    {
+     "id": "GDN-02",
+     "name": "GDN-02",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **GDN-02** Straw goes over the beans when the stars look sharp.",
+     "when": [
+      [
+       "facet:frost",
+       "facet:night",
+       "register:garden"
+      ]
+     ],
+     "wording": "61f4053e289a"
+    },
+    {
+     "id": "GDN-03",
+     "name": "GDN-03",
+     "on": [
+      "started",
+      "calls_settled",
+      "asked"
+     ],
+     "text": "- **GDN-03** Close the gate twice: once for the fox, once for the wind.",
+     "when": [
+      [
+       "facet:night",
+       "register:garden"
+      ]
+     ],
+     "wording": "5552af54d0e7"
+    }
+   ]
+  },
+  {
+   "family": "bindings",
+   "heads": {
+    "again": "head.stack",
+    "first": "head.stack",
+    "more": "head.stack"
+   },
+   "id": "stack:clay",
+   "name": "clay",
+   "separator": "\n\n",
+   "units": [
+    {
+     "id": "clay/BKR-03",
+     "name": "BKR-03 (clay)",
+     "on": [
+      "calls_settled",
+      "asked"
+     ],
+     "text": "## BKR-03 (clay)\n\nA clay oven answers late. Knock, wait for one breath, knock again.",
+     "when": [
+      [
+       "facet:oven",
+       "register:bakery",
+       "stack:clay"
+      ]
+     ],
+     "wording": "57d96246a883"
+    },
+    {
+     "id": "clay/BKR-04",
+     "name": "BKR-04 (clay)",
+     "on": [
+      "calls_settled",
+      "asked"
+     ],
+     "text": "## BKR-04 (clay)\n\nTurn the jar a quarter each time you pass:\n\n- the side near the fire rises first;\n- the side near the door sulks.",
+     "when": [
+      [
+       "facet:dough",
+       "facet:oven",
+       "register:bakery",
+       "stack:clay"
+      ]
+     ],
+     "wording": "71f27b6b89b7"
+    },
+    {
+     "id": "clay/GDN-03",
+     "name": "GDN-03 (clay)",
+     "on": [
+      "calls_settled",
+      "asked"
+     ],
+     "text": "## GDN-03 (clay)\n\nA pot left by the gate counts as a gatekeeper only if it is full.",
+     "when": [
+      [
+       "facet:night",
+       "register:garden",
+       "stack:clay"
+      ]
+     ],
+     "wording": "7c1752b669e1"
+    }
+   ]
+  },
+  {
+   "family": "bindings",
+   "heads": {
+    "again": "head.stack",
+    "first": "head.stack",
+    "more": "head.stack"
+   },
+   "id": "stack:copper",
+   "name": "copper",
+   "separator": "\n\n",
+   "units": [
+    {
+     "id": "copper/BKR-01",
+     "name": "BKR-01 (copper)",
+     "on": [
+      "calls_settled",
+      "asked"
+     ],
+     "text": "## BKR-01 (copper)\n\nAshes scratch copper, so the pans leave the room before the broom enters.",
+     "when": [
+      [
+       "register:bakery",
+       "stack:copper"
+      ]
+     ],
+     "wording": "bf055c4a257a"
+    },
+    {
+     "id": "copper/BKR-04",
+     "name": "BKR-04 (copper)",
+     "on": [
+      "calls_settled",
+      "asked"
+     ],
+     "text": "## BKR-04 (copper)\n\nCopper forgives nothing: butter the pan while the dough is still asleep.",
+     "when": [
+      [
+       "facet:dough",
+       "facet:oven",
+       "register:bakery",
+       "stack:copper"
+      ]
+     ],
+     "wording": "85c845af273c"
+    }
+   ]
+  }
+ ],
+ "joins": {
+  "end": "\n",
+  "groups": "\n\n",
+  "head": "\n\n",
+  "messages": "\n\n"
+ },
+ "messages": [
+  {
+   "alone": true,
+   "id": "storm",
+   "if": [
+    [
+     "storm"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "started"
+   ],
+   "output": "start_context",
+   "say": [
+    {
+     "text": "morning.storm"
+    },
+    {
+     "gap": "\n",
+     "given": "outside"
+    },
+    {
+     "before": "  ",
+     "gap": "\n",
+     "text": "morning.shutters"
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "morning",
+   "if": [
+    [
+     "session",
+     "startup"
+    ],
+    [
+     "session",
+     "clear"
+    ],
+    [
+     "session",
+     "compaction"
+    ]
+   ],
+   "next": [
+    {
+     "text": "morning.page"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "more"
+      ]
+     ],
+     "text": "work.later"
+    }
+   ],
+   "on": [
+    "started"
+   ],
+   "output": "start_context",
+   "say": [
+    {
+     "text": "morning.hello"
+    },
+    {
+     "gap": " ",
+     "text": "morning.books"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "more"
+      ]
+     ],
+     "text": "work.later"
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "helper",
+   "if": [
+    [
+     "agent",
+     "listed"
+    ]
+   ],
+   "next": [
+    {
+     "text": "helper.page"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "more"
+      ]
+     ],
+     "text": "work.later"
+    }
+   ],
+   "on": [
+    "started"
+   ],
+   "output": "start_context",
+   "say": [
+    {
+     "text": "helper.hello"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "more"
+      ]
+     ],
+     "text": "work.later"
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "helper.unlisted",
+   "if": [
+    [
+     "agent",
+     "startup"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "started"
+   ],
+   "output": "start_context",
+   "say": [
+    {
+     "text": "helper.lost"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "bell",
+   "if": [
+    [
+     "promise"
+    ],
+    [
+     "hurry"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "prompted"
+   ],
+   "output": "step_context",
+   "say": [
+    {
+     "if": [
+      [
+       "promise"
+      ]
+     ],
+     "text": "bell.promise"
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "hurry"
+      ]
+     ],
+     "text": "bell.hurry"
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "knife",
+   "if": [
+    [
+     "knife",
+     "register:garden"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "call_asked"
+   ],
+   "output": "refuse_call",
+   "say": [
+    {
+     "text": "knife.no"
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "work",
+   "if": [
+    [
+     "units"
+    ],
+    [
+     "gone"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "calls_settled"
+   ],
+   "output": "step_context",
+   "say": [
+    {
+     "if": [
+      [
+       "brought",
+       "units"
+      ]
+     ],
+     "text": "work.new"
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "replaced"
+      ],
+      [
+       "gained"
+      ],
+      [
+       "gone"
+      ]
+     ],
+     "text": "work.changed"
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "waited"
+      ]
+     ],
+     "text": "work.owed"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "owed",
+   "if": [
+    [
+     "units"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "prompted",
+    "call_asked"
+   ],
+   "output": "step_context",
+   "say": [
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "replaced"
+      ],
+      [
+       "gone"
+      ]
+     ],
+     "text": "work.changed"
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "waited"
+      ]
+     ],
+     "text": "work.owed"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "answer",
+   "if": [
+    [
+     "units"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "asked"
+   ],
+   "output": "step_context",
+   "say": [
+    {
+     "units": true
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "crumbs",
+   "if": [
+    [
+     "crumbs"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "ending"
+   ],
+   "output": "refuse_end",
+   "say": [
+    {
+     "text": "evening.crumbs"
+    }
+   ]
+  },
+  {
+   "alone": false,
+   "id": "last",
+   "if": [
+    [
+     "leaving",
+     "units"
+    ]
+   ],
+   "next": [],
+   "on": [
+    "ending"
+   ],
+   "output": "refuse_end",
+   "say": [
+    {
+     "text": "evening.last"
+    },
+    {
+     "gap": "\n\n",
+     "units": true
+    },
+    {
+     "gap": "\n\n",
+     "if": [
+      [
+       "more"
+      ]
+     ],
+     "text": "work.later"
+    }
+   ]
+  }
+ ],
+ "restarts": {
+  "clear": "anew",
+  "compaction": "anew",
+  "fork": "keep",
+  "resume": "keep",
+  "startup": "anew"
+ },
+ "schema": 4,
+ "tags": [
+  {
+   "id": "register:bakery",
+   "kind": "register",
+   "label": "register bakery",
+   "name": "bakery",
+   "needs_one_of": []
+  },
+  {
+   "id": "register:garden",
+   "kind": "register",
+   "label": "register garden",
+   "name": "garden",
+   "needs_one_of": []
+  },
+  {
+   "id": "stack:clay",
+   "kind": "stack",
+   "label": "stack clay",
+   "name": "clay",
+   "needs_one_of": [
+    "register:bakery"
+   ]
+  },
+  {
+   "id": "stack:copper",
+   "kind": "stack",
+   "label": "stack copper",
+   "name": "copper",
+   "needs_one_of": [
+    "register:bakery"
+   ]
+  },
+  {
+   "id": "facet:dough",
+   "kind": "facet",
+   "label": "facet dough",
+   "name": "dough",
+   "needs_one_of": [
+    "register:bakery"
+   ]
+  },
+  {
+   "id": "facet:frost",
+   "kind": "facet",
+   "label": "facet frost",
+   "name": "frost",
+   "needs_one_of": [
+    "register:garden"
+   ]
+  },
+  {
+   "id": "facet:guests",
+   "kind": "facet",
+   "label": "facet guests",
+   "name": "guests",
+   "needs_one_of": [
+    "register:bakery"
+   ]
+  },
+  {
+   "id": "facet:night",
+   "kind": "facet",
+   "label": "facet night",
+   "name": "night",
+   "needs_one_of": [
+    "register:bakery",
+    "register:garden"
+   ]
+  },
+  {
+   "id": "facet:oven",
+   "kind": "facet",
+   "label": "facet oven",
+   "name": "oven",
+   "needs_one_of": [
+    "register:bakery"
+   ]
+  },
+  {
+   "id": "facet:pond",
+   "kind": "facet",
+   "label": "facet pond",
+   "name": "pond",
+   "needs_one_of": [
+    "register:garden"
+   ]
+  }
+ ],
+ "texts": [
+  {
+   "id": "head.first",
+   "on": [
+    "started",
+    "prompted",
+    "call_asked",
+    "calls_settled",
+    "asked",
+    "ending"
+   ],
+   "text": "~ {register}: {selected} sayings out of {total} are for today",
+   "variables": {
+    "register": [
+     {
+      "own": "name"
+     }
+    ],
+    "selected": [
+     {
+      "own": "selected"
+     }
+    ],
+    "total": [
+     {
+      "own": "total"
+     }
+    ]
+   }
+  },
+  {
+   "id": "head.more",
+   "on": [
+    "started",
+    "prompted",
+    "call_asked",
+    "calls_settled",
+    "asked",
+    "ending"
+   ],
+   "text": "~ {register}: {fresh} further",
+   "variables": {
+    "fresh": [
+     {
+      "own": "owed"
+     }
+    ],
+    "register": [
+     {
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "head.again",
+   "on": [
+    "started",
+    "prompted",
+    "call_asked",
+    "calls_settled",
+    "asked",
+    "ending"
+   ],
+   "text": "~ {register}: {fresh}, some of them rewritten",
+   "variables": {
+    "fresh": [
+     {
+      "own": "owed"
+     }
+    ],
+    "register": [
+     {
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "head.stack",
+   "on": [
+    "started",
+    "prompted",
+    "call_asked",
+    "calls_settled",
+    "asked",
+    "ending"
+   ],
+   "text": "~ Working with {stack}",
+   "variables": {
+    "stack": [
+     {
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "morning.hello",
+   "on": [
+    "started"
+   ],
+   "text": "Good morning. The shop is open because {reason}.",
+   "variables": {
+    "reason": [
+     {
+      "given": "reason"
+     }
+    ]
+   }
+  },
+  {
+   "id": "morning.books",
+   "on": [
+    "started"
+   ],
+   "text": "Today these books are on the shelf: {books}. Words you may hear:\n{glossary}",
+   "variables": {
+    "books": [
+     {
+      "each": "registers",
+      "join": " and ",
+      "own": "name"
+     }
+    ],
+    "glossary": [
+     {
+      "each": "vocabulary",
+      "join": "\n",
+      "text": "morning.word"
+     }
+    ]
+   }
+  },
+  {
+   "id": "morning.word",
+   "on": [
+    "started"
+   ],
+   "text": "* {word}, says the {book}: {sense}",
+   "variables": {
+    "book": [
+     {
+      "own": "register_name"
+     }
+    ],
+    "sense": [
+     {
+      "own": "means"
+     }
+    ],
+    "word": [
+     {
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "morning.page",
+   "on": [
+    "started"
+   ],
+   "text": "(Page {page} of {pages}.)",
+   "variables": {
+    "page": [
+     {
+      "number": "part"
+     }
+    ],
+    "pages": [
+     {
+      "number": "parts"
+     }
+    ]
+   }
+  },
+  {
+   "id": "morning.storm",
+   "on": [
+    "started"
+   ],
+   "text": "A storm is coming from {side}. Bring in:",
+   "variables": {
+    "side": [
+     {
+      "given": "side"
+     }
+    ]
+   }
+  },
+  {
+   "id": "morning.shutters",
+   "on": [
+    "started"
+   ],
+   "text": "Then close the shutters.",
+   "variables": {}
+  },
+  {
+   "id": "helper.hello",
+   "on": [
+    "started"
+   ],
+   "text": "You were sent to help. Your list says {words}, with {tools}.",
+   "variables": {
+    "tools": [
+     {
+      "each": "stacks",
+      "join": ", ",
+      "none": "bare hands",
+      "own": "name"
+     }
+    ],
+    "words": [
+     {
+      "each": "facets",
+      "join": ", ",
+      "none": "nothing special",
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "helper.lost",
+   "on": [
+    "started"
+   ],
+   "text": "You were sent to help and nobody gave you a list.",
+   "variables": {}
+  },
+  {
+   "id": "helper.page",
+   "on": [
+    "started"
+   ],
+   "text": "(Your list goes on: {page}/{pages}.)",
+   "variables": {
+    "page": [
+     {
+      "number": "part"
+     }
+    ],
+    "pages": [
+     {
+      "number": "parts"
+     }
+    ]
+   }
+  },
+  {
+   "id": "work.new",
+   "on": [
+    "calls_settled"
+   ],
+   "text": "[{things} on the table: {fresh}.{later}]",
+   "variables": {
+    "fresh": [
+     {
+      "each": "brought",
+      "join": ", ",
+      "own": "label"
+     }
+    ],
+    "later": [
+     {
+      "before": " ",
+      "if": [
+       [
+        "more",
+        "steady"
+       ]
+      ],
+      "text": "work.later"
+     }
+    ],
+    "things": [
+     {
+      "given": "things"
+     }
+    ]
+   }
+  },
+  {
+   "id": "work.changed",
+   "on": [
+    "prompted",
+    "call_asked",
+    "calls_settled"
+   ],
+   "text": "[Somebody corrected the books.{what}{later}]",
+   "variables": {
+    "later": [
+     {
+      "before": " ",
+      "if": [
+       [
+        "more"
+       ]
+      ],
+      "text": "work.later"
+     }
+    ],
+    "what": [
+     {
+      "before": " ",
+      "if": [
+       [
+        "replaced"
+       ]
+      ],
+      "text": "work.rewritten"
+     },
+     {
+      "before": " ",
+      "if": [
+       [
+        "gained"
+       ]
+      ],
+      "text": "work.added"
+     },
+     {
+      "before": " ",
+      "if": [
+       [
+        "gone"
+       ]
+      ],
+      "text": "work.dropped"
+     }
+    ]
+   }
+  },
+  {
+   "id": "work.rewritten",
+   "on": [
+    "prompted",
+    "call_asked",
+    "calls_settled"
+   ],
+   "text": "Forget the old {names}.",
+   "variables": {
+    "names": [
+     {
+      "each": "replaced",
+      "join": ", ",
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "work.added",
+   "on": [
+    "prompted",
+    "call_asked",
+    "calls_settled"
+   ],
+   "text": "There are sayings you never heard.",
+   "variables": {}
+  },
+  {
+   "id": "work.dropped",
+   "on": [
+    "prompted",
+    "call_asked",
+    "calls_settled"
+   ],
+   "text": "{names} was struck out.",
+   "variables": {
+    "names": [
+     {
+      "each": "gone",
+      "join": ", ",
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "work.owed",
+   "on": [
+    "prompted",
+    "call_asked",
+    "calls_settled"
+   ],
+   "text": "[Still for you.{later}]",
+   "variables": {
+    "later": [
+     {
+      "before": " ",
+      "if": [
+       [
+        "more"
+       ]
+      ],
+      "text": "work.later"
+     }
+    ]
+   }
+  },
+  {
+   "id": "work.later",
+   "on": [
+    "started",
+    "prompted",
+    "call_asked",
+    "calls_settled",
+    "ending"
+   ],
+   "text": "The rest comes along.",
+   "variables": {}
+  },
+  {
+   "id": "bell.promise",
+   "on": [
+    "prompted"
+   ],
+   "text": "That sounded like a promise. Write it on the slate.",
+   "variables": {}
+  },
+  {
+   "id": "bell.hurry",
+   "on": [
+    "prompted"
+   ],
+   "text": "Bread does not hurry.",
+   "variables": {}
+  },
+  {
+   "id": "knife.no",
+   "on": [
+    "call_asked"
+   ],
+   "text": "Not that knife: {complaint}. Knives for the garden hang by the door. Others ask about {topics}.\nTools of this house: {tools}.",
+   "variables": {
+    "complaint": [
+     {
+      "given": "complaint"
+     }
+    ],
+    "tools": [
+     {
+      "each": "all_stacks",
+      "join": ", ",
+      "own": "name"
+     }
+    ],
+    "topics": [
+     {
+      "each": "facets",
+      "join": " or ",
+      "none": "nothing",
+      "own": "name"
+     }
+    ]
+   }
+  },
+  {
+   "id": "evening.crumbs",
+   "on": [
+    "ending"
+   ],
+   "text": "There are crumbs on the floor:\n{crumbs}",
+   "variables": {
+    "crumbs": [
+     {
+      "given": "crumbs"
+     }
+    ]
+   }
+  },
+  {
+   "id": "evening.last",
+   "on": [
+    "ending"
+   ],
+   "text": "Before you go, hear this and look at your work once more.",
+   "variables": {}
+  }
+ ]
+}

@@ -540,6 +540,34 @@ class MessageCode(enum.StrEnum):
     AGENT_ORDER_OVER = "agents.order_over"
     AGENT_ORDER_NOT_TAKEN = "agents.order_not_taken"
     AGENT_ORDER_REPORT_INVALID = "agents.order_report_invalid"
+    ARCHIVE_TOO_BIG = "archive.too_big"
+    ARCHIVE_TOO_MANY_FILES = "archive.too_many_files"
+    ARCHIVE_PATH_INVALID = "archive.path_invalid"
+    ARCHIVE_PATH_CLASH = "archive.path_clash"
+    ARCHIVE_ENTRY_REFUSED = "archive.entry_refused"
+    ARCHIVE_UNREADABLE = "archive.unreadable"
+    METHODS_FILE_INVALID = "methods.file_invalid"
+    METHODS_FILE_MISSING = "methods.file_missing"
+    METHODS_FILE_DIFFERS = "methods.file_differs"
+    METHODS_PATH_IN_BOTH = "methods.path_in_both"
+    METHODS_LOCK_PROJECT = "methods.lock_project"
+    METHODS_NOTE_NOT_THERE = "methods.note_not_there"
+    METHODS_PART_GONE = "methods.part_gone"
+    METHODS_PART_DIFFERS = "methods.part_differs"
+    METHODS_SECRET_FOUND = "methods.secret_found"  # noqa: S105 (message code, not a secret)
+    METHODS_PERSONAL_WORKSPACE = "methods.personal_workspace"
+    METHODS_WITHDRAWN = "methods.release_withdrawn"
+    METHODS_EXPIRED = "methods.release_expired"
+    METHODS_DAILY_BYTES = "methods.daily_bytes"
+    METHODS_RELEASE_NOT_FOUND = "methods.release_not_found"
+    METHODS_CONTENT_DIFFERS = "methods.content_differs"
+    METHODS_DIGEST_DIFFERS = "methods.digest_differs"
+    METHODS_NO_PERSON = "methods.no_person"
+    METHODS_NONE_ACTIVE = "methods.none_active"
+    METHODS_ACTIVE_CHANGED = "methods.active_changed"
+    METHODS_ALREADY_ACTIVE = "methods.already_active"
+    METHODS_MACHINE_NOT_FOUND = "methods.machine_not_found"
+    WORKSPACE_PERSONAL_METHODS_ACTIVE = "workspace.personal_methods_active"
     SESSION_MESSAGE_FAILURE_WORDS = "session.message_failure_words"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
     SESSION_RESET_PROJECT = "session.reset_project"
@@ -748,6 +776,21 @@ class MessageCode(enum.StrEnum):
     ACT_AGENTS_ORDER_WITHDRAW = "act.agents.order_withdraw"
     ACT_AGENTS_MACHINE_STOP = "act.agents.machine_stop"
     ACT_AGENTS_STOP_ALL = "act.agents.stop_all"
+    ACT_METHODS_ACTIVATE = "act.methods.activate"
+    ACT_METHODS_STOP = "act.methods.stop"
+    ACT_ARG_RELEASE_ID = "act_arg.release_id"
+    ACT_ARG_MANIFEST_SHA256 = "act_arg.manifest_sha256"
+    ACT_ARG_REPLACES = "act_arg.replaces"
+    ACT_ARG_ACTIVATION_ID = "act_arg.activation_id"
+    ACT_VALUE_REPLACES_NONE = "act_value.replaces.none"
+    ACT_EFFECT_METHODS_FILES = "act_effect.methods_files"
+    ACT_EFFECT_METHODS_FILES_COUNT = "act_effect.methods_files_count"
+    ACT_EFFECT_METHODS_EXAMPLES = "act_effect.methods_examples"
+    ACT_EFFECT_METHODS_EXAMPLES_COUNT = "act_effect.methods_examples_count"
+    ACT_EFFECT_METHODS_STOP = "act_effect.methods_stop"
+    ACT_EFFECT_METHODS_STOP_SAID = "act_effect.methods_stop_said"
+    ACT_EFFECT_METHODS_WITHDRAWN = "act_effect.methods_withdrawn"
+    ACT_EFFECT_METHODS_WITHDRAWN_COUNT = "act_effect.methods_withdrawn_count"
     ACT_SESSIONS_MUTE_TRUE = "act.sessions.mute.true"
     ACT_SESSIONS_MUTE_FALSE = "act.sessions.mute.false"
     ACT_SESSIONS_SET_ALERTS_ALL = "act.sessions.set_alerts.all"
@@ -2366,6 +2409,89 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "A started order names a session this machine drives; a refused or failed one "
             "names a reason of its kind"
         ),
+        MessageCode.ARCHIVE_TOO_BIG: "The archive holds more than {limit} bytes",
+        MessageCode.ARCHIVE_TOO_MANY_FILES: "The archive holds more than {limit} files",
+        MessageCode.ARCHIVE_PATH_INVALID: (
+            "{path} is not a path an archive may hold: relative, with / between its names, none "
+            "of them . or .."
+        ),
+        MessageCode.ARCHIVE_PATH_CLASH: "{path} and {other} are the same file on some machines",
+        MessageCode.ARCHIVE_ENTRY_REFUSED: (
+            "{path} is not a plain file: an archive holds no link, directory or device"
+        ),
+        MessageCode.ARCHIVE_UNREADABLE: (
+            "The archive cannot be read: send a whole tar compressed with gzip"
+        ),
+        MessageCode.METHODS_FILE_INVALID: (
+            "{path} is not in the format it must have. {field}: {reason}"
+        ),
+        MessageCode.METHODS_FILE_MISSING: "{path} is not among the files sent",
+        MessageCode.METHODS_FILE_DIFFERS: "The bytes of {path} are not the ones its digest names",
+        MessageCode.METHODS_PATH_IN_BOTH: (
+            "{path} is made from a note and was sent as a file too: send only the files that "
+            "come from no note"
+        ),
+        MessageCode.METHODS_LOCK_PROJECT: (
+            "The lock is of the project {given}, and the one named is {project}"
+        ),
+        MessageCode.METHODS_NOTE_NOT_THERE: (
+            "{path} is made from the note {note}, which is not in the project: it was moved, "
+            "deleted or never there"
+        ),
+        MessageCode.METHODS_PART_GONE: (
+            "{path} is made from the part {part} of the note {note} at version {version}, which "
+            "is not kept any more"
+        ),
+        MessageCode.METHODS_PART_DIFFERS: (
+            "The text of the part {part} of the note {note} at version {version} is not the one "
+            "the lock's digest names, so {path} cannot be made"
+        ),
+        MessageCode.METHODS_SECRET_FOUND: (
+            "{path} holds what looks like a secret at line {line} ({count} in all). Take it out "
+            "or, if it is an invented example, declare it among the secret_examples of "
+            "release.json, with its path and the digest {sha256}"
+        ),
+        MessageCode.METHODS_PERSONAL_WORKSPACE: (
+            "A release of methods reaches every session of its person, so it cannot be made in a "
+            "personal workspace"
+        ),
+        MessageCode.METHODS_WITHDRAWN: (
+            "The release was withdrawn: a note it was made from has been erased"
+        ),
+        MessageCode.METHODS_EXPIRED: (
+            "The files of release {version} are no longer kept: its days after it was last in use "
+            "have passed. Build it again from its lock, and activate the release that comes out; "
+            "if a version of a note the lock names is gone, the build says which"
+        ),
+        MessageCode.METHODS_DAILY_BYTES: (
+            "The files stored for releases in the last day would pass {limit} bytes: send this "
+            "one tomorrow"
+        ),
+        MessageCode.METHODS_RELEASE_NOT_FOUND: (
+            "There is no such release of yours here. One that is never activated is deleted after "
+            "a while: build it again from its lock"
+        ),
+        MessageCode.METHODS_CONTENT_DIFFERS: (
+            "The stored bytes of {path} are not the ones the release was approved with: build it "
+            "again"
+        ),
+        MessageCode.METHODS_DIGEST_DIFFERS: (
+            "The release is not the one this digest names: read it again before you confirm it"
+        ),
+        MessageCode.METHODS_NO_PERSON: (
+            "This credential acts for no person, or has expired or been revoked: methods answer "
+            "a person"
+        ),
+        MessageCode.METHODS_NONE_ACTIVE: "No release of methods is active",
+        MessageCode.METHODS_ACTIVE_CHANGED: (
+            "The active release changed meanwhile: compare this one with it again"
+        ),
+        MessageCode.METHODS_ALREADY_ACTIVE: "This release is already active",
+        MessageCode.METHODS_MACHINE_NOT_FOUND: "There is no such machine of yours",
+        MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
+            "A release of methods made in this workspace is active ({version}): stop it or "
+            "activate one of another workspace first"
+        ),
         MessageCode.SESSION_MESSAGE_FAILURE_WORDS: (
             "An orchestrator says why with one of: service_failed, session_gone, still_running"
         ),
@@ -2803,6 +2929,29 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_AGENTS_ORDER_WITHDRAW: "Take back an order to start an agent",
         MessageCode.ACT_AGENTS_MACHINE_STOP: "Stop every session of one of your machines",
         MessageCode.ACT_AGENTS_STOP_ALL: "Stop every session you opened, on every machine",
+        MessageCode.ACT_METHODS_ACTIVATE: (
+            "Give your sessions and machines a release of your methods"
+        ),
+        MessageCode.ACT_METHODS_STOP: "Stop your methods",
+        MessageCode.ACT_ARG_RELEASE_ID: "Release",
+        MessageCode.ACT_ARG_MANIFEST_SHA256: "Digest of its manifest",
+        MessageCode.ACT_ARG_REPLACES: "Takes the place of",
+        MessageCode.ACT_ARG_ACTIVATION_ID: "Release",
+        MessageCode.ACT_VALUE_REPLACES_NONE: "none, no release is active",
+        MessageCode.ACT_EFFECT_METHODS_FILES: "Files that change",
+        MessageCode.ACT_EFFECT_METHODS_FILES_COUNT: "{files}, {executables} of them executable",
+        MessageCode.ACT_EFFECT_METHODS_EXAMPLES: (
+            "Files declared to hold an invented example of a secret"
+        ),
+        MessageCode.ACT_EFFECT_METHODS_EXAMPLES_COUNT: "{examples}, {new} of them new",
+        MessageCode.ACT_EFFECT_METHODS_STOP: "From then on",
+        MessageCode.ACT_EFFECT_METHODS_STOP_SAID: (
+            "no session and no machine of yours receives methods"
+        ),
+        MessageCode.ACT_EFFECT_METHODS_WITHDRAWN: "Releases of methods withdrawn with it",
+        MessageCode.ACT_EFFECT_METHODS_WITHDRAWN_COUNT: (
+            "{releases}, {active} of them active, {others} of other people"
+        ),
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silence a session: it stops alerting you",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: ("Lift a session's silence: it can alert you again"),
         MessageCode.ACT_SESSIONS_SET_ALERTS_ALL: "Be alerted by every session that waits for you",
@@ -3794,6 +3943,27 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_AGENTS_STOP_ALL: (
             "Fermare tutte le sessioni che hai aperto, su ogni macchina"
         ),
+        MessageCode.ACT_METHODS_ACTIVATE: (
+            "Dare alle tue sessioni e macchine una release dei tuoi metodi"
+        ),
+        MessageCode.ACT_METHODS_STOP: "Fermare i tuoi metodi",
+        MessageCode.ACT_ARG_RELEASE_ID: "Release",
+        MessageCode.ACT_ARG_MANIFEST_SHA256: "Impronta del suo manifest",
+        MessageCode.ACT_ARG_REPLACES: "Prende il posto di",
+        MessageCode.ACT_ARG_ACTIVATION_ID: "Release",
+        MessageCode.ACT_VALUE_REPLACES_NONE: "nessuna, non c'è una release attiva",
+        MessageCode.ACT_EFFECT_METHODS_FILES: "File che cambiano",
+        MessageCode.ACT_EFFECT_METHODS_FILES_COUNT: "{files}, di cui {executables} eseguibili",
+        MessageCode.ACT_EFFECT_METHODS_EXAMPLES: "File dichiarati esempi inventati di un segreto",
+        MessageCode.ACT_EFFECT_METHODS_EXAMPLES_COUNT: "{examples}, di cui {new} nuovi",
+        MessageCode.ACT_EFFECT_METHODS_STOP: "Da quel momento",
+        MessageCode.ACT_EFFECT_METHODS_STOP_SAID: (
+            "nessuna tua sessione e nessuna tua macchina riceve metodi"
+        ),
+        MessageCode.ACT_EFFECT_METHODS_WITHDRAWN: "Release dei metodi ritirate con la nota",
+        MessageCode.ACT_EFFECT_METHODS_WITHDRAWN_COUNT: (
+            "{releases}, di cui {active} attive e {others} di altre persone"
+        ),
         MessageCode.ACT_SESSIONS_MUTE_TRUE: "Silenziare una sessione: smette di avvisarti",
         MessageCode.ACT_SESSIONS_MUTE_FALSE: (
             "Togliere il silenzio a una sessione: può di nuovo avvisarti"
@@ -4007,6 +4177,90 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AGENT_ORDER_REPORT_INVALID: (
             "Un ordine avviato indica una sessione guidata da questa macchina; uno rifiutato "
             "o fallito indica un motivo del suo tipo"
+        ),
+        MessageCode.ARCHIVE_TOO_BIG: "L'archivio contiene più di {limit} byte",
+        MessageCode.ARCHIVE_TOO_MANY_FILES: "L'archivio contiene più di {limit} file",
+        MessageCode.ARCHIVE_PATH_INVALID: (
+            "{path} non è un percorso ammesso in un archivio: relativo, con / fra i nomi, e "
+            "nessuno di questi . o .."
+        ),
+        MessageCode.ARCHIVE_PATH_CLASH: "{path} e {other} su alcune macchine sono lo stesso file",
+        MessageCode.ARCHIVE_ENTRY_REFUSED: (
+            "{path} non è un file semplice: un archivio non contiene collegamenti, cartelle o "
+            "dispositivi"
+        ),
+        MessageCode.ARCHIVE_UNREADABLE: (
+            "L'archivio non si può leggere: serve un tar intero compresso con gzip"
+        ),
+        MessageCode.METHODS_FILE_INVALID: "{path} non è nel formato richiesto. {field}: {reason}",
+        MessageCode.METHODS_FILE_MISSING: "{path} non è fra i file inviati",
+        MessageCode.METHODS_FILE_DIFFERS: "I byte di {path} non sono quelli della sua impronta",
+        MessageCode.METHODS_PATH_IN_BOTH: (
+            "{path} si compone da una nota ed è stato inviato anche come file: si inviano solo i "
+            "file che non vengono da una nota"
+        ),
+        MessageCode.METHODS_LOCK_PROJECT: (
+            "Il lock è del progetto {given}, e quello indicato è {project}"
+        ),
+        MessageCode.METHODS_NOTE_NOT_THERE: (
+            "{path} si compone dalla nota {note}, che non è nel progetto: è stata spostata, "
+            "cancellata o non c'è mai stata"
+        ),
+        MessageCode.METHODS_PART_GONE: (
+            "{path} si compone dalla parte {part} della nota {note} alla versione {version}, che "
+            "non è più conservata"
+        ),
+        MessageCode.METHODS_PART_DIFFERS: (
+            "Il testo della parte {part} della nota {note} alla versione {version} non è quello "
+            "dell'impronta nel lock, quindi {path} non si può comporre"
+        ),
+        MessageCode.METHODS_SECRET_FOUND: (
+            "{path} contiene quello che sembra un segreto alla riga {line} ({count} in tutto). "
+            "Va tolto oppure, se è un esempio inventato, dichiarato fra i secret_examples di "
+            "release.json con il percorso e l'impronta {sha256}"
+        ),
+        MessageCode.METHODS_PERSONAL_WORKSPACE: (
+            "Una release dei metodi arriva a tutte le sessioni della persona, quindi non si può "
+            "fare in uno spazio personale"
+        ),
+        MessageCode.METHODS_WITHDRAWN: (
+            "La release è stata ritirata: una nota da cui era composta è stata cancellata per "
+            "sempre"
+        ),
+        MessageCode.METHODS_EXPIRED: (
+            "I file della release {version} non si conservano più: sono passati i giorni da "
+            "quando è stata in uso l'ultima volta. Va rifatta dal suo lock, e si attiva quella "
+            "che ne esce; se manca la versione di una nota che il lock nomina, la costruzione "
+            "dice quale"
+        ),
+        MessageCode.METHODS_DAILY_BYTES: (
+            "I file depositati per le release nell'ultimo giorno supererebbero {limit} byte: "
+            "questa va inviata domani"
+        ),
+        MessageCode.METHODS_RELEASE_NOT_FOUND: (
+            "Qui non c'è una tua release con questo id. Una che non viene mai attivata si elimina "
+            "dopo un po': va rifatta dal suo lock"
+        ),
+        MessageCode.METHODS_CONTENT_DIFFERS: (
+            "I byte conservati di {path} non sono quelli con cui la release è stata approvata: "
+            "va rifatta"
+        ),
+        MessageCode.METHODS_DIGEST_DIFFERS: (
+            "La release non è quella di questa impronta: va riletta prima di confermarla"
+        ),
+        MessageCode.METHODS_NO_PERSON: (
+            "Questa credenziale non agisce per una persona, oppure è scaduta o revocata: i "
+            "metodi rispondono a una persona"
+        ),
+        MessageCode.METHODS_NONE_ACTIVE: "Nessuna release dei metodi è attiva",
+        MessageCode.METHODS_ACTIVE_CHANGED: (
+            "La release attiva nel frattempo è cambiata: va rifatto il confronto con questa"
+        ),
+        MessageCode.METHODS_ALREADY_ACTIVE: "Questa release è già attiva",
+        MessageCode.METHODS_MACHINE_NOT_FOUND: "Non c'è una tua macchina con questo id",
+        MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
+            "Una release dei metodi fatta in questo spazio è attiva ({version}): va fermata, o "
+            "sostituita con una di un altro spazio, prima di renderlo personale"
         ),
         MessageCode.SESSION_WAITING_TITLE: "{name} ti aspetta",
         MessageCode.SESSION_WAITING_YOUR_TURN: "Ha finito e aspetta la tua prossima istruzione.",

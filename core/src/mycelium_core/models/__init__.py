@@ -139,6 +139,14 @@ from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStat
 from mycelium_core.models.membership import Membership, Role
 from mycelium_core.models.memory_blob import BlobSource, MemoryBlob, MemoryBlobRevision
 from mycelium_core.models.memory_exposure import MemoryExposure
+from mycelium_core.models.methods import (
+    ActivationEnd,
+    MethodActivation,
+    MethodBlob,
+    MethodCredential,
+    MethodRelease,
+    MethodReleaseFile,
+)
 from mycelium_core.models.note import (
     Note,
     NoteKind,
@@ -250,6 +258,7 @@ __all__ = [
     "NOTE_TASK_LINK_KINDS",
     "SEARCH_CLICK_KINDS",
     "SEARCH_CLICK_QUERY_MAX",
+    "ActivationEnd",
     "ActivityLog",
     "Adjudication",
     "AdjudicationStatus",
@@ -364,6 +373,11 @@ __all__ = [
     "MemoryBlob",
     "MemoryBlobRevision",
     "MemoryExposure",
+    "MethodActivation",
+    "MethodBlob",
+    "MethodCredential",
+    "MethodRelease",
+    "MethodReleaseFile",
     "Necessity",
     "Note",
     "NoteCoactivity",

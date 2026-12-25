@@ -11285,6 +11285,7 @@ from mycelium_mcp import (  # noqa: E402,F401
     tools_garden,
     tools_kg,
     tools_memory,
+    tools_methods,
     tools_notes,
     tools_notifications,
     tools_person_acts,

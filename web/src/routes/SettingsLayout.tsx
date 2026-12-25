@@ -7,6 +7,9 @@ import { useAdminMode } from '../auth/useSession'
 // happened to add it:
 //
 //   Account    — you, on this login. Follows you into every workspace.
+//   Methods:     the rules your sessions and machines work by. Yours, like
+//                the account, and a tab of its own because approving one is
+//                a task a person comes to do.
 //   Browser    — this browser. Which one holds an extension credential is
 //                not a property of you (it does not follow you to another
 //                machine) nor of the workspace (which does not care where
@@ -43,6 +46,9 @@ export function SettingsLayout() {
       <nav className="setnav" aria-label={t('nav.settings')}>
         <NavLink end to="/settings" className={cls}>
           {t('setnav.account')}
+        </NavLink>
+        <NavLink to="/settings/methods" className={cls}>
+          {t('setnav.methods')}
         </NavLink>
         <NavLink to="/settings/extension" className={cls}>
           {t('setnav.extension')}

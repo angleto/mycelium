@@ -35,9 +35,11 @@ repos:
       # A citation of the shape LETTERS-NN points at a numbered item of some document. FR is this
       # repository's own requirements and UTC is a time-zone offset; any other prefix is a
       # reference a reader of this repository cannot follow, refused in files and in messages.
+      # BKR and GDN are the two invented registers of core/tests/invented_methods/tree/registers, a
+      # bundle of methods that exists for the tests.
       - id: foreign-identifiers
         name: no citation of an identifier this repository cannot resolve
-        entry: python3 scripts/foreign_identifiers.py --allow FR --allow UTC
+        entry: python3 scripts/foreign_identifiers.py --allow FR --allow UTC --allow BKR --allow GDN
         language: system
         pass_filenames: false
         always_run: true

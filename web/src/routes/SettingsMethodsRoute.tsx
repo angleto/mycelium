@@ -1,0 +1,248 @@
+import { useCallback, useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { ConfirmDialog } from '../components/ConfirmDialog'
+import { DeviceRequest } from '../components/DeviceRequest'
+import { MethodReleaseDiff } from '../components/MethodReleaseDiff'
+import {
+  type ActiveMethods,
+  METHODS_KIT_CLIENT,
+  type MethodMachine,
+  type MethodRelease,
+  methodsApi,
+} from '../lib/methods'
+import { fmtDateTime } from '../lib/tz'
+
+// Settings -> Methods: the rules a person's sessions and machines work by.
+//
+// They are the PERSON's, not the workspace's: the release in use is one,
+// wherever a session of theirs runs. The releases listed are those made from
+// the notes of the workspace on screen, which is where a new one is read
+// before it is approved.
+export function SettingsMethodsRoute() {
+  const { t } = useTranslation()
+  const [active, setActive] = useState<ActiveMethods | null>(null)
+  const [releases, setReleases] = useState<MethodRelease[] | null>(null)
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [machines, setMachines] = useState<MethodMachine[] | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
+  const [asked, setAsked] = useState<{ act: 'stop' } | { act: 'revoke'; of: MethodMachine } | null>(
+    null,
+  )
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const [now, made, known] = await Promise.all([
+        methodsApi.active(),
+        methodsApi.releases(),
+        methodsApi.machines(),
+      ])
+      setActive(now)
+      setReleases(made.items)
+      setCursor(made.next_cursor)
+      setMachines(known.machines)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    void (async () => {
+      await load()
+    })()
+  }, [load])
+
+  async function run(work: () => Promise<unknown>, done?: string) {
+    setBusy(true)
+    setErr(null)
+    setNotice(null)
+    try {
+      await work()
+      setAsked(null)
+      if (done) setNotice(done)
+      await load()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function more() {
+    if (!cursor) return
+    setBusy(true)
+    try {
+      const next = await methodsApi.releases(cursor)
+      setReleases((had) => [...(had ?? []), ...next.items])
+      setCursor(next.next_cursor)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const inUse = active?.release ?? null
+  return (
+    <>
+      <section className="card">
+        <h2>{t('methods.title')}</h2>
+        <p className="muted">{t('methods.intro')}</p>
+        {active === null && !err && <p className="hint">{t('common.loading')}</p>}
+        {active !== null &&
+          (inUse ? (
+            <>
+              <p>
+                {t('methods.inUse', {
+                  version: inUse.version,
+                  since: active.since ? fmtDateTime(active.since) : '',
+                })}
+              </p>
+              <p className="ext__checksum">
+                {t('methods.digest')} {inUse.manifest_sha256}
+              </p>
+              <button type="button" disabled={busy} onClick={() => setAsked({ act: 'stop' })}>
+                {t('methods.stop')}
+              </button>
+            </>
+          ) : (
+            <p>{t(`methods.none.${active.why_none ?? 'never_activated'}`)}</p>
+          ))}
+        {notice && (
+          <p className="ok" role="status">
+            {notice}
+          </p>
+        )}
+        {err && (
+          <p className="err" role="alert">
+            {err}
+          </p>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>{t('methods.releases.title')}</h2>
+        <p className="muted">{t('methods.releases.help')}</p>
+        {releases?.length === 0 && <p className="hint">{t('methods.releases.empty')}</p>}
+        <ul className="ext__list">
+          {releases?.map((r) => (
+            <li key={r.id}>
+              <span>{r.version}</span>
+              <span className="muted">
+                {fmtDateTime(r.created_at)}, {t('methods.releases.files', { count: r.files })}
+              </span>
+              {r.id === inUse?.id && <strong>{t('methods.releases.inUse')}</strong>}
+              {r.emptied_why ? (
+                <span className="muted">{t(`methods.releases.emptied.${r.emptied_why}`)}</span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn--ghost"
+                  aria-expanded={open === r.id}
+                  onClick={() => setOpen(open === r.id ? null : r.id)}
+                >
+                  {open === r.id ? t('methods.releases.close') : t('methods.releases.read')}
+                </button>
+              )}
+              {open === r.id && (
+                <MethodReleaseDiff
+                  // What it is compared with changes with the release in use.
+                  key={active?.activation_id ?? 'none'}
+                  releaseId={r.id}
+                  onApproved={() => {
+                    setOpen(null)
+                    setNotice(t('methods.approved', { version: r.version }))
+                    void load()
+                  }}
+                />
+              )}
+            </li>
+          ))}
+        </ul>
+        {cursor && (
+          <button type="button" className="btn--ghost" disabled={busy} onClick={() => void more()}>
+            {t('methods.releases.more')}
+          </button>
+        )}
+      </section>
+
+      <section className="card">
+        <h2>{t('methods.machines.title')}</h2>
+        <p className="muted">{t('methods.machines.help')}</p>
+        {machines?.length === 0 && <p className="hint">{t('methods.machines.empty')}</p>}
+        <ul className="ext__list">
+          {machines?.map((m) => (
+            <li key={m.id}>
+              <span>{m.machine}</span>
+              <span className="muted">
+                {m.last_asked_at
+                  ? t('methods.machines.asked', { when: fmtDateTime(m.last_asked_at) })
+                  : t('methods.machines.neverAsked')}
+              </span>
+              {m.last_asked_at && (
+                <span className="muted">
+                  {m.last_served_sha256 === null
+                    ? t('methods.machines.gotNone')
+                    : m.last_served_sha256 === inUse?.manifest_sha256
+                      ? t('methods.machines.gotThis')
+                      : t('methods.machines.gotOther')}
+                </span>
+              )}
+              <span className="muted">
+                {t('methods.machines.until', { when: fmtDateTime(m.expires_at) })}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setAsked({ act: 'revoke', of: m })}
+              >
+                {t('methods.machines.revoke')}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <h3>{t('methods.machines.connect')}</h3>
+        <DeviceRequest
+          client={METHODS_KIT_CLIENT}
+          start={t('methods.machines.start')}
+          asking={t('methods.machines.asking')}
+          startAgain={t('methods.machines.startAgain')}
+          approved={t('methods.machines.approved')}
+          denied={t('methods.machines.denied')}
+          approve={t('methods.machines.approve')}
+          onApproved={() => void load()}
+          grant={() => <p className="muted">{t('methods.machines.grant')}</p>}
+        />
+      </section>
+
+      {asked?.act === 'stop' && active?.activation_id && (
+        <ConfirmDialog
+          title={t('methods.stopTitle')}
+          intro={t('methods.stopIntro')}
+          confirmLabel={t('methods.stop')}
+          danger
+          busy={busy}
+          error={err}
+          onConfirm={() =>
+            void run(() => methodsApi.stop(active.activation_id ?? ''), t('methods.stopped'))
+          }
+          onClose={() => setAsked(null)}
+        />
+      )}
+      {asked?.act === 'revoke' && (
+        <ConfirmDialog
+          title={t('methods.machines.revokeTitle', { machine: asked.of.machine })}
+          intro={t('methods.machines.revokeIntro')}
+          confirmLabel={t('methods.machines.revoke')}
+          danger
+          busy={busy}
+          error={err}
+          onConfirm={() => void run(() => methodsApi.revoke(asked.of.id))}
+          onClose={() => setAsked(null)}
+        />
+      )}
+    </>
+  )
+}

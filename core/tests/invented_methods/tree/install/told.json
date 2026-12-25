@@ -1,0 +1,1782 @@
+[
+ {
+  "about": "A session opens; the notes on tools are owed at the next call, not at the start.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "stack:clay"
+    ],
+    "facts": [
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "asked",
+    "add": []
+   },
+   {
+    "event": "prompted",
+    "add": []
+   },
+   {
+    "event": "ending",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "A long opening in three strings, and what is still left goes with the words of the person.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:oven",
+     "facet:dough",
+     "facet:night",
+     "facet:pond",
+     "facet:frost",
+     "stack:clay"
+    ],
+    "facts": [
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    },
+    "room": 700,
+    "strings": 3
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "promise"
+    ],
+    "room": 520
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "hurry"
+    ],
+    "room": 520
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "promise",
+     "hurry"
+    ]
+   },
+   {
+    "event": "prompted",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "The same opening with one string, and with no bound.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:oven",
+     "facet:dough",
+     "facet:night",
+     "facet:pond",
+     "facet:frost",
+     "stack:clay"
+    ],
+    "facts": [
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    },
+    "room": 700
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:oven",
+     "facet:dough",
+     "facet:night",
+     "facet:pond",
+     "facet:frost",
+     "stack:clay"
+    ],
+    "facts": [
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    },
+    "strings": 3
+   }
+  ]
+ },
+ {
+  "about": "A saying longer than the string there is goes alone; so does what comes after it.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:dough"
+    ],
+    "facts": [
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    },
+    "room": 300,
+    "strings": 2
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "room": 100
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "A storm, said apart and first; an empty list outside brings no line.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:garden",
+     "facet:night"
+    ],
+    "facts": [
+     "storm",
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday",
+     "side": "the sea",
+     "outside": "- the sheets\n- {side} chairs\n- the café's sign"
+    }
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "storm",
+     "session",
+     "resume"
+    ],
+    "given": {
+     "side": "the hill",
+     "outside": ""
+    }
+   }
+  ]
+ },
+ {
+  "about": "After a clear or a compaction only what a start brought is kept; a resume and a fork keep all and say nothing.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven",
+     "stack:copper"
+    ],
+    "given": {
+     "things": "a tin"
+    }
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "session",
+     "resume"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "session",
+     "fork"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "prompted",
+    "add": []
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "session",
+     "compaction"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a tin"
+    }
+   },
+   {
+    "event": "started",
+    "add": [
+     "facet:guests"
+    ],
+    "facts": [
+     "session",
+     "clear"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven"
+    ],
+    "given": {
+     "things": "the tin again"
+    }
+   }
+  ]
+ },
+ {
+  "about": "What a resume makes due has no place there and goes out later.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven"
+    ],
+    "facts": [
+     "session",
+     "resume"
+    ]
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "hurry"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Work brings new tags: named once, whatever they select.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a {fresh} loaf"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven",
+     "facet:guests",
+     "stack:clay"
+    ],
+    "given": {
+     "things": "a jar"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:garden"
+    ],
+    "given": {
+     "things": "a rake"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:frost"
+    ],
+    "given": {
+     "things": "ice"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:night",
+     "facet:pond"
+    ],
+    "given": {
+     "things": "a lamp"
+    }
+   }
+  ]
+ },
+ {
+  "about": "What waited goes before what is new, and is written in the bundle's order.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:night"
+    ],
+    "given": {
+     "things": "a lamp"
+    },
+    "room": 330
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a pan"
+    },
+    "room": 330
+   },
+   {
+    "event": "call_asked",
+    "add": [],
+    "room": 250
+   },
+   {
+    "event": "call_asked",
+    "add": []
+   },
+   {
+    "event": "call_asked",
+    "add": []
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:night"
+    ],
+    "given": {
+     "things": "a lamp"
+    },
+    "room": 330
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a pan"
+    }
+   }
+  ]
+ },
+ {
+  "about": "Sayings held in other words, one struck out, and one held and no longer due.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-02"
+     },
+     {
+      "id": "BKR-01",
+      "same": true
+     },
+     {
+      "id": "BKR-99",
+      "name": "the saying about the cat"
+     },
+     {
+      "id": "clay/BKR-03",
+      "same": true
+     }
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven",
+     "stack:clay"
+    ],
+    "given": {
+     "things": "a pot"
+    }
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "prompted",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-01"
+     },
+     {
+      "id": "BKR-02",
+      "same": true
+     },
+     {
+      "id": "GDN-01",
+      "same": true
+     }
+    ]
+   },
+   {
+    "event": "asked",
+    "add": []
+   },
+   {
+    "event": "prompted",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "room": 200
+   },
+   {
+    "event": "prompted",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:garden",
+     "facet:pond"
+    ],
+    "given": {
+     "things": "a net"
+    }
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-01"
+     },
+     {
+      "id": "BKR-02"
+     },
+     {
+      "id": "GDN-03",
+      "name": "the saying about the gate"
+     }
+    ]
+   },
+   {
+    "event": "call_asked",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "Two rewritten and room for one: the head speaks of both.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-01",
+      "name": "the ashes"
+     },
+     {
+      "id": "BKR-02"
+     }
+    ],
+    "room": 230
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "promise"
+    ],
+    "room": 230
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "promise"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A rewritten saying and new ones in one group; a new one alone.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a pan"
+    },
+    "holds": [
+     {
+      "id": "BKR-01"
+     },
+     {
+      "id": "BKR-02",
+      "same": true
+     }
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:guests"
+    ],
+    "given": {
+     "things": "a cup"
+    }
+   }
+  ]
+ },
+ {
+  "about": "Somebody added a saying: nothing new on the table.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-01",
+      "same": true
+     }
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "register:garden"
+    ],
+    "holds": [
+     {
+      "id": "GDN-02",
+      "same": true
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A new saying goes out while a rewritten one of the same book waits: the head tells of it already.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-02"
+     }
+    ],
+    "room": 230
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "One new and one rewritten together: only the rewriting is spoken of.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-02"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "The books are corrected while a saying waits: it goes first, and nobody calls it new.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "room": 180
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "holds": [
+     {
+      "id": "BKR-01"
+     }
+    ],
+    "room": 180
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "room": 180
+   }
+  ]
+ },
+ {
+  "about": "Somebody who holds a note on a tool and no saying yet.",
+  "steps": [
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "stack:clay"
+    ],
+    "holds": [
+     {
+      "id": "clay/BKR-03",
+      "same": true
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Where a message has nothing to go on with, more strings are of no use.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:guests"
+    ],
+    "given": {
+     "things": "a cup"
+    },
+    "room": 230,
+    "strings": 3
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "room": 150,
+    "strings": 3
+   },
+   {
+    "event": "prompted",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "What was owed before a compaction is owed afresh, in the order of the books.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:night"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 230
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 230
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a pan"
+    },
+    "room": 230
+   },
+   {
+    "event": "started",
+    "add": [
+     "facet:oven"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 420
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A step is refused, and what the reader held before it is held still.",
+  "steps": [
+   {
+    "event": "asked",
+    "add": [
+     "facet:oven"
+    ],
+    "holds": [
+     {
+      "id": "BKR-01",
+      "same": true
+     }
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A saying that waits turns out to be held: it is owed no more.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:guests"
+    ],
+    "given": {
+     "things": "a cup"
+    },
+    "room": 180
+   },
+   {
+    "event": "prompted",
+    "add": [],
+    "holds": [
+     {
+      "id": "BKR-02",
+      "same": true
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A storm and three pages: the storm is not one of them.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "register:garden",
+     "facet:oven",
+     "facet:dough",
+     "facet:night"
+    ],
+    "facts": [
+     "storm",
+     "session",
+     "startup"
+    ],
+    "given": {
+     "reason": "it is Thursday",
+     "side": "the sea",
+     "outside": "- the cat"
+    },
+    "room": 640,
+    "strings": 3
+   }
+  ]
+ },
+ {
+  "about": "A saying never heard joins behind one that waited.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "stack:clay"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 180
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "room": 180
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "A start brings again what the work had brought, and so it is kept.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a pan"
+    }
+   },
+   {
+    "event": "started",
+    "add": [
+     "facet:oven"
+    ],
+    "facts": [
+     "agent",
+     "resume"
+    ]
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "agent",
+     "compaction",
+     "listed"
+    ]
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A saying of the other book was struck out, and still these are further ones.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "GDN-03",
+      "same": true
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Two struck out, one of them held again in between: named in the order they came.",
+  "steps": [
+   {
+    "event": "prompted",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "GDN-03"
+     },
+     {
+      "id": "GDN-01"
+     }
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "holds": [
+     {
+      "id": "GDN-03",
+      "name": "the saying about the gate"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Nothing to hand over: the helper with a list is still not told that there is none.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Fixed words are never cut.",
+  "steps": [
+   {
+    "event": "prompted",
+    "add": [],
+    "facts": [
+     "promise",
+     "hurry"
+    ],
+    "room": 10
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "storm",
+     "session",
+     "resume"
+    ],
+    "given": {
+     "side": "the hill",
+     "outside": "- the cat"
+    },
+    "room": 10
+   }
+  ]
+ },
+ {
+  "about": "A helper with a list, one without, and one whose list is empty.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "facet:night",
+     "stack:copper"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "agent",
+     "startup"
+    ]
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ]
+   },
+   {
+    "event": "ending",
+    "add": []
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "register:garden"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 230,
+    "strings": 2
+   },
+   {
+    "event": "started",
+    "add": [],
+    "facts": [
+     "agent",
+     "resume"
+    ]
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:pond"
+    ],
+    "given": {
+     "things": "a frog"
+    }
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:dough",
+     "facet:night"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 260,
+    "strings": 3
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ],
+    "room": 520
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "The knife is refused in the garden only, and what is due waits for a better moment.",
+  "steps": [
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ]
+   },
+   {
+    "event": "started",
+    "add": [
+     "register:garden",
+     "facet:frost",
+     "facet:night"
+    ],
+    "facts": [
+     "session",
+     "resume"
+    ]
+   },
+   {
+    "event": "call_asked",
+    "add": [],
+    "facts": [
+     "knife"
+    ],
+    "given": {
+     "complaint": "it is for bread"
+    }
+   },
+   {
+    "event": "call_asked",
+    "add": [],
+    "facts": [
+     "knife"
+    ],
+    "given": {
+     "complaint": "it is still for bread"
+    }
+   },
+   {
+    "event": "call_asked",
+    "add": []
+   },
+   {
+    "event": "call_asked",
+    "add": [],
+    "facts": [
+     "knife"
+    ],
+    "given": {
+     "complaint": "no"
+    }
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "session",
+     "resume"
+    ]
+   },
+   {
+    "event": "call_asked",
+    "add": [],
+    "facts": [
+     "knife"
+    ]
+   },
+   {
+    "event": "call_asked",
+    "add": [
+     "register:garden"
+    ],
+    "facts": [
+     "knife"
+    ],
+    "given": {
+     "complaint": "it is for bread"
+    }
+   }
+  ]
+ },
+ {
+  "about": "Crumbs before last words: one refusal at a time.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:guests"
+    ],
+    "facts": [
+     "agent",
+     "resume"
+    ]
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving",
+     "crumbs"
+    ],
+    "given": {
+     "crumbs": "- under the table"
+    }
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ],
+    "room": 230
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ],
+    "room": 230
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "crumbs"
+    ],
+    "given": {
+     "crumbs": "- under the {crumbs}"
+    }
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "A reader nothing is due to.",
+  "steps": [
+   {
+    "event": "prompted",
+    "add": []
+   },
+   {
+    "event": "calls_settled",
+    "add": []
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:garden"
+    ]
+   },
+   {
+    "event": "ending",
+    "add": [],
+    "facts": [
+     "leaving"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "facet:pond"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "facet:pond"
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Refused, and nothing of the step stays.",
+  "steps": [
+   {
+    "event": "lunch",
+    "add": [
+     "register:bakery"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery",
+     "facet:frost"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "hungry"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "units"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "steady"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ],
+    "given": {
+     "recipe": "no"
+    }
+   },
+   {
+    "event": "asked",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "startup"
+    ]
+   },
+   {
+    "event": "started",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "session"
+    ]
+   },
+   {
+    "event": "started",
+    "add": [
+     "register:bakery"
+    ],
+    "facts": [
+     "session",
+     "startup",
+     "clear"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "asked",
+    "add": [
+     "facet:oven"
+    ]
+   },
+   {
+    "event": "started",
+    "add": [
+     "stack:clay",
+     "register:bakery"
+    ],
+    "facts": [
+     "session",
+     "resume"
+    ]
+   },
+   {
+    "event": "asked",
+    "add": [
+     "facet:oven"
+    ]
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:oven"
+    ],
+    "given": {
+     "things": "a pan"
+    }
+   },
+   {
+    "event": "started",
+    "add": [
+     "facet:frost"
+    ],
+    "facts": [
+     "session",
+     "clear"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:dough"
+    ],
+    "given": {
+     "things": "yeast"
+    }
+   },
+   {
+    "event": "started",
+    "add": [
+     "facet:oven"
+    ],
+    "facts": [
+     "session",
+     "clear"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   },
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven"
+    ],
+    "facts": [
+     "session",
+     "clear"
+    ],
+    "given": {
+     "reason": "it is Thursday"
+    }
+   }
+  ]
+ },
+ {
+  "about": "A measure counts code points, neither bytes nor halves, and the last line break is one of them.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:guests"
+    ],
+    "given": {
+     "things": "🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐"
+    },
+    "room": 327
+   }
+  ]
+ },
+ {
+  "about": "One less.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:guests"
+    ],
+    "given": {
+     "things": "🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐🥐"
+    },
+    "room": 326
+   },
+   {
+    "event": "prompted",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "While measuring, a page has the number of as many pages as there may be.",
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "facet:guests",
+     "facet:night"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 212,
+    "strings": 10
+   }
+  ]
+ },
+ {
+  "steps": [
+   {
+    "event": "started",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "facet:guests",
+     "facet:night"
+    ],
+    "facts": [
+     "agent",
+     "startup",
+     "listed"
+    ],
+    "room": 211,
+    "strings": 9
+   }
+  ]
+ },
+ {
+  "about": "Two rewritten, and held in the other order: they are named in the order of the books.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery"
+    ],
+    "holds": [
+     {
+      "id": "BKR-02",
+      "name": "the one about the hens"
+     },
+     {
+      "id": "BKR-01"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "New sayings, one struck out, and no room for all: that the rest comes is said once.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "facet:dough"
+    ],
+    "given": {
+     "things": "a tray"
+    },
+    "holds": [
+     {
+      "id": "BKR-99",
+      "name": "the saying about the cat"
+     }
+    ],
+    "room": 420
+   },
+   {
+    "event": "prompted",
+    "add": []
+   }
+  ]
+ },
+ {
+  "about": "A saying is struck out while others wait: what waited is not announced as well.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [
+     "register:bakery",
+     "facet:oven",
+     "facet:dough"
+    ],
+    "given": {
+     "things": "a tray"
+    },
+    "room": 300
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "holds": [
+     {
+      "id": "BKR-99",
+      "name": "the saying about the cat"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "What takes the place of a name in braces is not searched for braces, whichever name comes first.",
+  "steps": [
+   {
+    "event": "call_asked",
+    "add": [
+     "register:garden"
+    ],
+    "facts": [
+     "knife"
+    ],
+    "given": {
+     "complaint": "{topics} and {tools}"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [
+     "facet:pond"
+    ],
+    "given": {
+     "things": "{fresh}, {later} and {things}"
+    }
+   },
+   {
+    "event": "calls_settled",
+    "add": [],
+    "holds": [
+     {
+      "id": "BKR-99",
+      "name": "{later}{what}{names}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "about": "Three struck out, one of them with no name: its comma stays.",
+  "steps": [
+   {
+    "event": "calls_settled",
+    "add": [],
+    "holds": [
+     {
+      "id": "BKR-97",
+      "name": "the cat"
+     },
+     {
+      "id": "BKR-98",
+      "name": ""
+     },
+     {
+      "id": "BKR-99",
+      "name": "the gate"
+     }
+    ]
+   }
+  ]
+ }
+]

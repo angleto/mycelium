@@ -1,0 +1,4 @@
+{
+ "registers": {"bakery": "registers/bakery.md", "garden": "registers/garden.md"},
+ "stack_bound": ["bakery"]
+}

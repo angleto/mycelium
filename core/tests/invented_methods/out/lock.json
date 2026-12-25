@@ -1,0 +1,270 @@
+{
+ "files": {
+  "facets.md": {
+   "note": "a50d7c17-0fdb-425c-8239-847923453491",
+   "parts": [
+    {
+     "bytes": 10,
+     "id": "20a372df-2ed6-450f-85cf-04a34815569c",
+     "sha256": "ff6494c4701f3b37cafad681e2cc1ec06f1d4551f0dffa899dae1027cce47ba4",
+     "version": 1
+    },
+    {
+     "bytes": 171,
+     "id": "17dbb96e-c35a-4639-8f3f-2c07bcb724b1",
+     "sha256": "2394a1c817777e540d4d30153d2d7b40d2ec261d8096e7149233fb4732f3fbc3",
+     "version": 1
+    },
+    {
+     "bytes": 131,
+     "id": "4a38b3d8-d59a-4810-8090-e7194e4a0d6b",
+     "sha256": "75adef2b4a972392d94eb7ae321c8a1eac8070c62a3e75c1f4a7b5afb798eb14",
+     "version": 1
+    }
+   ],
+   "sha256": "7133842d671394a0131bd0889f9dbfbad2a0e93cafbaa7b1b637d5a5ec5b1c86"
+  },
+  "install/texts.md": {
+   "note": "a35d1525-2d31-4cc3-80d9-68ce51ec3322",
+   "parts": [
+    {
+     "bytes": 42,
+     "id": "a9628fab-2179-44bb-895d-9840aa0c9903",
+     "sha256": "f9ee97f202e6d9abc2cdeed36b563810ccd93284e6cf73eeab2de04c6b100821",
+     "version": 1
+    },
+    {
+     "bytes": 125,
+     "id": "95aeedef-72cb-4896-83bd-28f6a62f9871",
+     "sha256": "a5616b88f3f830484fc0911130f4e4d2babd7cd806f581386ad737b2bb5c1068",
+     "version": 1
+    },
+    {
+     "bytes": 75,
+     "id": "1d2c12dd-9c3f-432d-871e-924e14bcf0f2",
+     "sha256": "830f881983e9d923b4ee2768f01e54e49f9aec0f6e59321027e801a51c23acaf",
+     "version": 1
+    },
+    {
+     "bytes": 116,
+     "id": "45f7989e-c76d-4754-82da-0bf22e20ed50",
+     "sha256": "0c9663a94e7bd8c5604323d202888430aa68326d5d265781c2510eec76a31147",
+     "version": 1
+    },
+    {
+     "bytes": 78,
+     "id": "7ea02b0c-54a7-49d1-8e7b-10f29a2fcf43",
+     "sha256": "7c15930a09817f5c767b01c4352e603222422b1e60cf5f7db10b558a23a14d03",
+     "version": 1
+    },
+    {
+     "bytes": 113,
+     "id": "885ec8fd-7f3c-4ae4-8b15-33d2a067ffba",
+     "sha256": "34a4d860fe9290814091fd5aebf7c8417f92a09df6a207caa17afe52e6f5da6a",
+     "version": 1
+    },
+    {
+     "bytes": 118,
+     "id": "fc3f88a6-9029-464d-85d2-1a61923ff72c",
+     "sha256": "ded181f00683bd36d6c9d272ce03eb471f91e79af4a94a63aaae7647053711b8",
+     "version": 1
+    },
+    {
+     "bytes": 92,
+     "id": "bb822882-883c-43b0-82a4-e0671798431e",
+     "sha256": "cfa57cd8cef7e4e8f4bdf1b3e3aaff69e5fd683eb7f72d40842ecc06679bef0d",
+     "version": 1
+    },
+    {
+     "bytes": 90,
+     "id": "fdf50b99-0891-44e1-8c54-9e612b962e78",
+     "sha256": "ce6efef1764f3e65194944a0ffb1dfc21279ecfb6c33cd0aecb77ec242dd42c2",
+     "version": 1
+    },
+    {
+     "bytes": 110,
+     "id": "701e7b1d-216f-4d5d-87ad-0692f5a6a09f",
+     "sha256": "f5fe3a619d6fa9126feab2f33daa43b013f2f9b5c11f02326b622700e3eb98ba",
+     "version": 1
+    },
+    {
+     "bytes": 87,
+     "id": "b2b9a7a9-5c5e-487a-8aac-99484dd8a4ce",
+     "sha256": "179026013ed7e5b44ba1830c9aa8d1d6fc586f27a2ad722f0c033db4946d58c7",
+     "version": 1
+    },
+    {
+     "bytes": 130,
+     "id": "8e6ac621-87cd-47e8-8b86-b9b7db996a19",
+     "sha256": "e632be06c380d90b3125f1b8e86df7e7425c0467900c02249ba252edc4199f54",
+     "version": 1
+    },
+    {
+     "bytes": 118,
+     "id": "50ad2256-a704-4156-85a9-46380a02f464",
+     "sha256": "fc745350d57c9ff8ca659e41c3d1f672c1f90a2e07a730c6e9902db1dd0ac083",
+     "version": 1
+    },
+    {
+     "bytes": 114,
+     "id": "5e782d5a-b77c-49d3-8fa0-13de79c87cc2",
+     "sha256": "ab32e282b7896697b6f25b1487cfdfdca2d394197da24c2fb12ce08e6ca294ff",
+     "version": 1
+    },
+    {
+     "bytes": 106,
+     "id": "4ed3f7ba-8f83-4d3f-8a94-8bee428fa9c9",
+     "sha256": "220e9c6754dad70355ca36194a72ea34cedc59a2ad6896e5d6871891dddbd98f",
+     "version": 1
+    },
+    {
+     "bytes": 117,
+     "id": "9b2086c0-84bc-4c86-82ba-486145fdc670",
+     "sha256": "b530c03610e11e9379a31c6863a83d38640a08bfe4df2ba723e11d85d81470e8",
+     "version": 1
+    },
+    {
+     "bytes": 77,
+     "id": "168c9f27-9b04-45a1-8ff3-caa5b5cadd9f",
+     "sha256": "d19b3c3fc0e749f28ec29036845604d93f2e3d477fa3bd9b24fe0c69916b49f1",
+     "version": 1
+    },
+    {
+     "bytes": 73,
+     "id": "01e6dd42-46ae-40b2-8f53-1bc849be3b2b",
+     "sha256": "e4525ad9a1ee9d8bae8bec666e193956ad16e30d135f58d1f78215cd528a9805",
+     "version": 1
+    },
+    {
+     "bytes": 65,
+     "id": "f7b7da45-7648-4d7d-854b-18d96b94df1c",
+     "sha256": "1dcc440166a63b9ff136ced107c4d6eb3fc40f1a10c5d3f0ec522e4447a6a8ca",
+     "version": 1
+    },
+    {
+     "bytes": 83,
+     "id": "d6a54cbe-927d-42af-88b7-150ac13763a0",
+     "sha256": "594038177da4eb112365d4b11c261142ac63dc175a13c0d8a5dbfe53967fa0f6",
+     "version": 1
+    },
+    {
+     "bytes": 68,
+     "id": "14b4cbc6-2f83-42e7-86cb-178fa83f0cd0",
+     "sha256": "5664dc1dcbcdec115a106f4ecda36e55f94c16eb2d4a0dfdb23a0b740aa7b151",
+     "version": 1
+    },
+    {
+     "bytes": 119,
+     "id": "00f543ab-cfdd-4c8c-899c-0f17239206b4",
+     "sha256": "ccd1a909748a55bcdc2490ce8a1d661ee19ab0e670137e4f5e5ed9f60605872d",
+     "version": 1
+    },
+    {
+     "bytes": 78,
+     "id": "b41ae953-0e95-4d75-8652-558dcf721156",
+     "sha256": "8b5b4f18ecc7460d7105f821b1d070a45a172e4b31970a84f3f60f3c4c0b1d8e",
+     "version": 1
+    },
+    {
+     "bytes": 201,
+     "id": "149326f8-59a1-44fe-88dd-dd1e106e0a2c",
+     "sha256": "ec9267a167377aeb7c41139b22d5ab3bc91ae866d1a75097f7e45d942c827233",
+     "version": 1
+    },
+    {
+     "bytes": 112,
+     "id": "2ff6ed73-1ac8-402f-8179-30833a1215c1",
+     "sha256": "c8fdfe9788d5c0bdd9183fba56ebcd74cc736fd8b99ebb2e93dfe4b76affa40c",
+     "version": 1
+    },
+    {
+     "bytes": 139,
+     "id": "db943e1a-2c50-4bb4-8215-91eea4651d15",
+     "sha256": "59e1724505a450ecd565fc10ee76b6b8ae98cfabf8052f34cd2b4a9205987071",
+     "version": 1
+    }
+   ],
+   "sha256": "7d1a1d9b629b31bdde12cfcff11dd6afb23b922716948c8f3be21ad9899d50c3"
+  },
+  "registers/bakery.md": {
+   "note": "2cf1c64e-4ab6-4d7c-82c8-c3dc8db98d36",
+   "parts": [
+    {
+     "bytes": 933,
+     "id": "316c17b8-23ee-41b1-8b68-37b3183f6226",
+     "sha256": "798a62a408130a97e095a0e91176dcac0060a231c4e3f601423b5b52c0934178",
+     "version": 1
+    }
+   ],
+   "sha256": "798a62a408130a97e095a0e91176dcac0060a231c4e3f601423b5b52c0934178"
+  },
+  "registers/garden.md": {
+   "note": "bb93fa0f-44af-47d0-8e7c-91d34de75653",
+   "parts": [
+    {
+     "bytes": 260,
+     "id": "19f120ae-5ee8-4444-8606-2c1996b305d2",
+     "sha256": "771cde4d787c28431e1ed9b4c69704435a3f4b5c39bda4c33b5af8f22c9edb14",
+     "version": 1
+    }
+   ],
+   "sha256": "771cde4d787c28431e1ed9b4c69704435a3f4b5c39bda4c33b5af8f22c9edb14"
+  },
+  "stacks/clay.md": {
+   "note": "74e0df98-c326-4041-8203-7d0c52873108",
+   "parts": [
+    {
+     "bytes": 8,
+     "id": "f38edde2-1c5c-43a1-83b1-b12f927da98d",
+     "sha256": "c3eb8dd6797e6dc35e349b91a2e0c36e473b277827133324b7370fc1e6d43ac4",
+     "version": 1
+    },
+    {
+     "bytes": 87,
+     "id": "ed44c7a7-a550-4ddf-89f0-e3bcc046c0b8",
+     "sha256": "493fef4f26cc99c805fbd2af140fdee9d144cfde84644617eb2e50de3042f869",
+     "version": 1
+    },
+    {
+     "bytes": 134,
+     "id": "d7c11b86-b774-420d-81ca-adc8083fddb9",
+     "sha256": "b4ee7416d1ab7fd323776e71d41c29c0153437c2084be5ac8b5e14ff75ab3c22",
+     "version": 1
+    },
+    {
+     "bytes": 85,
+     "id": "4e73f051-dc79-4e01-8cf0-b569e95b373d",
+     "sha256": "ebb2c973d336e88e5383cfd874a7d6884ac12411fa2180f792f2a875ac764b06",
+     "version": 1
+    }
+   ],
+   "sha256": "d5bf128ba98fd17794d0b11a1bf1921d305b33b7319e1c0a9fa394fe049fb519"
+  },
+  "stacks/copper.md": {
+   "note": "72a16d91-f110-4441-8912-b2cf49834cf3",
+   "parts": [
+    {
+     "bytes": 10,
+     "id": "33b198c2-6f12-4d01-81a2-62e6607ecad0",
+     "sha256": "ed994787ca679ec0805557d62c89ed82993f412d745a84202685bf5f3378a5db",
+     "version": 1
+    },
+    {
+     "bytes": 96,
+     "id": "fa222d97-5614-468d-8617-079947240dcc",
+     "sha256": "dd9456faa21e263cd3e2435b3242e527ac9bf89546e62f4bb5784e11a7a7dbeb",
+     "version": 1
+    },
+    {
+     "bytes": 94,
+     "id": "1d3a1546-d000-4f44-8632-bc13833b948f",
+     "sha256": "1146bb28dec98986050f5c373641e1031db54f89b13499e68aa53ce9b8eeac92",
+     "version": 1
+    }
+   ],
+   "sha256": "ed05dd591a04e2e0fe6f58c14c9457ca4234137036084b1e723124461258aa3b"
+  }
+ },
+ "format": 2,
+ "project": "a-bakery-with-a-garden"
+}
