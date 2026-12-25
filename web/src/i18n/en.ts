@@ -2780,6 +2780,9 @@ export const en = {
     provider: 'Provider',
     address: 'Email address',
     secret: 'Secret / OAuth token',
+    serverCertificate: 'Server certificate (PEM), optional',
+    serverCertificateHint:
+      'Only for a server with a certificate of its own, such as Proton Bridge. It becomes the only one trusted for this account.',
     imapHost: 'IMAP host',
     imapPort: 'IMAP port',
     smtpHost: 'SMTP host',

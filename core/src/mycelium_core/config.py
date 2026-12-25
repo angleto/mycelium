@@ -531,12 +531,22 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = ""
     smtp_starttls: bool = True
+    # A PEM file with the authority of a relay whose certificate no public
+    # authority signed. Named, it is the only one trusted for the relay. Empty:
+    # the system's authorities. Nothing here turns verification off.
+    smtp_ca_file: str = ""
     # Socket timeout of every SMTP operation (connect, STARTTLS, login, send).
     # Without one smtplib waits on the kernel: on 15 December 2026 a connect
     # from the production worker to a relay port dropped on egress took 136 s
     # to fail, inside a database transaction (task ed06b8ef). A reachable
     # relay answered the connect in under 0.1 s.
     smtp_timeout_seconds: float = 20.0
+
+    # Declares that this deploy runs on the machine of the person who uses it.
+    # A person's mail account may then name a server on the loopback (Proton
+    # Bridge); private and link-local addresses stay refused, as everywhere.
+    # Off by default: on a shared server the loopback is the server's own.
+    local_deploy: bool = False
 
     # Auth hardening (W1b, ported from bitvision_phoenix; ADR-0024).
     require_email_verification: bool = False
@@ -1184,10 +1194,17 @@ class Settings(BaseSettings):
         needs an envelope/From identity, so MYCELIUM_SMTP_FROM is required;
         a half-configured prod is rejected at startup rather than
         emitting mail with no From. Username/password may be empty (an
-        unauthenticated relay is valid), so they are not required here."""
+        unauthenticated relay is valid), so they are not required here.
+        A username without STARTTLS is refused: the password would cross
+        the network in clear, to a relay nothing has verified."""
         if self.smtp_host and not self.smtp_from:
             raise ValueError(
                 "MYCELIUM_SMTP_HOST is set but MYCELIUM_SMTP_FROM is required to enable SMTP"
+            )
+        if self.smtp_host and self.smtp_username and not self.smtp_starttls:
+            raise ValueError(
+                "MYCELIUM_SMTP_USERNAME is set with MYCELIUM_SMTP_STARTTLS=false: "
+                "the password would be sent in clear"
             )
         return self
 

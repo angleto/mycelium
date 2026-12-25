@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from email.message import EmailMessage
 from typing import TYPE_CHECKING, Protocol
 
+from mycelium_core.mail_transport import verified_tls_context
+
 if TYPE_CHECKING:
     from mycelium_core.config import Settings
 
@@ -64,7 +66,9 @@ class SmtpMailer:
 
     ``smtplib`` is blocking, so the network call runs in a worker thread
     via ``asyncio.to_thread``. STARTTLS is used when ``starttls`` (587 /
-    TEM); ``login`` is issued only when a username is configured (an
+    TEM), and the relay's certificate is verified for ``host`` against the
+    system's authorities, or against ``ca_file`` alone when the deploy names
+    one; ``login`` is issued only when a username is configured (an
     unauthenticated relay is valid). Constructed only when SMTP is
     configured (``build_system_mailer``); the existing ``LogMailer``
     path and every test that injects a fake are untouched.
@@ -80,6 +84,7 @@ class SmtpMailer:
         sender: str,
         starttls: bool,
         timeout_seconds: float,
+        ca_file: str = "",
     ) -> None:
         self._host = host
         self._port = port
@@ -88,6 +93,7 @@ class SmtpMailer:
         self._sender = sender
         self._starttls = starttls
         self._timeout = timeout_seconds
+        self._ca_file = ca_file
 
     def _build(self, message: OutboundEmail) -> EmailMessage:
         mime = EmailMessage()
@@ -102,7 +108,7 @@ class SmtpMailer:
         try:
             with smtplib.SMTP(self._host, self._port, timeout=self._timeout) as smtp:
                 if self._starttls:
-                    smtp.starttls()
+                    smtp.starttls(context=verified_tls_context(trusted_file=self._ca_file))
                 if self._username:
                     smtp.login(self._username, self._password)
                 smtp.send_message(mime)
@@ -111,8 +117,9 @@ class SmtpMailer:
             raise
         except (smtplib.SMTPException, OSError) as exc:
             # OSError covers the socket layer (Errno 101, refused, timeout)
-            # and TLS; SMTPException what is left: login, sender, a dropped
-            # session, a server without STARTTLS.
+            # and TLS, where a certificate that does not verify says so before
+            # anything is sent; SMTPException what is left: login, sender, a
+            # dropped session, a server without STARTTLS.
             raise MailTransportError(f"{type(exc).__name__}: {exc}") from exc
 
     async def send(self, message: OutboundEmail) -> None:
@@ -133,6 +140,7 @@ def build_system_mailer(settings: Settings) -> SystemMailer:
             sender=settings.smtp_from,
             starttls=settings.smtp_starttls,
             timeout_seconds=settings.smtp_timeout_seconds,
+            ca_file=settings.smtp_ca_file,
         )
     return LogMailer()
 

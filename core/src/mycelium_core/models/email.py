@@ -64,6 +64,10 @@ class EmailAccount(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Ba
     smtp_host: Mapped[str | None] = mapped_column(String(255), nullable=True)
     smtp_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
     secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    # PEM certificate(s) the account supplies for a server no public authority
+    # vouches for (a local bridge, a self-hosted server): when set, the only
+    # ones trusted for this account. Certificates only, never a private key.
+    server_certificate: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[EmailAccountStatus] = mapped_column(
         SAEnum(
             EmailAccountStatus,

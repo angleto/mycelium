@@ -157,6 +157,9 @@ class MessageCode(enum.StrEnum):
     EMAIL_ACCOUNT_DUPLICATE = "email.account_duplicate"
     EMAIL_MESSAGE_NOT_FOUND = "email.message_not_found"
     EMAIL_SYNC_FAILED = "email.sync_failed"
+    EMAIL_ADDRESS_REFUSED = "email.address_refused"
+    EMAIL_CERTIFICATE_REFUSED = "email.certificate_refused"
+    EMAIL_CERTIFICATE_INVALID = "email.certificate_invalid"
     EMAIL_DRAFT_NOT_FOUND = "email.draft_not_found"
     EMAIL_DRAFT_NOT_READY = "email.draft_not_ready"
     EMAIL_NOTE_IN_TRASH = "email.note_in_trash"
@@ -1222,6 +1225,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.EMAIL_ACCOUNT_DUPLICATE: ("An email account with this address already exists"),
         MessageCode.EMAIL_MESSAGE_NOT_FOUND: "Email message not found",
         MessageCode.EMAIL_SYNC_FAILED: "Email sync failed: {detail}",
+        MessageCode.EMAIL_ADDRESS_REFUSED: (
+            "The mail server '{host}' has no public address to connect to"
+        ),
+        MessageCode.EMAIL_CERTIFICATE_REFUSED: (
+            "The certificate of the mail server '{host}' was refused ({reason}). "
+            "The password was not sent"
+        ),
+        MessageCode.EMAIL_CERTIFICATE_INVALID: ("The text holds no certificate in PEM form"),
         MessageCode.EMAIL_DRAFT_NOT_FOUND: "Email draft not found",
         MessageCode.EMAIL_DRAFT_NOT_READY: "Email draft is not ready to send",
         MessageCode.EMAIL_NOTE_IN_TRASH: (
@@ -2973,6 +2984,16 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
     "it": {
         MessageCode.CONFLICT_STALE_VERSION: (
             "È cambiato da quando è stato letto: rileggilo prima di scrivere."
+        ),
+        MessageCode.EMAIL_ADDRESS_REFUSED: (
+            "Il server di posta '{host}' non ha un indirizzo pubblico a cui collegarsi"
+        ),
+        MessageCode.EMAIL_CERTIFICATE_REFUSED: (
+            "Il certificato del server di posta '{host}' è stato rifiutato ({reason}). "
+            "La password non è stata inviata"
+        ),
+        MessageCode.EMAIL_CERTIFICATE_INVALID: (
+            "Il testo non contiene un certificato in formato PEM"
         ),
         MessageCode.LLM_NO_PROVIDER: (
             "Questo workspace non ha un modello linguistico, quindi nessuno può "

@@ -12,6 +12,7 @@ suite; here we only assert the new transport + selection + validator.
 
 from __future__ import annotations
 
+import ssl
 from email.message import EmailMessage
 
 import pytest
@@ -94,8 +95,8 @@ class _FakeSMTP:
     def __exit__(self, *exc: object) -> None:
         return None
 
-    def starttls(self) -> None:
-        self.starttls_called = True
+    def starttls(self, *, context: ssl.SSLContext) -> None:
+        self.starttls_called = context.verify_mode is ssl.CERT_REQUIRED
 
     def login(self, user: str, password: str) -> None:
         self.login_args = (user, password)

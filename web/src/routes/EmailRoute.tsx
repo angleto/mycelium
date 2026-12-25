@@ -29,6 +29,7 @@ export function EmailRoute() {
   const [address, setAddress] = useState('')
   const [secret, setSecret] = useState('')
   const [imapHost, setImapHost] = useState('')
+  const [certificate, setCertificate] = useState('')
   const [filter, setFilter] = useState('')
   const [replyTo, setReplyTo] = useState('')
   const [replyBody, setReplyBody] = useState('')
@@ -102,6 +103,7 @@ export function EmailRoute() {
         email_address: address,
         secret,
         imap_host: imapHost || null,
+        server_certificate: (provider !== 'gmail' && certificate) || null,
       },
     })
     if (error) {
@@ -110,6 +112,7 @@ export function EmailRoute() {
     }
     setAddress('')
     setSecret('')
+    setCertificate('')
     await reload()
   }
 
@@ -307,6 +310,15 @@ export function EmailRoute() {
           value={imapHost}
           onChange={(e) => setImapHost(e.target.value)}
         />
+        {provider !== 'gmail' && (
+          <textarea
+            aria-label={t('email.serverCertificate')}
+            placeholder={t('email.serverCertificate')}
+            title={t('email.serverCertificateHint')}
+            value={certificate}
+            onChange={(e) => setCertificate(e.target.value)}
+          />
+        )}
         <button type="submit">{t('email.addAccount')}</button>
       </form>
 

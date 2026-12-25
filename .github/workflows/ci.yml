@@ -105,6 +105,11 @@ jobs:
       # ability to move a task.
       - name: No optional argument is parsed as a required one
         run: uv run python scripts/lint_optional_uuid.py
+      # The standard library's IMAP and SMTP clients verify no certificate
+      # unless told to, and a call that forgets works against every honest
+      # server.
+      - name: Every mail connection verifies the server's certificate
+        run: uv run python scripts/lint_mail_tls.py
       # The same refusal the commit hook makes, here because a hook can be bypassed and this run
       # cannot. FR and UTC are the prefixes that resolve for a reader of this repository.
       - name: No citation of an identifier this repository cannot resolve

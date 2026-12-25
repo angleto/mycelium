@@ -1,4 +1,4 @@
-"""Outbound HTTP to a URL a person chose: only to the public internet.
+"""Outbound connections to an address a person chose: only to the public internet.
 
 Four callers send requests to URLs that someone outside the server's code
 picked: the client metadata documents of OAuth clients (``oauth.cimd``,
@@ -23,6 +23,11 @@ For each request it
 - connects to the address it checked, carrying the name as ``Host`` and as TLS
   SNI, so the certificate is still verified against the name and there is no
   second lookup for DNS rebinding to answer differently.
+
+The IMAP and SMTP connections of a person's mail account ask
+:func:`resolve_public` too and pin the address to their own socket
+(``mail_transport``). They alone may pass ``allow_loopback``, on a deploy that
+declares itself local (``Settings.local_deploy``).
 
 Redirects are the client's business; the clients built here never follow
 them (a redirect is a second, unchecked URL). The environment's proxy settings
@@ -101,6 +106,18 @@ def is_global_address(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+def _is_loopback(address: str) -> bool:
+    """Whether ``address`` is this machine: ``127.0.0.0/8``, ``::1`` and the
+    IPv4-mapped spelling of the first. Another range that carries an IPv4
+    loopback (NAT64, 6to4) delivers it to a translator, not here."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
+    return (mapped or ip).is_loopback
+
+
 # getaddrinfo blocks a thread and cannot be cancelled. A small pool of its own,
 # so a resolver that never answers occupies these threads and never the
 # default executor the rest of the process shares. Four, because the callers
@@ -117,7 +134,13 @@ async def system_resolve(host: str, port: int) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
-async def resolve_public(host: str, port: int, *, resolve: Resolve = system_resolve) -> list[str]:
+async def resolve_public(
+    host: str,
+    port: int,
+    *,
+    resolve: Resolve = system_resolve,
+    allow_loopback: bool = False,
+) -> list[str]:
     """The addresses ``host`` resolves to, or :class:`OutboundRefused` unless
     EVERY one of them is public.
 
@@ -128,7 +151,10 @@ async def resolve_public(host: str, port: int, *, resolve: Resolve = system_reso
     lookup. A name the system resolver accepts as a number (``2852039166``,
     ``0251.0376.0251.0376``) is not a literal to :mod:`ipaddress` and is
     resolved, which turns it into the address it spells and is then judged
-    by that address."""
+    by that address.
+
+    ``allow_loopback`` admits this machine as well and nothing else: a private
+    or link-local address stays refused."""
     if not host:
         raise OutboundRefused("no host")
     try:
@@ -141,7 +167,7 @@ async def resolve_public(host: str, port: int, *, resolve: Resolve = system_reso
             raise OutboundRefused(f"cannot resolve {host}: {exc}") from exc
     if not addresses:
         raise OutboundRefused(f"{host} has no address")
-    if not all(is_global_address(a) for a in addresses):
+    if not all(is_global_address(a) or (allow_loopback and _is_loopback(a)) for a in addresses):
         raise OutboundRefused(f"{host} resolves to a non-public address among {addresses}")
     return addresses
 

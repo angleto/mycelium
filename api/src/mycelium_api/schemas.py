@@ -2102,6 +2102,18 @@ class BudgetPlanOut(BaseModel):
 # --- F5: email (FR-7, docs/adr/0023) ---
 
 
+# A few certificates at most: a bridge's own, or an authority and its root.
+_SERVER_CERTIFICATE = Field(
+    default=None,
+    max_length=65536,
+    description=(
+        "PEM certificate of a mail server no public authority vouches for (a local "
+        "bridge, a server you run). When set, it is the only one trusted for this "
+        "account; anything in the text that is not a certificate is dropped."
+    ),
+)
+
+
 class EmailAccountCreateIn(BaseModel):
     provider: EmailProvider
     email_address: str = Field(min_length=3, max_length=320)
@@ -2111,6 +2123,7 @@ class EmailAccountCreateIn(BaseModel):
     imap_port: int | None = None
     smtp_host: str | None = Field(default=None, max_length=255)
     smtp_port: int | None = None
+    server_certificate: str | None = _SERVER_CERTIFICATE
 
 
 class EmailAccountPatchIn(BaseModel):
@@ -2120,6 +2133,7 @@ class EmailAccountPatchIn(BaseModel):
     imap_port: int | None = None
     smtp_host: str | None = Field(default=None, max_length=255)
     smtp_port: int | None = None
+    server_certificate: str | None = _SERVER_CERTIFICATE
     status: EmailAccountStatus | None = None
     ingest_to_memory: bool | None = None
     auto_draft_replies: bool | None = None
@@ -2141,6 +2155,7 @@ class EmailAccountOut(BaseModel):
     imap_port: int | None
     smtp_host: str | None
     smtp_port: int | None
+    server_certificate: str | None
     status: EmailAccountStatus
     last_sync_at: datetime.datetime | None
     last_error: str | None

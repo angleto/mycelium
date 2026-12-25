@@ -5461,9 +5461,11 @@ async def create_email_account(
     imap_port: int | None = None,
     smtp_host: str | None = None,
     smtp_port: int | None = None,
+    server_certificate: str | None = None,
 ) -> dict[str, Any]:
     """Register an email account. The secret is stored encrypted and
-    never returned."""
+    never returned. ``server_certificate``: the PEM certificate of a mail
+    server no public authority vouches for, then the only one trusted."""
     async with _tenant(token, org_id) as (s, org, user):
         a = await email_svc.create_account(
             s,
@@ -5476,6 +5478,7 @@ async def create_email_account(
             imap_port=imap_port,
             smtp_host=smtp_host,
             smtp_port=smtp_port,
+            server_certificate=server_certificate,
         )
         return _email_account(a)
 

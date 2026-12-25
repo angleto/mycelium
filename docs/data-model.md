@@ -169,8 +169,8 @@ org-scoped entity. Memory is partitioned by `org_id`.
 ## Email
 
 - `email_accounts(id, org_id, user_id, connector[gmail_oauth|
-  proton_bridge|generic_imap], imap_*, smtp_*, auth_type, secret_ref,
-  bridge_endpoint?, status, version)`
+  proton_bridge|generic_imap], imap_*, smtp_*, server_certificate?,
+  auth_type, secret_ref, bridge_endpoint?, status, version)`
 - `email_messages(id, org_id, account_id, message_id, thread_id,
   "from", subject, snippet, body_ref, received_at,
   thread_last_activity, linked_task_id?, linked_note_id?)`. A message

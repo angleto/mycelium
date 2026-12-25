@@ -2775,6 +2775,9 @@ export const it: Catalog = {
     provider: 'Provider',
     address: 'Indirizzo email',
     secret: 'Segreto / token OAuth',
+    serverCertificate: 'Certificato del server (PEM), facoltativo',
+    serverCertificateHint:
+      'Solo per un server con un certificato proprio, come Proton Bridge. Diventa l\'unico accettato per questo account.',
     imapHost: 'Host IMAP',
     imapPort: 'Porta IMAP',
     smtpHost: 'Host SMTP',

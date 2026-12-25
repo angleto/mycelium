@@ -8,6 +8,7 @@ sync:
 lint:
 	uv run ruff check .
 	uv run python scripts/lint_optional_uuid.py
+	uv run python scripts/lint_mail_tls.py
 
 fmt:
 	uv run ruff format .

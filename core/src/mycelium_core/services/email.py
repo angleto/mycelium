@@ -32,6 +32,7 @@ from mycelium_core.email_connector import (
 from mycelium_core.errors import ConflictError, DomainError, NotFoundError
 from mycelium_core.google_api import GoogleApiClient, google_api_client
 from mycelium_core.i18n import MessageCode
+from mycelium_core.mail_transport import certificates_only
 from mycelium_core.models.email import (
     EmailAccount,
     EmailAccountDefaultTag,
@@ -62,6 +63,7 @@ _ACCOUNT_UPDATABLE = frozenset(
         "imap_port",
         "smtp_host",
         "smtp_port",
+        "server_certificate",
         "status",
         "ingest_to_memory",
         "auto_draft_replies",
@@ -110,6 +112,18 @@ async def list_accounts(session: AsyncSession, *, org_id: uuid.UUID) -> list[Ema
     )
 
 
+def _checked_certificate(pem: str | None) -> str | None:
+    """What is stored of a certificate a person supplies: the certificates in
+    it and nothing else, or a refusal now rather than at the next sync. Blank
+    is none, which goes back to the system's authorities."""
+    if pem is None or not pem.strip():
+        return None
+    try:
+        return certificates_only(pem)
+    except ValueError as exc:
+        raise DomainError(MessageCode.EMAIL_CERTIFICATE_INVALID) from exc
+
+
 async def create_account(
     session: AsyncSession,
     *,
@@ -123,6 +137,7 @@ async def create_account(
     imap_port: int | None = None,
     smtp_host: str | None = None,
     smtp_port: int | None = None,
+    server_certificate: str | None = None,
 ) -> EmailAccount:
     await require_role(session, org_id, actor_id, Role.member)
     account = EmailAccount(
@@ -134,6 +149,7 @@ async def create_account(
         imap_port=imap_port,
         smtp_host=smtp_host,
         smtp_port=smtp_port,
+        server_certificate=_checked_certificate(server_certificate),
         secret_encrypted=encrypt_secret(secret),
         status=EmailAccountStatus.active,
     )
@@ -167,6 +183,11 @@ async def update_account(
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
     await get_account(session, org_id=org_id, account_id=account_id)
+    if "server_certificate" in values:
+        values = {
+            **values,
+            "server_certificate": _checked_certificate(values["server_certificate"]),
+        }
     new_version = await optimistic_update(
         session,
         EmailAccount,
@@ -411,6 +432,10 @@ async def sync_account(
             .where(EmailAccount.id == account_id)
             .values(status=EmailAccountStatus.error, last_error=str(exc))
         )
+        if isinstance(exc, DomainError):
+            # The connector already said what is wrong (an address refused, a
+            # certificate that does not verify): its code is the answer.
+            raise
         raise DomainError(MessageCode.EMAIL_SYNC_FAILED, detail=str(exc)) from exc
 
     known = set(

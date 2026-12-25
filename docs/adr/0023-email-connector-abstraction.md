@@ -1,7 +1,8 @@
 # ADR-0023 Email connector abstraction and idempotent sync
 
 Status: accepted. Follows the abstraction pattern of ADR-0012
-(LLM/Embedder) and the security model of ADR-0006.
+(LLM/Embedder) and the security model of ADR-0006. Amended 2026-12-25
+(which server an account may reach, and how it is verified).
 
 ## Context
 
@@ -21,8 +22,8 @@ volume encryption alone.
   ADR-0012: Protocol + factory + neutral DTOs.
 - The concrete `ImapSmtpConnector` covers generic IMAP/SMTP and Gmail
   (XOAUTH2 differs only in the SASL string). Proton Bridge is the same
-  connector pointed at the local Bridge endpoint (post-Gmail, opex
-  documented).
+  connector pointed at the local Bridge endpoint, on a deploy that declares
+  itself local (see the amendment).
 - The connector is injected into the sync/send service, so the
   external IMAP/SMTP boundary is a seam: tests use an in-memory
   connector implementing the Protocol. This is the same legitimate
@@ -43,8 +44,8 @@ volume encryption alone.
   domain, RLS, and tests are untouched.
 - Secrets survive a stolen volume/snapshot and are not readable from a
   live DB connection without the app key (ADR-0006 threat model).
-- Network connectors are not exercised in CI; the deterministic core
-  (idempotency, threading, email-to-task, isolation) is.
+- The network connector is exercised in CI against servers on the loopback
+  that speak real TLS; no test reaches a provider.
 
 ## Alternatives rejected
 
@@ -54,3 +55,36 @@ volume encryption alone.
   live connection; violates ADR-0006 for opaque secrets.
 - Mocking the service in tests instead of injecting a connector:
   would stop testing the real ingest/threading logic.
+
+## Amendment of 2026-12-25: which server an account may reach, and how it is verified
+
+Two defects of the network connector (tasks 54e9805d and dff3c88c). TLS was
+opened with the context the standard library picks when none is given, which
+accepts any certificate, so whoever stood in between read the password. And the
+host, which a person types, was connected to wherever it pointed, the server's
+own network included.
+
+1. **Every mail connection verifies the certificate and its name.** One
+   function builds the context (`mail_transport.verified_tls_context`), used by
+   IMAP, by SMTP and by the system mailer. `scripts/lint_mail_tls.py` refuses,
+   in the blocking gate, a call that goes without it. No setting turns
+   verification off.
+2. **A server no public authority vouches for is named, not excused.** The
+   account carries its certificate (`email_accounts.server_certificate`), and
+   then trusts that one alone. A deploy does the same for its relay with
+   `MYCELIUM_SMTP_CA_FILE`.
+3. **An account reaches public addresses only.** The host is resolved once by
+   `outbound_http.resolve_public`, the guard the webhooks use (ADR-0095), and
+   the socket goes to an address that was judged; the name verified stays the
+   host. Checking when the host is saved would not do: the name can answer
+   differently later.
+4. **The loopback is the deploy's to allow**, with `MYCELIUM_LOCAL_DEPLOY`, off
+   by default, for a bridge on the person's own machine. It admits no other
+   address that is not public.
+
+The system mailer's relay is not held to points 3 and 4: whoever deploys names
+it, and it may be on their own network.
+
+Rejected: an option to skip verification for a bridge (it would be the same
+defect, chosen from a form); trusting the certificate a server shows the first
+time (whoever is in between at that moment is trusted for good).

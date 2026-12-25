@@ -14024,6 +14024,11 @@ export interface components {
             smtp_host?: string | null;
             /** Smtp Port */
             smtp_port?: number | null;
+            /**
+             * Server Certificate
+             * @description PEM certificate of a mail server no public authority vouches for (a local bridge, a server you run). When set, it is the only one trusted for this account; anything in the text that is not a certificate is dropped.
+             */
+            server_certificate?: string | null;
         };
         /**
          * EmailAccountOut
@@ -14048,6 +14053,8 @@ export interface components {
             smtp_host: string | null;
             /** Smtp Port */
             smtp_port: number | null;
+            /** Server Certificate */
+            server_certificate: string | null;
             status: components["schemas"]["EmailAccountStatus"];
             /** Last Sync At */
             last_sync_at: string | null;
@@ -14079,6 +14086,11 @@ export interface components {
             smtp_host?: string | null;
             /** Smtp Port */
             smtp_port?: number | null;
+            /**
+             * Server Certificate
+             * @description PEM certificate of a mail server no public authority vouches for (a local bridge, a server you run). When set, it is the only one trusted for this account; anything in the text that is not a certificate is dropped.
+             */
+            server_certificate?: string | null;
             status?: components["schemas"]["EmailAccountStatus"] | null;
             /** Ingest To Memory */
             ingest_to_memory?: boolean | null;

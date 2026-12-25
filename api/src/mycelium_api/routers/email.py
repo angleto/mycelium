@@ -53,6 +53,7 @@ def _account_out(a: EmailAccount, default_tags: list[Tag] | None = None) -> Emai
         imap_port=a.imap_port,
         smtp_host=a.smtp_host,
         smtp_port=a.smtp_port,
+        server_certificate=a.server_certificate,
         status=a.status,
         last_sync_at=a.last_sync_at,
         last_error=a.last_error,
@@ -114,6 +115,7 @@ async def create_account(
         imap_port=body.imap_port,
         smtp_host=body.smtp_host,
         smtp_port=body.smtp_port,
+        server_certificate=body.server_certificate,
     )
     return _account_out(a)
 

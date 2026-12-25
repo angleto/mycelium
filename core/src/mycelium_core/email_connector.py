@@ -2,11 +2,15 @@
 
 A single Protocol with neutral DTOs; a DB-driven factory selects the
 concrete connector by provider. The concrete IMAP/SMTP connector
-covers generic IMAP, Gmail (XOAUTH2) and Proton Bridge (local IMAP);
-it is the external network boundary and is not exercised in CI. The
-sync/send service injects the connector, so tests use an in-memory
+covers generic IMAP, Gmail (XOAUTH2) and Proton Bridge (local IMAP).
+The sync/send service injects the connector, so tests use an in-memory
 one implementing this Protocol (the same legitimate seam as the LLM
-provider, ADR-0012).
+provider, ADR-0012); the network one is tested against local servers
+that speak real TLS (``core/tests/test_mail_transport.py``).
+
+The host is one a person typed, so the network connector resolves it once,
+goes only to a public address and verifies the server's certificate before
+the password is sent (``mail_transport``, ``outbound_http``).
 """
 
 from __future__ import annotations
@@ -15,14 +19,35 @@ import asyncio
 import datetime as dt
 import email
 import imaplib
-import smtplib
-from collections.abc import Callable
+import logging
+import ssl
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from email.message import EmailMessage as PyEmailMessage
 from email.utils import parsedate_to_datetime
 from typing import Protocol, runtime_checkable
 
+from mycelium_core.config import get_settings
+from mycelium_core.errors import DomainError
+from mycelium_core.i18n import MessageCode
+from mycelium_core.mail_transport import PinnedImap, PinnedSmtp, verified_tls_context
 from mycelium_core.models.email import EmailAccount, EmailProvider
+from mycelium_core.outbound_http import (
+    OutboundRefused,
+    Resolve,
+    resolve_public,
+    system_resolve,
+)
+
+_log = logging.getLogger("mycelium.email")
+
+# Socket timeout of every operation with an account's mail server (connect,
+# handshake, each read). Without one a server that stops answering holds a
+# thread of the process for as long as the kernel waits. The system mailer's
+# relay has a setting instead (``smtp_timeout_seconds``), because a deploy
+# names one relay; here the hosts are as many as the accounts.
+_TIMEOUT_SECONDS = 20.0
 
 
 @dataclass(frozen=True)
@@ -98,11 +123,45 @@ def _body_text(msg: email.message.Message) -> str | None:
 
 class ImapSmtpConnector:
     """Generic IMAP/SMTP, Gmail (XOAUTH2) and Proton Bridge. Blocking
-    stdlib calls are offloaded to a thread. Not exercised in CI."""
+    stdlib calls are offloaded to a thread.
 
-    def __init__(self, account: EmailAccount, secret: str) -> None:
+    ``allow_loopback`` is the deploy's to say (``Settings.local_deploy``),
+    never the account's: it is what lets a bridge on the same machine be
+    reached. ``resolve`` is the seam a test replaces."""
+
+    def __init__(
+        self,
+        account: EmailAccount,
+        secret: str,
+        *,
+        allow_loopback: bool = False,
+        resolve: Resolve = system_resolve,
+    ) -> None:
         self._a = account
         self._secret = secret
+        self._allow_loopback = allow_loopback
+        self._resolve = resolve
+
+    async def _addresses(self, host: str, port: int) -> list[str]:
+        try:
+            return await resolve_public(
+                host, port, resolve=self._resolve, allow_loopback=self._allow_loopback
+            )
+        except OutboundRefused as exc:
+            # The reason may name an internal address: for the log only.
+            _log.warning("mail server refused: %s", exc.reason)
+            raise DomainError(MessageCode.EMAIL_ADDRESS_REFUSED, host=host) from exc
+
+    @contextmanager
+    def _certificate_refusal_named(self, host: str) -> Iterator[None]:
+        """A certificate that does not verify, said as that: the caller sees
+        neither a generic failure nor OpenSSL's own words around it."""
+        try:
+            yield
+        except ssl.SSLCertVerificationError as exc:
+            raise DomainError(
+                MessageCode.EMAIL_CERTIFICATE_REFUSED, host=host, reason=exc.verify_message
+            ) from exc
 
     def _imap_login(self, imap: imaplib.IMAP4) -> None:
         if self._a.provider is EmailProvider.gmail:
@@ -113,11 +172,20 @@ class ImapSmtpConnector:
         else:
             imap.login(self._a.email_address, self._secret)
 
-    def _fetch_sync(self, limit: int) -> list[FetchedMessage]:
-        host = self._a.imap_host or ""
-        port = self._a.imap_port or 993
+    def _fetch_sync(
+        self, host: str, port: int, addresses: list[str], limit: int
+    ) -> list[FetchedMessage]:
         out: list[FetchedMessage] = []
-        with imaplib.IMAP4_SSL(host, port) as imap:
+        with (
+            self._certificate_refusal_named(host),
+            PinnedImap(
+                host,
+                port,
+                addresses=addresses,
+                ssl_context=verified_tls_context(trusted_pem=self._a.server_certificate),
+                timeout=_TIMEOUT_SECONDS,
+            ) as imap,
+        ):
             self._imap_login(imap)
             imap.select("INBOX")
             # Idempotency key = "UIDVALIDITY:UID", never sequence numbers:
@@ -165,7 +233,9 @@ class ImapSmtpConnector:
                 )
         return out
 
-    def _send_sync(self, message: OutgoingMessage) -> str:
+    def _send_sync(
+        self, host: str, port: int, addresses: list[str], message: OutgoingMessage
+    ) -> str:
         mime = PyEmailMessage()
         mime["From"] = self._a.email_address
         mime["To"] = ", ".join(message.to_addrs)
@@ -177,10 +247,11 @@ class ImapSmtpConnector:
         for k, v in message.headers.items():
             mime[k] = v
         mime.set_content(message.body_text)
-        host = self._a.smtp_host or ""
-        port = self._a.smtp_port or 587
-        with smtplib.SMTP(host, port) as smtp:
-            smtp.starttls()
+        with (
+            self._certificate_refusal_named(host),
+            PinnedSmtp(host, port, addresses=addresses, timeout=_TIMEOUT_SECONDS) as smtp,
+        ):
+            smtp.starttls(context=verified_tls_context(trusted_pem=self._a.server_certificate))
             if self._a.provider is EmailProvider.gmail:
                 smtp.auth(
                     "XOAUTH2",
@@ -192,10 +263,14 @@ class ImapSmtpConnector:
         return str(mime["Message-ID"] or "")
 
     async def fetch(self, *, limit: int = 50) -> list[FetchedMessage]:
-        return await asyncio.to_thread(self._fetch_sync, limit)
+        host, port = self._a.imap_host or "", self._a.imap_port or 993
+        addresses = await self._addresses(host, port)
+        return await asyncio.to_thread(self._fetch_sync, host, port, addresses, limit)
 
     async def send(self, message: OutgoingMessage) -> str:
-        return await asyncio.to_thread(self._send_sync, message)
+        host, port = self._a.smtp_host or "", self._a.smtp_port or 587
+        addresses = await self._addresses(host, port)
+        return await asyncio.to_thread(self._send_sync, host, port, addresses, message)
 
 
 _FactoryFn = Callable[[EmailAccount, str], EmailConnector]
@@ -221,5 +296,5 @@ def connector_for(account: EmailAccount, secret: str) -> EmailConnector:
         EmailProvider.proton_bridge,
         EmailProvider.gmail,
     ):
-        return ImapSmtpConnector(account, secret)
+        return ImapSmtpConnector(account, secret, allow_loopback=get_settings().local_deploy)
     raise ValueError(f"unsupported provider: {account.provider}")  # pragma: no cover
