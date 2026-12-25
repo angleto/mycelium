@@ -13,9 +13,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from urllib.parse import urlsplit
 
-import httpx
+from mycelium_core.ai_providers import Endpoint, LLMResult
 
-from mycelium_core.ai_providers import LLMResult
+#: The API requires an output cap; this one when the caller sets none.
+_DEFAULT_MAX_TOKENS = 1024
 
 
 class AnthropicLLM:
@@ -23,20 +24,18 @@ class AnthropicLLM:
 
     def __init__(
         self,
+        at: Endpoint,
         *,
-        api_key: str,
         model: str,
-        base_url: str = "https://api.anthropic.com",
         version: str = "2023-06-01",
-        max_tokens: int = 1024,
+        max_tokens: int | None = None,
         timeout: float = 60.0,
         provider_id: str | None = None,
     ) -> None:
-        self._api_key = api_key
+        self._at = at
         self._model = model
-        self._base_url = base_url.rstrip("/")
         self._version = version
-        self._max_tokens = max_tokens
+        self._max_tokens = max_tokens or _DEFAULT_MAX_TOKENS
         self._timeout = timeout
         self._provider_id = provider_id
 
@@ -51,7 +50,7 @@ class AnthropicLLM:
         likes."""
         if self._provider_id:
             return self._provider_id
-        official = urlsplit(self._base_url).hostname == "api.anthropic.com"
+        official = urlsplit(self._at.base_url).hostname == "api.anthropic.com"
         return "anthropic" if official else None
 
     async def complete(
@@ -65,12 +64,12 @@ class AnthropicLLM:
         if system:
             payload["system"] = system
         headers = {
-            "x-api-key": self._api_key,
+            "x-api-key": self._at.key,
             "anthropic-version": self._version,
             "content-type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=self._timeout) as cx:
-            r = await cx.post(f"{self._base_url}/v1/messages", json=payload, headers=headers)
+        async with self._at.client(timeout=self._timeout) as cx:
+            r = await cx.post(self._at.url("/v1/messages"), json=payload, headers=headers)
             r.raise_for_status()
             data = r.json()
         # ``content`` is a list of typed blocks; concatenate the text ones.

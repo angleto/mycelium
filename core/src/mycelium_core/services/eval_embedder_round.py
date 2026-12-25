@@ -61,6 +61,7 @@ from mycelium_core.embedder import EmbedResult, EmbedSide, HostedEmbedder, Local
 from mycelium_core.services.eval_baselines import PairedStat, SystemRun, paired_stats, paired_table
 from mycelium_core.services.eval_public_bench import BenchReport, InstanceScore
 from mycelium_core.services.eval_public_bench import system_run as bench_system_run
+from mycelium_core.services.provider_endpoint import endpoint
 
 #: Hosted endpoints a candidate may name. A closed set rather than a free
 #: string because an unrecognised provider must stop the round: the
@@ -321,9 +322,13 @@ def build_embedder(candidate: EmbedderCandidate) -> RoundEmbedder:
                 f"degrades it exactly as truncating a local one does, and just as silently."
             )
         return HostedEmbedder(
-            api_key=settings.scaleway_api_key,
+            endpoint(
+                own_key=None,
+                own_address=None,
+                platform_key=settings.scaleway_api_key,
+                platform_address=settings.scaleway_base_url,
+            ),
             model=candidate.model,
-            base_url=settings.scaleway_base_url,
             target_dim=EMBED_DIM,
             prefixes=candidate.prefixes,
         )

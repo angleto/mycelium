@@ -34,8 +34,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
 
-import httpx
-
+from mycelium_core.ai_providers import Endpoint
 from mycelium_core.config import get_settings
 from mycelium_core.embed_dims import EMBED_DIM
 
@@ -457,10 +456,9 @@ class HostedEmbedder:
 
     def __init__(
         self,
+        at: Endpoint,
         *,
-        api_key: str,
         model: str,
-        base_url: str,
         target_dim: int,
         timeout: float = 30.0,
         prefixes: Mapping[EmbedSide, str] | None = None,
@@ -472,9 +470,8 @@ class HostedEmbedder:
         the model was trained with is knowable only from its model card.
         Empty (the default) is a symmetric model, and is what every hosted
         provider configured so far is."""
-        self._api_key = api_key
+        self._at = at
         self._model = model
-        self._base_url = base_url.rstrip("/")
         self._target_dim = target_dim
         self._timeout = timeout
         self._prefixes = dict(prefixes or {})
@@ -511,10 +508,10 @@ class HostedEmbedder:
         return {"model": self._model, "input": input_, "dimensions": self._target_dim}
 
     async def _post(self, input_: object) -> Any:
-        headers = {"Authorization": f"Bearer {self._api_key}"}
-        async with httpx.AsyncClient(timeout=self._timeout) as cx:
+        headers = {"Authorization": f"Bearer {self._at.key}"}
+        async with self._at.client(timeout=self._timeout) as cx:
             r = await cx.post(
-                f"{self._base_url}/embeddings", json=self._payload(input_), headers=headers
+                self._at.url("/embeddings"), json=self._payload(input_), headers=headers
             )
             r.raise_for_status()
             return r.json()

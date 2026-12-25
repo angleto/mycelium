@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import uuid
 
-import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core.ai_providers import Endpoint
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret
 from mycelium_core.services.llm_resolver import get_org_llm_provider
@@ -66,11 +66,11 @@ CURATED_SCALEWAY_MODELS: tuple[str, ...] = (
 CURATED_SCALEWAY_EMBED_MODELS: tuple[str, ...] = ("qwen3-embedding-8b",)
 
 
-async def list_live_models(*, api_key: str, base_url: str) -> list[str]:
+async def list_live_models(at: Endpoint) -> list[str]:
     """Raw ``GET {base_url}/models`` -> the model id strings Scaleway serves."""
-    headers = {"Authorization": f"Bearer {api_key}"}
-    async with httpx.AsyncClient(timeout=15.0) as cx:
-        r = await cx.get(f"{base_url.rstrip('/')}/models", headers=headers)
+    headers = {"Authorization": f"Bearer {at.key}"}
+    async with at.client(timeout=15.0) as cx:
+        r = await cx.get(at.url("/models"), headers=headers)
         r.raise_for_status()
         data = r.json()
     rows = data.get("data") or []
@@ -96,7 +96,7 @@ async def available_models(session: AsyncSession, org_id: uuid.UUID) -> list[str
     )
     if not at.key:
         return list(CURATED_SCALEWAY_MODELS)
-    live = set(await list_live_models(api_key=at.key, base_url=at.base_url))
+    live = set(await list_live_models(at))
     return [m for m in CURATED_SCALEWAY_MODELS if m in live]
 
 
@@ -116,5 +116,5 @@ async def available_embedding_models(session: AsyncSession, org_id: uuid.UUID) -
     )
     if not at.key:
         return list(CURATED_SCALEWAY_EMBED_MODELS)
-    live = set(await list_live_models(api_key=at.key, base_url=at.base_url))
+    live = set(await list_live_models(at))
     return [m for m in CURATED_SCALEWAY_EMBED_MODELS if m in live]

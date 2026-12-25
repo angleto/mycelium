@@ -627,6 +627,8 @@ class MessageCode(enum.StrEnum):
     PROVIDER_MODEL_NOT_FOUND = "provider.model_not_found"
     PROVIDER_CHECK_FAILED = "provider.check_failed"
     PROVIDER_ADDRESS_NEEDS_KEY = "provider.address_needs_key"
+    PROVIDER_ADDRESS_NOT_PUBLIC = "provider.address_not_public"
+    PROVIDER_ADDRESS_NOT_A_BASE = "provider.address_not_a_base"
     PROVIDER_MODEL_NOT_PRICED = "provider.model_not_priced"
     PROVIDER_MODEL_WRONG_SIZE = "provider.model_wrong_size"
     # Worker-generated reminder text (localised per recipient, see
@@ -2566,6 +2568,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Enter the API key together with an address of your own: the key goes only "
             "to the address it was given for."
         ),
+        MessageCode.PROVIDER_ADDRESS_NOT_PUBLIC: (
+            "The address {address} cannot be used: a provider's address must be public, "
+            "and begin with https://"
+        ),
+        MessageCode.PROVIDER_ADDRESS_NOT_A_BASE: (
+            'A provider\'s address cannot hold a "?" or a "#": the path of each call is '
+            "added to its end"
+        ),
         MessageCode.REMINDER_TITLE: "Task due: {title}",
         MessageCode.REMINDER_DUE: "Due {when}",
         MessageCode.REMINDER_DUE_BEFORE: "Due {when} ({offset} before)",
@@ -3436,6 +3446,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.PROVIDER_ADDRESS_NEEDS_KEY: (
             "Inserisci la chiave API insieme a un indirizzo tuo: la chiave va solo "
             "all'indirizzo per cui è stata data."
+        ),
+        MessageCode.PROVIDER_ADDRESS_NOT_PUBLIC: (
+            "L'indirizzo {address} non si può usare: l'indirizzo di un fornitore dev'essere "
+            "pubblico e iniziare con https://"
+        ),
+        MessageCode.PROVIDER_ADDRESS_NOT_A_BASE: (
+            'L\'indirizzo di un fornitore non può contenere "?" né "#": il percorso di ogni '
+            "chiamata si aggiunge alla sua fine"
         ),
         MessageCode.REMINDER_TITLE: "Attività in scadenza: {title}",
         MessageCode.REMINDER_DUE: "In scadenza {when}",

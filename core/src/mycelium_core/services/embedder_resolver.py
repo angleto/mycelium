@@ -38,7 +38,11 @@ from mycelium_core.models.billing import CostBasis
 from mycelium_core.models.membership import Role
 from mycelium_core.models.org_embedder_provider import EmbedderProviderKind, OrgEmbedderProvider
 from mycelium_core.services import audit, provider_probe
-from mycelium_core.services.provider_endpoint import endpoint, require_key_with_address
+from mycelium_core.services.provider_endpoint import (
+    endpoint,
+    require_key_with_address,
+    require_public_address,
+)
 from mycelium_core.services.rbac import require_role
 
 # Default Scaleway embedding model (SHORT id, as ``/v1/models`` lists).
@@ -58,13 +62,17 @@ async def get_org_embedder_provider(
 
 
 def _build_scaleway_embedder(
-    *, key: str, model: str | None, base_url: str | None
+    *, own_key: str | None, own_address: str | None, model: str | None
 ) -> HostedEmbedder:
     settings = get_settings()
     return HostedEmbedder(
-        api_key=key,
+        endpoint(
+            own_key=own_key,
+            own_address=own_address,
+            platform_key=settings.scaleway_api_key,
+            platform_address=settings.scaleway_base_url,
+        ),
         model=model or _DEFAULT_SCALEWAY_EMBED_MODEL,
-        base_url=base_url or settings.scaleway_base_url,
         target_dim=EMBED_DIM_HOSTED,
     )
 
@@ -117,14 +125,9 @@ async def resolve_hosted_embedder(
     choice = effective_hosted_embedder(cfg, own_key=bool(own_key))
     if choice is None or cfg is None:
         return None
-    settings = get_settings()
-    at = endpoint(
-        own_key=own_key,
-        own_address=cfg.base_url,
-        platform_key=settings.scaleway_api_key,
-        platform_address=settings.scaleway_base_url,
+    embedder = _build_scaleway_embedder(
+        own_key=own_key, own_address=cfg.base_url, model=choice.model
     )
-    embedder = _build_scaleway_embedder(key=at.key, model=choice.model, base_url=at.base_url)
     return embedder, choice.basis
 
 
@@ -137,7 +140,7 @@ async def _probe_embedder_key(
     failure raises; ``provider_probe`` says which."""
     try:
         if kind == EmbedderProviderKind.scaleway:
-            embedder = _build_scaleway_embedder(key=key, model=model, base_url=base_url)
+            embedder = _build_scaleway_embedder(own_key=key, own_address=base_url, model=model)
             res = await embedder.embed("ping", side=EmbedSide.document)
             if len(res.vector) != EMBED_DIM_HOSTED:
                 raise DomainError(
@@ -166,6 +169,8 @@ async def set_org_embedder_provider(
     """Admin: select the org's hosted embedder. ``api_key`` semantics on
     update: ``None`` leaves the stored key untouched, ``""`` clears it
     (back to our-key/local), a value (re)encrypts and stores it (BYOK).
+    ``base_url`` is an address of the workspace's own: with its key, and on
+    the public internet (``provider_endpoint``).
     A NEW key is fail-closed probed (must emit the hosted dim) unless
     ``validate_key=False``."""
     await require_role(session, org_id, actor_id, Role.admin)
@@ -181,6 +186,7 @@ async def set_org_embedder_provider(
         stored_address=existing.base_url if existing else None,
         has_stored_key=bool(existing and existing.api_key_ciphertext),
     )
+    await require_public_address(base_url)
     if validate_key and api_key and kind != EmbedderProviderKind.local:
         await _probe_embedder_key(kind, key=api_key, model=model, base_url=base_url)
 
