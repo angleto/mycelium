@@ -1072,6 +1072,24 @@ def test_no_secret_is_printed_whatever_the_server_does(
     assert PASSWORD not in output
 
 
+@pytest.mark.parametrize("path", ["/api", "/", ""])
+def test_the_fix_for_an_address_with_a_user_in_it_repairs_it(
+    path: str, machine: Path, hub: str
+) -> None:
+    """Seen failing on 43441f6e: with no path the fix asked to escape a
+    password that needed none, and with one it was to sign in again, which
+    changed nothing."""
+    _login(machine, f"http://me:{PASSWORD}@{hub}{path}")
+    code, output = _ask(["doctor"])
+    said = " ".join(output.split())
+    assert code == 1
+    assert "take out the user and the password" in said
+    assert "report it" not in said
+    _login(machine, f"http://{hub}/api")
+    _, output = _ask(["doctor"])
+    assert "take out the user" not in " ".join(output.split())
+
+
 @pytest.mark.parametrize("argv", ASKED)
 def test_a_password_with_a_slash_in_it_is_not_printed(argv: list[str], machine: Path) -> None:
     """Written without escaping, digits and then a slash read as a port and a

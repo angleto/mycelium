@@ -61,6 +61,9 @@ def test_an_address_is_shown_without_its_query() -> None:
 @pytest.mark.parametrize(
     "base_url",
     [
+        "http://me:hunter2@host.example/api",
+        "http://me:hunter2@host.example",
+        "http://hunter2@host.example/api",
         "http://me:12/hunter2@host.example/api",
         "http://me:12?hunter2@host.example/api",
         "http://me:12#hunter2@host.example/api",
@@ -69,13 +72,15 @@ def test_an_address_is_shown_without_its_query() -> None:
         "http://host.example/x@hunter2/api",
     ],
 )
-def test_an_address_that_leaves_the_server_in_doubt_is_not_shown(base_url: str) -> None:
-    """An ``@`` after the host's part may close a user and a password written
-    without escaping. Seen failing on b1a072a4: each was taken for an
-    address, and shown with what it held before a ``?`` or a ``#``."""
+def test_an_address_with_a_user_in_it_is_refused_and_not_shown(base_url: str) -> None:
+    """Seen failing on b1a072a4, where one whose password was not escaped was
+    taken for an address and shown with what it held before a ``?`` or a
+    ``#``, and on 43441f6e, where one with a user was taken and the server
+    then answered 401: the token was never sent."""
     with pytest.raises(CLIError) as refused:
         http.address(base_url)
     assert "hunter2" not in f"{refused.value} {refused.value.hint}"
+    assert "take out the user and the password" in str(refused.value.hint)
 
 
 def test_a_refusal_is_shown_in_a_few_lines() -> None:

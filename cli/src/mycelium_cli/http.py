@@ -65,24 +65,26 @@ _REFUSAL_CHARS = 300
 
 
 def address(base_url: str | httpx.URL) -> str:
-    """The server's address as it may be shown, without the user, the
-    password and the query a URL can carry; Unreachable when it is not the
-    address of a web server, or leaves in doubt which server.
+    """The server's address as it may be shown, without the query a URL can
+    carry; Unreachable when it is not the address of a web server, or has an
+    ``@`` in it.
 
-    A password holds a ``/``, a ``?`` or a ``#`` only escaped. Written as it
-    is, it ends the host's part there: ``http://me:12/rest@host/api`` is the
-    server ``me``, port 12, and a path with the rest of the password in it.
-    So an ``@`` after that part is refused, neither shown nor sent a token."""
+    An ``@`` closes a user and a password, and no address with those in it
+    can work: httpx signs the request with them in place of the token, seen
+    on 0.28.1 as ``Basic`` where ``Bearer`` was set. Nor does it always say
+    which server it is: ``http://me:12/rest@host/api`` is the server ``me``,
+    port 12, and a path with the rest of the password in it. So it is
+    refused, neither shown nor sent a token."""
     try:
         url = httpx.URL(base_url)
     except httpx.InvalidURL:
         url = httpx.URL("")
-    *_, after = re.split(r"[/?#]", str(base_url).partition("://")[2], maxsplit=1)
-    if "@" in after:
+    if "@" in str(base_url):
         raise Unreachable(
-            "base_url does not say which server it is: it has an @ after the server's name",
-            hint=f"in {config_path()} write a / of the password as %2F, a ? as %3F, a # as %23, "
-            "and an @ of the path as %40",
+            "base_url has an @ in it, and a server is not reached with a user or a password "
+            "in its address: the CLI signs in with its token",
+            hint=f"in {config_path()} take out the user and the password, all that is between "
+            "the :// and the @; an @ that belongs to the path is written %40",
         )
     if url.scheme not in ("http", "https") or not url.host:
         raise Unreachable(
@@ -90,7 +92,7 @@ def address(base_url: str | httpx.URL) -> str:
             hint=f"write the API's address in {config_path()}: "
             "it starts with https:// and ends in /api",
         )
-    return str(url.copy_with(userinfo=b"", query=None, fragment=None)).rstrip("/")
+    return str(url.copy_with(query=None, fragment=None)).rstrip("/")
 
 
 class Client(httpx.Client):
