@@ -21,6 +21,7 @@ import pytest
 from _fake_embedder import FakeEmbedder
 
 import mycelium_mcp.gateway as gw
+from mycelium_core.build_identity import build_identity
 from mycelium_core.embedder import set_embedder_override
 from mycelium_core.mcp_scopes import DEFAULT_SCOPES, HUMAN_ONLY, SCOPE_CATALOG, VALID_SCOPE_KEYS
 from mycelium_mcp.gateway import describe_tools, execute_tool, gateway, search_tools
@@ -415,10 +416,14 @@ async def test_execute_tool_denies_before_argument_validation() -> None:
 
 
 async def test_execute_tool_allows_meta_under_a_restrictive_scope() -> None:
+    """``ping`` answers under a scope that refuses everything else. Its answer is
+    read from where it is composed: written here too, it was wrong as soon as it
+    changed, with the permission right (task 12dde8a5)."""
     tok = _PRINCIPAL_SCOPE.set([])
     try:
-        res = await execute_tool(name="ping", arguments={})
-        assert isinstance(res, str) and res.startswith("mycelium-core")
+        refused = await execute_tool(name="list_tasks", arguments={})
+        assert refused["error"]["code"] == "mcp.scope_denied"
+        assert await execute_tool(name="ping", arguments={}) == build_identity().sentence()
     finally:
         _PRINCIPAL_SCOPE.reset(tok)
 
