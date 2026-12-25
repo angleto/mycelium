@@ -183,6 +183,10 @@ async def test_run_eval_threads_rerank_score_floor(
             )
         ).scalar_one()
     cases = [GoldCase(query=token, expected=frozenset({gold}))]
+    # Room for all of them: a note has two blobs, its text's and its title's,
+    # and here they all tie, so with room for ten of the twelve the gold one was
+    # left out by the draw of its id (4 runs of 22, and CI run 51752984845).
+    k = 2 * len(note_ids)
 
     # run_eval has no per-call rerank flag: the stage is added only when the
     # reranker is enabled workspace-wide, so flip the env for this test.
@@ -192,13 +196,13 @@ async def test_run_eval_threads_rerank_score_floor(
     try:
         async with tenant_session(str(org), str(user)) as s:
             hi = await eval_offline.run_eval(
-                s, org_id=org, actor_id=user, cases=cases, k=10, grader_min_rerank_score=0.9
+                s, org_id=org, actor_id=user, cases=cases, k=k, grader_min_rerank_score=0.9
             )
         assert hi.recall_at_k == 0.0
         assert hi.abstained_cases == 1
         async with tenant_session(str(org), str(user)) as s:
             lo = await eval_offline.run_eval(
-                s, org_id=org, actor_id=user, cases=cases, k=10, grader_min_rerank_score=0.1
+                s, org_id=org, actor_id=user, cases=cases, k=k, grader_min_rerank_score=0.1
             )
         assert lo.recall_at_k == 1.0
         assert lo.abstained_cases == 0
