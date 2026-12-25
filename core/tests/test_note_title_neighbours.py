@@ -440,14 +440,15 @@ async def test_the_retention_leaves_what_a_purge_holds(monkeypatch: pytest.Monke
         await s.execute(update(Task).where(Task.id == tid).values(deleted_at=func.now()))
     await _archive(ids, project)
     held, go = asyncio.Event(), asyncio.Event()
-    real = taxonomy._purge_attachment_blobs_for
+    real = trash.purge_rows
 
     async def slow(session: AsyncSession, **rows: list[uuid.UUID]) -> None:
+        if not held.is_set():  # the purge, with its rows held and not yet deleted
+            held.set()
+            await go.wait()
         await real(session, **rows)
-        held.set()
-        await go.wait()
 
-    monkeypatch.setattr(taxonomy, "_purge_attachment_blobs_for", slow)
+    monkeypatch.setattr(trash, "purge_rows", slow)
 
     async def purge() -> None:
         async with tenant_session(str(ids[0]), str(ids[1])) as s:
