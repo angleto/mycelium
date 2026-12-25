@@ -43,8 +43,8 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from mcp.types import TextContent
 
-from mycelium_core import __version__
 from mycelium_core import operations as ops
+from mycelium_core.build_identity import build_identity
 from mycelium_core.db import tenant_session
 from mycelium_core.embedder import (
     EmbedSide,
@@ -890,8 +890,8 @@ def _prune_schema(node: Any) -> Any:
 
 @gateway.tool()
 def ping() -> str:
-    """Liveness probe; returns the mycelium-core version."""
-    return f"mycelium-core {__version__}"
+    """Liveness probe; says which build answers: version, commit, build time."""
+    return build_identity().sentence()
 
 
 async def search_tools(

@@ -24,7 +24,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core import __version__, text_window
+from mycelium_core import text_window
+from mycelium_core.build_identity import build_identity
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.embedder import embedder_available
 from mycelium_core.errors import (
@@ -511,8 +512,8 @@ def scope_refusal(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any] |
 
 @mcp.tool()
 def ping() -> str:
-    """Liveness probe; returns the mycelium-core version."""
-    return f"mycelium-core {__version__}"
+    """Liveness probe; says which build answers: version, commit, build time."""
+    return build_identity().sentence()
 
 
 _OVERVIEW = (

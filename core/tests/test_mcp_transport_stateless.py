@@ -24,6 +24,7 @@ import uuid
 import anyio
 from httpx import ASGITransport, AsyncClient
 
+from mycelium_core.build_identity import build_identity
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.services import agent_tokens as svc
 from mycelium_core.services.auth import signup
@@ -77,7 +78,7 @@ async def test_standalone_tool_call_needs_no_session() -> None:
             assert resp.status_code == 200, resp.text
             # stateless: the server tracks no session, so it never issues an id.
             assert "mcp-session-id" not in {k.lower() for k in resp.headers}
-            assert "mycelium-core" in resp.text  # the ping result, spliced into SSE
+            assert build_identity().sentence() in resp.text  # the ping result, in SSE
 
             bad = await c.post(
                 "/",

@@ -564,7 +564,7 @@ over-fetch the org table and filter in its head.
 | `list_dependencies` | List task dependencies, newest first, optionally only those touching a |
 | `list_issuer_profiles` | List the workspace's issuer profiles (the cedente VAT subjects) so an |
 | `list_time_entries` | List time entries, newest first, each with its ``memo`` (the free-text |
-| `ping` | Liveness probe; returns the mycelium-core version. |
+| `ping` | Liveness probe; says which build answers: version, commit, build time. |
 | `read_text` | Read on in a long text that an answer cut: a task's description, a |
 | `reopen_annotation` | Reopen a resolved comment thread. |
 | `set_issuer_profile` | Create-or-update the default issuer profile, the invoice |
