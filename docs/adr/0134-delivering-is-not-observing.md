@@ -1,7 +1,9 @@
 # ADR-0134: Delivering is not observing
 
-Status: Proposed (2026-12-25, task b4009abd). One point waits for the person:
-the licence of the extracted package (decision 10).
+Status: Accepted (2026-12-25, task b4009abd; proposed the same day). Two points
+were Angelo's and he decided both that day: the figures taken on a loaded
+machine (see the Context) and the licence of the extracted package (decision
+10). Not built yet: tasks 538a8baa and f6e49cfa wait for it.
 Amends: [0078](0078-a-session-is-what-a-person-steers.md) (its promise never to
 fail the session covers observation only, and the hooks may now deliver),
 [0119](0119-a-rule-restarts-a-session-at-a-successful-boundary.md) (its hook at
@@ -71,10 +73,9 @@ task and should go on from there.
 
 What one event with nothing to say costs, in processor time (user and system).
 40 rounds, each case once per round in shuffled order, 25 December 2026, the CLI
-at 983e654b on CPython 3.12, 8 cores, load average 85 to 110. The machine was
-never idle, so the figures are to be taken again on an idle one; the comparisons
-are paired within a round. The deliverer is a prototype that reads a bundle of
-244 KB and the reader's ledger, and finds that nothing is due.
+at 983e654b on CPython 3.12, 8 cores, load average 85 to 110. The deliverer is a
+prototype that reads a bundle of 244 KB and the reader's ledger, and finds that
+nothing is due.
 
 | Case | median, ms | p10 to p90 |
 |---|---|---|
@@ -87,6 +88,13 @@ are paired within a round. The deliverer is a prototype that reads a bundle of
 | one process that loads the observer only when the state changed | 75 | 61 to 83 |
 | *second run, load 72 to 92:* the same one process | 72 | 70 to 74 |
 | two processes, in parallel, the observer also asking before it loads | 115 | 113 to 118 |
+
+These are the figures of a loaded machine and say nothing of an idle one. The
+decision does not rest on them but on the comparison, paired within each round.
+One process cost less than two in 40 rounds of 40 where both ask before they
+load the observer (72 ms against 115), and in 37 of 40 with the code as it is
+(224 against 280). Angelo accepted figures taken under load on 25 December 2026
+(comment 32112551 on task b4009abd).
 
 The observer's cost is what it imports before it can say that nothing changed:
 `importlib.metadata`, read for a version number, is 35 ms of it. The last three
@@ -414,28 +422,39 @@ anything to say.
     no behaviour; the new events come after it. When the engine delivers, the
     handbook's copy of the wire formats is deleted, not kept as a consumer.
 
-    **The licence is open, and it is the person's.** What the decision has to be
-    taken knowing:
+    **The package is AGPL-3.0-or-later now, and passes to Apache-2.0 when
+    someone outside needs it.** Angelo decided it on 25 December 2026, in the
+    chat of the session that coordinates this work, and an agent recorded it the
+    same day in comment 42c7941f on task b4009abd. It means that:
 
-    - this code is AGPL-3.0-or-later, in a public repository, with an
-      attribution term under section 7(b) and a commercial licence on offer;
+    - the package is a member of this workspace under this repository's licence,
+      with the same attribution term under section 7(b) and the same commercial
+      licence on offer as the rest;
+    - it is not published on its own;
+    - the question opens again when someone outside this project would use it.
+      Passing to Apache-2.0 is then a new decision of his, and does not follow
+      from this one by itself.
+
+    It changes what the design of the delivery had decided on 22 December,
+    Apache-2.0 from the start (note 6cb93d13, section 15), before it was known
+    that this code was already under the AGPL. The facts it was taken on, with the
+    counts behind them:
+
+    - the code is AGPL-3.0-or-later in a public repository, and no user of it
+      outside the project is known;
     - `git log` over `agent_host.py`, `session_hook.py`, `hook_entry.py` and
-      `hosts/` names one author, Angelo Leto, on all 27 commits, and `git blame`
-      gives the same author every line. That is what git records and not proof
-      of sole authorship: none of this repository's 1,429 commits carries a
-      co-author trailer, so its absence on these says nothing;
+      `hosts/` names one author, Angelo Leto, on all 27 commits up to 983e654b,
+      and `git blame` gives the same author every line. That is what git records
+      and not proof of sole authorship: none of the 1,428 commits up to there
+      carries a co-author trailer, so its absence on these says nothing. The
+      contributor agreement (`CLA.md`, section 2) lets the maintainer license
+      the contributions of others under other terms too;
     - the detection of touched files and part of the wire formats come from the
-      handbook, whose repository is private and grants no licence at all: moving
-      them here is a second licensing act, under either licence. The same single
+      handbook, whose repository is private and grants no licence at all, so
+      moving them here makes them public under either licence. The same single
       author, on all 16 commits of the three files;
-    - Apache-2.0 lets others build closed products on the package and drops the
-      section 7(b) attribution for it; a copy once published under it stays so.
-      An AGPL program may depend on an Apache-2.0 package; the reverse would
-      bring the AGPL with it.
-
-    > Confirmation of the person: **not given yet.** Until it is written here,
-    > with its date and place, the package is a workspace member under this
-    > repository's licence, and is not published on its own.
+    - the package can pass from the AGPL to Apache-2.0 later, while a copy once
+      published under Apache-2.0 stays so.
 
 11. **The start text's limit is per text, not shared.** Measured on Claude Code
     2.1.358 in a throwaway project: three `SessionStart` hooks of 9,900
@@ -639,6 +658,14 @@ that it stays so.
 - **Growing the contract inside `mycelium_cli` and extracting it later.** See
   decision 10: the second consumer exists, and what is written before the move
   is moved.
+- **Apache-2.0 for the package from the start.** Not taken now, and to be
+  weighed again when the question opens (decision 10). For it: another program
+  could import the library without taking on the AGPL, a closed one included,
+  and an AGPL program may depend on an Apache-2.0 package, while the reverse
+  would bring the AGPL with it. Against it: nobody outside is known to want it;
+  the package would lose the attribution of section 7(b) and what the commercial
+  licence is offered for; and it cannot be taken back from the copies already
+  published, while waiting closes nothing.
 - **Blocking when the deliverer fails.** See decision 7.
 
 ## What this does not cover

@@ -26,8 +26,8 @@ Since 2026-12-22 the service that runs a session is what its opener declares
 (key, name, capabilities), no longer a closed type.
 [ADR-0127](0127-a-session-is-told-at-its-start-what-there-is-to-do.md) has the
 start hook carry, beside the join key, what the server composes for the start.
-[ADR-0134](0134-delivering-is-not-observing.md) (proposed 2026-12-25) keeps the
-promise that a hook never fails the session for observing only, and lets the
+[ADR-0134](0134-delivering-is-not-observing.md) (accepted 2026-12-25, not built yet) keeps
+the promise that a hook never fails the session for observing only, and lets the
 hooks deliver text to the model and refuse a call; see the last amendment.
 
 ## Context
@@ -167,7 +167,7 @@ every other hook is `async` and makes nobody wait. The hook never fails the
 session it observes: every error goes to a log in the state directory and the
 exit code is 0, because an observer that can break what it observes is worse
 than none. (Since ADR-0119 one hook on `Stop` is synchronous too; which
-hooks the session waits for is ADR-0134's decision 4, once that is accepted.)
+hooks the session waits for is ADR-0134's decision 4, once that is built.)
 
 The hook is cheap when there is nothing to say. Measured 2026-11-26: the full
 CLI takes 0.7 to 0.9 s to start (importing the HTTP client alone takes most of
@@ -539,11 +539,10 @@ applies for Claude Code).
   `session/load`, and `session/resume`, and refuses unstable v2 `quota/status`
   with `-32601 Method not found`.
 
-## Amendment (2026-12-25, task b4009abd, proposed): this record observes, and delivering has its own
+## Amendment (2026-12-25, task b4009abd): this record observes, and delivering has its own
 
-[ADR-0134](0134-delivering-is-not-observing.md) is the record. It is proposed, and
-until it is accepted and built this one describes what runs. What it changes
-here:
+[ADR-0134](0134-delivering-is-not-observing.md) is the record. It is accepted, and
+until it is built this one describes what runs. What it changes here:
 
 - "The hook never fails the session it observes" stays true of observing. So does
   "makes nobody wait", between the two ends of a session: at its start and at its
@@ -560,5 +559,4 @@ here:
   subagent compacts, with the subagent's `agent_id` in the payload, and the hook
   of this record answers with the parent session's start text: 52 of 55
   compactions of subagents on one machine, 24 and 25 December 2026. That is a
-  defect of the code today, whatever becomes of ADR-0134, and task 9f8c986d
-  corrects it.
+  defect of the code today, apart from ADR-0134, and task 9f8c986d corrects it.

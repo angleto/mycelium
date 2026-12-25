@@ -19,8 +19,8 @@ who opened it. Relates to [ADR-0063](0063-possession-is-not-state.md)
 (the worker stamped on every write, which is how a handoff is verified) and
 [ADR-0080](0080-a-session-the-machine-lost-is-reopened-by-its-id.md) (a
 session stays resumable by its id). [ADR-0134](0134-delivering-is-not-observing.md)
-(proposed 2026-12-25) would have the hook on `Stop` answer through the host's
-adapter; what it asks the server and when does not change.
+(accepted 2026-12-25, not built yet) has the hook on `Stop` answer through the
+host's adapter; what it asks the server and when does not change.
 
 This record decides when a rule, and not the person, may end a coding-agent
 session's conversation and start the next one in its place: the boundary it

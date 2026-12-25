@@ -18,9 +18,9 @@ run through `start_run`) and [ADR-0028](0028-identity-first-addressing.md)
 check), [ADR-0083](0083-agent-time-runs-beside-the-persons-and-is-billed-elapsed.md)
 (an agent's time), [ADR-0117](0117-stdio-is-a-client-of-the-server.md)
 (proposed: a process that is not the server holds no database credential).
-[ADR-0134](0134-delivering-is-not-observing.md) (proposed 2026-12-25) would add
-what an agent does with its tools to the events a driver says, and says who
-hands the model its texts in a session that is driven.
+[ADR-0134](0134-delivering-is-not-observing.md) (accepted 2026-12-25, not
+built yet) adds what an agent does with its tools to the events a driver says,
+and says who hands the model its texts in a session that is driven.
 
 This record decides where an agent's work on a task runs: in an executor that
 is a client of the hub, with an identity of its own, never in a process of the
