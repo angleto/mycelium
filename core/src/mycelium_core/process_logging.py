@@ -36,10 +36,10 @@ webhook a person registers may hold its own secret there. Read in production on
 
 What it does not cover, of a database error: a copy of its text cut short, or
 written when the exception is no longer at hand (none of our lines does either:
-the two that write a text kept from before, of the mail and the calendar, keep
-that of a network call); the text of an error raised over it that quotes the
-value by itself; what Python prints past the log, from a thread, a destructor or
-a line whose arguments do not fit it; the jobs that never call
+those that write a text kept from before, of the mail, the calendar and the
+notifications, keep that of a network call); the text of an error raised over it
+that quotes the value by itself; what Python prints past the log, from a thread,
+a destructor or a line whose arguments do not fit it; the jobs that never call
 :func:`configure`, the migrations first; and the log of PostgreSQL itself, which
 writes the same DETAIL and is set where the server is.
 
