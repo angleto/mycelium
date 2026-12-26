@@ -84,7 +84,8 @@ What is kept and what is lost, against the in-process server:
 | instructions | the whole text | only the parts naming tools the scope permits |
 | `tools/list` | filtered by scope | filtered by scope, on the server |
 | scope refusal, token refusal | structured envelope | the same envelope, from the server |
-| a tool's own failure | `isError` with the message | the same, from the server |
+| a refusal the tool raised | `isError` with the message | the same, from the server |
+| an error nobody handled | `isError` with the text of the exception | `isError` with the code `internal` and a correlation id, from the server, which logs it (task bc8fb35b) |
 | a revoked token | refused on the next call | refused on the next call (`401`, as a JSON-RPC error) |
 | server-initiated messages | none used | none: the endpoint answers in JSON, one message per call |
 | works without the server | yes, against a database | no: the server must be reachable |

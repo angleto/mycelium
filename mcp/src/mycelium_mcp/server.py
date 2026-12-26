@@ -4972,8 +4972,8 @@ async def stop_timer(
 async def add_time_entry(
     token: str,
     org_id: str,
+    started_at: str,
     task_id: str | None = None,
-    started_at: str = "",
     ended_at: str | None = None,
     duration_seconds: int | None = None,
     billable: bool | None = None,

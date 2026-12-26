@@ -1022,7 +1022,9 @@ async def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> An
     - a domain/validation failure -> ``{"error": {"code", "detail", "params"}}``
       mirroring the HTTP adapter's envelope: ``code`` is the stable
       ``MessageCode`` (e.g. ``note.link.kind_invalid``) and ``params``
-      carries the constraint context (valid values, limits)."""
+      carries the constraint context (valid values, limits).
+    - a fault of the server -> ``{"error": {"code": "internal", "detail",
+      "correlation_id"}}``: the server's log has the cause under that id"""
     tool = _registry._tool_manager.get_tool(name)
     if tool is None:
         if name in _own_tools():

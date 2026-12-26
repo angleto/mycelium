@@ -58,7 +58,10 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.tools.base import Tool
 from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
+from mcp.types import Tool as MCPTool
 from pydantic import ValidationError
+
+from mycelium_mcp.unexpected import shielded
 
 #: The code every argument-shape refusal carries, on both levels and both
 #: transports. It is the one ``execute_tool`` already returned for a missing
@@ -596,10 +599,15 @@ class ClosedArgsFastMCP(FastMCP):
         )
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        refusal = self.argument_refusal(name, arguments or {})
-        if refusal is not None:
-            raise ToolError(refusal_text(refusal))
-        return await super().call_tool(name, arguments)
+        with shielded(f"tool={name!r}", arguments):
+            refusal = self.argument_refusal(name, arguments or {})
+            if refusal is not None:
+                raise ToolError(refusal_text(refusal))
+            return await super().call_tool(name, arguments)
+
+    async def list_tools(self) -> list[MCPTool]:
+        with shielded("tools/list"):
+            return await super().list_tools()
 
 
 __all__ = [

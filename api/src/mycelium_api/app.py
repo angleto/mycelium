@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -107,6 +107,7 @@ from mycelium_core.readiness import not_ready_because
 from mycelium_core.schema_revision import verify_schema_revision
 from mycelium_core.services.mailer import build_system_mailer, set_mailer
 from mycelium_core.services.notification_sender import build_notification_sender
+from mycelium_core.unhandled import internal_error
 
 _STATUS: dict[type[DomainError], int] = {
     AuthError: 401,
@@ -156,19 +157,12 @@ def _make_handler(
     status: int,
 ) -> Callable[[Request, Exception], Awaitable[Response]]:
     async def handler(request: Request, exc: Exception) -> Response:
-        correlation_id = correlation.current(request)
-        if isinstance(exc, DomainError):
-            body = _error_body(request, exc)
-        else:
-            body = {
-                "code": "internal",
-                "detail": "internal error",
-                "correlation_id": correlation_id,
-            }
+        # Registered for the classes of ``_STATUS`` alone.
+        body = _error_body(request, cast(DomainError, exc))
         return JSONResponse(
             status_code=status,
             content=body,
-            headers={correlation.HEADER: correlation_id},
+            headers={correlation.HEADER: body["correlation_id"]},
         )
 
     return handler
@@ -179,28 +173,20 @@ async def _unhandled(request: Request, exc: Exception) -> Response:
     envelope every other failure uses -- one error model, or a client
     ends up with a branch per surface.
 
-    The two halves of the rule are visible in one function: the internal
-    detail goes to the LOG, under the identifier the caller is shown, and
-    nothing about the exception goes into the response. Before this
-    existed the caller got Starlette's bare "Internal Server Error" with
+    The rule is ``internal_error``'s, which the MCP surface answers with too:
+    the internal detail goes to the LOG, under the identifier the caller is
+    shown, and nothing about the exception goes into the response. Before
+    this existed the caller got Starlette's bare "Internal Server Error" with
     nothing to quote, which is the failure that makes a user describe an
     error instead of reporting it."""
     correlation_id = correlation.current(request)
-    logging.getLogger(__name__).exception(
-        "unhandled error correlation_id=%s method=%s path=%s",
-        correlation_id,
-        request.method,
-        request.url.path,
+    body = internal_error(
+        exc,
+        correlation_id=correlation_id,
+        log=logging.getLogger(__name__),
+        where=f"method={request.method} path={request.url.path}",
     )
-    return JSONResponse(
-        status_code=500,
-        content={
-            "code": "internal",
-            "detail": "internal error",
-            "correlation_id": correlation_id,
-        },
-        headers={correlation.HEADER: correlation_id},
-    )
+    return JSONResponse(status_code=500, content=body, headers={correlation.HEADER: correlation_id})
 
 
 class _McpExactPath:
@@ -387,11 +373,14 @@ def create_app() -> FastAPI:
     app.add_exception_handler(RequestValidationError, invalid_request)
     app.add_exception_handler(Exception, _unhandled)
 
+    app.add_middleware(_McpExactPath)
     # Outermost of the user middleware, so the identifier exists before
     # anything else can fail and every response carries it back. Raw
     # ASGI: a BaseHTTPMiddleware would buffer the streaming endpoints.
+    # Around ``_McpExactPath`` too, which goes on with a copy of the scope: set
+    # on the copy, the identifier was not the one ``_unhandled`` logged for
+    # ``/mcp`` (task bc8fb35b).
     app.add_middleware(correlation.CorrelationMiddleware)
-    app.add_middleware(_McpExactPath)
 
     # Cross-origin SPA (production serves the SPA and the API on
     # different hosts: mycelium.xeno.garden vs api.mycelium.xeno.garden). Enabled

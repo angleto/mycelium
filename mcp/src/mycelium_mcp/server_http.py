@@ -76,6 +76,7 @@ from mycelium_mcp.server import (
     scope_refusal,
 )
 from mycelium_mcp.server import mcp as _registry
+from mycelium_mcp.unexpected import shielded
 from mycelium_mcp.worker_arg import Registry
 
 #: Where the registry is served, below the ``/mcp`` mount.
@@ -216,14 +217,19 @@ class RegistryView(Server):
         return options.model_copy(update={"instructions": registry_instructions(_scope_permits)})
 
     async def _list(self) -> list[Tool]:
-        tools = await self._registry.list_tools()
-        return [
-            t.model_copy(update={"inputSchema": _without_auth(t.inputSchema)})
-            for t in tools
-            if _scope_permits(t.name)
-        ]
+        with shielded("tools/list"):
+            tools = await self._registry.list_tools()
+            return [
+                t.model_copy(update={"inputSchema": _without_auth(t.inputSchema)})
+                for t in tools
+                if _scope_permits(t.name)
+            ]
 
     async def _call(self, name: str, arguments: dict[str, Any]) -> Any:
+        with shielded(f"tool={name!r}", arguments):
+            return await self._gated(name, arguments)
+
+    async def _gated(self, name: str, arguments: dict[str, Any]) -> Any:
         if any(arguments.get(p) for p in AUTH_PARAMS):
             # A model passing a token, as stdio's tools used to ask, most
             # likely the person's: it never authenticates, and the refusal

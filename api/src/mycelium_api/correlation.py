@@ -33,12 +33,13 @@ alone.
 from __future__ import annotations
 
 import re
-import uuid
 from collections.abc import Iterable
 from typing import Any
 
-from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from mycelium_core.unhandled import correlation_id as current
+from mycelium_core.unhandled import mint
 
 HEADER = "X-Correlation-Id"
 _HEADER_BYTES = HEADER.lower().encode("latin-1")
@@ -49,24 +50,12 @@ _HEADER_BYTES = HEADER.lower().encode("latin-1")
 _ACCEPTABLE = re.compile(r"\A[A-Za-z0-9._-]{8,64}\Z")
 
 
-def mint() -> str:
-    return uuid.uuid4().hex
-
-
 def adopt(raw: str | None) -> str:
     """The caller's identifier if it is safe to write into a log, else a
     fresh one."""
     if raw is not None and _ACCEPTABLE.match(raw):
         return raw
     return mint()
-
-
-def current(request: Request) -> str:
-    """The identifier for this request. Falls back to a fresh value so a
-    handler reached outside the middleware -- a unit test calling it
-    directly -- gets a string rather than an AttributeError."""
-    existing = getattr(request.state, "correlation_id", None)
-    return existing if isinstance(existing, str) else mint()
 
 
 def _inbound(scope: Scope) -> str | None:
@@ -109,3 +98,6 @@ class CorrelationMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_header)
+
+
+__all__ = ["HEADER", "CorrelationMiddleware", "adopt", "current", "mint"]
