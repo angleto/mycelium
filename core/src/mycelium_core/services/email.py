@@ -70,6 +70,18 @@ _ACCOUNT_UPDATABLE = frozenset(
     }
 )
 
+#: Where the secret of an account is sent, and what says it got there.
+_SERVER_FIELDS = ("imap_host", "imap_port", "smtp_host", "smtp_port", "server_certificate")
+
+#: The servers a Google token is for.
+_GOOGLE_SERVER: dict[str, Any] = {
+    "imap_host": "imap.gmail.com",
+    "imap_port": 993,
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": 587,
+    "server_certificate": None,
+}
+
 # Memory-ingest constants (task 2a901dee, ADR-0023 + memory channel).
 # The BlobSource (source_kind, source_id) IS the idempotency map
 # email_message -> blob, so no separate mapping table is needed.
@@ -170,6 +182,69 @@ async def create_account(
     return account
 
 
+async def connect_google(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    email_address: str,
+    refresh_token: str,
+) -> None:
+    """Store the token Google gave for an address, on the account the workspace
+    has for it or on a new one. Google's servers are written with it: any member
+    may have made that account, with a server of their own, and the token of the
+    address's owner was sent there (measured on 9d0e5dbe)."""
+    await require_role(session, org_id, actor_id, Role.member)
+    account = (
+        await session.execute(
+            select(EmailAccount)
+            .where(EmailAccount.email_address == email_address)
+            .with_for_update(key_share=True)
+        )
+    ).scalar_one_or_none()
+    action = "create" if account is None else "set_secret"
+    if account is None:
+        account = EmailAccount(org_id=org_id, email_address=email_address)
+        session.add(account)
+    else:
+        account.version += 1
+    account.provider = EmailProvider.gmail
+    account.secret_encrypted = encrypt_secret(refresh_token)
+    account.status = EmailAccountStatus.active
+    account.last_error = None
+    for field, value in _GOOGLE_SERVER.items():
+        setattr(account, field, value)
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="email_account",
+        entity_id=account.id,
+        action=action,
+    )
+
+
+def _require_secret_with_server(
+    account: EmailAccount, values: dict[str, Any], secret: str | None
+) -> None:
+    """Refuse another server, port or certificate that does not come with the
+    account's password: the stored one, which nobody can read back, would be
+    sent where whoever changes the account likes, and any member may (measured
+    on d9adc1ee). A field sent with the value it has changes nothing. The token
+    of a Google account is good for Google alone, so no server but Google's is
+    taken for it, with or without a secret.
+
+    Not ``provider_endpoint.require_key_with_address``: there an address left
+    out means the platform's, which needs no key, while here a field cleared is
+    another server too, the port's default or none."""
+    moved = any(f in values and values[f] != getattr(account, f) for f in _SERVER_FIELDS)
+    if moved and account.provider is EmailProvider.gmail:
+        raise DomainError(MessageCode.EMAIL_SERVER_IS_GOOGLE)
+    if (moved or secret is not None) and not secret:
+        raise DomainError(MessageCode.EMAIL_SERVER_NEEDS_PASSWORD)
+
+
 async def update_account(
     session: AsyncSession,
     *,
@@ -178,22 +253,31 @@ async def update_account(
     account_id: uuid.UUID,
     expected_version: int,
     values: dict[str, Any],
+    secret: str | None = None,
 ) -> int:
-    if not values or set(values) - _ACCOUNT_UPDATABLE:
+    """Change an account, and its ``secret`` in the same write when given,
+    which a change of its server needs (:func:`_require_secret_with_server`)."""
+    if not (values or secret) or set(values) - _ACCOUNT_UPDATABLE:
         raise DomainError(MessageCode.DOMAIN_ERROR)
     await require_role(session, org_id, actor_id, Role.member)
-    await get_account(session, org_id=org_id, account_id=account_id)
+    account = await get_account(session, org_id=org_id, account_id=account_id)
     if "server_certificate" in values:
         values = {
             **values,
             "server_certificate": _checked_certificate(values["server_certificate"]),
         }
+    # Held until the write, so that the server compared is the one replaced:
+    # another member's change could land in between, and the one it overwrote
+    # come back as unchanged, with the password given for the new one.
+    await session.refresh(account, with_for_update={"key_share": True})
+    if account.version == expected_version:  # else the write below says it is stale
+        _require_secret_with_server(account, values, secret)
     new_version = await optimistic_update(
         session,
         EmailAccount,
         pk=account_id,
         expected_version=expected_version,
-        values=values,
+        values=values | ({"secret_encrypted": encrypt_secret(secret)} if secret else {}),
     )
     await audit.log(
         session,
@@ -202,7 +286,7 @@ async def update_account(
         entity="email_account",
         entity_id=account_id,
         action="update",
-        diff={k: str(v) for k, v in values.items()},
+        diff={k: str(v) for k, v in values.items()} | ({"secret": "changed"} if secret else {}),
     )
     return new_version
 

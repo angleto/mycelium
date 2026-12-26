@@ -36,7 +36,6 @@ from starlette.responses import RedirectResponse
 from mycelium_api.deps import TenantCtx, tenant_ctx
 from mycelium_api.step_keys import StepKeyRoute
 from mycelium_core.config import get_settings
-from mycelium_core.crypto import encrypt_secret
 from mycelium_core.db import tenant_session
 from mycelium_core.errors import DomainError
 from mycelium_core.google_api import (
@@ -54,11 +53,7 @@ from mycelium_core.google_oauth_state import (
 )
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.calendar import WorkingCalendar
-from mycelium_core.models.email import (
-    EmailAccount,
-    EmailAccountStatus,
-    EmailProvider,
-)
+from mycelium_core.services import email as email_svc
 from mycelium_core.services import google_calendar as gcal_svc
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/oauth/google", tags=["oauth"])
@@ -106,47 +101,6 @@ async def start(
         authorize_url=f"{AUTHORIZE_URL}?{urlencode(params)}",
         state=state,
     )
-
-
-async def _store_gmail_account(
-    *,
-    org_id: uuid.UUID,
-    user_id: uuid.UUID,
-    email_address: str,
-    refresh_token: str,
-) -> None:
-    """Idempotent: refresh the secret on an existing (org, email)
-    EmailAccount, otherwise create one. Runs in a tenant session so RLS
-    binds it to the right workspace; tagged by the caller."""
-    async with tenant_session(str(org_id), str(user_id)) as s:
-        existing = (
-            await s.execute(select(EmailAccount).where(EmailAccount.email_address == email_address))
-        ).scalar_one_or_none()
-        if existing is not None:
-            existing.secret_encrypted = encrypt_secret(refresh_token)
-            existing.provider = EmailProvider.gmail
-            existing.status = EmailAccountStatus.active
-            existing.last_error = None
-            existing.version = existing.version + 1
-            await s.flush()
-            return
-        s.add(
-            EmailAccount(
-                org_id=org_id,
-                provider=EmailProvider.gmail,
-                email_address=email_address,
-                secret_encrypted=encrypt_secret(refresh_token),
-                status=EmailAccountStatus.active,
-                # IMAP host / SMTP host: Gmail's standard endpoints. The
-                # connector flips to XOAUTH2 by provider, so the host is
-                # just for completeness.
-                imap_host="imap.gmail.com",
-                imap_port=993,
-                smtp_host="smtp.gmail.com",
-                smtp_port=587,
-            )
-        )
-        await s.flush()
 
 
 async def _store_calendar_subscription(
@@ -251,12 +205,14 @@ async def callback(
                 MessageCode.OAUTH_EXCHANGE_FAILED,
                 detail="missing email claim in id_token",
             )
-        await _store_gmail_account(
-            org_id=parsed.org_id,
-            user_id=parsed.user_id,
-            email_address=email_address,
-            refresh_token=refresh_token,
-        )
+        async with tenant_session(str(parsed.org_id), str(parsed.user_id)) as session:
+            await email_svc.connect_google(
+                session,
+                org_id=parsed.org_id,
+                actor_id=parsed.user_id,
+                email_address=email_address,
+                refresh_token=refresh_token,
+            )
 
     if parsed.scope in ("calendar", "both"):
         await _store_calendar_subscription(

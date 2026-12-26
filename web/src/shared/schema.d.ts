@@ -14165,6 +14165,11 @@ export interface components {
             ingest_to_memory?: boolean | null;
             /** Auto Draft Replies */
             auto_draft_replies?: boolean | null;
+            /**
+             * Secret
+             * @description The account's password. A change of its server, its ports or its certificate is refused without it: the stored one goes only to the server it was given for.
+             */
+            secret?: string | null;
         };
         /**
          * EmailAccountStatus

@@ -145,7 +145,7 @@ async def update_account(
     body: EmailAccountPatchIn,
     ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> VersionOut:
-    values = body.model_dump(exclude_unset=True, exclude={"expected_version"})
+    values = body.model_dump(exclude_unset=True, exclude={"expected_version", "secret"})
     version = await svc.update_account(
         ctx.session,
         org_id=ctx.org_id,
@@ -153,6 +153,7 @@ async def update_account(
         account_id=account_id,
         expected_version=body.expected_version,
         values=values,
+        secret=body.secret,
     )
     return VersionOut(id=account_id, version=version)
 

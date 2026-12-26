@@ -88,3 +88,29 @@ it, and it may be on their own network.
 Rejected: an option to skip verification for a bridge (it would be the same
 defect, chosen from a form); trusting the certificate a server shows the first
 time (whoever is in between at that moment is trusted for good).
+
+## Amendment of 2026-12-26: a password goes only to the server it was given for
+
+Any member may change an account, and its password, which nobody can read back,
+stayed when the server changed: the next sync sent it to a server the member
+had named (task 9481e817). The amendment above does not stop that, since a
+public server with a certificate for its own name passes it.
+
+1. **Another host, port or certificate needs the password in the same write**,
+   or it is refused (`email.server_needs_password`). The rule is in the
+   service, on the row it holds until the write; a field sent with the value it
+   has changes nothing.
+2. **An account connected with Google has Google's servers.** Its token is good
+   for them alone, so no change of them is taken, with or without a password
+   (`email.server_is_google`), and connecting an address the workspace already
+   has an account for writes them over what was there.
+3. **A refused request names the field, never the value sent.** The framework's
+   own answer repeats it, and with a field missing it repeats the whole body.
+
+Not covered: the route that changes the password alone sends it to the server
+the account has at that moment, whoever named it.
+
+Rejected: asking for a higher role (whoever may read the mailbox may not
+therefore have its password, and an owner's password is no more an admin's);
+clearing the password when the server changes (any member could cut an account
+off).

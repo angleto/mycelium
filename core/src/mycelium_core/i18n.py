@@ -169,6 +169,8 @@ class MessageCode(enum.StrEnum):
     EMAIL_ADDRESS_REFUSED = "email.address_refused"
     EMAIL_CERTIFICATE_REFUSED = "email.certificate_refused"
     EMAIL_CERTIFICATE_INVALID = "email.certificate_invalid"
+    EMAIL_SERVER_NEEDS_PASSWORD = "email.server_needs_password"  # noqa: S105 (message code, not a secret)
+    EMAIL_SERVER_IS_GOOGLE = "email.server_is_google"
     EMAIL_DRAFT_NOT_FOUND = "email.draft_not_found"
     EMAIL_DRAFT_NOT_READY = "email.draft_not_ready"
     EMAIL_NOTE_IN_TRASH = "email.note_in_trash"
@@ -1277,6 +1279,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "The password was not sent"
         ),
         MessageCode.EMAIL_CERTIFICATE_INVALID: ("The text holds no certificate in PEM form"),
+        MessageCode.EMAIL_SERVER_NEEDS_PASSWORD: (
+            "Enter the account's password together with a change of its server, port or "
+            "certificate: the password goes only to the server it was given for."
+        ),
+        MessageCode.EMAIL_SERVER_IS_GOOGLE: (
+            "This account is connected with Google, whose access works only with Google's "
+            "servers. To use another server, remove the account and add it again with its "
+            "password."
+        ),
         MessageCode.EMAIL_DRAFT_NOT_FOUND: "Email draft not found",
         MessageCode.EMAIL_DRAFT_NOT_READY: "Email draft is not ready to send",
         MessageCode.EMAIL_NOTE_IN_TRASH: (
@@ -3107,6 +3118,15 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.EMAIL_CERTIFICATE_INVALID: (
             "Il testo non contiene un certificato in formato PEM"
+        ),
+        MessageCode.EMAIL_SERVER_NEEDS_PASSWORD: (
+            "Inserisci la password dell'account insieme al nuovo server, alla porta o al "
+            "certificato: la password va solo al server per cui è stata data."
+        ),
+        MessageCode.EMAIL_SERVER_IS_GOOGLE: (
+            "Questo account è collegato con Google, e l'accesso vale solo per i server di "
+            "Google. Per usare un altro server, rimuovi l'account e aggiungilo di nuovo con "
+            "la sua password."
         ),
         MessageCode.LLM_NO_PROVIDER: (
             "Questo workspace non ha un modello linguistico, quindi nessuno può "

@@ -2206,6 +2206,14 @@ class EmailAccountPatchIn(BaseModel):
     status: EmailAccountStatus | None = None
     ingest_to_memory: bool | None = None
     auto_draft_replies: bool | None = None
+    secret: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "The account's password. A change of its server, its ports or its certificate "
+            "is refused without it: the stored one goes only to the server it was given for."
+        ),
+    )
 
 
 class EmailSecretIn(BaseModel):

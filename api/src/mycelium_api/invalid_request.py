@@ -1,16 +1,24 @@
 """The answer to a request whose body cannot be used.
 
+It names the field and what is wrong with it, never the value sent. The
+framework's own answer repeats that value as ``input``, and with a field
+missing it is the whole body: a PATCH of an email account without
+``expected_version`` answered the account's password (task 9481e817, measured
+on 9d0e5dbe). Leaving it out only where a field holds a secret would be a list
+of those fields to keep. ``msg`` and ``ctx`` stay, and what they say is the
+validators': one that wrote the value there would put it in the answer again,
+which ``api/tests/test_refused_secrets.py`` looks for on every route that takes
+a secret.
+
 Two bodies the JSON parser accepts were answered 500 (task b77eb11c, measured on
 983e654b):
 
 - a string with half of a surrogate pair (``"\\ud800"``). It is no text: nothing
-  can encode it, neither the hash of an address, nor the database's driver, nor
-  the 422 that repeats the value it refuses. Pydantic lets it through, because
-  the parser has already made a ``str`` of it;
-- ``NaN`` and ``Infinity``, which no JSON answer may repeat.
-
-The first is refused before any route sees it, the second is repeated as a
-string.
+  can encode it, neither the hash of an address nor the database's driver.
+  Pydantic lets it through, because the parser has already made a ``str`` of it.
+  It is refused here, before any route sees it;
+- ``NaN`` and ``Infinity``, which the framework's answer repeated and no JSON
+  can write. This one repeats no value.
 """
 
 from __future__ import annotations
@@ -22,7 +30,7 @@ from typing import Any
 from fastapi import Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from pydantic_core import to_json
+from starlette.responses import JSONResponse
 
 #: What a surrogate can come from: its escape, or its three bytes, which the
 #: parser accepts though they are not UTF-8; or anything at all in the encodings
@@ -69,12 +77,7 @@ async def refuse_broken_text(request: Request) -> None:
 
 
 async def invalid_request(request: Request, exc: Exception) -> Response:
-    """The framework's own 422, with the values JSON cannot write as strings."""
+    """The framework's own 422, without what was sent."""
     assert isinstance(exc, RequestValidationError)  # noqa: S101 (registered for it alone)
-    return Response(
-        status_code=422,
-        content=to_json(
-            {"detail": jsonable_encoder(exc.errors())}, inf_nan_mode="strings", by_alias=True
-        ),
-        media_type="application/json",
-    )
+    said = [{k: v for k, v in error.items() if k != "input"} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(said)})

@@ -202,7 +202,11 @@ async def test_an_account_names_its_servers_certificate_and_is_told_what_was_ref
         blank = await c.patch(
             f"/email/accounts/{acc['id']}",
             headers=h,
-            json={"expected_version": acc["version"], "server_certificate": " "},
+            json={
+                "expected_version": acc["version"],
+                "server_certificate": " ",
+                "secret": account["secret"],
+            },
         )
         assert blank.status_code == 200, blank.text
         got = (await c.get(f"/email/accounts/{acc['id']}", headers=h)).json()

@@ -293,7 +293,7 @@ async def test_a_whole_pair_is_text() -> None:
 
 
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "-1e999"])
-async def test_a_number_json_cannot_write_is_repeated_as_text(number: str) -> None:
+async def test_a_number_json_cannot_write_is_refused(number: str) -> None:
     async with _client() as c:
         r = await c.post(
             "/auth/login",

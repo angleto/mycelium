@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 from sqlalchemy import select
+from test_mail_transport import _issue  # type: ignore[import-not-found]
 
 from mycelium_core.config import get_settings
 from mycelium_core.crypto import decrypt_secret
@@ -287,6 +288,87 @@ async def test_callback_creates_gmail_account_and_calendar_subscription(
         sub = (await s.execute(select(CalendarSubscription))).scalar_one()
         assert sub.user_id == user_id
         assert decrypt_secret(sub.refresh_token_encrypted) == "rt-abc"
+
+
+async def test_a_connected_account_keeps_no_server_of_somebody_else(
+    _configure_google_oauth,
+) -> None:
+    """A member makes an account for a colleague's address, with a server and a
+    certificate of their own; the colleague connects Google. Seen on 9d0e5dbe:
+    the account kept that server, which got the token at the next sync."""
+    from mycelium_api.app import create_app
+    from mycelium_core.services import email as email_svc
+
+    org_id, user_id = await _signup_owner("OauthServer")
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        made = await email_svc.create_account(
+            s,
+            org_id=org_id,
+            actor_id=user_id,
+            provider=EmailProvider.imap_generic,
+            email_address="me@example.test",
+            secret="a password of the member's own",
+            imap_host="imap.elsewhere.test",
+            imap_port=1993,
+            smtp_host="smtp.elsewhere.test",
+            smtp_port=1587,
+            server_certificate=_issue("imap.elsewhere.test").pem,
+        )
+        account_id, version = made.id, made.version
+
+    set_google_api_client_override(
+        lambda: FakeGoogleApiClient(refresh_token="rt-abc", id_token=_id_token("me@example.test"))
+    )
+    async with _client_for_app(create_app()) as cx:
+        r = await cx.get(
+            "/oauth/google/callback",
+            params={
+                "code": "auth-code-1",
+                "state": issue_state(user_id=user_id, org_id=org_id, scope="gmail"),
+            },
+            follow_redirects=False,
+        )
+    assert r.status_code == 302, r.text
+
+    async with tenant_session(str(org_id), str(user_id)) as s:
+        account = await email_svc.get_account(s, org_id=org_id, account_id=account_id)
+        assert account.provider is EmailProvider.gmail
+        assert decrypt_secret(account.secret_encrypted) == "rt-abc"
+        assert (
+            account.imap_host,
+            account.imap_port,
+            account.smtp_host,
+            account.smtp_port,
+            account.server_certificate,
+        ) == ("imap.gmail.com", 993, "smtp.gmail.com", 587, None)
+        assert account.version == version + 1
+
+
+async def test_a_guest_connects_no_account(_configure_google_oauth) -> None:
+    """An account of the workspace is a member's to make, by this door too."""
+    from mycelium_api.app import create_app
+    from mycelium_core.models.user import User
+    from mycelium_core.services.memberships import add_member
+
+    org_id, owner_id = await _signup_owner("OauthGuest")
+    _, guest_id = await _signup_owner("OauthGuestOwn")
+    async with admin_session() as s:
+        email = (await s.get_one(User, guest_id)).email
+    async with tenant_session(str(org_id), str(owner_id)) as s:
+        await add_member(s, org_id=org_id, actor_id=owner_id, email=email, role="guest")
+    set_google_api_client_override(
+        lambda: FakeGoogleApiClient(refresh_token="rt-abc", id_token=_id_token("me@example.test"))
+    )
+    async with _client_for_app(create_app()) as cx:
+        r = await cx.get(
+            "/oauth/google/callback",
+            params={
+                "code": "auth-code-1",
+                "state": issue_state(user_id=guest_id, org_id=org_id, scope="gmail"),
+            },
+            follow_redirects=False,
+        )
+    assert r.status_code == 403, r.text
 
 
 async def test_callback_rejects_bad_state(_configure_google_oauth) -> None:
