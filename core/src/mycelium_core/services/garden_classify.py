@@ -760,8 +760,7 @@ def _awaiting_review() -> ColumnElement[bool]:
     declined (ADR-0075). Its classification waits: a pending proposal may
     still be approved, and a declined one may be reopened and approved, so
     neither is a vanished node to fail on. A proposal removed for good is
-    deleted, which takes it out of this set: from then on its job fails like
-    any vanished node's.
+    deleted, and its job with it (``trash.erase_rows_naming``).
 
     NULL-safe through ``review_gated``: ``review_state`` is NULL for every
     ordinary note, and a predicate that went NULL there would, negated,
@@ -786,6 +785,15 @@ async def _is_awaiting_review(
     return row is not None and is_review_gated(row[0]) and row[1] is None
 
 
+async def _hold_job(session: AsyncSession, job: ClassificationJob) -> bool:
+    """Hold the job until the batch commits. False when a permanent delete has
+    taken it with its node, or is taking it (``trash.erase_rows_naming``):
+    waiting for that one could be waiting for each other, and if it is undone
+    the job is still pending at the next tick."""
+    row = select(ClassificationJob.id).where(ClassificationJob.id == job.id)
+    return await session.scalar(row.with_for_update(skip_locked=True)) is not None
+
+
 async def process_classification_jobs(
     session: AsyncSession,
     *,
@@ -804,8 +812,13 @@ async def process_classification_jobs(
     approval. Deferred jobs are excluded in the QUERY rather than skipped in
     the loop, so a proposal nobody reviews cannot sit at the head of an
     oldest-first batch and starve every job behind it. A declined proposal
-    stays deferred, since it can be reopened; one removed for good is
-    deleted, so it stops being deferred and fails like any vanished node.
+    stays deferred, since it can be reopened; one removed for good takes its
+    job with it.
+
+    The jobs are read without a lock, so a node may be deleted for good while
+    the batch reads it. Its job is then in none of the counts, and nothing of
+    what was read is kept: the batch used to write on the row that was gone,
+    and lost all its work.
     """
     now = now or dt.datetime.now(dt.UTC)
     # LEFT JOIN: a task job has no note to look at and must pass through.
@@ -836,6 +849,8 @@ async def process_classification_jobs(
         try:
             async with session.begin_nested():
                 result = await classify_node(session, org_id=org_id, node_id=job.node_id)
+                if not await _hold_job(session, job):
+                    continue
                 await persist_classification(
                     session,
                     org_id=org_id,
@@ -854,6 +869,8 @@ async def process_classification_jobs(
             # decay into a permanent error.
             if await _is_awaiting_review(session, org_id=org_id, job=job):
                 deferred += 1
+                continue
+            if not await _hold_job(session, job):
                 continue
             job.status = "error"
             job.error = str(exc)[:500]

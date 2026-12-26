@@ -9,23 +9,29 @@ live immediately); it only precomputes read-only suggestions.
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import uuid
+from typing import Any
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import select
 
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import NotFoundError
+from mycelium_core.i18n import MessageCode
 from mycelium_core.models.classification_job import ClassificationJob
 from mycelium_core.models.note import Note, NoteKind
 from mycelium_core.models.note_tag import NoteTag
+from mycelium_core.models.precomputed_suggestion import PrecomputedSuggestion
 from mycelium_core.models.tag import TagKind
 from mycelium_core.services import garden_classify as gc
 from mycelium_core.services import garden_review as review
 from mycelium_core.services import notes as notes_svc
 from mycelium_core.services import tasks as tasks_svc
-from mycelium_core.services import taxonomy
+from mycelium_core.services import taxonomy, trash
 from mycelium_core.services.auth import signup
 
 
@@ -181,9 +187,9 @@ async def test_a_declined_proposal_waits_and_a_removed_one_stops_waiting(
 ) -> None:
     """Deferral is not a leak. A declined proposal (ADR-0075) can still be
     reopened and approved, so its job keeps waiting, outside the batch, as a
-    pending one's does. Removing it for good is what ends the wait: from then
-    on the job reaches a terminal state like any other vanished node's, so
-    the queue never holds a row that can no longer become work."""
+    pending one's does. Removing it for good is what ends the wait: the job
+    goes with the note, so the queue never holds a row that can no longer
+    become work."""
     monkeypatch.setattr(get_settings(), "garden_autoclassify_on_creation_enabled", True)
     org, user = await _org()
     async with tenant_session(str(org), str(user)) as s:
@@ -203,11 +209,10 @@ async def test_a_declined_proposal_waits_and_a_removed_one_stops_waiting(
         await review.remove_declined(
             s, org_id=org, actor_id=user, note_id=note_id, expected_version=version
         )
-        await gc.process_classification_jobs(s, org_id=org)
-        # ``node_id`` is polymorphic and carries no FK, so the job outlives
-        # the note and fails like any vanished node's.
-        await s.refresh(job)
-        assert job.status == "error"
+        # ``node_id`` is polymorphic and carries no FK: the permanent delete
+        # takes the job itself. Seen failing with the job left in the queue.
+        left = select(ClassificationJob.id).where(ClassificationJob.node_id == note_id)
+        assert (await s.execute(left)).all() == []
 
 
 async def test_a_waiting_proposal_does_not_starve_the_queue(
@@ -260,6 +265,136 @@ async def test_drain_isolates_a_poison_job(monkeypatch: pytest.MonkeyPatch) -> N
     assert by_node[good.id].status == "done"
     assert by_node[poison].status == "error"
     assert by_node[poison].error  # the message was recorded
+
+
+# ------------------------------------------------- a node deleted for good meanwhile
+
+
+def _reading_of(node_id: uuid.UUID) -> gc.ClassifyResult:
+    """What a classification of the node leaves a row about."""
+    return gc.ClassifyResult(
+        node_id=node_id,
+        node_kind="note",
+        tags=[],
+        links=[],
+        maturity=None,
+        cluster=gc.ClusterSuggestion(leiden_id=1, modularity=None, confidence=0.5),
+        signals_used=[],
+        model_version="test",
+        generated_at=dt.datetime.now(dt.UTC),
+    )
+
+
+async def _ended_or_waits(work: asyncio.Task[Any], pid: int) -> bool:
+    """True once ``work`` has ended, False once it waits for the backend ``pid``."""
+    waits = sa.text(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid)))"
+    )
+    for _ in range(3000):
+        if work.done():
+            return True
+        async with admin_session() as s:
+            if (await s.execute(waits, {"pid": pid})).scalar_one():
+                return False
+        await asyncio.sleep(0.02)
+    pytest.fail("the other transaction neither ended nor waited")
+
+
+async def _backend(s: Any) -> int:
+    return int((await s.execute(sa.text("SELECT pg_backend_pid()"))).scalar_one())
+
+
+async def _two_notes(ids: tuple[uuid.UUID, uuid.UUID]) -> tuple[uuid.UUID, uuid.UUID]:
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        return (await _note(s, *ids, "gone")).id, (await _note(s, *ids, "kept")).id
+
+
+async def _left(ids: tuple[uuid.UUID, uuid.UUID]) -> tuple[dict[uuid.UUID, str], set[uuid.UUID]]:
+    """The jobs of the workspace with their status, and the nodes something
+    is cached about."""
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        jobs = await s.execute(select(ClassificationJob.node_id, ClassificationJob.status))
+        read = await s.scalars(select(PrecomputedSuggestion.node_id))
+        return {node: status for node, status in jobs.all()}, set(read)
+
+
+@pytest.mark.parametrize("when", ["before it is read", "after it is read"])
+async def test_a_note_deleted_for_good_during_the_batch_costs_it_nothing_else(
+    when: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The permanent delete takes the job with the note. Seen failing: the
+    batch wrote the status of a row that was gone, and the error, raised at the
+    write of the next one, rolled all of it back."""
+    monkeypatch.setattr(get_settings(), "garden_autoclassify_on_creation_enabled", True)
+    ids = await _org()
+    gone, kept = await _two_notes(ids)
+
+    async def classify(_s: Any, *, node_id: uuid.UUID, **_: Any) -> gc.ClassifyResult:
+        if node_id == gone:
+            async with tenant_session(str(ids[0]), str(ids[1])) as other:
+                await trash.purge_rows(other, task_ids=[], note_ids=[gone])
+            if when == "before it is read":
+                raise NotFoundError(MessageCode.NOTE_NOT_FOUND)
+        return _reading_of(node_id)
+
+    monkeypatch.setattr(gc, "classify_node", classify)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        res = await gc.process_classification_jobs(s, org_id=ids[0])
+    assert res == {"processed": 1, "errors": 0, "deferred": 0}
+    assert await _left(ids) == ({kept: "done"}, {kept})
+
+
+async def test_a_batch_leaves_a_job_to_the_deletion_that_is_taking_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The batch holds the jobs it has finished, and a deletion of many notes
+    waits for one of them while it holds others: to wait for it in turn would
+    be a deadlock. Undone, the deletion leaves the job where it was."""
+    monkeypatch.setattr(get_settings(), "garden_autoclassify_on_creation_enabled", True)
+    ids = await _org()
+    gone, kept = await _two_notes(ids)
+
+    async def batch() -> dict[str, int]:
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            return await gc.process_classification_jobs(s, org_id=ids[0])
+
+    class _Undone(Exception):
+        pass
+
+    with pytest.raises(_Undone):
+        async with tenant_session(str(ids[0]), str(ids[1])) as s:
+            await trash.purge_rows(s, task_ids=[], note_ids=[gone])
+            draining = asyncio.create_task(batch())
+            waited = not await _ended_or_waits(draining, await _backend(s))
+            raise _Undone
+    assert (await draining)["processed"] == 1
+    assert not waited, "the batch waited for the deletion"
+    assert (await _left(ids))[0] == {gone: "pending", kept: "done"}
+
+
+async def test_a_deletion_that_waits_for_the_batch_takes_what_the_batch_wrote(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seen failing with the cached suggestions deleted before the job: the
+    deletion had passed them by when it came to wait."""
+    monkeypatch.setattr(get_settings(), "garden_autoclassify_on_creation_enabled", True)
+    ids = await _org()
+    gone, kept = await _two_notes(ids)
+
+    async def classify(_s: Any, *, node_id: uuid.UUID, **_: Any) -> gc.ClassifyResult:
+        return _reading_of(node_id)
+
+    async def delete() -> None:
+        async with tenant_session(str(ids[0]), str(ids[1])) as other:
+            await trash.purge_rows(other, task_ids=[], note_ids=[gone])
+
+    monkeypatch.setattr(gc, "classify_node", classify)
+    async with tenant_session(str(ids[0]), str(ids[1])) as s:
+        await gc.process_classification_jobs(s, org_id=ids[0])
+        deleting = asyncio.create_task(delete())
+        assert not await _ended_or_waits(deleting, await _backend(s))
+    await deleting
+    assert await _left(ids) == ({kept: "done"}, {kept})
 
 
 async def test_create_task_enqueues_only_when_unified(monkeypatch: pytest.MonkeyPatch) -> None:

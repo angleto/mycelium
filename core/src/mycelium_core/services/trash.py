@@ -95,12 +95,14 @@ async def empty_trash(
 
 # What names a task or a note by its id with no foreign key, so no cascade
 # reaches it: the title a webhook delivery carries, sent or pending, and what
-# the classifier read or was asked to read.
+# the classifier read or was asked to read. The job goes before what was read
+# for it: a batch that holds the job is waited for there, and what it wrote is
+# then seen (``garden_classify.process_classification_jobs``).
 _ROWS_NAMING = (
     "DELETE FROM webhook_deliveries WHERE entity = :kind AND entity_id = ANY(CAST(:ids AS uuid[]))",
-    "DELETE FROM precomputed_suggestions"
-    " WHERE node_kind = :kind AND node_id = ANY(CAST(:ids AS uuid[]))",
     "DELETE FROM classification_jobs"
+    " WHERE node_kind = :kind AND node_id = ANY(CAST(:ids AS uuid[]))",
+    "DELETE FROM precomputed_suggestions"
     " WHERE node_kind = :kind AND node_id = ANY(CAST(:ids AS uuid[]))",
 )
 
