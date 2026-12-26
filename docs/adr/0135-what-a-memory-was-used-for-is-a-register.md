@@ -64,7 +64,10 @@ an agent uses it without opening anything.
 8. **The counter, the score, the last access and the tier are removed**, with
    the job, the route and the tool that computed it. A count is a query on the
    register. The old counts are not converted: they do not say when, to whom or
-   in what order.
+   in what order. The four columns stay in the table for one release, unread:
+   the version before this names them in every statement on a memory, and it
+   serves on the new schema until its last pod is replaced, and again after a
+   return to its image.
 9. **It is personal data.** A row says what a session, and so a person, was
    given and when. It is kept `memory_exposure_retention_days` (180), deleted by
    the job that prunes the other telemetry. It goes with the memory, and loses

@@ -9,10 +9,14 @@ the hot/warm/cold tier, which no search and no ranking reads.
 - ``memory_exposure`` holds one row for each memory a call gave, for each one
   asked for by its id and for each text that cites one: identifiers, numbers
   and an instant, never a text.
-- ``access_count``, ``access_score``, ``last_accessed_at`` and ``tier`` leave
-  ``memory_blobs``. A counter cannot be turned into rows of the register: it
-  does not say when, by whom or in what order. The way back restores the
-  columns with their defaults, not their values.
+- ``access_count``, ``access_score``, ``last_accessed_at`` and ``tier`` of
+  ``memory_blobs`` are read and written by nothing from here on, and stay in
+  the table: 2.6.19 names them in every statement on a memory, and it serves
+  on this schema from the end of the migration to its last pod, and again
+  after a return to its image. Dropped here, 2.6.19 answered every recall and
+  every write of a note with an error. The release after this one drops them.
+  A counter cannot be turned into rows of the register: it does not say when,
+  by whom or in what order.
 - A citation names a memory too: ``body_reference`` admits it as a target.
 
 Revision ID: 0139
@@ -36,7 +40,6 @@ depends_on: str | Sequence[str] | None = None
 
 _T = "memory_exposure"
 _ORG_PRED = "org_id = (NULLIF(current_setting('app.current_org'::text, true), ''::text))::uuid"
-_COUNTERS = ("access_count", "access_score", "last_accessed_at", "tier")
 _NAMES = ("worker_id", "task_id", "lease_id")
 
 
@@ -128,8 +131,6 @@ def upgrade() -> None:
     # No UPDATE: a row says what happened. The foreign keys' SET NULL runs as
     # the owner.
     op.execute(f"GRANT SELECT, INSERT, DELETE ON TABLE {_T} TO mycelium_app")
-    for name in _COUNTERS:
-        op.drop_column("memory_blobs", name)
     _targets("note", "task", "tag", "memory")
 
 
@@ -142,18 +143,4 @@ def downgrade() -> None:
         " WHERE target_kind = 'memory'"
     )
     _targets("note", "task", "tag")
-    op.add_column(
-        "memory_blobs", sa.Column("tier", sa.String(8), server_default="hot", nullable=False)
-    )
-    op.add_column(
-        "memory_blobs",
-        sa.Column("access_count", sa.Integer(), server_default="0", nullable=False),
-    )
-    op.add_column(
-        "memory_blobs", sa.Column("last_accessed_at", sa.DateTime(timezone=True), nullable=True)
-    )
-    op.add_column(
-        "memory_blobs",
-        sa.Column("access_score", sa.Numeric(12, 6), server_default="0", nullable=False),
-    )
     op.drop_table(_T)

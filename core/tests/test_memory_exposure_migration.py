@@ -1,6 +1,6 @@
-"""Migration 0139 there and back (task 23608528): the counters leave the
-memories with their values, and the way back leaves nothing the code before it
-cannot read.
+"""Migration 0139 there and back (task 23608528): the counters stay in the
+table with their values, for the version before it, which still serves while the
+new pods arrive, and the way back leaves nothing that version cannot read.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ def _columns(engine: sa.Engine) -> set[str]:
     return {c["name"] for c in sa.inspect(engine).get_columns("memory_blobs")}
 
 
-def test_the_counters_go_and_the_way_back_leaves_no_citation_of_a_memory(
+def test_the_counters_stay_and_the_way_back_leaves_no_citation_of_a_memory(
     own_migrated_database: str,
 ) -> None:
     cfg = Config(CFG)
@@ -40,7 +40,7 @@ def test_the_counters_go_and_the_way_back_leaves_no_citation_of_a_memory(
                 {"id": blob, "org": org},
             )
         command.upgrade(cfg, "0139")
-        assert not _columns(engine) & _COUNTERS
+        assert _columns(engine) >= _COUNTERS
         with engine.begin() as c:
             c.execute(sa.text("SET LOCAL session_replication_role = replica"))
             c.execute(
@@ -83,8 +83,6 @@ def test_the_counters_go_and_the_way_back_leaves_no_citation_of_a_memory(
             ("dangling", None, None),
             ("resolved", "note", note),
         ]
-        assert tuple(counted) == ("x", 0, "hot")
-        command.upgrade(cfg, "0139")
-        assert not _columns(engine) & _COUNTERS
+        assert tuple(counted) == ("x", 7, "cold")
     finally:
         engine.dispose()
