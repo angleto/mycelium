@@ -18,14 +18,14 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import DomainError, NotFoundError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.calendar import (
     CalendarHoliday,
     UserCalendar,
     WorkingCalendar,
 )
-from mycelium_core.models.membership import Role
+from mycelium_core.models.membership import Membership, Role
 from mycelium_core.services import audit
 from mycelium_core.services.rbac import require_role
 
@@ -290,6 +290,23 @@ async def list_calendars(session: AsyncSession, *, org_id: uuid.UUID) -> list[Wo
     )
 
 
+async def _require_calendar(
+    session: AsyncSession, *, org_id: uuid.UUID, calendar_id: uuid.UUID
+) -> None:
+    """Refuse a calendar the workspace does not have, before a row names it.
+
+    The foreign key is no check of this: PostgreSQL verifies one without the
+    row rules, so it accepts another workspace's calendar, and refusing only an
+    id that exists nowhere tells the two apart (task 23a2d02a)."""
+    found = await session.scalar(
+        select(WorkingCalendar.id).where(
+            WorkingCalendar.org_id == org_id, WorkingCalendar.id == calendar_id
+        )
+    )
+    if found is None:
+        raise NotFoundError(MessageCode.CALENDAR_NOT_FOUND)
+
+
 async def set_user_calendar(
     session: AsyncSession,
     *,
@@ -300,6 +317,13 @@ async def set_user_calendar(
     daily_capacity_h: Decimal,
 ) -> None:
     await require_role(session, org_id, actor_id, Role.admin)
+    await _require_calendar(session, org_id=org_id, calendar_id=calendar_id)
+    # By workspace too: a person reads their own memberships in every one.
+    member = await session.scalar(
+        select(Membership.user_id).where(Membership.org_id == org_id, Membership.user_id == user_id)
+    )
+    if member is None:
+        raise NotFoundError(MessageCode.USER_NOT_FOUND)
     existing = (
         await session.execute(select(UserCalendar).where(UserCalendar.user_id == user_id))
     ).scalar_one_or_none()
@@ -342,6 +366,9 @@ async def add_holiday(
     day: dt.date,
 ) -> None:
     await require_role(session, org_id, actor_id, Role.admin)
+    # A day is unique for each calendar whoever wrote it: one written from
+    # another workspace took it from the owner, whose own add read as a repeat.
+    await _require_calendar(session, org_id=org_id, calendar_id=calendar_id)
     try:
         async with session.begin_nested():
             session.add(CalendarHoliday(org_id=org_id, calendar_id=calendar_id, day=day))
