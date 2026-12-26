@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from agent_harness_adapters.delivery import Event, HostDelivery, Output
+from agent_harness_adapters.files import Kept
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HostCapabilities,
     LiveSession,
     StartOutput,
 )
+
+if TYPE_CHECKING:
+    from agent_harness_adapters.records import News
 
 
 class HostRegistryError(Exception):
@@ -79,3 +84,32 @@ class AgentHostAdapter(Protocol):
         ``boundary``, an entry of its own at the end of a turn, for the
         boundary rule (docs/adr/0119). A host with no place for one ignores
         it."""
+
+
+@runtime_checkable
+class DeliveringHost(Protocol):
+    """What an adapter implements beside :class:`AgentHostAdapter` when its
+    host can be handed something (docs/adr/0134). One that does not is still
+    an adapter: its sessions are observed, and nothing is delivered to them."""
+
+    host_id: str
+    delivery: HostDelivery
+
+    def events(
+        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
+    ) -> tuple[Event, ...]:
+        """What a raw hook payload is here: one event, or two when a settled
+        call is the kit's own command, or none when it is not about
+        delivering.
+
+        ``named_event`` is the host's event as the entry that ran says it, for
+        a host whose payload may not. ``keep`` is where a call's tree waits
+        between two processes; None: nothing is kept."""
+
+    def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
+        """The outputs as this host reads them on the hook's standard output;
+        None when there are none. Raises :class:`delivery.OutputError`."""
+
+    def news(self, event: Event, since: int | None) -> News | None:
+        """What the reader's record says after ``since``, or None when it has
+        none that can be read. ``since`` None asks only how long it is."""

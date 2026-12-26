@@ -5,23 +5,31 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Sequence
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.adapter import HostRegistryError, LastSent
 from agent_harness_adapters.delivery import (
+    Call,
     CountedOn,
+    Event,
     EventKind,
     HostDelivery,
     HostEvent,
     Limit,
+    Output,
     OutputKind,
     Over,
+    Reader,
     Receipt,
     StartCause,
     TextRule,
     Unit,
+    told,
 )
+from agent_harness_adapters.files import Kept, Touched, named, shell_call
 from agent_harness_adapters.vocabulary import (
     LIVE_STATUSES,
     HookEvent,
@@ -31,6 +39,9 @@ from agent_harness_adapters.vocabulary import (
     LiveSession,
     StartOutput,
 )
+
+if TYPE_CHECKING:
+    from agent_harness_adapters.records import News
 
 _REGISTRY_COMMAND = ("claude", "agents", "--json")
 
@@ -204,6 +215,75 @@ DELIVERY = HostDelivery(
     causes=frozenset(StartCause),
     subagents=True,
 )
+
+
+#: The tools that open the file they name, the argument that names it, and
+#: whether they write it.
+_FILE_TOOLS: dict[str, tuple[str, bool]] = {
+    "Read": ("file_path", False),
+    "Write": ("file_path", True),
+    "Edit": ("file_path", True),
+    "MultiEdit": ("file_path", True),
+    "NotebookEdit": ("notebook_path", True),
+}
+_SHELL = "Bash"
+
+#: ``SessionStart``'s word for each cause. ``SubagentStart`` gives none, and
+#: runs again when a subagent is taken up again.
+_CAUSES = {
+    "startup": StartCause.STARTUP,
+    "resume": StartCause.RESUME,
+    "clear": StartCause.CLEAR,
+    "compact": StartCause.COMPACTION,
+    "fork": StartCause.FORK,
+}
+
+#: Which output a hook's event stands for in the transcript.
+_OUTPUT_OF = {
+    "SessionStart": OutputKind.START_CONTEXT,
+    "SubagentStart": OutputKind.START_CONTEXT,
+    "UserPromptSubmit": OutputKind.STEP_CONTEXT,
+    "PreToolUse": OutputKind.STEP_CONTEXT,
+    "PostToolUse": OutputKind.STEP_CONTEXT,
+    "PostToolUseFailure": OutputKind.STEP_CONTEXT,
+    "PostToolBatch": OutputKind.STEP_CONTEXT,
+}
+
+
+def _text(payload: dict[str, Any], key: str) -> str | None:
+    return str(payload.get(key) or "").strip() or None
+
+
+def record_of(payload: dict[str, Any], agent: str | None) -> str | None:
+    """The transcript of the reader itself. Every payload names the session's,
+    a subagent's too, and only ``SubagentStop`` names the subagent's own, which
+    is kept beside it."""
+    whole = _text(payload, "transcript_path")
+    if agent is None:
+        return whole and str(Path(whole).expanduser())
+    own = _text(payload, "agent_transcript_path")
+    if own is not None:
+        return str(Path(own).expanduser())
+    if whole is None or not agent.replace("-", "").replace("_", "").isalnum():
+        return None  # a name that is no name of a file
+    return str(Path(whole).expanduser().with_suffix("") / "subagents" / f"agent-{agent}.jsonl")
+
+
+def _call(
+    row: dict[str, Any], reader: Reader, cwd: str, keep: Kept | None, *, settled: bool
+) -> Call:
+    tool, call_id = str(row.get("tool_name") or ""), _text(row, "tool_use_id")
+    given = row.get("tool_input")
+    arguments = given if isinstance(given, dict) else {}
+    find: Callable[[], Touched] | None = None
+    before: Callable[[], None] | None = None
+    if tool in _FILE_TOOLS:
+        name, written = _FILE_TOOLS[tool]
+        find = partial(named, arguments.get(name), cwd, written=written)
+    elif tool == _SHELL:
+        key = f"{reader.session}/{call_id}"
+        find, before = shell_call(arguments.get("command"), cwd, key, keep if call_id else None)
+    return Call(tool, call_id, arguments, find_files=find, keep_before=None if settled else before)
 
 
 def parse_registry(raw: str) -> list[LiveSession]:
@@ -425,6 +505,78 @@ class ClaudeCodeHost:
             },
             env_file_var="CLAUDE_ENV_FILE",
         )
+
+    def events(
+        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
+    ) -> tuple[Event, ...]:
+        name = str(payload.get("hook_event_name") or named_event or "")
+        rule, session = DELIVERY.events.get(name), _text(payload, "session_id")
+        if rule is None or session is None:
+            return ()
+        agent = _text(payload, "agent_id")
+        kind = rule.kinds[0]
+        # An end refused once in a turn is not refused again: the host would
+        # go round up to eight times before it stopped listening.
+        refused = kind is EventKind.ENDING and payload.get("stop_hook_active") is True
+        reader = Reader(session, agent, _text(payload, "agent_type") if agent else None)
+        cwd = str(payload.get("cwd") or "")
+        calls: tuple[Call, ...] = ()
+        if kind is EventKind.CALL_ASKED:
+            calls = (_call(payload, reader, cwd, keep, settled=False),)
+        elif kind is EventKind.CALLS_SETTLED:
+            rows = payload.get("tool_calls")
+            calls = tuple(
+                _call(row, reader, cwd, keep, settled=True)
+                for row in (rows if isinstance(rows, list) else [])
+                if isinstance(row, dict)
+            )
+        event = Event(
+            kind=kind,
+            host=self.host_id,
+            host_event=name,
+            reader=reader,
+            cwd=cwd,
+            carries=frozenset() if refused else rule.carries,
+            passing=rule.passing,
+            transcript=record_of(payload, agent),
+            cause=_CAUSES.get(str(payload.get("source") or "")),
+            said=_text(
+                payload, "prompt" if kind is EventKind.PROMPTED else "last_assistant_message"
+            ),
+            calls=calls,
+            already_refused=refused,
+        )
+        commands = [c.arguments.get("command") for c in calls if c.tool == _SHELL]
+        if kind is not EventKind.CALLS_SETTLED or not commands:
+            return (event,)
+        # Deferred import: only a step with a shell command can hold the kit's.
+        from agent_harness_adapters.kit import with_asked
+
+        return with_asked(event, commands)
+
+    def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
+        texts = told(DELIVERY, event, outputs)
+        if not texts:
+            return None
+        if OutputKind.REFUSE_END in texts:
+            return {"decision": "block", "reason": texts[OutputKind.REFUSE_END]}
+        said: dict[str, Any] = {"hookEventName": event.host_event}
+        context = texts.get(OutputKind.START_CONTEXT) or texts.get(OutputKind.STEP_CONTEXT)
+        if context is not None:
+            said["additionalContext"] = context
+        if OutputKind.REFUSE_CALL in texts:
+            said["permissionDecision"] = "deny"
+            said["permissionDecisionReason"] = texts[OutputKind.REFUSE_CALL]
+        return {"hookSpecificOutput": said}
+
+    def news(self, event: Event, since: int | None) -> News | None:
+        if event.transcript is None:
+            return None
+        # Deferred import: a transcript is read only when something was sent
+        # and is not known to have arrived.
+        from agent_harness_adapters.records import claude_code
+
+        return claude_code.news(event, since, _OUTPUT_OF)
 
     def live_sessions(self) -> list[LiveSession]:
         cmd = " ".join(_REGISTRY_COMMAND)

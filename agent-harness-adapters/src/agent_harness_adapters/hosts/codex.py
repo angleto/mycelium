@@ -12,23 +12,30 @@ a question asked in the session and a turn that failed are not told apart here.
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 from agent_harness_adapters.adapter import LastSent
 from agent_harness_adapters.delivery import (
+    Call,
     CountedOn,
+    Event,
     EventKind,
     HostDelivery,
     HostEvent,
     Limit,
+    Output,
     OutputKind,
     Over,
+    Reader,
     Receipt,
     StartCause,
     TextRule,
     Unit,
+    told,
 )
+from agent_harness_adapters.files import Kept, Touched, of_patch, shell_call
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -77,6 +84,35 @@ DELIVERY = HostDelivery(
     # the parent's session id and nothing that says they are its own.
     subagents=False,
 )
+
+
+_SHELL, _PATCH = "Bash", "apply_patch"
+
+_CAUSES = {
+    "startup": StartCause.STARTUP,
+    "resume": StartCause.RESUME,
+    "clear": StartCause.CLEAR,
+    "compact": StartCause.COMPACTION,
+    "fork": StartCause.FORK,
+}
+
+
+def _text(payload: dict[str, Any], key: str) -> str | None:
+    return str(payload.get(key) or "").strip() or None
+
+
+def _call(payload: dict[str, Any], session: str, cwd: str, keep: Kept | None) -> Call:
+    tool, call_id = str(payload.get("tool_name") or ""), _text(payload, "tool_use_id")
+    given = payload.get("tool_input")
+    arguments = given if isinstance(given, dict) else {}
+    find: Callable[[], Touched] | None = None
+    before: Callable[[], None] | None = None
+    if tool == _PATCH:
+        find = partial(of_patch, arguments.get("command"), cwd)
+    elif tool == _SHELL:
+        key = f"{session}/{call_id}"
+        find, before = shell_call(arguments.get("command"), cwd, key, keep if call_id else None)
+    return Call(tool, call_id, arguments, find_files=find, keep_before=before)
 
 
 class CodexHost:
@@ -238,6 +274,61 @@ class CodexHost:
                 }
             }
         )
+
+    def events(
+        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
+    ) -> tuple[Event, ...]:
+        name = str(payload.get("hook_event_name") or named_event or "")
+        rule, session = DELIVERY.events.get(name), _text(payload, "session_id")
+        if rule is None or session is None:
+            return ()
+        agent, kind = _text(payload, "agent_id"), rule.kinds[0]
+        refused = kind is EventKind.ENDING and payload.get("stop_hook_active") is True
+        cwd = str(payload.get("cwd") or "")
+        calls: tuple[Call, ...] = ()
+        if kind in (EventKind.CALL_ASKED, EventKind.CALLS_SETTLED):
+            calls = (_call(payload, session, cwd, keep),)
+        event = Event(
+            kind=kind,
+            host=self.host_id,
+            host_event=name,
+            reader=Reader(session, agent, _text(payload, "agent_type") if agent else None),
+            cwd=cwd,
+            carries=frozenset() if refused else rule.carries,
+            transcript=_text(payload, "agent_transcript_path" if agent else "transcript_path"),
+            cause=_CAUSES.get(str(payload.get("source") or "")),
+            said=_text(
+                payload, "prompt" if kind is EventKind.PROMPTED else "last_assistant_message"
+            ),
+            calls=calls,
+            already_refused=refused,
+        )
+        commands = [c.arguments.get("command") for c in calls if c.tool == _SHELL]
+        if kind is not EventKind.CALLS_SETTLED or not commands:
+            return (event,)
+        # Deferred import: only a step with a shell command can hold the kit's.
+        from agent_harness_adapters.kit import with_asked
+
+        return with_asked(event, commands)
+
+    def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
+        texts = told(DELIVERY, event, outputs)
+        if not texts:
+            return None
+        if OutputKind.REFUSE_END in texts:
+            return {"decision": "block", "reason": texts[OutputKind.REFUSE_END]}
+        said: dict[str, Any] = {"hookEventName": event.host_event}
+        context = texts.get(OutputKind.START_CONTEXT) or texts.get(OutputKind.STEP_CONTEXT)
+        if context is not None:
+            said["additionalContext"] = context
+        if OutputKind.REFUSE_CALL in texts:
+            said["permissionDecision"] = "deny"
+            said["permissionDecisionReason"] = texts[OutputKind.REFUSE_CALL]
+        return {"hookSpecificOutput": said}
+
+    def news(self, event: Event, since: int | None) -> None:
+        """None: what is in a transcript of Codex is not known here."""
+        del event, since
 
     def live_sessions(self) -> list[LiveSession]:
         return []

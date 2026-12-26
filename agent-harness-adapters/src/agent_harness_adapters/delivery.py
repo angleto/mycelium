@@ -17,7 +17,7 @@ Nothing here decides which text, when, or whether it arrived."""
 from __future__ import annotations
 
 import enum
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
@@ -87,6 +87,7 @@ class Call:
     outcome: Outcome = Outcome.UNKNOWN
     #: How the adapter finds the files; read through :attr:`files`.
     find_files: Callable[[], Touched] | None = field(default=None, repr=False, compare=False)
+    keep_before: Callable[[], None] | None = field(default=None, repr=False, compare=False)
 
     @cached_property
     def files(self) -> Touched:
@@ -95,11 +96,20 @@ class Call:
         reader nothing it does not have."""
         return self.find_files() if self.find_files is not None else NOTHING
 
+    def remember(self) -> None:
+        """Of a call asked, before it runs: keep where it starts and what the
+        tree is like, for the process that will see it settled. Nothing for a
+        tool whose arguments name its files."""
+        if self.keep_before is not None:
+            self.keep_before()
+
 
 @dataclass(frozen=True, slots=True)
 class Event:
     kind: EventKind
     host: str
+    #: The host's own name of the event, which its answer has to repeat.
+    host_event: str
     reader: Reader
     cwd: str
     #: What this very event can be answered with. Empty: nothing now, and
@@ -160,6 +170,29 @@ class Output:
 class OutputError(ValueError):
     """An answer the host would not take as it is meant: of a kind this event
     does not carry, twice of one kind, or longer than the host leaves whole."""
+
+
+def told(delivery: HostDelivery, event: Event, outputs: Sequence[Output]) -> dict[OutputKind, str]:
+    """The texts of one answer by kind, once they are such that the host will
+    take them as they are meant; :class:`OutputError` when they are not. A
+    process gives one text of each kind, so two of one kind are a mistake
+    here, and joining them would make a text no receipt would match."""
+    texts: dict[OutputKind, str] = {}
+    for output in outputs:
+        if output.kind not in event.carries:
+            raise OutputError(f"{event.host} takes no {output.kind} at {event.host_event}")
+        if output.kind in texts:
+            raise OutputError(f"two texts of {output.kind} for one {event.host_event}")
+        if not output.text.strip():
+            raise OutputError(f"an empty {output.kind}")
+        limit = delivery.outputs[output.kind].limit
+        if limit is not None and not limit.holds(output.text):
+            raise OutputError(
+                f"{output.kind} of {limit.size(output.text)} {limit.unit}, "
+                f"and {event.host} leaves {limit.amount} whole"
+            )
+        texts[output.kind] = output.text
+    return texts
 
 
 class Unit(enum.StrEnum):

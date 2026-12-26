@@ -27,19 +27,26 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.adapter import LastSent
 from agent_harness_adapters.delivery import (
+    Call,
+    Event,
     EventKind,
     HostDelivery,
     HostEvent,
+    Output,
     OutputKind,
+    Reader,
     Receipt,
     TextRule,
+    told,
 )
+from agent_harness_adapters.files import Kept, Touched, named, shell_call
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -48,6 +55,9 @@ from agent_harness_adapters.vocabulary import (
     LiveSession,
     StartOutput,
 )
+
+if TYPE_CHECKING:
+    from agent_harness_adapters.records import News
 
 #: Bounded byte window read from the tail of ``transcript_full.jsonl`` on Stop,
 #: so a multi-megabyte session transcript never stalls the hook or blows memory.
@@ -83,6 +93,33 @@ DELIVERY = HostDelivery(
     causes=frozenset(),
     subagents=True,
 )
+
+
+#: The tools that open the file they name, and whether they write it.
+_FILE_TOOLS = {"read_file": False, "write_file": True, "edit_file": True}
+_SHELL = "run_command"
+#: The one reason a turn ends for of itself. At any other (the person stopped
+#: it, an error) there is no end to refuse.
+_ENDED_ITSELF = "NO_TOOL_CALL"
+
+
+def _call(payload: dict[str, Any], conversation: str, cwd: str, keep: Kept | None) -> Call:
+    given = payload.get("toolCall")
+    row = given if isinstance(given, dict) else {}
+    args = row.get("args")
+    arguments = args if isinstance(args, dict) else {}
+    tool, call_id = str(row.get("name") or ""), str(row.get("id") or "").strip() or None
+    find: Callable[[], Touched] | None = None
+    before: Callable[[], None] | None = None
+    if tool in _FILE_TOOLS:
+        find = partial(named, arguments.get("Path"), cwd, written=_FILE_TOOLS[tool])
+    elif tool == _SHELL:
+        # A call may have no id: what it was asked with names it then, which
+        # is enough within one conversation, whose calls run in order.
+        what = call_id or json.dumps(arguments, sort_keys=True, default=str)
+        key = f"{conversation}/{what}"
+        find, before = shell_call(arguments.get("CommandLine"), cwd, key, keep)
+    return Call(tool, call_id, arguments, find_files=find, keep_before=before)
 
 
 def _infer_event_name(payload: dict[str, Any]) -> str:
@@ -319,6 +356,71 @@ class AgyHost:
         return StartOutput(
             stdout_payload={"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
         )
+
+    def events(
+        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
+    ) -> tuple[Event, ...]:
+        # The entry's own word first: without a name in the payload, a call
+        # asked and a call settled look the same.
+        name = named_event or _infer_event_name(payload)
+        rule = DELIVERY.events.get(name)
+        conversation = str(payload.get("conversationId") or "").strip()
+        if rule is None or not conversation:
+            return ()
+        if name == "Stop" and payload.get("fullyIdle") is False:
+            return ()  # waiting for a subagent: nothing ends
+        root = str(payload.get("rootConversationId") or "").strip() or conversation
+        cwd = _cwd_of(payload)
+        kind, said = rule.kinds[0], None
+        if name == "PreInvocation":
+            said = str(payload.get("lastUserInput") or "").strip() or None
+            if payload.get("invocationNum") != 0 or said is None:
+                kind, said = EventKind.CALLS_SETTLED, None
+        calls: tuple[Call, ...] = ()
+        if name in ("PreToolUse", "PostToolUse"):
+            calls = (_call(payload, conversation, cwd, keep),)
+        refused = name == "Stop" and payload.get("continuationActive") is True
+        itself = str(payload.get("terminationReason") or _ENDED_ITSELF) == _ENDED_ITSELF
+        event = Event(
+            kind=kind,
+            host=self.host_id,
+            host_event=name,
+            reader=Reader(root, conversation if conversation != root else None),
+            cwd=cwd,
+            carries=frozenset() if refused or not itself else rule.carries,
+            transcript=str(payload.get("transcriptPath") or "").strip() or None,
+            said=said,
+            calls=calls,
+            already_refused=refused,
+        )
+        commands = [c.arguments.get("CommandLine") for c in calls if c.tool == _SHELL]
+        if kind is not EventKind.CALLS_SETTLED or not commands:
+            return (event,)
+        # Deferred import: only a step with a shell command can hold the kit's.
+        from agent_harness_adapters.kit import with_asked
+
+        return with_asked(event, commands)
+
+    def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
+        """In the form agy takes it: one key it does not know, and the whole
+        answer is dropped without a word."""
+        texts = told(DELIVERY, event, outputs)
+        if not texts:
+            return None
+        if OutputKind.REFUSE_CALL in texts:
+            return {"decision": "deny", "reason": texts[OutputKind.REFUSE_CALL]}
+        if OutputKind.REFUSE_END in texts:
+            return {"decision": "continue", "reason": texts[OutputKind.REFUSE_END]}
+        return {"injectSteps": [{"systemMessage": {"systemMessage": t}} for t in texts.values()]}
+
+    def news(self, event: Event, since: int | None) -> News | None:
+        if event.transcript is None:
+            return None
+        # Deferred import: a transcript is read only when something was sent
+        # and is not known to have arrived.
+        from agent_harness_adapters.records import agy
+
+        return agy.news(event, since)
 
     def live_sessions(self) -> list[LiveSession]:
         return []
