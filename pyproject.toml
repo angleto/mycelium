@@ -67,7 +67,7 @@ namespace_packages = true
 explicit_package_bases = true
 mypy_path = "core/src:api/src:mcp/src:worker/src:sdi-inbound/src:cli/src"
 
-# Untyped third-party libs: pgvector ships no py.typed;
+# Untyped third-party libs: pgvector and asyncpg ship no py.typed;
 # sentence-transformers and torch are an optional extra (lazily imported, and
 # NOT installed in the type-check job, which is how a local `mypy` that had
 # them passed while CI did not);
@@ -76,6 +76,7 @@ mypy_path = "core/src:api/src:mcp/src:worker/src:sdi-inbound/src:cli/src"
 # repo convention is ignore_missing_imports, not a stubs dep.
 [[tool.mypy.overrides]]
 module = [
+    "asyncpg.*",
     "pgvector.*",
     "sentence_transformers.*",
     "torch.*",
