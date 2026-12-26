@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.adapter import HostRegistryError, LastSent, on_path
@@ -42,6 +42,7 @@ from agent_harness_adapters.vocabulary import (
 
 if TYPE_CHECKING:
     from agent_harness_adapters.records import News
+    from agent_harness_adapters.registration import Delivering
 
 _REGISTRY_COMMAND = ("claude", "agents", "--json")
 
@@ -309,6 +310,32 @@ def parse_registry(raw: str) -> list[LiveSession]:
             )
         )
     return out
+
+
+def _entry(command: str, *options: str | None, timeout: int) -> dict[str, Any]:
+    words = " ".join((command, *(o for o in options if o)))
+    return {"type": "command", "command": words, "timeout": timeout}
+
+
+def _observing(
+    command: str,
+    *,
+    relay: str | None = None,
+    boundary: str | None = None,
+    but_for: Collection[str] = (),
+) -> dict[str, list[dict[str, Any]]]:
+    """The entries of :data:`CLAUDE_HOOK_EVENTS`, without the reports of the
+    events in ``but_for``."""
+    block: dict[str, list[dict[str, Any]]] = {}
+    for event, is_async, timeout, is_boundary in CLAUDE_HOOK_EVENTS:
+        if boundary is None if is_boundary else event in but_for:
+            continue
+        option = boundary if is_boundary else relay if event == "SessionStart" else None
+        entry = _entry(command, option, timeout=timeout)
+        if is_async:
+            entry["async"] = True
+        block.setdefault(event, []).append({"hooks": [entry]})
+    return block
 
 
 class ClaudeCodeHost:
@@ -590,19 +617,29 @@ class ClaudeCodeHost:
     def hooks_config(
         self, command: str, *, relay: str | None = None, boundary: str | None = None
     ) -> dict[str, Any]:
+        return _observing(command, relay=relay, boundary=boundary)
+
+    def delivering_hooks(
+        self,
+        command: str,
+        delivering: Delivering,
+        *,
+        relay: str | None = None,
+        boundary: str | None = None,
+    ) -> dict[str, Any]:
+        # Deferred import: a hook writes no settings.
+        from agent_harness_adapters.registration import entries
+
         block: dict[str, list[dict[str, Any]]] = {}
-        for event, is_async, timeout, is_boundary in CLAUDE_HOOK_EVENTS:
-            if is_boundary and boundary is None:
-                continue
-            option = boundary if is_boundary else relay if event == "SessionStart" else None
-            entry: dict[str, Any] = {
-                "type": "command",
-                "command": f"{command} {option}" if option else command,
-                "timeout": timeout,
-            }
-            if is_async:
-                entry["async"] = True
-            block.setdefault(event, []).append({"hooks": [entry]})
+        for e in entries(DELIVERY, delivering, opening="SessionStart"):
+            made = _entry(command, *e.options, relay if e.opens else None, timeout=e.timeout_s)
+            # A name of letters and bars is compared whole here.
+            group = {"matcher": "|".join(e.tools)} if e.tools else {}
+            block.setdefault(e.event, []).append({**group, "hooks": [made]})
+        # The batch says once what PostToolUse says of every call of a step.
+        said = {*DELIVERY.events, "PostToolUse"}
+        for event, groups in _observing(command, boundary=boundary, but_for=said).items():
+            block.setdefault(event, []).extend(groups)
         return block
 
 

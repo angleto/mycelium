@@ -244,6 +244,20 @@ anything to say.
    two around one call, where the handbook's hooks run six for a shell call. A
    host without a batch event delivers per call.
 
+   These are the hooks of a machine that delivers. Any other keeps the hooks it
+   had, entry by entry, and not one process more. Whether a machine delivers is
+   asked of its deliverer when hooks are installed and when the doctor checks
+   them, never at an event: an entry says by its option that it delivers. So only
+   a command the person runs writes the person's settings, and a method that
+   begins to refuse a kind of tool waits for that command, with the doctor
+   failing meanwhile. (The other two ways were a hook on every kind of tool from
+   the start, a process waited for at each file read that no method refuses, and
+   letting an activation rewrite the settings, which agy and Codex would not run
+   before the person has reviewed the change.) An entry that delivers reports its
+   event too and takes the place of the one that only did; the batch reports for
+   the calls of its step, so `PostToolUse` has no entry there. `PostToolUseFailure`
+   keeps its asynchronous one: it is the reset shadow's (ADR-0081).
+
 5. **One process per event, and nothing slow after the text.** `mycelium-hook`
    stays the one entry point. It finds the deliverer by its presence, a module
    looked up by name and not through the metadata of the installed packages,

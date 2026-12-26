@@ -58,6 +58,7 @@ from agent_harness_adapters.vocabulary import (
 
 if TYPE_CHECKING:
     from agent_harness_adapters.records import News
+    from agent_harness_adapters.registration import Delivering
 
 #: Bounded byte window read from the tail of ``transcript_full.jsonl`` on Stop,
 #: so a multi-megabyte session transcript never stalls the hook or blows memory.
@@ -417,18 +418,48 @@ class AgyHost:
         self, command: str, *, relay: str | None = None, boundary: str | None = None
     ) -> dict[str, Any]:
         del relay, boundary
-        cmd = f"{command} --host {self.host_id}"
         return {
-            "SessionStart": [{"type": "command", "command": cmd, "timeout": 10}],
-            "PreInvocation": [{"type": "command", "command": cmd, "timeout": 10}],
-            "PostToolUse": [
-                {
-                    "matcher": ".*",
-                    "hooks": [{"type": "command", "command": cmd, "timeout": 10}],
-                }
-            ],
-            "Stop": [{"type": "command", "command": cmd, "timeout": 15}],
+            event: [self._form(event, self._entry(command, timeout=timeout), None)]
+            for event, timeout in (
+                ("SessionStart", 10),
+                ("PreInvocation", 10),
+                ("PostToolUse", 10),
+                ("Stop", 15),
+            )
         }
+
+    def delivering_hooks(
+        self,
+        command: str,
+        delivering: Delivering,
+        *,
+        relay: str | None = None,
+        boundary: str | None = None,
+    ) -> dict[str, Any]:
+        del relay, boundary
+        # Deferred import: a hook writes no settings.
+        from agent_harness_adapters.registration import entries
+
+        block: dict[str, list[dict[str, Any]]] = {}
+        for e in entries(DELIVERY, delivering, opening="SessionStart"):
+            # The payload may not name its event, and a call that is asked
+            # looks like one that has settled: the entry says which it is.
+            options = (delivering.event_option, e.event, *e.options)
+            made = self._entry(command, *options, timeout=e.timeout_s)
+            block.setdefault(e.event, []).append(self._form(e.event, made, e.tools))
+        return block
+
+    def _entry(self, command: str, *options: str, timeout: int) -> dict[str, Any]:
+        words = " ".join((command, "--host", self.host_id, *options))
+        return {"type": "command", "command": words, "timeout": timeout}
+
+    def _form(
+        self, event: str, entry: dict[str, Any], tools: tuple[str, ...] | None
+    ) -> dict[str, Any]:
+        """Only the events of a call take a matcher, and those need one."""
+        if event not in ("PreToolUse", "PostToolUse"):
+            return entry
+        return {"matcher": f"^({'|'.join(tools)})$" if tools else ".*", "hooks": [entry]}
 
 
 ADAPTER = AgyHost()

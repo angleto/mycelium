@@ -102,6 +102,12 @@ class HookCommand(NamedTuple):
     def relay(self) -> bool:
         return self.asked.relay
 
+    @property
+    def opens(self) -> bool:
+        """At a start, it is the one that opens the session."""
+        asked = self.asked
+        return asked.mode is not Mode.BOUNDARY and asked.copy is None
+
     def spelled(self) -> str:
         return shlex.join((self.executable, *self.options))
 

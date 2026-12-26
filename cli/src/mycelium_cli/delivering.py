@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from agent_harness_adapters.adapter import AgentHostAdapter, DeliveringHost
 from agent_harness_adapters.deliverer import DelivererTimeout
-from agent_harness_adapters.delivery import OutputKind
+from agent_harness_adapters.delivery import Output, OutputKind
 from agent_harness_adapters.discovery import ADAPTER_FAULTS
 from agent_harness_adapters.files import Kept
 from mycelium_cli.hook_state import log
@@ -93,6 +93,20 @@ def owe_start(payload: dict[str, Any], adapter: AgentHostAdapter, text: str) -> 
     deliverer, _, events = _asked(payload, adapter)
     if deliverer is not None and events:
         deliverer.queue(events[0].reader, text, START_SOURCE)
+
+
+def refuse_end(
+    payload: dict[str, Any], adapter: AgentHostAdapter, text: str
+) -> dict[str, Any] | None:
+    """The answer that keeps a turn going, as the host reads it; None when
+    this end is not one that can be refused. For whoever has a reason of its
+    own to: no deliverer is asked."""
+    if not isinstance(adapter, DeliveringHost):
+        return None
+    refusable = [e for e in adapter.events(payload) if OutputKind.REFUSE_END in e.carries]
+    return (
+        adapter.answer(refusable[0], [Output(OutputKind.REFUSE_END, text)]) if refusable else None
+    )
 
 
 def refresh_due() -> bool:

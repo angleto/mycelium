@@ -266,6 +266,14 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
             f"no shell finds {', '.join(gone)} as {path} writes it: those hooks report nothing",
             run,
         )
+    if changed and session_cmd.refusable() is not None:
+        return Check(
+            name,
+            Status.FAIL,
+            f"its sessions are not handed all that this machine has for them: in {path} "
+            f"{', '.join(changed)} would change",
+            run,
+        )
     if changed:
         return Check(
             name,

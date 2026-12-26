@@ -50,7 +50,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from mycelium_cli import agent_host, hook_state
+from agent_harness_adapters import discovery
+from agent_harness_adapters.vocabulary import HostId
+from mycelium_cli import agent_host, delivering, hook_state
 
 #: The connection to the launcher a reset order was sent over, held until
 #: this process exits: the launcher reads its end as the hook's exit.
@@ -240,10 +242,8 @@ def handle(payload: dict[str, Any], env: dict[str, str] | None = None) -> dict[s
     task_id = _uuid(decision.get("task_id"))
     if task_id is None:
         return None
-    return {
-        "decision": "block",
-        "reason": instruction(task_id, bool(decision.get("held"))),
-    }
+    claude = discovery.get_host(HostId.CLAUDE_CODE.value)
+    return delivering.refuse_end(payload, claude, instruction(task_id, bool(decision.get("held"))))
 
 
 def _order(

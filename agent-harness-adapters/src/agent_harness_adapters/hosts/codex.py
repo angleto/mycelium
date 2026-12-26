@@ -12,7 +12,7 @@ a question asked in the session and a turn that failed are not told apart here.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.adapter import LastSent, on_path
 from agent_harness_adapters.delivery import (
@@ -46,6 +46,9 @@ from agent_harness_adapters.vocabulary import (
     StartOutput,
 )
 
+if TYPE_CHECKING:
+    from agent_harness_adapters.registration import Delivering
+
 _TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "Interrupt"})
 
 
@@ -56,6 +59,11 @@ _LIMIT = Limit(2_500, Unit.TOKENS, CountedOn.ENTRY, Over.PREVIEW)
 #: The payload may name no transcript, and what a transcript looks like is
 #: not promised and was not seen.
 _CONTEXT = TextRule(limit=_LIMIT, receipt=Receipt.NONE)
+#: And the one the entry that opens a session sets for itself, in tokens: over
+#: the 2,500 the start text of a session would be cut to a preview
+#: (docs/adr/0134, decision 11). That text is held to the 10,000 characters
+#: another host takes; this is a token for every two of them.
+_START_LIMIT = 5_000
 _REFUSAL = TextRule(limit=_LIMIT, receipt=Receipt.ITSELF)
 
 _START = HostEvent((EventKind.STARTED,), frozenset({OutputKind.START_CONTEXT}))
@@ -328,7 +336,6 @@ class CodexHost:
         self, command: str, *, relay: str | None = None, boundary: str | None = None
     ) -> dict[str, Any]:
         del relay, boundary
-        cmd = f"{command} --host {self.host_id}"
         events = (
             ("SessionStart", 10),
             ("UserPromptSubmit", 15),
@@ -339,9 +346,40 @@ class CodexHost:
             ("SessionEnd", 5),
         )
         return {
-            event: [{"hooks": [{"type": "command", "command": cmd, "timeout": timeout}]}]
+            event: [
+                {"hooks": [self._entry(command, timeout=timeout, opens=event == "SessionStart")]}
+            ]
             for event, timeout in events
         }
+
+    def delivering_hooks(
+        self,
+        command: str,
+        delivering: Delivering,
+        *,
+        relay: str | None = None,
+        boundary: str | None = None,
+    ) -> dict[str, Any]:
+        # Deferred import: a hook writes no settings.
+        from agent_harness_adapters.registration import entries
+
+        block: dict[str, list[dict[str, Any]]] = {}
+        for e in entries(DELIVERY, delivering, opening="SessionStart"):
+            made = self._entry(command, *e.options, timeout=e.timeout_s, opens=e.opens)
+            # A regular expression here, looked for anywhere in the name.
+            group = {"matcher": f"^({'|'.join(e.tools)})$"} if e.tools else {}
+            block.setdefault(e.event, []).append({**group, "hooks": [made]})
+        observing = self.hooks_config(command, relay=relay, boundary=boundary)
+        return block | {e: groups for e, groups in observing.items() if e not in block}
+
+    def _entry(
+        self, command: str, *options: str, timeout: int, opens: bool = False
+    ) -> dict[str, Any]:
+        words = " ".join((command, "--host", self.host_id, *options))
+        entry: dict[str, Any] = {"type": "command", "command": words, "timeout": timeout}
+        if opens:
+            entry["additionalContextLimit"] = _START_LIMIT
+        return entry
 
 
 ADAPTER = CodexHost()

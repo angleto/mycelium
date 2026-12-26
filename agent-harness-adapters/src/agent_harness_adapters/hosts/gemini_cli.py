@@ -9,7 +9,7 @@ with ``notification_type == "ToolPermission"``, and turn end is ``AfterAgent``.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.adapter import LastSent, on_path
 from agent_harness_adapters.delivery import (
@@ -39,6 +39,9 @@ from agent_harness_adapters.vocabulary import (
     LiveSession,
     StartOutput,
 )
+
+if TYPE_CHECKING:
+    from agent_harness_adapters.registration import Delivering
 
 _BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
     "ToolPermission": ("blocked", "permission"),
@@ -330,9 +333,6 @@ class GeminiCliHost:
         self, command: str, *, relay: str | None = None, boundary: str | None = None
     ) -> dict[str, Any]:
         del relay, boundary
-        cmd = f"{command} --host {self.host_id}"
-        # Seconds here, milliseconds in the file (``hookRunner.ts``, rev.
-        # 5285d2a): the hook takes about 230 ms, and was killed at 10 to 30.
         events = (
             ("SessionStart", 10),
             ("BeforeAgent", 15),
@@ -342,9 +342,34 @@ class GeminiCliHost:
             ("SessionEnd", 5),
         )
         return {
-            event: [{"hooks": [{"type": "command", "command": cmd, "timeout": seconds * 1000}]}]
-            for event, seconds in events
+            event: [{"hooks": [self._entry(command, seconds=seconds)]}] for event, seconds in events
         }
+
+    def delivering_hooks(
+        self,
+        command: str,
+        delivering: Delivering,
+        *,
+        relay: str | None = None,
+        boundary: str | None = None,
+    ) -> dict[str, Any]:
+        # Deferred import: a hook writes no settings.
+        from agent_harness_adapters.registration import entries
+
+        block: dict[str, list[dict[str, Any]]] = {}
+        for e in entries(DELIVERY, delivering, opening="SessionStart"):
+            made = self._entry(command, *e.options, seconds=e.timeout_s)
+            # A regular expression here, looked for anywhere in the name.
+            group = {"matcher": f"^({'|'.join(e.tools)})$"} if e.tools else {}
+            block.setdefault(e.event, []).append({**group, "hooks": [made]})
+        observing = self.hooks_config(command, relay=relay, boundary=boundary)
+        return block | {e: groups for e, groups in observing.items() if e not in block}
+
+    def _entry(self, command: str, *options: str, seconds: int) -> dict[str, Any]:
+        words = " ".join((command, "--host", self.host_id, *options))
+        # Milliseconds in the file (``hookRunner.ts``, rev. 5285d2a): the hook
+        # takes about 230 ms, and was killed at 10 to 30.
+        return {"type": "command", "command": words, "timeout": seconds * 1000}
 
 
 ADAPTER = GeminiCliHost()

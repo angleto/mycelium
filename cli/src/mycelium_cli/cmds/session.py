@@ -32,7 +32,7 @@ import shlex
 import shutil
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -44,9 +44,11 @@ from rich.table import Table
 from rich.text import Text
 
 from agent_harness_adapters import discovery
-from agent_harness_adapters.adapter import AgentHostAdapter
+from agent_harness_adapters.adapter import AgentHostAdapter, DeliveringHost
+from agent_harness_adapters.delivery import ToolKind
+from agent_harness_adapters.registration import Delivering
 from agent_harness_adapters.vocabulary import HostCapability, HostId, LiveSession
-from mycelium_cli import agent_host, hook_entry
+from mycelium_cli import agent_host, delivering, hook_entry
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.http import CLIError
@@ -516,6 +518,19 @@ def hook_command() -> str:
     return str(beside) if beside.exists() else hook_entry.MARK
 
 
+def refusable() -> Collection[ToolKind] | None:
+    """The kinds of tool a call may be refused for on this machine, None when
+    its hooks only observe (docs/adr/0134): it has no deliverer, or that has
+    nothing to do with this machine."""
+    try:
+        deliverer = delivering.find()
+        delivers = deliverer is not None and deliverer.delivers()
+        return deliverer.refusable if deliverer is not None and delivers else None
+    except discovery.ADAPTER_FAULTS as exc:
+        said = f"{type(exc).__name__}: {exc}"
+        raise CLIError(f"this machine's deliverer ({delivering.MODULE}) fails: {said}") from exc
+
+
 def wanted_hooks(
     adapter: AgentHostAdapter, executable: str, *, relay: bool = False
 ) -> dict[str, Any]:
@@ -523,11 +538,24 @@ def wanted_hooks(
     holds. An adapter puts options after what it is given, so it is given the
     executable quoted, and each option in the one spelling
     :mod:`~mycelium_cli.hook_entry` reads back."""
-    return adapter.hooks_config(
-        shlex.quote(executable),
-        relay=hook_entry.RELAY_FLAG if relay else None,
-        boundary=hook_entry.Mode.BOUNDARY,
-    )
+    return _hooks(adapter, executable, relay=relay, kinds=refusable())
+
+
+def _hooks(
+    adapter: AgentHostAdapter,
+    executable: str,
+    *,
+    relay: bool,
+    kinds: Collection[ToolKind] | None,
+) -> dict[str, Any]:
+    """Those of a machine that delivers, or with ``kinds`` None of one that
+    observes. A host that can be handed nothing is observed on either."""
+    command = shlex.quote(executable)
+    flag = hook_entry.RELAY_FLAG if relay else None
+    if kinds is None or not isinstance(adapter, DeliveringHost):
+        return adapter.hooks_config(command, relay=flag, boundary=hook_entry.Mode.BOUNDARY)
+    asked = Delivering(hook_entry.Mode.DELIVER, hook_entry.EVENT_OPTION, kinds)
+    return adapter.delivering_hooks(command, asked, relay=flag, boundary=hook_entry.Mode.BOUNDARY)
 
 
 def hooks_block(executable: str, *, relay: bool = False) -> dict[str, list[dict[str, Any]]]:
@@ -553,10 +581,6 @@ def our_hooks(entries: Any) -> Iterator[dict[str, Any]]:
 def _read(entries: Any, executable: str) -> list[hook_entry.HookCommand | None]:
     """What each of :func:`our_hooks` runs, None for one that does not say."""
     return [hook_entry.read(h, executable) for h in our_hooks(entries)]
-
-
-def _modes(entries: Any, executable: str) -> set[hook_entry.Mode | None]:
-    return {None if h is None else h.mode for h in _read(entries, executable)}
 
 
 def read_hooks(
@@ -595,13 +619,82 @@ def _switch_relay(entries: Any, executable: str, *, on: bool) -> bool:
     changed = False
     for h in our_hooks(entries):
         ours = hook_entry.read(h, executable)
-        if ours is None or ours.mode is not hook_entry.Mode.ATTENTION or ours.relay == on:
+        if ours is None or not ours.opens or ours.relay == on:
             continue
         others = tuple(o for o in ours.options if o != hook_entry.RELAY_FLAG)
         options = (*others, hook_entry.RELAY_FLAG) if on else others
         h["command"] = hook_entry.HookCommand(ours.executable, options).spelled()
         changed = True
     return changed
+
+
+#: What tells one entry of ours from another on one event: what it does, which
+#: of the processes of a start it is, and for which tools it runs.
+_Job = tuple[hook_entry.Mode, int | None, str | None]
+
+
+def _jobs(
+    entries: Any, executable: str, matcher: str | None = None
+) -> Iterator[tuple[_Job, dict[str, Any]]]:
+    """Our entries under one event that say what they run, each with its job.
+    Which tools an entry that delivers runs for is ours to say; one that
+    observes may have been given a matcher by the person, and keeps it."""
+    if isinstance(entries, list):
+        for e in entries:
+            yield from _jobs(e, executable, matcher)
+    elif isinstance(entries, dict):
+        if hook_entry.names(entries) and (ours := hook_entry.read(entries, executable)):
+            delivers = ours.mode is hook_entry.Mode.DELIVER
+            yield (ours.mode, ours.asked.copy, matcher if delivers else None), entries
+        yield from _jobs(entries.get("hooks"), executable, entries.get("matcher"))
+
+
+def _without(entries: list[Any], gone: list[dict[str, Any]]) -> list[Any]:
+    """The entries under one event but for those in ``gone``, and for a group
+    that held nothing else."""
+    out: list[Any] = []
+    for e in entries:
+        if any(e is g for g in gone):
+            continue
+        inner = e.get("hooks") if isinstance(e, dict) else None
+        if isinstance(inner, list) and inner != (left := _without(inner, gone)):
+            if not left:
+                continue
+            e = {**e, "hooks": left}
+        out.append(e)
+    return out
+
+
+def _reform(
+    current: list[Any], wanted: list[Any], executable: str, *, delivers: bool
+) -> list[Any] | None:
+    """The entries of one event once ours do what is ``wanted`` there; None
+    when they do, or when one does not say what it runs.
+
+    An entry that delivers reports its event too, so where one is wanted the
+    entry that only observes goes, or every event would be reported twice; and
+    a delivering one goes where none is wanted, or the session would wait for
+    a process with nothing to hand over."""
+    if None in _read(current, executable):
+        return None
+    here = list(_jobs(current, executable))
+    does, want = {job for job, _ in here}, {job for job, _ in _jobs(wanted, executable)}
+    replaced = {hook_entry.Mode.DELIVER, *([hook_entry.Mode.ATTENTION] if delivers else [])}
+    gone = [entry for job, entry in here if job not in want and job[0] in replaced]
+    added = [w for w in wanted if not does & {job for job, _ in _jobs(w, executable)}]
+    if not gone and not added:
+        return None
+    was = [ours for g in gone if (ours := hook_entry.read(g, executable)) is not None]
+    for entry in our_hooks(added) if was else ():
+        ours = hook_entry.read(entry, executable)
+        if ours is None:
+            continue
+        # The person's two choices: which installation runs, and the relay.
+        options = ours.options
+        if ours.opens and not ours.relay and any(w.relay for w in was):
+            options = (*options, hook_entry.RELAY_FLAG)
+        entry["command"] = hook_entry.HookCommand(was[0].executable, options).spelled()
+    return [*_without(current, gone), *added]
 
 
 def merge_host_hooks(
@@ -613,10 +706,12 @@ def merge_host_hooks(
 ) -> list[str]:
     """What ``install-hooks --apply`` does to a host's settings, in memory:
     add to every event the hooks it does not run yet, make the ones
-    whose executable is gone run ``executable``, and with ``relay`` True or
-    False turn the relay on or off where it runs already; return the events
-    changed. None leaves the relay as it is, so running the command again
-    never turns it off unasked. Every other entry is left exactly as it is:
+    whose executable is gone run ``executable``, put hooks that deliver in the
+    place of those that observe or the reverse, as this machine is to have
+    them, and with ``relay`` True or False turn the relay on or off where it
+    runs already; return the events changed. None leaves the relay as it is, so
+    running the command again never turns it off unasked. Every other entry is
+    left exactly as it is:
     another tool's, and one that names our executable in a form this CLI does
     not write, which :func:`read_hooks` tells. Such a one may run any of
     ours, so none is added on its event: two would open every session twice.
@@ -627,20 +722,28 @@ def merge_host_hooks(
     if not isinstance(hooks, dict):
         raise CLIError(f"{adapter.hooks_key!r} is not a JSON object")
     changed = [event for event, entries in hooks.items() if _repoint(entries, executable)]
-    for event, wanted in wanted_hooks(adapter, executable, relay=bool(relay)).items():
-        current = hooks.setdefault(event, [])
+    kinds = refusable()
+    wanted = _hooks(adapter, executable, relay=bool(relay), kinds=kinds)
+    # Those of a machine of the other kind, which may have been this one.
+    other = _hooks(adapter, executable, relay=False, kinds=() if kinds is None else None)
+    for event in dict.fromkeys((*wanted, *other)):
+        current = hooks.get(event, [])
         if not isinstance(current, list):
             raise CLIError(f"{event!r} under {adapter.hooks_key!r} is not a JSON array")
-        here = _modes(current, executable)
-        added = [w for w in wanted if None not in here and _modes(w, executable) - here]
-        current.extend(added)
+        formed = _reform(current, wanted.get(event, []), executable, delivers=kinds is not None)
+        if formed is not None:
+            current = formed
+            if formed:
+                hooks[event] = formed
+            else:
+                del hooks[event]
         switched = (
             relay is not None
             and event == "SessionStart"
             and adapter.capabilities.wake
             and _switch_relay(current, executable, on=relay)
         )
-        if (added or switched) and event not in changed:
+        if (formed is not None or switched) and event not in changed:
             changed.append(event)
     return changed
 

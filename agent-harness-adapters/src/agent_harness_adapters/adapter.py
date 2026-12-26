@@ -16,6 +16,7 @@ from agent_harness_adapters.vocabulary import (
 
 if TYPE_CHECKING:
     from agent_harness_adapters.records import News
+    from agent_harness_adapters.registration import Delivering
 
 
 def on_path(name: str) -> str | None:
@@ -115,6 +116,18 @@ class DeliveringHost(Protocol):
     def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
         """The outputs as this host reads them on the hook's standard output;
         None when there are none. Raises :class:`delivery.OutputError`."""
+
+    def delivering_hooks(
+        self,
+        command: str,
+        delivering: Delivering,
+        *,
+        relay: str | None = None,
+        boundary: str | None = None,
+    ) -> dict[str, Any]:
+        """What :meth:`AgentHostAdapter.hooks_config` answers, for a machine
+        whose hooks deliver: an entry that delivers reports its event too, and
+        takes the place of the one that only did."""
 
     def news(self, event: Event, since: int | None) -> News | None:
         """What the reader's record says after ``since``, or None when it has
