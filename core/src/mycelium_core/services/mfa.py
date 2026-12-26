@@ -21,11 +21,14 @@ import pyotp
 from pyotp.utils import strings_equal
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from mycelium_core import device_trust
 from mycelium_core.config import get_settings
+from mycelium_core.db import admin_session
 from mycelium_core.errors import AuthError, ConflictError, DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.user import User
 from mycelium_core.security import hash_password, verify_password
+from mycelium_core.services import auth_throttle
 
 _ALPHABET = string.ascii_uppercase + string.digits
 _BACKUP_LEN = 8
@@ -153,13 +156,31 @@ async def activate(session: AsyncSession, *, user: User, totp_code: str) -> MfaA
     return MfaActivated(backup_codes=plain, enabled_at=enabled_at)
 
 
-async def disable(session: AsyncSession, *, user: User, code: str) -> None:
+async def disable(*, user: User, code: str, device_token: str | None = None) -> None:
     """Disable MFA. Requires a currently-valid TOTP or backup code so a
-    hijacked session cannot silently lower the account's security."""
+    hijacked session cannot silently lower the account's security.
+
+    The attempt is charged to the count of the account's failed logins before
+    the code is looked at (docs/adr/0128, point 7). Uncharged, one session took
+    thirty wrong codes in a row and each cost ten slow hashes (measured on
+    0761f71f). Unlike the login's, a right code clears nothing: whoever holds
+    a session can turn a second factor of their own on and off, and would have
+    had as many password guesses as they liked.
+
+    Opens its own sessions, one after the other: call it holding none."""
     if user.mfa_enabled_at is None:
         raise DomainError(MessageCode.AUTH_MFA_NOT_ENABLED)
-    await spend_code(session, user=user, code=code)
-    user.mfa_secret = None
-    user.mfa_last_step = None
-    user.mfa_enabled_at = None
-    user.backup_codes_hash = None
+    await auth_throttle.admit_login(
+        *auth_throttle.login_buckets(
+            email=user.email,
+            account=auth_throttle.LoginAccount(user.id, user.password_hash),
+            device=device_trust.read(device_token),
+        )
+    )
+    async with admin_session() as session:
+        held = await session.get_one(User, user.id)
+        await spend_code(session, user=held, code=code)
+        held.mfa_secret = None
+        held.mfa_last_step = None
+        held.mfa_enabled_at = None
+        held.backup_codes_hash = None

@@ -80,5 +80,5 @@ async def mfa_disable(
 ) -> Response:
     async with admin_session() as s:
         user = await get_user(s, user_id=user_id)
-        await mfa_svc.disable(s, user=user, code=body.code)
+    await mfa_svc.disable(user=user, code=body.code, device_token=body.device_token)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -62,7 +62,7 @@ async function sentBody(): Promise<Record<string, unknown>> {
 }
 
 const REFUSED = 'Wrong email or password. If you have just signed up, confirm your address first'
-const DELAYED = 'Too many failed sign-ins for this address; try again in 30 seconds'
+const DELAYED = 'Too many failed attempts for this address; try again in 30 seconds'
 
 beforeEach(async () => {
   localStorage.clear()

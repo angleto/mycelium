@@ -66,10 +66,15 @@ ways to do it without letting the limit be turned against the subscriber.
 6. **A password reset clears the address and the account's devices**, which is
    the owner's way back once the limit is reached. A device's bucket is named
    with the password in force, so the new password starts it afresh.
+7. **A code to turn the second factor off is an attempt like a login's.** It is
+   charged to the same count, before the code is looked at, by the device
+   presented or else by the address; the refusal for the wait compares nothing.
+   Unlike a login, a right code clears nothing.
 
 The web form and the CLI keep the token they receive, one per address (per
 server and address for the CLI, in its state directory, readable by the user
-alone), and send it with the next login to that address.
+alone), and send it with the next login to that address and with a code that
+turns its second factor off.
 
 ## Consequences
 
@@ -102,6 +107,26 @@ device at its own limit was refused while the same login without its token was
 admitted. A session opened by signing up or by the mailed link gave no token,
 so that client's first password login was a stranger's. The text above is the
 corrected decision.
+
+## Amended 2026-12-26
+
+Point 7 is new (task 94ff5299). `/mfa/disable` asks for a code so that whoever
+holds somebody else's session cannot lower the account's security, and it
+counted no wrong one: thirty in a row were compared on 0761f71f, each with the
+ten backup codes and their slow hash, about two seconds of processor a request,
+while the login refused the sixth attempt.
+
+The count is the login's and not one of its own, so that neither route gives
+new guesses to who has spent the other's. The consequence is accepted: codes
+tried with a stolen session slow the unrecognised clients of that address, as
+failed logins do, and the owner still signs in from a known device or after the
+wait. The device is presented here too, because without it whoever names an
+address could keep its owner from turning the second factor off.
+
+A right code clears nothing because a session is enough to set up a second
+factor of one's own: turning it on and off would have given five more guesses
+at the password each time. `/mfa/activate` is not charged: its caller has just
+been given the secret, and there is nothing to guess.
 
 ## Alternatives rejected
 

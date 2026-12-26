@@ -19,6 +19,7 @@ import sys
 
 import typer
 
+from mycelium_cli import device_tokens
 from mycelium_cli.cmds._common import get_json, person_client
 from mycelium_cli.ui import emit_json, json_mode, out, success
 
@@ -98,7 +99,9 @@ def disable(
 ) -> None:
     """Disable MFA. Requires a valid TOTP or backup code."""
     with person_client() as c:
-        resp = c.post("/mfa/disable", json={"code": code})
+        # As at the login: a wrong code then counts against this machine.
+        known = device_tokens.get(str(c.base_url), get_json(c.get("/auth/me"))["email"])
+        resp = c.post("/mfa/disable", json={"code": code, "device_token": known})
         if resp.status_code not in (200, 204):
             get_json(resp)
     success("MFA disabled.")

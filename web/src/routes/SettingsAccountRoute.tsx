@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { api, errMessage } from '../api/client'
+import { deviceTokenFor } from '../auth/deviceTokens'
+import { useMe } from '../auth/useMe'
 import { BuildInfo } from '../components/BuildInfo'
 import { AvatarSettings } from '../components/AvatarSettings'
 import { DayStartSettings } from '../components/DayStartSettings'
@@ -17,6 +19,7 @@ type Setup = components['schemas']['MfaSetupOut']
 // presents your day. Nothing here changes what a colleague sees.
 export function SettingsAccountRoute() {
   const { t } = useTranslation()
+  const { me } = useMe()
   const [status, setStatus] = useState<Status | null>(null)
   const [setup, setSetup] = useState<Setup | null>(null)
   const [totp, setTotp] = useState('')
@@ -74,7 +77,7 @@ export function SettingsAccountRoute() {
     e.preventDefault()
     setErr(null)
     const { error, response } = await api.POST('/mfa/disable', {
-      body: { code: disableCode },
+      body: { code: disableCode, device_token: (me && deviceTokenFor(me.email)) ?? null },
     })
     if (!response.ok) {
       setErr(errMessage(error))

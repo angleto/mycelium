@@ -18876,6 +18876,8 @@ export interface components {
              * @description TOTP or a backup code.
              */
             code: string;
+            /** Device Token */
+            device_token?: string | null;
         };
         /** MfaSetupOut */
         MfaSetupOut: {

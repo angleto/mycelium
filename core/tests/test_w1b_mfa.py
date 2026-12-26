@@ -92,13 +92,13 @@ async def test_the_code_that_enables_or_signs_in_does_nothing_else(clock: _Clock
     used = totp.generate_otp(clock.step)
     assert await _signs_in(email, used)
     async with admin_session() as db:
-        with pytest.raises(AuthError) as refused:
-            await M.disable(db, user=await A.get_user(db, user_id=uid), code=used)
-    assert refused.value.code == MessageCode.AUTH_INVALID_TOTP
-    async with admin_session() as db:
         user = await A.get_user(db, user_id=uid)
-        await M.disable(db, user=user, code=totp.generate_otp(clock.step + 1))
-        assert not M.status(user).enabled
+    with pytest.raises(AuthError) as refused:
+        await M.disable(user=user, code=used)
+    assert refused.value.code == MessageCode.AUTH_INVALID_TOTP
+    await M.disable(user=user, code=totp.generate_otp(clock.step + 1))
+    async with admin_session() as db:
+        assert not M.status(await A.get_user(db, user_id=uid)).enabled
 
 
 async def test_a_new_secret_starts_with_no_step_spent(clock: _Clock) -> None:
@@ -107,7 +107,7 @@ async def test_a_new_secret_starts_with_no_step_spent(clock: _Clock) -> None:
     totp, _ = await _enabled(clock, email, uid)
     async with admin_session() as db:
         user = await A.get_user(db, user_id=uid)
-        await M.disable(db, user=user, code=totp.generate_otp(clock.step + 1))
+    await M.disable(user=user, code=totp.generate_otp(clock.step + 1))
     again, _ = await _enabled(clock, email, uid)
     assert await _signs_in(email, again.generate_otp(clock.step))
 
@@ -166,11 +166,8 @@ async def test_totp_enrolment_gated_login_backup_and_disable(clock: _Clock) -> N
 
     # disable requires a valid factor; afterwards plain login works
     async with admin_session() as db:
-        await M.disable(
-            db,
-            user=await A.get_user(db, user_id=uid),
-            code=pyotp.TOTP(secret).generate_otp(clock.step + 1),
-        )
+        user = await A.get_user(db, user_id=uid)
+    await M.disable(user=user, code=pyotp.TOTP(secret).generate_otp(clock.step + 1))
     async with admin_session() as db:
         assert M.status(await A.get_user(db, user_id=uid)).enabled is False
         assert await A.login(email=email, password="pw-strong-123")

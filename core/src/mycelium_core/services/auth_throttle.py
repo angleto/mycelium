@@ -40,7 +40,8 @@ answer alike; a client presenting a device token of the account the address
 belongs to (``device_trust``) is charged to its own device bucket instead, so
 an attacker filling the address's count slows every unrecognised client and
 none of the owner's devices. A wrong second factor is a failure like a wrong
-password: only a session clears.
+password, and so is a wrong code to turn the second factor off
+(``mfa.disable``): only a session clears.
 
 Storage: ``auth_throttle`` for the first two, one row per bucket, deleted once
 its window (``auth_throttle_window_seconds``) has ended; ``auth_login_failures``

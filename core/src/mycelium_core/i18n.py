@@ -1029,10 +1029,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.AUTH_EMAIL_ALREADY_REGISTERED: "Email already registered",
         MessageCode.AUTH_EMAIL_NOT_VERIFIED: "Email not verified",
         MessageCode.AUTH_LOGIN_DELAYED: (
-            "Too many failed sign-ins for this address; try again in {retry_after} seconds"
+            "Too many failed attempts for this address; try again in {retry_after} seconds"
         ),
         MessageCode.AUTH_LOGIN_NEEDS_KNOWN_DEVICE: (
-            "Too many failed sign-ins for this address from unrecognised devices: sign in "
+            "Too many failed attempts for this address from unrecognised devices: sign in "
             "from a device you have used before, or reset your password"
         ),
         MessageCode.AUTH_MFA_REQUIRED: "Multi-factor authentication required",
@@ -3202,10 +3202,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Codice non valido. Ogni codice vale una volta sola: usa il prossimo"
         ),
         MessageCode.AUTH_LOGIN_DELAYED: (
-            "Troppi accessi falliti per questo indirizzo; riprova tra {retry_after} secondi"
+            "Troppi tentativi falliti per questo indirizzo; riprova tra {retry_after} secondi"
         ),
         MessageCode.AUTH_LOGIN_NEEDS_KNOWN_DEVICE: (
-            "Troppi accessi falliti per questo indirizzo da dispositivi non riconosciuti: "
+            "Troppi tentativi falliti per questo indirizzo da dispositivi non riconosciuti: "
             "accedi da un dispositivo che hai già usato, oppure reimposta la password"
         ),
         MessageCode.AUTH_RATE_LIMITED: (

@@ -285,6 +285,9 @@ class MfaActivateOut(BaseModel):
 
 class MfaDisableIn(BaseModel):
     code: str = Field(min_length=6, max_length=12, description="TOTP or a backup code.")
+    # As at the login (docs/adr/0128): a wrong code counts as a failed login,
+    # against this device or else against the address.
+    device_token: str | None = Field(default=None, max_length=200)
 
 
 class MfaStatusOut(BaseModel):

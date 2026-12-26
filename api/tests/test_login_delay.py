@@ -9,7 +9,8 @@ waits from 30 s, a limit of 100):
 - a wait that has passed admits again, and a session clears the count;
 - at the limit an unrecognised client is refused until a known device signs
   in or the password is reset;
-- a wrong second factor counts like a wrong password;
+- a wrong second factor counts like a wrong password, and so does a wrong code
+  to turn it off, on the same count (task 94ff5299);
 - a burst of parallel attempts cannot all slip past the free ones;
 - a session already open keeps refreshing while its address is slowed.
 
@@ -28,14 +29,16 @@ at b03e38c7. ``test_a_login_holds_one_connection_at_a_time`` holds it.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import psycopg
 import pyotp
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 from sqlalchemy.engine import Engine
 from tests_helpers import peak_connections
 
@@ -43,6 +46,7 @@ from mycelium_api.main import app
 from mycelium_core import device_trust
 from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
+from mycelium_core.models.user import User
 from mycelium_core.services import auth as A
 from mycelium_core.services import auth_throttle
 from mycelium_core.services import mfa as M
@@ -535,3 +539,203 @@ async def test_every_way_into_an_account_recognises_the_device() -> None:
             json={"email": email, "password": _PW, "device_token": verified.json()["device_token"]},
         )
     assert again.status_code == 200, again.text
+
+
+# ---- turning the second factor off -----------------------------------------
+
+
+@dataclass(frozen=True)
+class _Owner:
+    """An account with a second factor, signed in on a device it knows."""
+
+    email: str
+    bearer: dict[str, str]
+    device: str
+    right: str
+    wrong: str
+
+    async def turns_off(self, c: AsyncClient, code: str, device: str | None = None) -> Response:
+        body = {"code": code, "device_token": device}
+        return await c.post("/mfa/disable", json=body, headers=self.bearer)
+
+    async def fails(self, c: AsyncClient, where: str, device: str | None = None) -> Response:
+        if where == "code":
+            return await self.turns_off(c, self.wrong, device)
+        body = {"email": self.email, "password": _WRONG, "device_token": device}
+        return await c.post("/auth/login", json=body)
+
+    async def signs_in(self, c: AsyncClient, device: str | None = None) -> Response:
+        body = {"email": self.email, "password": _PW, "totp_code": self.right}
+        return await c.post("/auth/login-mfa", json={**body, "device_token": device})
+
+
+@pytest.fixture
+async def owner(monkeypatch: pytest.MonkeyPatch) -> _Owner:
+    step = 60_000_000
+    monkeypatch.setattr(M, "_step_now", lambda: step)
+    email = _email()
+    uid = await _account(email)
+    async with _client() as c:
+        opened = (await c.post("/auth/login", json={"email": email, "password": _PW})).json()
+    async with admin_session() as s:
+        user = await A.get_user(s, user_id=uid)
+        totp = pyotp.TOTP(M.setup(user=user).secret)
+        user.mfa_enabled_at = dt.datetime.now(dt.UTC)
+    near = {totp.generate_otp(step + n) for n in range(-2, 3)}
+    return _Owner(
+        email=email,
+        bearer={"Authorization": f"Bearer {opened['token']}"},
+        device=opened["device_token"],
+        right=totp.generate_otp(step),
+        wrong=next(code for code in ("000000", "111111", "222222", "333333") if code not in near),
+    )
+
+
+async def _waits_pass() -> None:
+    async with admin_session() as s:
+        await s.execute(text("UPDATE auth_login_failures SET not_before = now()"))
+
+
+@pytest.mark.parametrize("stolen", ["the session", "the session and the device token"])
+async def test_a_wrong_code_to_turn_the_second_factor_off_counts_as_a_failure(
+    owner: _Owner, monkeypatch: pytest.MonkeyPatch, stolen: str
+) -> None:
+    """Observed on 0761f71f: thirty wrong codes in a row were all compared, each
+    with the ten backup codes too. A browser keeps the device token beside the
+    session, so who takes one has the other."""
+    device = None if stolen == "the session" else owner.device
+    compared: list[str] = []
+    accept = M._accept_totp
+
+    def one_time(user: User, code: str) -> bool:
+        compared.append("one-time")
+        return accept(user, code)
+
+    def backup(_code: str, _hash: str) -> bool:
+        compared.append("backup")
+        return False
+
+    monkeypatch.setattr(M, "_accept_totp", one_time)
+    monkeypatch.setattr(M, "verify_password", backup)
+    async with admin_session() as s:
+        user = (await s.execute(select(User).where(User.email == owner.email))).scalar_one()
+        user.backup_codes_hash = [f"hash {n}" for n in range(10)]
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        wrong = [_shape(await owner.turns_off(c, owner.wrong, device)) for _ in range(free)]
+        assert wrong == [(401, "auth.invalid_totp")] * free
+        assert compared == (["one-time"] + ["backup"] * 10) * free
+        for code in (owner.wrong, owner.right):
+            waits = await owner.turns_off(c, code, device)
+            assert _shape(waits) == (429, "auth.login_delayed")
+            assert 0 < waits.json()["params"]["retry_after"] <= 30
+        assert len(compared) == 11 * free, "a refusal for the wait compares nothing"
+        status = await c.get("/mfa/status", headers=owner.bearer)
+        assert status.json()["enabled"] is True
+        await _waits_pass()
+        assert (await owner.turns_off(c, owner.right, device)).status_code == 204
+        status = await c.get("/mfa/status", headers=owner.bearer)
+        assert status.json()["enabled"] is False
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["unknown client", "known device"])
+@pytest.mark.parametrize("first, then", [("login", "code"), ("code", "login")])
+async def test_failed_logins_and_wrong_codes_are_one_count(
+    owner: _Owner, first: str, then: str, known: bool
+) -> None:
+    device = owner.device if known else None
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        seen = [(await owner.fails(c, first, device)).status_code for _ in range(free - 1)]
+        seen += [(await owner.fails(c, then, device)).status_code for _ in range(2)]
+        again = await owner.fails(c, first, device)
+    assert seen == [401] * free + [429]
+    assert _shape(again) == (429, "auth.login_delayed")
+
+
+async def test_a_parallel_burst_of_codes_gets_no_more_than_the_free_attempts(
+    owner: _Owner,
+) -> None:
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        answers = await asyncio.gather(*(owner.turns_off(c, owner.wrong) for _ in range(4 * free)))
+    shapes = [_shape(r) for r in answers]
+    assert shapes.count((401, "auth.invalid_totp")) == free
+    assert shapes.count((429, "auth.login_delayed")) == 3 * free
+
+
+async def test_a_right_code_gives_back_no_password_guess(owner: _Owner) -> None:
+    """Whoever holds a session can turn a second factor of their own on and
+    off. Had the right code cleared the count, as a login does, each round
+    would have been five more guesses at the password."""
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        assert (await owner.turns_off(c, owner.wrong)).status_code == 401
+        assert (await owner.turns_off(c, owner.right)).status_code == 204
+        guesses = [_shape(await owner.fails(c, "login")) for _ in range(free - 1)]
+    assert guesses[:-1] == [(401, "auth.invalid_credentials")] * (free - 2)
+    assert guesses[-1] == (429, "auth.login_delayed")
+
+
+async def test_codes_tried_with_a_stolen_session_do_not_shut_the_owner_out(owner: _Owner) -> None:
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        for _ in range(free):
+            assert (await owner.turns_off(c, owner.wrong)).status_code == 401
+        assert _shape(await owner.signs_in(c)) == (429, "auth.login_delayed")
+        await _waits_pass()
+        assert (await owner.signs_in(c)).status_code == 200, "after the wait, from anywhere"
+
+
+async def test_somebody_elses_failures_do_not_slow_the_owners_device(owner: _Owner) -> None:
+    other = _email()
+    await _account(other)
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        foreign = await c.post("/auth/login", json={"email": other, "password": _PW})
+        for where in ("login", "code"):
+            for _ in range(free):
+                await owner.fails(c, where)
+        for device in (None, foreign.json()["device_token"], owner.device + "0"):
+            assert _shape(await owner.turns_off(c, owner.right, device)) == (
+                429,
+                "auth.login_delayed",
+            )
+        off = await owner.turns_off(c, owner.right, owner.device)
+        assert off.status_code == 204, off.text
+
+
+async def test_the_owners_device_signs_in_while_a_stolen_session_tries_codes(
+    owner: _Owner,
+) -> None:
+    free = get_settings().auth_login_free_failures
+    async with _client() as c:
+        for _ in range(free + 1):
+            await owner.turns_off(c, owner.wrong)
+        assert (await owner.signs_in(c, owner.device)).status_code == 200
+
+
+async def test_turning_the_second_factor_off_holds_one_connection_at_a_time(
+    owner: _Owner,
+) -> None:
+    async with _client() as c:
+        for code, expected in ((owner.wrong, 401), (owner.right, 204)):
+            with peak_connections() as peak:
+                r = await owner.turns_off(c, code)
+            assert r.status_code == expected, r.text
+            assert peak() == 1
+
+
+async def test_an_account_with_no_second_factor_is_told_so_and_charged_nothing() -> None:
+    email = _email()
+    await _account(email)
+    async with _client() as c:
+        opened = (await c.post("/auth/login", json={"email": email, "password": _PW})).json()
+        for _ in range(get_settings().auth_login_free_failures + 1):
+            r = await c.post(
+                "/mfa/disable",
+                json={"code": "000000"},
+                headers={"Authorization": f"Bearer {opened['token']}"},
+            )
+            assert _shape(r) == (400, "auth.mfa_not_enabled")
+        assert (await _fail(c, email, 1)) == [(401, "auth.invalid_credentials")]
