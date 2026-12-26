@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from mycelium_cli import hook_entry
-from mycelium_cli.hook_entry import HookCommand, Mode
+from mycelium_cli.hook_entry import Asked, HookCommand, Mode
 
 MINE = "/usr/local/bin/mycelium-hook"
 
@@ -233,3 +233,45 @@ def test_an_entry_says_what_it_runs(options: str, mode: Mode, relay: bool) -> No
     read = hook_entry.read({"command": f"{MINE} {options}".strip()}, MINE)
     assert read is not None
     assert (read.mode, read.relay) == (mode, relay)
+
+
+@pytest.mark.parametrize(
+    ("options", "asked"),
+    [
+        ("", Asked()),
+        ("--with-relay", Asked(relay=True)),
+        ("--boundary", Asked(Mode.BOUNDARY)),
+        ("--deliver", Asked(Mode.DELIVER)),
+        ("--deliver --with-relay", Asked(Mode.DELIVER, relay=True)),
+        ("--deliver 1", Asked(Mode.DELIVER, copy=1)),
+        ("--host codex --deliver 12", Asked(Mode.DELIVER, copy=12)),
+        ("--host agy --event Stop", Asked(event="Stop")),
+        ("--host agy --event PreToolUse --deliver", Asked(Mode.DELIVER, event="PreToolUse")),
+    ],
+)
+def test_what_an_entry_asks_for(options: str, asked: Asked) -> None:
+    read = hook_entry.read({"command": f"/opt/mycelium-hook {options}"}, MINE)
+    assert read is not None
+    assert (read.asked, read.mode, read.relay) == (asked, asked.mode, asked.relay)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        "--deliver 0",
+        "--deliver 01",
+        "--deliver -1",
+        "--deliver 100",
+        "--deliver x",
+        "--deliver 1 2",
+        "--deliver 1 --with-relay",
+        "--with-relay --deliver",
+        "--deliver --boundary",
+        "--boundary --with-relay",
+        "--deliver --event Stop",
+        "--event",
+        "--observe",
+    ],
+)
+def test_options_that_ask_for_no_one_thing_are_not_read(options: str) -> None:
+    assert hook_entry.read({"command": f"/opt/mycelium-hook {options}"}, MINE) is None

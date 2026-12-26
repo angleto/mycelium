@@ -39,10 +39,29 @@ class Mode(enum.StrEnum):
     ATTENTION = ""
     #: The boundary rule at the end of a turn (docs/adr/0119).
     BOUNDARY = "--boundary"
+    #: Hand over what this machine's deliverer has for the moment, then report
+    #: as :attr:`ATTENTION` does (docs/adr/0134). With a number, at a start:
+    #: one more process that hands over, and does nothing else.
+    DELIVER = "--deliver"
 
 
-#: Beside :attr:`Mode.ATTENTION` on ``SessionStart``: start the relay too.
+#: On ``SessionStart``, where the session is opened: start the relay too.
 RELAY_FLAG = "--with-relay"
+#: The host's event, before the rest, for a host whose payload may not name it.
+EVENT_OPTION = "--event"
+_COPY = re.compile(r"[1-9][0-9]?", re.ASCII)
+
+
+class Asked(NamedTuple):
+    """What the options beside the host ask ``mycelium-hook`` for."""
+
+    mode: Mode = Mode.ATTENTION
+    #: Which of the processes of a start that only hand over, from 1; None for
+    #: the one that opens the session, and at every other event.
+    copy: int | None = None
+    relay: bool = False
+    event: str | None = None
+
 
 _VARIABLE = r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})"
 #: One piece of a shell word. What matches none of them (a substitution, an
@@ -72,12 +91,16 @@ class HookCommand(NamedTuple):
     found: str | None = None
 
     @property
+    def asked(self) -> Asked:
+        return asked(split_host(self.options)[1])
+
+    @property
     def mode(self) -> Mode:
-        return Mode.BOUNDARY if Mode.BOUNDARY in self.options else Mode.ATTENTION
+        return self.asked.mode
 
     @property
     def relay(self) -> bool:
-        return RELAY_FLAG in self.options
+        return self.asked.relay
 
     def spelled(self) -> str:
         return shlex.join((self.executable, *self.options))
@@ -104,15 +127,33 @@ def split_host(args: Sequence[str]) -> tuple[str | None, list[str]]:
     return host, rest
 
 
+def asked(options: Sequence[str]) -> Asked:
+    """What the options left by :func:`split_host` ask for, in the one order
+    they are written in. ``ValueError`` for any others: ``mycelium-hook`` does
+    not do what they say."""
+    rest, event = list(options), None
+    if len(rest) > 1 and rest[0] == EVENT_OPTION:
+        event, rest = rest[1], rest[2:]
+    if relay := rest[-1:] == [RELAY_FLAG]:
+        rest.pop()
+    if not rest:
+        return Asked(relay=relay, event=event)
+    if rest == [Mode.BOUNDARY] and not relay:
+        return Asked(Mode.BOUNDARY, event=event)
+    if rest == [Mode.DELIVER]:
+        return Asked(Mode.DELIVER, relay=relay, event=event)
+    if len(rest) == 2 and rest[0] == Mode.DELIVER and _COPY.fullmatch(rest[1]) and not relay:
+        return Asked(Mode.DELIVER, copy=int(rest[1]), event=event)
+    raise ValueError(f"not options of {MARK}: {' '.join(options)}")
+
+
 def _asks_for_one_thing(options: Sequence[str]) -> bool:
-    """Whether ``mycelium-hook`` does with the options what they say. It
-    takes one beside the host, so with any other, or with two, it does
-    something else than either."""
+    """Whether ``mycelium-hook`` does with the options what they say."""
     try:
-        _, rest = split_host(options)
+        asked(split_host(options)[1])
     except ValueError:
         return False
-    return rest in ([], [RELAY_FLAG], [Mode.BOUNDARY])
+    return True
 
 
 def names(entry: dict[str, Any]) -> bool:

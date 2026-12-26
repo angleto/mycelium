@@ -50,7 +50,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from mycelium_cli import agent_host
+from mycelium_cli import agent_host, hook_state
 
 #: The connection to the launcher a reset order was sent over, held until
 #: this process exits: the launcher reads its end as the hook's exit.
@@ -230,9 +230,7 @@ def handle(payload: dict[str, Any], env: dict[str, str] | None = None) -> dict[s
         else:
             # The same turn asked again: its order was handed out the first
             # time, and is not handed out twice.
-            from mycelium_cli import session_hook
-
-            session_hook.log(
+            hook_state.log(
                 f"Stop: the reset of session {state.session_id} at this turn was already "
                 "decided; no second order"
             )
@@ -259,7 +257,7 @@ def _order(
     """Hand the launcher the order to clear this conversation once this
     turn has ended. One order, never repeated: one the launcher did not
     take is recorded as missed."""
-    from mycelium_cli import launcher, reset_shadow, session_hook
+    from mycelium_cli import launcher, reset_shadow
 
     sent = launcher.order_clear(
         launcher_dir,
@@ -274,7 +272,7 @@ def _order(
     if sent.answer.get("accepted") is True:
         return
     reason = str(sent.answer.get("reason") or "the launcher did not take the order")
-    session_hook.log(f"Stop: /clear not ordered for session {session_id}: {reason}")
+    hook_state.log(f"Stop: /clear not ordered for session {session_id}: {reason}")
     reset_shadow.note_clear(
         payload, ended_session=session_id, typed=False, reason=reason, timing={}
     )

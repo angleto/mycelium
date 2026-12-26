@@ -264,10 +264,8 @@ class GeminiCliHost:
             }
         )
 
-    def events(
-        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
-    ) -> tuple[Event, ...]:
-        name = str(payload.get("hook_event_name") or named_event or "")
+    def events(self, payload: dict[str, Any], *, keep: Kept | None = None) -> tuple[Event, ...]:
+        name = str(payload.get("hook_event_name") or "")
         rule, session = DELIVERY.events.get(name), _text(payload, "session_id")
         if rule is None or session is None:
             return ()

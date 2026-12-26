@@ -49,6 +49,8 @@ from mycelium_cli.reset_rule import PARAMETERS, Observation, recommend
 from mycelium_cli.shadow_switches import (
     ENV_SWITCH,
     EVENTS,
+    READ,
+    STEP,
     Settings,
     allow_path,
     directory,
@@ -428,9 +430,9 @@ def observe(event: str, payload: dict[str, Any]) -> None:
     The switches are read cheapest first: the environment, then the file.
     A ``ValueError`` from an unrecognised session switch reaches the hook's
     own guard, which logs it, and nothing is recorded."""
-    # First, so a branch below for an event missing from EVENTS never runs
+    # First, so a branch below for an event missing from READ never runs
     # and its test says so, instead of running here and never being installed.
-    if event not in EVENTS:
+    if event not in READ:
         return
     if not recording(payload):
         return
@@ -485,9 +487,11 @@ def observe(event: str, payload: dict[str, Any]) -> None:
         if not progress.failed:
             progress.failed = True
             _save(ref, progress)
-    elif event == "PostToolUse":
-        if str(payload.get("tool_name") or "") in _DELEGATING_TOOLS:
-            _append({**base, "event": "delegated"})
+    elif event in ("PostToolUse", STEP):
+        calls = payload.get("tool_calls") if event == STEP else [payload]
+        for call in calls if isinstance(calls, list) else []:
+            if isinstance(call, dict) and call.get("tool_name") in _DELEGATING_TOOLS:
+                _append({**base, "event": "delegated"})
     elif event == "PreCompact":
         _append({**base, "event": "compact", "trigger": str(payload.get("trigger") or "")})
     elif event == "SessionStart":

@@ -658,9 +658,9 @@ def _give_up(order: _Order, reason: str) -> _Order | None:
 
 
 def _log(message: str) -> None:
-    from mycelium_cli import session_hook
+    from mycelium_cli import hook_state
 
-    session_hook.log(f"mycelium claude: {message}")
+    hook_state.log(f"mycelium claude: {message}")
 
 
 def _note_clear(order: _Order, *, typed: bool, reason: str | None) -> None:

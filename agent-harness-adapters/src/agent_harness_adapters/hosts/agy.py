@@ -344,12 +344,8 @@ class AgyHost:
             stdout_payload={"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
         )
 
-    def events(
-        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
-    ) -> tuple[Event, ...]:
-        # The entry's own word first: without a name in the payload, a call
-        # asked and a call settled look the same.
-        name = named_event or _infer_event_name(payload)
+    def events(self, payload: dict[str, Any], *, keep: Kept | None = None) -> tuple[Event, ...]:
+        name = _infer_event_name(payload)
         rule = DELIVERY.events.get(name)
         conversation = str(payload.get("conversationId") or "").strip()
         if rule is None or not conversation:

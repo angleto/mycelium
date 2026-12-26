@@ -44,7 +44,7 @@ from typer.testing import CliRunner
 
 from agent_harness_adapters import discovery
 from agent_harness_adapters.adapter import AgentHostAdapter
-from mycelium_cli import agent_host, session_hook, session_relay
+from mycelium_cli import agent_host, hook_state, session_relay
 from mycelium_cli import http as cli_http
 from mycelium_cli.cmds import doctor
 from mycelium_cli.cmds import session as session_cmd
@@ -891,9 +891,9 @@ def test_the_logs_dates_are_this_machines(monkeypatch: pytest.MonkeyPatch) -> No
 def test_the_log_is_news_for_a_day_and_a_traceback_is_one_error() -> None:
     now = dt.datetime.now(dt.UTC)
     _said(doctor.check_log(now), Status.PASS, "ever")
-    session_hook.log("relay: ConnectTimeout: timed out")
+    hook_state.log("relay: ConnectTimeout: timed out")
     _said(doctor.check_log(now), Status.WARN, "1 errors", "relay: ConnectTimeout", "hooks.log")
-    session_hook.log("ValueError: at row 7\nTraceback (most recent call last):\n  File y")
+    hook_state.log("ValueError: at row 7\nTraceback (most recent call last):\n  File y")
     _said(doctor.check_log(now), Status.WARN, "2 errors", ", ValueError", "hooks.log")
     # An exception's text can hold what it was given: it stays in the file.
     assert "row 7" not in doctor.check_log(now).message
@@ -907,7 +907,7 @@ def test_an_impossible_date_in_the_log_is_no_entry(date: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"{date} ValueError: x\n", encoding="utf-8")
     _said(doctor.check_log(dt.datetime.now(dt.UTC)), Status.PASS, "last 24 hours")
-    session_hook.log("KeyError: 'y'")
+    hook_state.log("KeyError: 'y'")
     _said(doctor.check_log(dt.datetime.now(dt.UTC)), Status.WARN, "1 errors", "KeyError")
 
 
@@ -1068,7 +1068,7 @@ def test_no_secret_is_printed_whatever_the_server_does(
     where the server quotes the request back. The log holds an error an
     earlier release wrote with the token in it."""
     _login(machine, base_url.format(password=PASSWORD, hub=hub))
-    session_hook.log(f"LocalProtocolError: Illegal header value b'Bearer {SECRET} '")
+    hook_state.log(f"LocalProtocolError: Illegal header value b'Bearer {SECRET} '")
     _, output = _ask(argv)
     assert SECRET not in output
     assert PASSWORD not in output

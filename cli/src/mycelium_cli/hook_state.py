@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.vocabulary import HostId
@@ -210,3 +211,40 @@ def all_states() -> dict[str, HookState]:
 
 def log_path() -> Path:
     return state_dir() / "hooks.log"
+
+
+def log(message: str) -> None:
+    # Deferred import: a silent event logs nothing.
+    import datetime as dt
+
+    try:
+        p = log_path()
+        p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Kept short: the log is for "why does my session not show", and a
+        # line per failure with the time answers it.
+        if p.exists() and p.stat().st_size > 256_000:
+            p.write_text("", encoding="utf-8")
+        with p.open("a", encoding="utf-8") as f:
+            f.write(f"{dt.datetime.now().isoformat(timespec='seconds')} {message}\n")
+    except OSError:
+        pass
+
+
+#: At most one reconcile per machine and host in this window. Every turn of
+#: every session ends in a ``Stop``; ten sessions would otherwise each ask the
+#: registry (0.5 to 0.7 s) and the server, every turn, to learn the same
+#: thing.
+RECONCILE_EVERY_S = 60.0
+
+
+def reconcile_stamp(host: str) -> str:
+    """The file whose date is that of the last reconcile of ``host``."""
+    safe = "".join(c for c in host if c.isalnum() or c in "-_") or "host"
+    return state_file(f"reconcile-{safe}.stamp")
+
+
+def reconcile_due(host: str) -> bool:
+    try:
+        return time.time() - os.stat(reconcile_stamp(host)).st_mtime >= RECONCILE_EVERY_S
+    except OSError:
+        return True

@@ -34,6 +34,13 @@ EVENTS: frozenset[str] = frozenset(
     }
 )
 
+#: A step's calls together, which a machine whose hooks deliver installs in the
+#: place of ``PostToolUse`` (docs/adr/0134, decision 4).
+STEP = "PostToolBatch"
+
+#: What ``observe`` reads, on a machine of either kind.
+READ = EVENTS | {STEP}
+
 
 def directory() -> Path:
     return state_dir() / "reset_shadow"

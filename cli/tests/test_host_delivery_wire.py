@@ -211,7 +211,7 @@ def test_each_hosts_file_tools(
     named = {"codex": "PostToolUse", "gemini_cli": "AfterTool", "agy": "PostToolUse"}
     body = {"session_id": "s", "conversationId": "s", "cwd": "/w", **payload}
     name = named.get(host, "PreToolUse")
-    (event,) = _host(host).events({**body, "hook_event_name": name}, named_event=name)
+    (event,) = _host(host).events({**body, "hook_event_name": name})
     (call,) = event.calls
     assert [(f.path, f.written) for f in call.files.files] == files
     assert call.files.unread == ()
@@ -268,7 +268,7 @@ def test_what_is_kept_of_a_call_is_taken_once_and_swept(tmp_path: Path) -> None:
     for key in ("old", "new"):
         kept.put(key, "/x")
     os.utime(kept._path("old"), (time.time() - 90_000,) * 2)
-    kept.sweep()
+    kept.put("newer", "/x")  # which sweeps: nobody else has to remember to
     assert kept.take("old") is None
     assert kept.take("new") is not None
     Path(kept._path("cut")).write_text('{"cwd": ')
@@ -309,7 +309,7 @@ def _event(host: str, name: str, **extra: Any) -> Event:
         "cwd": "/w",
         **extra,
     }
-    return _host(host).events(body, named_event=name)[0]
+    return _host(host).events({**body, "hook_event_name": name})[0]
 
 
 def _context(event: str) -> dict[str, Any]:
@@ -409,7 +409,8 @@ def test_agy_hands_a_text_over_at_the_step_after_the_call() -> None:
 def test_agy_tells_a_call_asked_from_one_settled_by_the_entry_that_ran() -> None:
     payload = {"conversationId": "s", "toolCall": {"name": "run_command", "args": {}}}
     kinds = [
-        _host("agy").events(payload, named_event=n)[0].kind for n in ("PreToolUse", "PostToolUse")
+        _host("agy").events({**payload, "hook_event_name": n})[0].kind
+        for n in ("PreToolUse", "PostToolUse")
     ]
     assert kinds == [EventKind.CALL_ASKED, EventKind.CALLS_SETTLED]
 
@@ -424,10 +425,12 @@ def test_agy_an_end_that_is_none_and_one_nobody_can_refuse() -> None:
     agy = _host("agy")
     base = {"conversationId": "s", "terminationReason": "NO_TOOL_CALL", "fullyIdle": True}
     waiting = {**base, "fullyIdle": False}
-    assert agy.events(waiting, named_event="Stop") == ()
-    (ended,) = agy.events(base, named_event="Stop")
-    (stopped,) = agy.events({**base, "terminationReason": "USER_CANCELLED"}, named_event="Stop")
-    (again,) = agy.events({**base, "continuationActive": True}, named_event="Stop")
+    assert agy.events({**waiting, "hook_event_name": "Stop"}) == ()
+    (ended,) = agy.events({**base, "hook_event_name": "Stop"})
+    (stopped,) = agy.events(
+        {**base, "hook_event_name": "Stop", "terminationReason": "USER_CANCELLED"}
+    )
+    (again,) = agy.events({**base, "hook_event_name": "Stop", "continuationActive": True})
     assert (ended.carries, ended.already_refused) == ({END}, False)
     assert (stopped.carries, stopped.already_refused) == (frozenset(), False)
     assert (again.carries, again.already_refused) == (frozenset(), True)
@@ -507,7 +510,7 @@ def test_a_settled_call_of_the_kit_is_two_events_of_one_reader(
     command = "mycelium methods ask --registers r --facets a --stacks c"
     body = json.loads(json.dumps(payload).replace("{}", command))
     body |= {"hook_event_name": name, "session_id": "s", "conversationId": "s", "cwd": "/w"}
-    settled, ask = _host(host).events(body, named_event=name)
+    settled, ask = _host(host).events({**body, "hook_event_name": name})
     assert (settled.kind, ask.kind) == (EventKind.CALLS_SETTLED, EventKind.ASKED)
     assert (ask.registers, ask.facets, ask.stacks, ask.calls) == (("r",), ("a",), ("c",), ())
     assert (ask.reader, ask.carries) == (settled.reader, settled.carries)
@@ -515,7 +518,7 @@ def test_a_settled_call_of_the_kit_is_two_events_of_one_reader(
     if host != "claude_code":
         before = {"codex": "PreToolUse", "gemini_cli": "BeforeTool", "agy": "PreToolUse"}[host]
         body["hook_event_name"] = before
-        assert len(_host(host).events(body, named_event=before)) == 1
+        assert len(_host(host).events({**body, "hook_event_name": before})) == 1
 
 
 # ---------------------------------------------------------------------------

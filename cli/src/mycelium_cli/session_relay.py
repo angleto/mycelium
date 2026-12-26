@@ -56,7 +56,7 @@ from typing import IO, Any
 
 import httpx
 
-from mycelium_cli import agent_host, session_hook
+from mycelium_cli import agent_host, hook_state
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.paths import state_dir
 from mycelium_cli.session_sync import HOOK_TIMEOUT_S
@@ -336,7 +336,7 @@ def run(inbox: Inbox) -> None:
                     except Exception as exc:  # a server that is down is waited out, not fatal
                         error = f"relay: {type(exc).__name__}: {exc}"
                         if error != last_error:  # one line per outage, not one per poll
-                            session_hook.log(error)
+                            hook_state.log(error)
                         last_error = error
                     time.sleep(POLL_S)
         finally:

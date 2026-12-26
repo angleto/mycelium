@@ -102,16 +102,15 @@ class DeliveringHost(Protocol):
     host_id: str
     delivery: HostDelivery
 
-    def events(
-        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
-    ) -> tuple[Event, ...]:
+    def events(self, payload: dict[str, Any], *, keep: Kept | None = None) -> tuple[Event, ...]:
         """What a raw hook payload is here: one event, or two when a settled
         call is the kit's own command, or none when it is not about
         delivering.
 
-        ``named_event`` is the host's event as the entry that ran says it, for
-        a host whose payload may not. ``keep`` is where a call's tree waits
-        between two processes; None: nothing is kept."""
+        A host whose payload may not name its event is told it by the entry
+        that ran, which puts it under ``hook_event_name``: a call asked and a
+        call settled look the same without. ``keep`` is where a call's tree
+        waits between two processes; None: nothing is kept."""
 
     def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
         """The outputs as this host reads them on the hook's standard output;

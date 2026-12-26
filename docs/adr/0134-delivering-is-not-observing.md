@@ -271,12 +271,15 @@ anything to say.
    mint another and void the last: three copies that open a new session would
    leave three keys in its context, one of them good, and three relays.
 
-   - **One copy opens.** It is the entry installed today, with its work: it
+   - **One copy opens.** It does the work of the entry installed today: it
      opens the session, writes the key where the agent's shell finds it, starts
      the relay and the reconcile, and hands over the key and the text of
-     ADR-0127. It takes nothing from the queue, since that text alone may come
-     near the limit. When `SessionStart` is a subagent's compaction it opens
-     nothing and says nothing (decision 11).
+     ADR-0127. Its option is `--deliver` with no number, which adds one thing:
+     it leaves an entry in the ledger, so that the next event knows if it was
+     stopped. An entry with no such option never looks for the deliverer. It
+     takes nothing from the queue, since that text alone may come near the
+     limit. When `SessionStart` is a subagent's compaction it opens nothing and
+     says nothing (decision 11).
    - **The others only empty the queue.** They carry an option of their own with
      a number, `--deliver 1`, `--deliver 2`. Each takes, under the ledger's
      lock, the next texts owed to the reader that fit. It opens nothing, reports
@@ -292,7 +295,9 @@ anything to say.
      the session first only if no state says it is open. The state alone would
      mislead: it is written as soon as the server has answered the opening, and
      the request for the text comes after that, before the key is written for
-     the shell or printed. Today that key never reaches the agent.
+     the shell or printed. Today that key never reaches the agent. An opening
+     that failed is made good the same way. The text then tells the agent to
+     give the key to its shell itself: only the hook of a start can.
 
 6. **Delivered means the reader's side shows it.** For each reader and each text
    there are three states. *Owed*: the reader should have it. *Sent*: a hook is

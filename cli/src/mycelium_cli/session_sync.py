@@ -16,29 +16,21 @@ joined, because it joined that row.
 from __future__ import annotations
 
 import datetime as dt
-import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 from agent_harness_adapters import discovery
 from agent_harness_adapters.vocabulary import HostId, LiveSession, StartSource
-from mycelium_cli import agent_host
+from mycelium_cli import agent_host, hook_state
 from mycelium_cli.cmds._common import active_profile, client, get_json
 from mycelium_cli.config import load_config
 from mycelium_cli.http import CLIError
-from mycelium_cli.paths import state_dir
 
 #: A hook runs while the person works; a server that does not answer in this
 #: long is not one to wait for. The report is dropped, the next transition
 #: sends the state again.
 HOOK_TIMEOUT_S = 4.0
-
-#: At most one reconcile per machine and host in this window. Every turn of
-#: every session ends in a ``Stop``; ten sessions would otherwise each ask the
-#: registry (0.5 to 0.7 s) and the server, every turn, to learn the same
-#: thing.
-RECONCILE_EVERY_S = 60.0
 
 
 def profile_name() -> str:
@@ -244,11 +236,6 @@ def close(host_ref: str) -> None:
         get_json(resp)
 
 
-def _stamp(host: str) -> Path:
-    safe = "".join(c for c in host if c.isalnum() or c in "-_") or "host"
-    return state_dir() / f"reconcile-{safe}.stamp"
-
-
 def reconcile(
     *,
     force: bool = False,
@@ -256,19 +243,15 @@ def reconcile(
     host: str = HostId.CLAUDE_CODE.value,
 ) -> bool:
     """Tell the server which sessions of ``host`` are alive on this machine.
-    Throttled to one per :data:`RECONCILE_EVERY_S` per host unless ``force``.
+    Throttled (:func:`hook_state.reconcile_due`) unless ``force``.
     Returns whether it ran."""
     if live is None:
         adapter = discovery.get_host(host)
         if not adapter.capabilities.live_registry:
             return False
-    stamp = _stamp(host)
-    if not force:
-        try:
-            if time.time() - stamp.stat().st_mtime < RECONCILE_EVERY_S:
-                return False
-        except OSError:
-            pass
+    if not force and not hook_state.reconcile_due(host):
+        return False
+    stamp = Path(hook_state.reconcile_stamp(host))
     stamp.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp.touch()
     if live is not None:

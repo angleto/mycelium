@@ -397,7 +397,7 @@ class ClaudeCodeHost:
                 transcript_path=transcript,
                 raw_event=event,
             )
-        if event in ("PostToolUse", "PostToolUseFailure"):
+        if event in ("PostToolUse", "PostToolUseFailure", "PostToolBatch"):
             return HookEvent(
                 host=self.host_id,
                 kind=HookEventKind.ATTENTION,
@@ -494,10 +494,8 @@ class ClaudeCodeHost:
             env_file_var="CLAUDE_ENV_FILE",
         )
 
-    def events(
-        self, payload: dict[str, Any], *, named_event: str | None = None, keep: Kept | None = None
-    ) -> tuple[Event, ...]:
-        name = str(payload.get("hook_event_name") or named_event or "")
+    def events(self, payload: dict[str, Any], *, keep: Kept | None = None) -> tuple[Event, ...]:
+        name = str(payload.get("hook_event_name") or "")
         rule, session = DELIVERY.events.get(name), _text(payload, "session_id")
         if rule is None or session is None:
             return ()

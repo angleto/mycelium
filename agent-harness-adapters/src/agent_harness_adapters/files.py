@@ -106,6 +106,7 @@ class Kept(NamedTuple):
         fd = os.open(self._path(call), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(record)
+        self.sweep()
 
     def take(self, call: str) -> dict[str, Any] | None:
         """None: nothing was left, or it does not read, because the process
