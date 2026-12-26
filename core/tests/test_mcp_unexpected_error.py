@@ -7,8 +7,10 @@ handler a client reaches: the gateway and the registry over HTTP, the stdio
 process that bridges to the second, and both servers in memory for the errors no
 argument can cause.
 
-Seen on 9d4885d6: every test of an unexpected error fails, those of what is said
-on purpose pass (the answers they pin are that version's).
+Seen on 9d4885d6: 35 of the 48 fail. Thirty find the value in the client's hands;
+two find a parser's sentence, about a refusal of the database, where the answer
+is to be internal; two, the refusal of a start that nobody sent; one, a log under
+another identifier than the response's. The 13 that pass pin what was right.
 """
 
 from __future__ import annotations
