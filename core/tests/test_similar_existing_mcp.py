@@ -83,6 +83,13 @@ async def test_a_retry_makes_one_task_and_says_the_same() -> None:
     [
         (["tasks:write"], "create_task", {"title": "heron"}),
         (["notes:write"], "create_note", {"kind": "text", "title": "heron", "text": "x"}),
+        # Reading the other kind is not reading this one.
+        (["tasks:write", "notes:read"], "create_task", {"title": "heron"}),
+        (
+            ["notes:write", "tasks:read"],
+            "create_note",
+            {"kind": "text", "title": "heron", "text": "x"},
+        ),
     ],
 )
 async def test_who_may_not_read_a_kind_is_shown_no_title_of_it(

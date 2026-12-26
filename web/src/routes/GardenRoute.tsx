@@ -31,6 +31,7 @@ import { ModalShell } from '../components/ModalShell'
 import { columnOf, type GardenColumn } from '../lib/gardenBoard'
 import { Toggle } from '../components/Toggle'
 import { useFocus } from '../lib/focus'
+import { rememberSimilar } from '../lib/similar'
 import { getSession } from '../auth/session'
 import type { components } from '../shared'
 
@@ -343,7 +344,8 @@ export function GardenRoute() {
       return
     }
     await reload()
-    window.location.href = `/tasks/${data.task_id}`
+    rememberSimilar(data.task_id, data.similar_existing)
+    navigate(`/tasks/${data.task_id}`)
   }
 
   async function onDerive(noteId: string) {
@@ -361,7 +363,8 @@ export function GardenRoute() {
       return
     }
     await reload()
-    window.location.href = `/tasks/${data.task_id}`
+    rememberSimilar(data.task_id, data.similar_existing)
+    navigate(`/tasks/${data.task_id}`)
   }
 
   const openPlant = useCallback(async (noteId: string) => {

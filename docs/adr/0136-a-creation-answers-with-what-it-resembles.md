@@ -50,29 +50,41 @@ can. The order works and the threshold does not.
 5. **Null is "not compared"** and an empty list is "nothing to say": the embedder
    was late or failed, the item is out of the index or has no title, or the
    credential writes that kind and may not read it.
-6. **Left out**: what the text already cites, the parent, the trash, a note held
-   at the review gate, what is out of the index.
+6. **Left out**: what the text already names by its id, in any form, the parent,
+   the trash, a note held at the review gate, what is out of the index.
 7. **The vector is the index's own**, computed once: the comparison asks for it
    before the commit and the index stores the same one
    (`services/index_ahead`). Title and description for a task, the title for a
    note.
 
-The comparison runs in a savepoint. If it fails the item is created and the
+The comparison runs in a savepoint that is always undone: it only reads, and
+what it sets for its query does not reach the rest of the transaction. If it
+fails, or its query runs for more than two seconds, the item is created and the
 answer says null.
+
+It reads outside the project a request names (`X-Project-Id`). The row rule of
+the vectors keeps to that project and the ones of tasks and notes do not, so
+under it a task that exists was answered as "nothing near". Nothing more becomes
+readable: the caller reads those tasks and notes already. A search with that
+header still hides them, which is a decision on the rule itself (task 116e6167).
 
 Its query is written for the vector index, and three things keep it there: only
 the distance in the order, the task's state read outside, and a plan made at
 every call (`plan_cache_mode`), because from the sixth on a connection Postgres
-kept one that reads every vector.
+kept one that reads every vector. The index is approximate: where many vectors
+of another kind are almost the same, its walk can end among them and answer
+fewer than three, or none. A short answer is therefore asked again of every
+vector, within the same two seconds, so that an empty list keeps meaning that
+there is nothing.
 
 ## Consequences
 
-- An agent reads about 480 characters more at each creation (mean over random
-  triples of this workspace's tasks; 610 at the 95th percentile).
+- An agent reads about 530 characters more at each creation (mean over the
+  creations of the sample; 630 at the 95th percentile).
 - A creation takes longer by the comparison alone, the vector being the one the
-  index computed anyway. On a loaded machine: median 100 to 190 ms with 2,353
-  tasks, 91 to 123 ms with 46,452 (twenty times today's), of which the query is
-  10 to 45. The 21 of 25 are found at both sizes.
+  index computed anyway. On a machine with ten times the work it can carry, over
+  several runs: median 70 to 250 ms with 2,353 tasks, 90 to 165 ms with 46,452
+  (twenty times today's). The 21 of 25 are found at both sizes.
 - The reading boundary is the workspace, as for search: the nearest may be in
   another project, which is where the duplicate that opened this task was.
 - Two items created at the same moment do not see each other: each is compared

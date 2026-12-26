@@ -9,13 +9,14 @@ what the real one finds. That is measured apart, on real duplicates
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from _fake_embedder import FakeEmbedder
-from sqlalchemy import event, select, update
+from sqlalchemy import and_, event, select, update
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -110,6 +111,13 @@ async def _similar(
     async with _session(ids, person=person) as s:
         task = await _task(s, ids, title, **kw)
         return await similar_existing.to_task(s, task, may_read=True)
+
+
+async def _compared(s: AsyncSession, ids: Ids, kind: str, title: str) -> list[Similar] | None:
+    """What a new task, or a new note, of that title is told in ``s``."""
+    if kind == "task":
+        return await similar_existing.to_task(s, await _task(s, ids, title), may_read=True)
+    return await similar_existing.to_note(s, await _note(s, ids, title), text=None, may_read=True)
 
 
 def _ids(rows: list[Similar] | None) -> list[uuid.UUID]:
@@ -207,6 +215,13 @@ async def test_what_the_text_cites_is_left_out(form: str) -> None:
     assert _ids(got) == [other]
 
 
+async def test_a_code_in_capitals_cites_as_well() -> None:
+    ids = await _org()
+    cited, other = await _filed(ids, "heron count drops", "heron count rises")
+    got = await _similar(ids, "heron count drops", description=f"@{str(cited)[:8].upper()}")
+    assert _ids(got) == [other]
+
+
 async def test_eight_digits_inside_a_longer_code_cite_nothing() -> None:
     ids = await _org()
     [first] = await _filed(ids, "heron count drops")
@@ -262,6 +277,55 @@ async def test_another_workspace_is_never_seen() -> None:
     theirs, mine = await _org(), await _org()
     [secret] = await _filed(theirs, "heron count drops")
     assert secret not in _ids(await _similar(mine, "heron count drops"))
+
+
+@pytest.mark.parametrize("kind", ["task", "note"])
+async def test_the_project_a_request_names_hides_nothing(kind: str) -> None:
+    """The row rule of the vectors keeps to that project, and the vector of a
+    task has none: before the comparison stepped out of it, the answer was an
+    empty list, that is "compared, and nothing near" (seen on 47796f8a)."""
+    ids = await _org()
+    [first] = await (_filed if kind == "task" else _noted)(ids, "heron count drops")
+    project = str(uuid.uuid4())
+    async with tenant_session(str(ids[0]), str(ids[1]), project) as s:
+        assert _ids(await _compared(s, ids, kind, "heron count drops")) == [first]
+        assert await s.scalar(sa_text("SELECT current_setting('app.current_project')")) == project
+
+
+@pytest.mark.parametrize("kind", ["task", "note"])
+async def test_the_memories_beside_them_take_no_place(kind: str) -> None:
+    """The vector index holds every kind. Sixty memories of other projects,
+    almost the title itself, are all nearer than the three items, and a walk
+    of the index that ends among them has found none of the three: none of the
+    memories is told, and none takes a place."""
+    ids = await _org()
+    title = "heron count drops"
+    three = await (_filed if kind == "task" else _noted)(
+        ids, "heron count rises", "heron count holds", "heron count falls"
+    )
+    vector = (await FakeEmbedder().embed(title, side="document")).vector
+    async with _session(ids) as s:
+        s.add_all(
+            MemoryBlob(
+                org_id=ids[0],
+                project_id=uuid.uuid4(),
+                namespace="note",
+                text=title,
+                # Each its own: the index keeps equal vectors as one.
+                embedding=[x + (0.01 if i == n else 0.0) for i, x in enumerate(vector)],
+                model_id=FakeEmbedder.model_id,
+            )
+            for n in range(60)
+        )
+    async with _session(ids) as s:
+        # The plan of a large workspace, whose walk gives up at once.
+        for name, value in (
+            ("enable_sort", "off"),
+            ("hnsw.ef_search", "1"),
+            ("hnsw.max_scan_tuples", "1"),
+        ):
+            await s.execute(sa_text(f"SET LOCAL {name} = {value}"))
+        assert set(_ids(await _compared(s, ids, kind, title))) == set(three)
 
 
 # ---------------------------------------------------------------- not compared
@@ -339,6 +403,51 @@ async def test_a_comparison_that_fails_leaves_the_creation(
         assert (await tasks.get_task(s, org_id=ids[0], task_id=task.id)).title == task.title
 
 
+async def test_a_slow_comparison_is_given_up_and_the_task_is_made(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ids = await _org()
+    await _filed(ids, "heron count drops")
+    not_cited = similar_existing._not_cited
+    monkeypatch.setattr(
+        similar_existing,
+        "_not_cited",
+        lambda *a: and_(not_cited(*a), sa_text("pg_sleep(30) IS NOT NULL")),
+    )
+    async with _session(ids) as s:
+        task = await _task(s, ids, "heron count falls")
+        began = time.monotonic()
+        assert await similar_existing.to_task(s, task, may_read=True) is None
+        assert time.monotonic() - began < 25
+    async with _session(ids) as s:
+        assert (await tasks.get_task(s, org_id=ids[0], task_id=task.id)).title == task.title
+
+
+async def test_what_the_comparison_sets_holds_for_its_query_alone() -> None:
+    """The limit on it is not one on what the transaction does next."""
+    ids = await _org()
+    await _filed(ids, "heron count drops")
+    names = ("statement_timeout", "plan_cache_mode", "hnsw.iterative_scan")
+    read = "SELECT " + ", ".join(f"current_setting('{n}')" for n in names)
+    during: list[Any] = []
+
+    def look(conn: Any, _cur: Any, sql: str, _params: Any, _ctx: Any, _many: bool) -> None:
+        if "<#>" in sql:
+            during.append(tuple(conn.exec_driver_sql(read).one()))
+
+    async with _session(ids) as s:
+        task = await _task(s, ids, "heron count falls")
+        before = (await s.execute(sa_text(read))).one()
+        engine = s.get_bind().engine
+        event.listen(engine, "after_cursor_execute", look)
+        try:
+            assert _ids(await similar_existing.to_task(s, task, may_read=True))
+        finally:
+            event.remove(engine, "after_cursor_execute", look)
+        assert (await s.execute(sa_text(read))).one() == before
+    assert set(during) == {("2s", "force_custom_plan", "strict_order")}
+
+
 # ----------------------------------------------------------------- the index
 
 
@@ -366,7 +475,7 @@ async def test_the_vector_index_can_answer_the_comparison(kind: str) -> None:
                 await similar_existing.to_note(s, note, text=None, may_read=True)
         finally:
             event.remove(engine, "before_cursor_execute", keep)
-        [(sql, params)] = seen
+        sql, params = seen[0]
         await s.execute(sa_text("SET LOCAL enable_sort = off"))
         conn = await s.connection()
         plan = "\n".join(r[0] for r in await conn.exec_driver_sql("EXPLAIN " + sql, params))

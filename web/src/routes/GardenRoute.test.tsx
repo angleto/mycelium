@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { GardenRoute } from './GardenRoute'
+import { SimilarExisting } from '../components/SimilarExisting'
 import { clearSession, setSession } from '../auth/session'
 import i18n from '../i18n'
 
@@ -109,6 +110,11 @@ function answer(): void {
     if (req.method === 'POST' && path.endsWith('/distill')) {
       writes.push({ path, body: null })
       return json({ distilled_note_id: path.split('/')[2], review_state: 'approved' })
+    }
+    if (req.method === 'POST' && /\/(derive-task|promote)$/.test(path)) {
+      writes.push({ path, body: null })
+      const near = { id: id(8), title: 'Heron count', state: 'todo' }
+      return json({ task_id: id(9), similar_existing: [near] })
     }
     if (req.method === 'POST') {
       const body = (await req.json()) as { maturity?: string }
@@ -486,6 +492,36 @@ describe('GardenRoute focus after a refused write', () => {
       // The stale target (a neighbour of card 6, not on the cemetery tab)
       // would have fallen back to the heading.
       expect(document.activeElement).not.toBe(host.querySelector('h1'))
+    },
+  )
+})
+
+describe('GardenRoute, a task made from a note', () => {
+  it.each(['derive', 'promote'])(
+    '%s opens the task with what it resembles said on it',
+    async (verb) => {
+      vi.spyOn(window, 'prompt').mockReturnValue('Heron counts')
+      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      await act(async () => {
+        root.render(
+          <MemoryRouter initialEntries={['/garden']}>
+            <Routes>
+              <Route path="/garden" element={<GardenRoute />} />
+              <Route path="/tasks/*" element={<SimilarExisting kind="task" id={id(9)} />} />
+            </Routes>
+          </MemoryRouter>,
+        )
+      })
+      await settle()
+      await settle()
+      await click(byText('.garden__tab-label', i18n.t('garden.tab.garden')).closest('button')!)
+      const label = i18n.t(`garden.${verb}`)
+      await click(host.querySelector(`.plant [aria-label="${label}"]`)!)
+      await settle()
+      expect(writes).toHaveLength(1)
+      // Not a page load, which would forget it.
+      expect(host.querySelector('h1')).toBeNull()
+      expect(host.querySelector('.similar a')?.textContent).toBe('Heron count')
     },
   )
 })

@@ -4,7 +4,9 @@ import { useTranslation } from 'react-i18next'
 import { api, errMessage, workspaceHeader } from '../api/client'
 import { useSession } from '../auth/useSession'
 import type { components } from '../shared'
+import { SimilarExisting } from '../components/SimilarExisting'
 import { Toggle } from '../components/Toggle'
+import { rememberSimilar } from '../lib/similar'
 
 type Calendar = components['schemas']['CalendarOut']
 type Task = components['schemas']['TaskOut']
@@ -41,6 +43,8 @@ export function EventsRoute() {
   const [evTitle, setEvTitle] = useState('')
   const [evStart, setEvStart] = useState('')
   const [evEnd, setEvEnd] = useState('')
+  // The last one made here, for what it resembles.
+  const [createdId, setCreatedId] = useState<string | null>(null)
   const [err, setErr] = useState<string | null>(null)
   // Default-workflow states, fetched once, so terminal (done/cancelled)
   // appointments and reminders can be hidden. They are hidden by default
@@ -169,7 +173,7 @@ export function EventsRoute() {
       setErr(t('events.endAfterStart'))
       return
     }
-    const { error } = await api.POST('/tasks', {
+    const { data, error } = await api.POST('/tasks', {
       params: { header: workspaceHeader() },
       body: {
         title: evTitle,
@@ -182,11 +186,13 @@ export function EventsRoute() {
         duration_minutes: minutes,
       },
     })
-    if (error) {
+    if (error || !data) {
       // Overlap for the same assignee -> event.overlap (no ubiquity).
       setErr(errMessage(error))
       return
     }
+    rememberSimilar(data.id, data.similar_existing)
+    setCreatedId(data.id)
     setEvTitle('')
     setEvStart('')
     setEvEnd('')
@@ -271,6 +277,7 @@ export function EventsRoute() {
         />
         <button type="submit">{t('events.addEvent')}</button>
       </form>
+      <SimilarExisting kind="task" id={createdId} />
       {hasTerminalTasks && (
         <div className="row">
           <Toggle

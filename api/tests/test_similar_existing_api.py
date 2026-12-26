@@ -103,12 +103,31 @@ async def test_an_agent_is_told_of_the_nearest_on_every_route_that_creates() -> 
         assert "heron count drops" in _titles(promoted)
 
 
-async def test_an_agent_that_only_writes_is_shown_no_title() -> None:
+async def test_naming_a_project_does_not_hide_the_near_one() -> None:
+    """``X-Project-Id`` narrows what a search reads, not what already exists:
+    on 47796f8a a task made with it was answered an empty list."""
+    async with _client() as c:
+        person = await _person(c)
+        for h in (person, await _agent(person)):
+            task = await _made(c, h, "/tasks", title="heron count drops")
+            note = await _made(c, h, "/notes", kind="text", title="heron ledger", text="one")
+            r = await c.get("/projects", headers=person)
+            assert r.status_code == 200, r.text
+            named = {**h, "X-Project-Id": r.json()[0]["id"]}
+            again = await _made(c, named, "/tasks", title="heron count drops")
+            assert task["id"] in [x["id"] for x in again["similar_existing"]]
+            again = await _made(c, named, "/notes", kind="text", title="heron ledger", text="two")
+            assert note["id"] in [x["id"] for x in again["similar_existing"]]
+
+
+@pytest.mark.parametrize("reads", [None, "the other kind"])
+async def test_an_agent_that_may_not_read_a_kind_is_shown_no_title(reads: str | None) -> None:
     async with _client() as c:
         person = await _person(c)
         await _made(c, person, "/tasks", title="heron count drops")
-        h = await _agent(person, ["tasks:write", "notes:write"])
-        assert (await _made(c, h, "/tasks", title="heron count drops"))["similar_existing"] is None
         await _made(c, person, "/notes", kind="text", title="heron ledger")
+        h = await _agent(person, ["tasks:write", *(["notes:read"] if reads else [])])
+        assert (await _made(c, h, "/tasks", title="heron count drops"))["similar_existing"] is None
+        h = await _agent(person, ["notes:write", *(["tasks:read"] if reads else [])])
         n = await _made(c, h, "/notes", kind="text", title="heron ledger")
         assert n["similar_existing"] is None
