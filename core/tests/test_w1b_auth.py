@@ -19,6 +19,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.db import admin_session
 from mycelium_core.errors import AuthError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.security import decode_token
 from mycelium_core.services import auth as A
 from mycelium_core.services.mailer import LogMailer, OutboundEmail, set_mailer
 
@@ -37,7 +38,7 @@ def _token(body: str, path: str) -> str:
     return m.group(1)
 
 
-async def _with_its_mail(ask: Callable[..., Awaitable[None]], **asked: str) -> None:
+async def _with_its_mail(ask: Callable[..., Awaitable[None]], **asked: Any) -> None:
     """Ask, then do what the request leaves for after its answer."""
     left: list[tuple[Any, ...]] = []
     await ask(**asked, after=lambda *work: left.append(work))
@@ -80,29 +81,40 @@ async def test_verify_reset_revoke(monkeypatch: pytest.MonkeyPatch) -> None:
         await _with_its_mail(A.request_password_reset, email=email, ip="1.2.3.4")
         rraw = _token(fake.sent[-1].body, "reset-password")
         async with admin_session() as db:
-            await A.reset_password(db, raw_token=rraw, new_password="new-strong-456")
+            await _with_its_mail(
+                A.reset_password, session=db, raw_token=rraw, new_password="new-strong-456"
+            )
         with pytest.raises(AuthError):
             await A.login(email=email, password="pw-strong-123")
         assert await A.login(email=email, password="new-strong-456")
         # Reset token is single-use.
         async with admin_session() as db:
             with pytest.raises(AuthError):
-                await A.reset_password(db, raw_token=rraw, new_password="z-strong-789")
+                await _with_its_mail(
+                    A.reset_password, session=db, raw_token=rraw, new_password="z-strong-789"
+                )
 
-        # JWT revocation by jti, idempotent.
-        jti = uuid.uuid4()
+        # An access token revoked by its jti, idempotent, while its session stays open.
+        pair = await A.login(email=email, password="new-strong-456")
+        claims = decode_token(pair.access_token)
         exp = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
-        async with admin_session() as db:
-            await A.assert_token_not_revoked(db, jti=jti)
-            await A.revoke_token(
-                db, jti=jti, expires_at=exp, subject_id=r.user_id, revoked_by=r.user_id
-            )
+        for _ in range(2):
+            async with admin_session() as db:
+                await A.revoke_token(
+                    db,
+                    jti=uuid.UUID(claims["jti"]),
+                    expires_at=exp,
+                    subject_id=r.user_id,
+                    revoked_by=r.user_id,
+                )
         async with admin_session() as db:
             with pytest.raises(AuthError):
-                await A.assert_token_not_revoked(db, jti=jti)
-            await A.revoke_token(
-                db, jti=jti, expires_at=exp, subject_id=r.user_id, revoked_by=r.user_id
-            )
+                await A.require_open_session(db, claims=claims)
+        renewed = decode_token(
+            (await A.refresh_session(raw_refresh=pair.refresh_token)).access_token
+        )
+        async with admin_session() as db:
+            await A.require_open_session(db, claims=renewed)
 
         # Enumeration-safe: unknown address is silent (no raise).
         await _with_its_mail(A.request_password_reset, email="nobody@example.test")

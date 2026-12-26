@@ -54,6 +54,8 @@ class MessageCode(enum.StrEnum):
     AUTH_MAIL_VERIFY_AGAIN = "auth.mail.verify_again"
     AUTH_MAIL_RESET_SUBJECT = "auth.mail.reset.subject"
     AUTH_MAIL_RESET = "auth.mail.reset"
+    AUTH_MAIL_CHANGED_SUBJECT = "auth.mail.changed.subject"
+    AUTH_MAIL_CHANGED = "auth.mail.changed"
     AUTH_MAIL_KNOWN_SUBJECT = "auth.mail.known.subject"
     AUTH_MAIL_KNOWN = "auth.mail.known"
     AUTH_DEVICE_CODE_INVALID = "auth.device_code_invalid"
@@ -1059,6 +1061,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.AUTH_MAIL_RESET_SUBJECT: "Reset your password",
         MessageCode.AUTH_MAIL_RESET: "Reset your password: {url} (valid {minutes} min)",
+        MessageCode.AUTH_MAIL_CHANGED_SUBJECT: "Your password was changed",
+        MessageCode.AUTH_MAIL_CHANGED: (
+            "The password of your account was changed, and every session open until then was "
+            "closed.\n\nThe agents and the apps you connected still work. Check them, and remove "
+            "the ones you do not know: {connections}\n\nIf it was not you, choose a new password "
+            "now: {forgot}"
+        ),
         MessageCode.AUTH_MAIL_KNOWN_SUBJECT: "You already have an account",
         MessageCode.AUTH_MAIL_KNOWN: (
             "Someone signed up with this address, which already has an account. Nothing "
@@ -3105,6 +3114,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.AUTH_MAIL_RESET_SUBJECT: "Reimposta la password",
         MessageCode.AUTH_MAIL_RESET: "Reimposta la password: {url} (vale {minutes} minuti)",
+        MessageCode.AUTH_MAIL_CHANGED_SUBJECT: "La tua password è stata cambiata",
+        MessageCode.AUTH_MAIL_CHANGED: (
+            "La password del tuo account è stata cambiata, e tutte le sessioni aperte fino a quel "
+            "momento sono state chiuse.\n\nGli agenti e le app che hai collegato funzionano "
+            "ancora. Controllali, e togli quelli che non conosci: {connections}\n\nSe non sei "
+            "stato tu, scegli subito una nuova password: {forgot}"
+        ),
         MessageCode.AUTH_MAIL_KNOWN_SUBJECT: "Hai già un account",
         MessageCode.AUTH_MAIL_KNOWN: (
             "Qualcuno si è registrato con questo indirizzo, che ha già un account. Non è "

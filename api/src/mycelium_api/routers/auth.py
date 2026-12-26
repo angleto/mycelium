@@ -294,9 +294,11 @@ async def forgot_password_endpoint(body: EmailIn, after: BackgroundTasks) -> Res
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[_throttled(AuthRouteClass.token)],
 )
-async def reset_password_endpoint(body: ResetPasswordIn) -> Response:
+async def reset_password_endpoint(body: ResetPasswordIn, after: BackgroundTasks) -> Response:
     async with admin_session() as session:
-        await reset_password(session, raw_token=body.token, new_password=body.new_password)
+        await reset_password(
+            session, raw_token=body.token, new_password=body.new_password, after=after.add_task
+        )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

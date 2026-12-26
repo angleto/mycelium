@@ -8,7 +8,7 @@ command, so async buys us nothing and complicates ergonomics
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -57,6 +57,9 @@ WORKER_HEADER = "X-Mycelium-Worker"
 #: the one a create's own key uses.
 STEP_KEY_HEADER = "Idempotency-Key"
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
+#: The refusals that are about the token itself. A 401 can also be about what
+#: the request says, a wrong password: that one is never sent again.
+_TOKEN_REFUSED = frozenset({"auth.token_invalid", "auth.token_revoked"})
 
 #: What a header can carry: printable ASCII that does not end in a space.
 _HEADER_VALUE = re.compile(r"[\x20-\x7e]*[\x21-\x7e]")
@@ -112,6 +115,9 @@ class Client(httpx.Client):
     #: unknown outcome) is the same call and carries it again.
     step_key: str | None = None
     _keyed: tuple[str, str, bytes | None] | None = None
+    #: How a person's session gives another access token for the one the
+    #: server refused; None for a token that has no other.
+    renew: Callable[[str], str] | None = None
 
     def send(self, request: httpx.Request, **kwargs: Any) -> httpx.Response:
         if request.method not in _READS:
@@ -119,7 +125,23 @@ class Client(httpx.Client):
                 request.headers[WORKER_HEADER] = self.worker
             if self.step_key:
                 self._key(request, self.step_key)
-        return super().send(request, **kwargs)
+        resp = super().send(request, **kwargs)
+        if self.renew is None or resp.status_code != 401:
+            return resp
+        resp.read()
+        refused = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if error_code(resp) not in _TOKEN_REFUSED or not refused:
+            return resp
+        # The server turned the token down before the request did anything,
+        # so sending it again is its first time.
+        fresh = self.renew(refused)
+        if fresh == refused:
+            return resp
+        self.headers["Authorization"] = request.headers["Authorization"] = f"Bearer {fresh}"
+        try:
+            return super().send(request, **kwargs)
+        except httpx.StreamConsumed:
+            return resp  # an upload read as it went cannot be sent twice
 
     def _key(self, request: httpx.Request, key: str) -> None:
         own = request.headers.get(STEP_KEY_HEADER)

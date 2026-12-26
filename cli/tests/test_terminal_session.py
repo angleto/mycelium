@@ -22,6 +22,7 @@ import shutil
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from mycelium_cli import terminal
+from mycelium_core.i18n import MessageCode
 
 pytestmark = pytest.mark.skipif(
     not hasattr(os, "getsid") or shutil.which("sh") is None, reason="POSIX shells only"
@@ -201,6 +203,128 @@ def test_two_commands_refreshing_together_refresh_once(
     kept = json.loads(path.read_text())
     assert kept["refresh_token"] == "r1"
     assert kept["token"] == got[0]
+
+
+class _OneSession(BaseHTTPRequestHandler):
+    """The server's half of one session: one access token is good, one refresh token gives the
+    next pair, and every other request is refused with ``refusal``."""
+
+    good: str
+    pairs: dict[str, tuple[str, str]]
+    refusal: str
+    asked: list[tuple[str, str, str]]
+
+    def _serve(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        cls = type(self)
+        if self.path == "/auth/refresh":
+            pair = cls.pairs.pop(json.loads(body)["refresh_token"], None)
+            if pair is not None:
+                cls.good = pair[0]
+            status = 401 if pair is None else 200
+            answer: dict[str, object] = (
+                {} if pair is None else {"token": pair[0], "refresh_token": pair[1]}
+            )
+        else:
+            cls.asked.append((self.command, bearer, body))
+            status = 200 if bearer == cls.good else 401
+            answer = {} if status == 200 else {"detail": {"code": cls.refusal, "message": "no"}}
+        payload = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = do_POST = _serve
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@contextlib.contextmanager
+def _a_shell_unlocked_with(
+    token: str, monkeypatch: pytest.MonkeyPatch, home: Path
+) -> Iterator[Path]:
+    from mycelium_cli.cmds import _common
+    from mycelium_cli.config import Profile
+    from mycelium_cli.credentials import Credential
+
+    monkeypatch.setenv("MYCELIUM_CONFIG_DIR", str(home))
+    monkeypatch.setattr(terminal, "shell", lambda: (1, 2))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _OneSession)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    agent = ("p", Profile(base_url=url), Credential(token="AGENT", workspace_id="w"))
+    monkeypatch.setattr(_common, "active_profile", lambda: agent)
+    path = terminal.directory() / "p.1.2.json"
+    deadline = _later(hours=12).isoformat()
+    terminal._write(path, terminal.Unlocked(token, "r0", deadline, url, "w", "e"))
+    try:
+        yield path
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "refusal", [MessageCode.AUTH_TOKEN_INVALID, MessageCode.AUTH_TOKEN_REVOKED]
+)
+def test_a_refused_token_is_renewed_and_the_command_sent_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """A token the server no longer takes, with most of its hour left. Seen failing before the
+    renewal on a refusal: every command answered 401 until the token expired."""
+    from mycelium_cli.cmds import _common
+
+    old, new = _jwt(_later(minutes=30)), _jwt(_later(minutes=60))
+    _OneSession.good, _OneSession.pairs = "none", {"r0": (new, "r1")}
+    _OneSession.refusal, _OneSession.asked = refusal, []
+    with _a_shell_unlocked_with(old, monkeypatch, tmp_path) as path, _common.client() as c:
+        c.step_key = "k"
+        assert c.post("/tasks", json={"title": "x"}).status_code == 200
+        c.step_key = None
+        assert c.get("/tasks").status_code == 200
+        kept = json.loads(path.read_text())
+    body = json.dumps({"title": "x"}, separators=(",", ":"))
+    assert _OneSession.asked == [("POST", old, body), ("POST", new, body), ("GET", new, "")]
+    assert (kept["token"], kept["refresh_token"]) == (new, "r1")
+
+
+def test_a_session_ended_elsewhere_says_to_unlock_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a password reset. The command does not go on as the agent, and the next one does."""
+    from mycelium_cli.cmds import _common
+    from mycelium_cli.http import AuthRequired
+
+    old = _jwt(_later(minutes=30))
+    _OneSession.good, _OneSession.pairs = "AGENT", {}
+    _OneSession.refusal, _OneSession.asked = MessageCode.AUTH_TOKEN_REVOKED, []
+    with _a_shell_unlocked_with(old, monkeypatch, tmp_path) as path:
+        with _common.client() as c, pytest.raises(AuthRequired) as refused:
+            c.post("/tasks", json={})
+        assert refused.value.hint == "Run: mycelium auth unlock"
+        assert [bearer for _, bearer, _ in _OneSession.asked] == [old]
+        assert not path.exists()
+        with _common.client() as c:
+            assert c.get("/tasks").status_code == 200
+    assert _OneSession.asked[-1][:2] == ("GET", "AGENT")
+
+
+def test_a_refusal_of_what_was_typed_is_not_sent_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wrong password answers 401 too: sent twice it would count as two attempts."""
+    from mycelium_cli.cmds import _common
+
+    old = _jwt(_later(minutes=30))
+    _OneSession.good, _OneSession.pairs = "none", {"r0": (_jwt(_later(minutes=60)), "r1")}
+    _OneSession.refusal, _OneSession.asked = MessageCode.AUTH_INVALID_CREDENTIALS, []
+    with _a_shell_unlocked_with(old, monkeypatch, tmp_path), _common.person_client() as c:
+        assert c.post("/auth/mfa/disable", json={}).status_code == 401
+    assert len(_OneSession.asked) == 1
+    assert "r0" in _OneSession.pairs
 
 
 def test_a_session_past_its_deadline_is_forgotten(

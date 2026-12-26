@@ -7,7 +7,7 @@ import mimetypes
 import os
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,7 @@ from mycelium_cli import device_tokens, terminal
 from mycelium_cli.config import Profile, load_config
 from mycelium_cli.credentials import Credential, assert_secure, credentials_path, load_credential
 from mycelium_cli.http import (
+    AuthRequired,
     Client,
     CLIError,
     MfaRequired,
@@ -74,13 +75,14 @@ def client(
     name, prof, cred = active_profile()
     person = _unlocked_credential(name)
     if person is not None:
-        base_url, cred = person
+        base_url, cred, renew = person
     else:
-        base_url = prof.base_url
+        base_url, renew = prof.base_url, None
     with authed_client(base_url, cred, role=role, admin_mode=admin_mode, timeout=timeout) as c:
         if person is None and as_worker:
             c.worker = (os.environ.get(WORKER_ENV_VAR) or "").strip() or None
         c.step_key = _step_key
+        c.renew = renew
         yield c
 
 
@@ -91,10 +93,13 @@ def acts_as_person() -> bool:
     return terminal.current(active_profile()[0]) is not None
 
 
-def _unlocked_credential(profile: str) -> tuple[str, Credential] | None:
+def _unlocked_credential(
+    profile: str,
+) -> tuple[str, Credential, Callable[[str], str]] | None:
     """The person's session this shell was unlocked with (docs/adr/0084),
-    when the command was typed in that shell; None otherwise, and the
-    command acts with the agent token."""
+    when the command was typed in that shell, and how it renews a token the
+    server refuses; None otherwise, and the command acts with the agent
+    token."""
     found = terminal.current(profile)
     if found is None:
         return None
@@ -102,7 +107,19 @@ def _unlocked_credential(profile: str) -> tuple[str, Credential] | None:
     token = terminal.access(path, u)
     if token is None:
         return None
-    return u.base_url, Credential(token=token, email=u.email, workspace_id=u.workspace_id)
+
+    def renew(refused: str) -> str:
+        fresh = terminal.access(path, u, refused=refused)
+        if fresh is None:
+            raise AuthRequired(
+                "the command was refused with the session that ended",
+                hint="Run: mycelium auth unlock",
+                status=401,
+            )
+        return fresh
+
+    cred = Credential(token=token, email=u.email, workspace_id=u.workspace_id)
+    return u.base_url, cred, renew
 
 
 def login_session(
@@ -164,6 +181,7 @@ def person_client(*, role: str | None = None) -> Iterator[httpx.Client]:
         # This shell is already the person's: no password to ask, and the
         # session is not this command's to end.
         with authed_client(person[0], person[1], role=role) as c:
+            c.renew = person[2]
             yield c
         return
     email = cred.email or typer.prompt("Email", err=True)

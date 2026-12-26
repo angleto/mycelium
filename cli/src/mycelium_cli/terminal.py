@@ -160,18 +160,24 @@ def _expires(token: str) -> dt.datetime:
         return dt.datetime.min.replace(tzinfo=dt.UTC)
 
 
-def access(path: Path, u: Unlocked) -> str | None:
+def _usable(token: str, refused: str | None) -> bool:
+    return token != refused and _expires(token) > dt.datetime.now(dt.UTC) + _REFRESH_MARGIN
+
+
+def access(path: Path, u: Unlocked, *, refused: str | None = None) -> str | None:
     """A usable access token for this shell's session, refreshed under the
-    lock when it is about to expire. None when the session has ended: the
-    server refused the refresh (a lock elsewhere, the deadline)."""
-    if _expires(u.token) > dt.datetime.now(dt.UTC) + _REFRESH_MARGIN:
+    lock when it is about to expire, or when it is ``refused``, the one the
+    server just turned down (docs/adr/0137). None when the session has
+    ended: the server refused the refresh (a lock elsewhere, a password
+    reset, the deadline)."""
+    if _usable(u.token, refused):
         return u.token
     with _locked():
         # Another command may have refreshed while this one waited.
         latest = _read(path)
         if latest is None:
             return None
-        if _expires(latest.token) > dt.datetime.now(dt.UTC) + _REFRESH_MARGIN:
+        if _usable(latest.token, refused):
             return latest.token
         try:
             with anon_client(latest.base_url) as c:

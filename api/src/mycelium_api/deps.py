@@ -39,7 +39,7 @@ from mycelium_core.services import (
     ingest_oauth,
     issuer_api_keys,
 )
-from mycelium_core.services.auth import assert_token_not_revoked
+from mycelium_core.services.auth import require_open_session
 from mycelium_core.services.economics import EconomicGrant
 from mycelium_core.services.rbac import _RANK, get_role
 
@@ -222,21 +222,19 @@ async def current_claims_optional(
 async def current_user_id(
     claims: Annotated[dict[str, Any], Depends(current_claims)],
 ) -> uuid.UUID:
+    return await _subject(claims)
+
+
+async def _subject(claims: dict[str, Any]) -> uuid.UUID:
+    """Who a decoded bearer is, once a session's token is known to belong to a
+    session still open. An agent's credential has none: its own state was
+    checked when it was decoded."""
     sub = claims.get("sub")
     if not isinstance(sub, str):
         raise AuthError(MessageCode.AUTH_TOKEN_NO_SUB)
-    # Stateless JWT + revocation list: every authenticated request
-    # checks the jti against revoked_tokens (ADR-0024). Malformed jti
-    # is treated as "no jti" (legacy tokens), not a 500.
-    jti = claims.get("jti")
-    if isinstance(jti, str):
-        try:
-            jti_uuid = uuid.UUID(jti)
-        except ValueError:
-            jti_uuid = None
-        if jti_uuid is not None:
-            async with admin_session() as session:
-                await assert_token_not_revoked(session, jti=jti_uuid)
+    if claims.get("typ") != "agent":
+        async with admin_session() as session:
+            await require_open_session(session, claims=claims)
     return uuid.UUID(sub)
 
 
@@ -278,19 +276,7 @@ async def _resolve_user(token: str) -> tuple[User, dict[str, Any]]:
     to get them would mean a second SECURITY DEFINER lookup per request
     on this path."""
     claims = await decode_token_async(token)
-    sub = claims.get("sub")
-    if not isinstance(sub, str):
-        raise AuthError(MessageCode.AUTH_TOKEN_NO_SUB)
-    jti = claims.get("jti")
-    if isinstance(jti, str):
-        try:
-            jti_uuid: uuid.UUID | None = uuid.UUID(jti)
-        except ValueError:
-            jti_uuid = None
-        if jti_uuid is not None:
-            async with admin_session() as session:
-                await assert_token_not_revoked(session, jti=jti_uuid)
-    return await _active_user(uuid.UUID(sub)), claims
+    return await _active_user(await _subject(claims)), claims
 
 
 _TRUTHY = {"1", "true", "yes", "on"}

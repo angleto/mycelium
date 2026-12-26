@@ -1,6 +1,7 @@
 """What the /auth routes answer when something is wrong with the request, and
 what the answer lets a caller deduce (task b77eb11c; signup, task f5a8f50a; a
-secret presented twice at the same instant, task 222d4ff8).
+secret presented twice at the same instant, task 222d4ff8; what a closed session
+is still good for, task 8fe7ee83).
 
 Observed on 983e654b, each test: the refresh token used twice took 2
 connections; the strings that are no text and the numbers JSON cannot write
@@ -22,11 +23,13 @@ from typing import Any
 
 import pyotp
 import pytest
+from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import Select, event, select, text
 from tests_helpers import peak_connections
 
+from mycelium_api import deps
 from mycelium_api.main import app
 from mycelium_core import db
 from mycelium_core.config import get_settings
@@ -37,10 +40,13 @@ from mycelium_core.models.auth_tokens import (
     RefreshToken,
 )
 from mycelium_core.models.user import User
+from mycelium_core.security import create_access_token
 from mycelium_core.services import auth, mfa
-from mycelium_core.services.mailer import OutboundEmail, set_mailer
+from mycelium_core.services.mailer import LogMailer, OutboundEmail, set_mailer
 
 _PASSWORD = "pw-strong-123"
+_CHANGED = "pw-strong-456"
+_CHANGED_AGAIN = "pw-strong-789"
 
 
 def _client() -> AsyncClient:
@@ -109,29 +115,30 @@ def _row_of(raw_refresh: str) -> Select[tuple[RefreshToken]]:
     return select(RefreshToken).where(RefreshToken.token_hash == token_hash)
 
 
+async def _stopped(n: int) -> None:
+    """Waits until that many requests are stopped by another's lock."""
+    async with asyncio.timeout(60):
+        while True:
+            async with admin_session() as s:
+                waiting = await s.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                        "AND datname = current_database()"
+                    )
+                )
+            if waiting == n:
+                return
+            await asyncio.sleep(0.05)
+
+
 @contextlib.asynccontextmanager
 async def _held(row: Select[Any]) -> AsyncIterator[Callable[[int], Awaitable[None]]]:
     """Holds ``row``, so that whoever writes it stops there, and hands a wait
     for that many requests to be stopped: they meet between reading a secret and
     spending it every time, not when the machine happens to let them."""
-
-    async def stopped(n: int) -> None:
-        async with asyncio.timeout(60):
-            while True:
-                async with admin_session() as s:
-                    waiting = await s.scalar(
-                        text(
-                            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                            "AND datname = current_database()"
-                        )
-                    )
-                if waiting == n:
-                    return
-                await asyncio.sleep(0.05)
-
     async with admin_session() as holder:
         await holder.execute(row.with_for_update())
-        yield stopped
+        yield _stopped
 
 
 @pytest.mark.parametrize("together", [2, 5])
@@ -248,6 +255,240 @@ async def test_one_code_signs_in_or_disables_the_second_factor(
             await stopped(2)
         seen = sorted([(await task).status_code for task in asked])
     assert seen[0] < 300 and seen[1] == 401, seen
+
+
+# ---- a session that has ended --------------------------------------------
+
+
+def _bearer(pair: auth.TokenPair) -> dict[str, str]:
+    return {"Authorization": f"Bearer {pair.access_token}"}
+
+
+async def _reset(
+    c: AsyncClient, user_id: uuid.UUID, new_password: str, *, link: str | None = None
+) -> Response:
+    raw = link or await _link(user_id, PasswordResetToken)
+    return await c.post("/auth/reset-password", json={"token": raw, "new_password": new_password})
+
+
+async def _alive(c: AsyncClient, pair: auth.TokenPair) -> tuple[bool, bool]:
+    """Whether the access token is still accepted, and whether the refresh token
+    renews. In this order: a renewal spends the second."""
+    me = await c.get("/auth/me", headers=_bearer(pair))
+    renewed = await c.post("/auth/refresh", json={"refresh_token": pair.refresh_token})
+    assert {me.status_code, renewed.status_code} <= {200, 401}, (me.text, renewed.text)
+    return me.status_code == 200, renewed.status_code == 200
+
+
+async def test_a_password_reset_ends_every_session_of_the_account_and_no_other() -> None:
+    """All four were alive after the reset on 445d4774, and a renewal lasts 90
+    days from its last use: whoever had copied a session kept it."""
+    (email, user_id), (other, _) = await _person(), await _person()
+    web = await auth.login(email=email, password=_PASSWORD)
+    terminal = await auth.login(email=email, password=_PASSWORD, terminal=True)
+    bystander = await auth.login(email=other, password=_PASSWORD)
+    async with _client() as c:
+        assert (await _reset(c, user_id, _CHANGED)).status_code == 204
+        assert await _alive(c, web) == (False, False)
+        assert await _alive(c, terminal) == (False, False)
+        assert await _alive(c, bystander) == (True, True)
+        # From a device the account never saw, at the first attempt.
+        login = await c.post("/auth/login", json={"email": email, "password": _CHANGED})
+        assert login.status_code == 200, login.text
+        fresh = auth.TokenPair(login.json()["token"], login.json()["refresh_token"])
+        assert await _alive(c, fresh) == (True, True)
+
+
+async def test_a_reset_with_a_second_factor_lets_its_owner_back_in() -> None:
+    email, user_id = await _person()
+    async with admin_session() as s:
+        user = await s.get_one(User, user_id)
+        seed = mfa.setup(user=user).secret
+        await s.flush()
+        activated = await mfa.activate(s, user=user, totp_code=pyotp.TOTP(seed).now())
+        codes = activated.backup_codes
+    body = {"email": email, "password": _CHANGED, "totp_code": codes[0]}
+    async with _client() as c:
+        assert (await _reset(c, user_id, _CHANGED)).status_code == 204
+        assert (await c.post("/auth/login-mfa", json=body)).status_code == 200
+
+
+@pytest.mark.parametrize("ended_by", ["logout", "reuse"])
+async def test_an_access_token_ends_with_its_session(ended_by: str) -> None:
+    """The register of revoked tokens knew the one presented at logout: another
+    of the same session, and all of them after a theft, lasted out their hour."""
+    email, _ = await _person()
+    first = await auth.login(email=email, password=_PASSWORD)
+    second = await auth.refresh_session(raw_refresh=first.refresh_token)
+    async with _client() as c:
+        for pair in (first, second):
+            assert (await c.get("/auth/me", headers=_bearer(pair))).status_code == 200
+        if ended_by == "logout":
+            body = {"refresh_token": second.refresh_token}
+            out = await c.post("/auth/logout", headers=_bearer(second), json=body)
+            assert out.status_code == 204
+        else:
+            body = {"refresh_token": first.refresh_token}
+            assert (await c.post("/auth/refresh", json=body)).status_code == 401
+        for pair in (first, second):
+            assert (await c.get("/auth/me", headers=_bearer(pair))).status_code == 401
+
+
+async def test_a_token_that_names_no_session_is_renewed_like_an_expired_one() -> None:
+    """What people hold when this is deployed: refused, and never with a 500."""
+    email, user_id = await _person()
+    pair = await auth.login(email=email, password=_PASSWORD)
+    for extra in (None, {"rid": None}, {"rid": 7}, {"rid": "x"}, {"rid": str(uuid.uuid4())}):
+        old = create_access_token(user_id=str(user_id), extra=extra)
+        async with _client() as c:
+            me = await c.get("/auth/me", headers={"Authorization": f"Bearer {old}"})
+        assert me.status_code == 401, (extra, me.text)
+    async with _client() as c:
+        assert await _alive(c, pair) == (True, True)
+
+
+async def test_every_route_that_takes_a_session_refuses_one_that_ended() -> None:
+    """Read from the application, so that a route which checks its bearer by
+    itself is in it from the day it is written."""
+
+    def asked_by(dependant: Dependant) -> Iterator[object]:
+        yield dependant.call
+        for needed in dependant.dependencies:
+            yield from asked_by(needed)
+
+    takes = [
+        (method, route.path)
+        for route in app.routes
+        if isinstance(route, APIRoute) and deps._bearer_token in asked_by(route.dependant)
+        for method in sorted(route.methods)
+    ]
+    streams = ("PUT", "/notes/{note_id}/parts/{part_id}/body/stream")
+    assert streams in takes and ("GET", "/auth/me") in takes and len(takes) > 500
+    email, _ = await _person()
+    pair = await auth.login(email=email, password=_PASSWORD)
+    async with _client() as c:
+        body = {"refresh_token": pair.refresh_token}
+        assert (await c.post("/auth/logout", headers=_bearer(pair), json=body)).status_code == 204
+        open_ = []
+        for method, path in takes:
+            url = "/".join(str(uuid.uuid4()) if p.startswith("{") else p for p in path.split("/"))
+            headers = {**_bearer(pair), "X-Workspace-Id": str(uuid.uuid4())}
+            answer = await c.request(method, url, headers=headers)
+            if answer.status_code != 401:
+                open_.append((method, path, answer.status_code))
+    # Signing out of a session already closed says so again, and reads nothing.
+    assert open_ == [("POST", "/auth/logout", 204)]
+
+
+@pytest.mark.parametrize("first", ["renewal", "reset"])
+async def test_a_renewal_in_flight_leaves_no_session_after_a_reset(first: str) -> None:
+    email, user_id = await _person()
+    pair = await auth.login(email=email, password=_PASSWORD)
+    async with _client() as c:
+
+        async def renew() -> Response:
+            return await c.post("/auth/refresh", json={"refresh_token": pair.refresh_token})
+
+        async def reset() -> Response:
+            return await _reset(c, user_id, _CHANGED)
+
+        order = [renew, reset] if first == "renewal" else [reset, renew]
+        async with asyncio.TaskGroup() as group:
+            async with _held(_row_of(pair.refresh_token)) as stopped:
+                asked = []
+                for n, ask in enumerate(order, 1):
+                    asked.append(group.create_task(ask()))
+                    await stopped(n)
+        answers = [task.result() for task in asked]
+        renewal = answers[order.index(renew)]
+        assert answers[order.index(reset)].status_code == 204
+        assert renewal.status_code == (200 if first == "renewal" else 401)
+        assert await _alive(c, pair) == (False, False)
+        if first == "renewal":
+            won = auth.TokenPair(renewal.json()["token"], renewal.json()["refresh_token"])
+            assert await _alive(c, won) == (False, False)
+
+
+@pytest.mark.parametrize("first", ["login", "reset"])
+async def test_a_login_with_the_old_password_leaves_no_session_after_a_reset(
+    first: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopped where the password was already found right: from there the login
+    used to go on to a session the reset had no way to see."""
+    email, user_id = await _person()
+    checked, go_on = asyncio.Event(), asyncio.Event()
+    write = auth._issue_password_login
+
+    async def write_when_told(*args: Any, **kwargs: Any) -> auth.TokenPair:
+        checked.set()
+        await go_on.wait()
+        return await write(*args, **kwargs)
+
+    async with _client() as c:
+
+        async def login() -> Response:
+            return await c.post("/auth/login", json={"email": email, "password": _PASSWORD})
+
+        async with asyncio.TaskGroup() as group:
+            if first == "login":
+                # The password is right and the session not written yet; the
+                # reset comes meanwhile, and has to wait for it.
+                monkeypatch.setattr(auth, "_issue_password_login", write_when_told)
+                entering = group.create_task(login())
+                await checked.wait()
+                resetting = group.create_task(_reset(c, user_id, _CHANGED))
+                await _stopped(1)
+                go_on.set()
+            else:
+                # The reset has the account; the login reads the old password,
+                # which is still the one others see, and has to wait for it.
+                # The link is made before: writing one waits for the account too.
+                link = await _link(user_id, PasswordResetToken)
+                async with _held(select(User).where(User.id == user_id)) as stopped:
+                    resetting = group.create_task(_reset(c, user_id, _CHANGED, link=link))
+                    await stopped(1)
+                    entering = group.create_task(login())
+                    await stopped(2)
+        assert resetting.result().status_code == 204
+        entered = entering.result()
+        assert entered.status_code == (200 if first == "login" else 401), entered.text
+        if first == "login":
+            pair = auth.TokenPair(entered.json()["token"], entered.json()["refresh_token"])
+            assert await _alive(c, pair) == (False, False)
+    async with admin_session() as s:
+        left = select(RefreshToken).where(
+            RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None)
+        )
+        assert (await s.scalars(left)).all() == []
+
+
+@pytest.mark.parametrize("language", ["en", "it"])
+async def test_a_changed_password_is_told_to_the_address(language: str) -> None:
+    email, user_id = await _person()
+    async with admin_session() as s:
+        (await s.get_one(User, user_id)).language = language
+    sent: list[OutboundEmail] = []
+
+    class Keeps:
+        async def send(self, message: OutboundEmail) -> None:
+            sent.append(message)
+
+    class Breaks:
+        async def send(self, message: OutboundEmail) -> None:
+            raise OSError("no mail server")
+
+    async with _client() as c:
+        try:
+            set_mailer(Keeps())
+            assert (await _reset(c, user_id, _CHANGED)).status_code == 204
+            set_mailer(Breaks())
+            assert (await _reset(c, user_id, _CHANGED_AGAIN)).status_code == 204
+        finally:
+            set_mailer(LogMailer())
+    assert [m.to for m in sent] == [email]
+    assert "/settings/connections" in sent[0].body and "/forgot-password" in sent[0].body
+    assert ("password" in sent[0].subject) and ("sessioni" in sent[0].body) == (language == "it")
+    assert await auth.login(email=email, password=_CHANGED_AGAIN)
 
 
 # ---- a body that cannot be repeated ---------------------------------------

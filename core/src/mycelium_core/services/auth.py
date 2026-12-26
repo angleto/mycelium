@@ -21,11 +21,11 @@ import hashlib
 import logging
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import and_, exists, not_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -109,14 +109,18 @@ def _hash_token(raw: str) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _token_for(user: User, *, not_after: dt.datetime | None = None) -> str:
+def _token_for(user: User, *, given_with: RefreshToken) -> str:
     """Access token carrying identity claims (email, is_admin) so the
     SPA can render the admin affordances without an extra round-trip;
-    /auth/me remains the canonical, server-checked source."""
+    /auth/me remains the canonical, server-checked source.
+
+    ``rid`` is the refresh token given with it. Closing a session revokes every
+    one of its refresh tokens, spent ones too, so that row says whether the
+    session is still open (:func:`require_open_session`)."""
     return create_access_token(
         user_id=str(user.id),
-        extra={"email": user.email, "is_admin": user.is_admin},
-        not_after=not_after,
+        extra={"email": user.email, "is_admin": user.is_admin, "rid": str(given_with.id)},
+        not_after=given_with.family_expires_at,
     )
 
 
@@ -126,27 +130,26 @@ async def _mint_refresh_token(
     user_id: uuid.UUID,
     family_id: uuid.UUID,
     family_expires_at: dt.datetime | None = None,
-) -> str:
+) -> tuple[str, RefreshToken]:
     """Persist a fresh refresh row in ``family_id`` and return the
-    plaintext (only the SHA-256 hash hits the DB). A family with a deadline
-    hands it to every row, and no row lives past it."""
+    plaintext (only the SHA-256 hash hits the DB) and the row. A family with
+    a deadline hands it to every row, and no row lives past it."""
     raw = _REFRESH_PREFIX + secrets.token_urlsafe(32)
     expires = dt.datetime.now(dt.UTC) + dt.timedelta(
         seconds=get_settings().refresh_token_ttl_seconds
     )
     if family_expires_at is not None:
         expires = min(expires, family_expires_at)
-    session.add(
-        RefreshToken(
-            family_id=family_id,
-            user_id=user_id,
-            token_hash=_hash_token(raw),
-            expires_at=expires,
-            family_expires_at=family_expires_at,
-        )
+    row = RefreshToken(
+        family_id=family_id,
+        user_id=user_id,
+        token_hash=_hash_token(raw),
+        expires_at=expires,
+        family_expires_at=family_expires_at,
     )
+    session.add(row)
     await session.flush()
-    return raw
+    return raw, row
 
 
 async def _issue_login_pair(
@@ -170,12 +173,11 @@ async def _issue_login_pair(
         if terminal
         else None
     )
-    access = _token_for(user, not_after=deadline)
-    refresh = await _mint_refresh_token(
+    refresh, row = await _mint_refresh_token(
         session, user_id=user.id, family_id=uuid.uuid4(), family_expires_at=deadline
     )
     return TokenPair(
-        access_token=access,
+        access_token=_token_for(user, given_with=row),
         refresh_token=refresh,
         ends_at=deadline,
         device_token=device_trust.mint(user.id),
@@ -558,6 +560,12 @@ async def _authenticate(session: AsyncSession, *, email: str, password: str) -> 
         or _to_be_confirmed(user)
     ):
         raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
+    # The account is held until the session is written, and its password read
+    # again: one reset since the check would leave a session opened with the old
+    # one, which the reset did not see to close.
+    held = select(User.password_hash).where(User.id == user.id).with_for_update(key_share=True)
+    if await session.scalar(held) != user.password_hash:
+        raise AuthError(MessageCode.AUTH_INVALID_CREDENTIALS)
     return user
 
 
@@ -722,9 +730,15 @@ async def _issue_password_reset(session: AsyncSession, *, user: User, ip: str | 
     )
 
 
-async def reset_password(session: AsyncSession, *, raw_token: str, new_password: str) -> None:
-    """Consume a reset token, set the new password, and invalidate every
-    other outstanding reset token for that user (defence in depth)."""
+async def reset_password(
+    session: AsyncSession, *, raw_token: str, new_password: str, after: AfterAnswer
+) -> None:
+    """Consume a reset token, set the new password, invalidate every other
+    outstanding reset token for that user (defence in depth), and close every
+    session of the account: whoever resets a password may be putting somebody
+    out. The credentials of agents and the connected apps stay, and the mail
+    that confirms the change, sent through ``after``, says so
+    (docs/adr/0137)."""
     user = await _owner_of_link(session, PasswordResetToken, raw_token)
     if user is None:
         raise AuthError(MessageCode.AUTH_RESET_TOKEN_INVALID)
@@ -756,10 +770,29 @@ async def reset_password(session: AsyncSession, *, raw_token: str, new_password:
     for sib in siblings:
         sib.used_at = now
     await session.flush()
+    # After the account is held: a login writes its session holding it too, so
+    # what is open is all here.
+    open_families = select(RefreshToken.family_id).where(
+        RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None)
+    )
+    await _revoke_families(session, (await session.scalars(open_families.distinct())).all())
     # The owner proved the mailbox: the address's failures are forgotten, so a
     # person past the limit gets back in from any device. Their known devices
     # start afresh with the new password (``auth_throttle.login_buckets``).
     await auth_throttle.clear_login(session, auth_throttle.identity_bucket(user.email))
+    after(_after_the_answer, "a changed password mail", _send_password_changed, user.id)
+
+
+async def _send_password_changed(user_id: uuid.UUID) -> None:
+    async with admin_session() as session:
+        user = await session.get_one(User, user_id)
+        await _mail(
+            user,
+            MessageCode.AUTH_MAIL_CHANGED_SUBJECT,
+            MessageCode.AUTH_MAIL_CHANGED,
+            connections=_page("settings/connections"),
+            forgot=_page("forgot-password"),
+        )
 
 
 # ---- JWT revocation -----------------------------------------------------
@@ -792,12 +825,23 @@ async def revoke_token(
     await session.flush()
 
 
-async def assert_token_not_revoked(session: AsyncSession, *, jti: uuid.UUID) -> None:
-    """Raise if the JWT's ``jti`` has been revoked."""
-    found = (
-        await session.execute(select(RevokedToken.jti).where(RevokedToken.jti == jti))
-    ).scalar_one_or_none()
-    if found is not None:
+async def require_open_session(session: AsyncSession, *, claims: Mapping[str, Any]) -> None:
+    """Refuse the access token of a session that has ended, or one revoked by
+    itself. The one place where this is decided (docs/adr/0137).
+
+    A token that names no refresh token is refused too: it is one from before
+    they did, at most an hour old, and the client renews it like an expired
+    one.
+
+    By the row and not by the family: PostgreSQL read the whole table to say
+    that a family of 2,000 rotations was closed (22 ms among 100,000 rows)."""
+    try:
+        given_with, jti = uuid.UUID(claims["rid"]), uuid.UUID(claims["jti"])
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise AuthError(MessageCode.AUTH_TOKEN_INVALID) from exc
+    is_open = exists().where(RefreshToken.id == given_with, RefreshToken.revoked_at.is_(None))
+    revoked = exists().where(RevokedToken.jti == jti)
+    if not await session.scalar(select(and_(is_open, not_(revoked)))):
         raise AuthError(MessageCode.AUTH_TOKEN_REVOKED)
 
 
@@ -815,26 +859,19 @@ async def _hold_family(session: AsyncSession, family_id: uuid.UUID) -> None:
     )
 
 
-async def _revoke_family(session: AsyncSession, *, family_id: uuid.UUID) -> None:
-    """Mark every still-active row in ``family_id`` revoked. Used on
-    logout AND on reuse detection (token-theft signal)."""
-    await _hold_family(session, family_id)
-    now = dt.datetime.now(dt.UTC)
-    rows = (
-        (
-            await session.execute(
-                select(RefreshToken).where(
-                    RefreshToken.family_id == family_id,
-                    RefreshToken.revoked_at.is_(None),
-                )
-            )
-        )
-        .scalars()
-        .all()
+async def _revoke_families(session: AsyncSession, family_ids: Iterable[uuid.UUID]) -> None:
+    """End these sessions: no token of theirs, refresh or access, is good
+    again. Used on logout, on reuse detection (token-theft signal) and by a
+    password reset."""
+    # Always in one order, so that two resets do not wait for each other.
+    held = sorted(family_ids)
+    for family_id in held:
+        await _hold_family(session, family_id)
+    await session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.family_id.in_(held), RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=dt.datetime.now(dt.UTC))
     )
-    for r in rows:
-        r.revoked_at = now
-    await session.flush()
 
 
 async def refresh_session(*, raw_refresh: str) -> TokenPair:
@@ -882,7 +919,7 @@ async def _rotate(session: AsyncSession, *, raw_refresh: str) -> TokenPair | Non
     if row.used_at is not None:
         # Theft signal: the rotation already happened, yet this row
         # is being presented again.
-        await _revoke_family(session, family_id=row.family_id)
+        await _revoke_families(session, [row.family_id])
         return None
     user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
     if user is None:
@@ -894,21 +931,16 @@ async def _rotate(session: AsyncSession, *, raw_refresh: str) -> TokenPair | Non
         raise ForbiddenError(MessageCode.AUTH_EMAIL_NOT_VERIFIED)
 
     row.used_at = now
-    new_raw = await _mint_refresh_token(
+    new_raw, successor = await _mint_refresh_token(
         session,
         user_id=user.id,
         family_id=row.family_id,
         family_expires_at=row.family_expires_at,
     )
-    successor = (
-        await session.execute(
-            select(RefreshToken).where(RefreshToken.token_hash == _hash_token(new_raw))
-        )
-    ).scalar_one()
     row.replaced_by_id = successor.id
     await session.flush()
     return TokenPair(
-        access_token=_token_for(user, not_after=row.family_expires_at),
+        access_token=_token_for(user, given_with=successor),
         refresh_token=new_raw,
         ends_at=row.family_expires_at,
     )
@@ -925,4 +957,4 @@ async def revoke_refresh_family(session: AsyncSession, *, raw_refresh: str) -> N
     ).scalar_one_or_none()
     if row is None:
         return
-    await _revoke_family(session, family_id=row.family_id)
+    await _revoke_families(session, [row.family_id])
