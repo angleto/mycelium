@@ -1,12 +1,14 @@
 """The closed types an adapter, the CLI and the server say things in
 (docs/adr/0078, docs/adr/0121, docs/adr/0134). Imports nothing else of the
-package: the server needs these and no adapter."""
+package: the server needs these and no adapter.
+
+Named tuples and not dataclasses, whose module costs 24 ms of processor to
+import: a hook loads this at every tool call of every session."""
 
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 
 class HostId(enum.StrEnum):
@@ -86,8 +88,7 @@ LiveStatus = Literal["busy", "waiting", "idle"]
 LIVE_STATUSES: frozenset[str] = frozenset({"busy", "waiting", "idle"})
 
 
-@dataclass(frozen=True, slots=True)
-class HostCapabilities:
+class HostCapabilities(NamedTuple):
     """What a host supports, declared as data rather than prose.
 
     The last three are said by the driver of a session the orchestrator runs
@@ -124,8 +125,7 @@ class HostCapabilities:
         return [name for name, has in self.as_dict().items() if has]
 
 
-@dataclass(frozen=True, slots=True)
-class LiveSession:
+class LiveSession(NamedTuple):
     """One session a host lists as alive on this machine."""
 
     host_ref: str
@@ -138,8 +138,7 @@ class LiveSession:
     agent: str = HostId.CLAUDE_CODE.value
 
 
-@dataclass(frozen=True, slots=True)
-class HookEvent:
+class HookEvent(NamedTuple):
     """Normalized event parsed from one host's hook payload."""
 
     host: str
@@ -176,8 +175,7 @@ class HookEvent:
         object.__setattr__(self, "agent_id", str(self.agent_id or "").strip() or None)
 
 
-@dataclass(frozen=True, slots=True)
-class StartOutput:
+class StartOutput(NamedTuple):
     """What a host adapter wants ``SessionStart`` to emit back to the host."""
 
     stdout_payload: dict[str, Any] | None = None

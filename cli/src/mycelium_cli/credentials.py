@@ -18,7 +18,7 @@ from typing import Any
 
 import tomli_w
 
-from mycelium_cli.config import config_dir
+from mycelium_cli.paths import config_dir
 
 
 def credentials_path() -> Path:

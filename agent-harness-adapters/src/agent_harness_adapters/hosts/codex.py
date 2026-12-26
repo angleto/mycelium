@@ -11,11 +11,10 @@ a question asked in the session and a turn that failed are not told apart here.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.adapter import LastSent, on_path
 from agent_harness_adapters.delivery import (
     Call,
     CountedOn,
@@ -134,7 +133,7 @@ class CodexHost:
     )
     hooks_key: str = "hooks"
 
-    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+    def is_present(self, *, which: Callable[[str], str | None] = on_path) -> bool:
         return which(self.binary_name) is not None
 
     def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:

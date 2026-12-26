@@ -5,29 +5,31 @@ An adapter is discovered by presence, as a module of
 entry-point group. Every adapter declares its capabilities as structured data
 rather than prose, and a broken adapter fails on its own without stopping
 discovery of the others.
+
+A hook asks for one built-in host at every tool call (:func:`get_host`), and
+for that this module loads nothing but the host's own. What the whole discovery
+needs, the metadata of the installed packages above all (70 ms of processor to
+import), is imported where it is used.
 """
 
 from __future__ import annotations
 
 import importlib
-import importlib.metadata
-import importlib.util
-import shutil
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from agent_harness_adapters.adapter import AgentHostAdapter, HostRegistryError
+from agent_harness_adapters.adapter import AgentHostAdapter, HostRegistryError, on_path
 from agent_harness_adapters.vocabulary import HostCapabilities, LiveSession
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 #: Entry-point group for externally packaged host adapters.
 ENTRY_POINTS_GROUP = "mycelium_cli.agent_hosts"
 
 
-@dataclass(frozen=True, slots=True)
-class AdapterLoadError:
+class AdapterLoadError(NamedTuple):
     """An adapter that failed to import or satisfy :class:`AgentHostAdapter`."""
 
     source: str
@@ -54,16 +56,26 @@ class UnknownHostError(ValueError):
         self.known = known
 
 
-@dataclass(slots=True)
 class DiscoveryResult:
     """Loaded host adapters, the subset present on PATH, and any isolated load errors."""
 
-    adapters: dict[str, AgentHostAdapter] = field(default_factory=dict)
-    present: dict[str, AgentHostAdapter] = field(default_factory=dict)
-    errors: list[AdapterLoadError] = field(default_factory=list)
+    __slots__ = ("adapters", "errors", "present")
+
+    def __init__(
+        self,
+        adapters: dict[str, AgentHostAdapter] | None = None,
+        present: dict[str, AgentHostAdapter] | None = None,
+        errors: list[AdapterLoadError] | None = None,
+    ) -> None:
+        self.adapters = {} if adapters is None else adapters
+        self.present = {} if present is None else present
+        self.errors = [] if errors is None else errors
 
 
 def _hosts_package_dir() -> Path:
+    # Deferred import: a hook names its host and lists no directory.
+    from pathlib import Path
+
     return Path(__file__).resolve().parent / "hosts"
 
 
@@ -85,6 +97,9 @@ def _extract_adapter(obj: Any, source: str) -> AgentHostAdapter:
 
 
 def _load_module_from_path(path: Path) -> Any:
+    # Deferred import: only a directory of the caller's is read by path.
+    import importlib.util
+
     mod_name = f"agent_harness_adapters._discovered_host_{path.stem}"
     spec = importlib.util.spec_from_file_location(mod_name, path)
     if spec is None or spec.loader is None:
@@ -101,9 +116,14 @@ def _load_module_from_path(path: Path) -> Any:
 
 def _load_adapter(path: Path, *, package: bool) -> AgentHostAdapter:
     """The adapter of one module of a hosts directory; raises what it raises."""
-    source = f"agent_harness_adapters.hosts.{path.stem}" if package else str(path)
-    module = importlib.import_module(source) if package else _load_module_from_path(path)
-    return _extract_adapter(module, source)
+    if package:
+        return _load_builtin(path.stem)
+    return _extract_adapter(_load_module_from_path(path), str(path))
+
+
+def _load_builtin(name: str) -> AgentHostAdapter:
+    source = f"agent_harness_adapters.hosts.{name}"
+    return _extract_adapter(importlib.import_module(source), source)
 
 
 def _adapter_modules(scan_dir: Path) -> list[Path]:
@@ -114,7 +134,7 @@ def discover_hosts(
     *,
     hosts_dir: Path | None = None,
     entry_points_group: str | None = ENTRY_POINTS_GROUP,
-    which: Callable[[str], str | None] = shutil.which,
+    which: Callable[[str], str | None] = on_path,
 ) -> DiscoveryResult:
     """Discover host adapters by presence on disk and via entry points.
 
@@ -122,6 +142,9 @@ def discover_hosts(
     and validated inside its own fault boundary so a broken adapter records
     its error and never stops the healthy ones from loading.
     """
+    # Deferred import: it is the dearest of all, and a hook does not get here.
+    import importlib.metadata
+
     result = DiscoveryResult()
     default_dir = _hosts_package_dir()
     scan_dir = default_dir if hosts_dir is None else hosts_dir
@@ -175,6 +198,22 @@ def discover_hosts(
     return result
 
 
+def _named(host_id: str, hosts_dir: Path | None) -> AgentHostAdapter | None:
+    """The adapter of the module named after the host; None when there is no
+    such module or it is broken: the whole discovery records the fault."""
+    try:
+        if hosts_dir is None:
+            # A name with a dot in it would import a module of a module.
+            plain = host_id.isidentifier() and not host_id.startswith("_")
+            return _load_builtin(host_id) if plain else None
+        for path in _adapter_modules(hosts_dir):
+            if path.stem == host_id:
+                return _load_adapter(path, package=False)
+    except ADAPTER_FAULTS:
+        return None
+    return None
+
+
 def get_host(
     host_id: str,
     *,
@@ -188,16 +227,9 @@ def get_host(
     the others: an adapter slow to import delayed every host by as much. The
     whole discovery runs only for a host no module is named after, and to say
     in the error which adapters are known and which failed to load."""
-    scan_dir = _hosts_package_dir() if hosts_dir is None else hosts_dir
-    for path in _adapter_modules(scan_dir):
-        if path.stem != host_id:
-            continue
-        try:
-            named = _load_adapter(path, package=hosts_dir is None)
-        except ADAPTER_FAULTS:
-            break  # the discovery below records the fault for the error
-        if named.host_id == host_id:
-            return named
+    named = _named(host_id, hosts_dir)
+    if named is not None and named.host_id == host_id:
+        return named
     found = discover_hosts(hosts_dir=hosts_dir, entry_points_group=entry_points_group)
     adapter = found.adapters.get(host_id)
     if adapter is None:

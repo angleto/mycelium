@@ -1,13 +1,4 @@
-"""User-facing configuration and on-disk paths.
-
-We deliberately do NOT use ``platformdirs`` (which would resolve to
-``~/Library/Application Support/mycelium`` on macOS): a dotfile-friendly
-``~/.config/mycelium/`` matches what ``gh``, ``aws``, ``kubectl`` and friends
-use across macOS and Linux and is what a tmux-resident user expects.
-
-``MYCELIUM_CONFIG_DIR`` overrides everything (used in tests and for ad-hoc
-multi-profile setups).
-"""
+"""User-facing configuration. Where it is kept is ``paths``."""
 
 from __future__ import annotations
 
@@ -20,30 +11,11 @@ from typing import Any
 
 import tomli_w
 
-
-def config_dir() -> Path:
-    env_override = os.environ.get("MYCELIUM_CONFIG_DIR")
-    if env_override:
-        return Path(env_override).expanduser()
-    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
-    return Path(base) / "mycelium"
+from mycelium_cli.paths import config_dir
 
 
 def config_path() -> Path:
     return config_dir() / "config.toml"
-
-
-def state_dir() -> Path:
-    """Where the CLI keeps what it must remember between invocations and is
-    not configuration: today, which Mycelium session each agent-host session
-    opened (docs/adr/0078). ``~/.local/state/mycelium`` on both systems, for
-    the reason the config lives in ``~/.config``; ``MYCELIUM_STATE_DIR``
-    overrides it, for tests."""
-    env_override = os.environ.get("MYCELIUM_STATE_DIR")
-    if env_override:
-        return Path(env_override).expanduser()
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "mycelium"
 
 
 @dataclass(slots=True)

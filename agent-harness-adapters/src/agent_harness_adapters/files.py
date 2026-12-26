@@ -4,12 +4,10 @@ computed by the adapter, never an event of its own."""
 from __future__ import annotations
 
 import enum
-import hashlib
 import json
 import os
 import time
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any, NamedTuple
 
 
@@ -100,11 +98,11 @@ class Kept(NamedTuple):
     tell at its end, and the tree as it was. One small file for a call, in a
     directory the caller names; :meth:`take` removes it."""
 
-    directory: Path
+    directory: str
 
     def put(self, call: str, cwd: str) -> None:
         record = json.dumps({"cwd": cwd, "tree": tree(cwd)}, default=str)
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.makedirs(self.directory, mode=0o700, exist_ok=True)
         fd = os.open(self._path(call), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(record)
@@ -114,8 +112,9 @@ class Kept(NamedTuple):
         that was writing it was stopped."""
         path = self._path(call)
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-            path.unlink(missing_ok=True)
+            with open(path, encoding="utf-8") as f:
+                record = json.load(f)
+            os.unlink(path)
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) else None
@@ -131,9 +130,12 @@ class Kept(NamedTuple):
         except OSError:
             return
 
-    def _path(self, call: str) -> Path:
+    def _path(self, call: str) -> str:
+        # Deferred import: only a shell call keeps anything.
+        import hashlib
+
         name = hashlib.sha256(call.encode("utf-8", "surrogatepass")).hexdigest()[:32]
-        return self.directory / f"{name}.json"
+        return os.path.join(self.directory, f"{name}.json")
 
 
 def shell_call(

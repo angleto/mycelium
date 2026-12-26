@@ -24,14 +24,12 @@ Every field and behaviour here was measured live on ``agy 1.5.32`` (2026-12-17):
 
 from __future__ import annotations
 
-import hashlib
 import json
-import shutil
+import os
 from collections.abc import Callable, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.adapter import LastSent, on_path
 from agent_harness_adapters.delivery import (
     Call,
     Event,
@@ -153,10 +151,9 @@ def _last_reply_from_transcript(transcript_path: str | None) -> tuple[str | None
     answer before it belongs to the turn before."""
     if not transcript_path:
         return None, None
-    path = Path(transcript_path)
     try:
-        size = path.stat().st_size
-        with path.open("rb") as f:
+        size = os.path.getsize(transcript_path)
+        with open(transcript_path, "rb") as f:
             if size > _TRANSCRIPT_TAIL_BYTES:
                 f.seek(size - _TRANSCRIPT_TAIL_BYTES)
                 f.readline()  # discard partial first line after seek
@@ -212,7 +209,7 @@ class AgyHost:
     #: (``agy plugin validate --strict``, 1.5.32).
     hooks_key: str = "mycelium"
 
-    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+    def is_present(self, *, which: Callable[[str], str | None] = on_path) -> bool:
         return which(self.binary_name) is not None
 
     def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
@@ -262,6 +259,9 @@ class AgyHost:
             prompt: str | None = None
             prompt_hash: str | None = None
             if invocation_num == 0 and raw_input:
+                # Deferred import: only a prompt is digested.
+                import hashlib
+
                 digest = hashlib.sha256(raw_input.encode("utf-8")).hexdigest()[:32]
                 again = (
                     state is not None

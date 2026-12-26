@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
+import os
 from collections.abc import Callable, Sequence
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agent_harness_adapters.adapter import HostRegistryError, LastSent
+from agent_harness_adapters.adapter import HostRegistryError, LastSent, on_path
 from agent_harness_adapters.delivery import (
     CountedOn,
     Event,
@@ -266,13 +264,14 @@ def record_of(payload: dict[str, Any], agent: str | None) -> str | None:
     is kept beside it."""
     whole = _text(payload, "transcript_path")
     if agent is None:
-        return whole and str(Path(whole).expanduser())
+        return whole and os.path.expanduser(whole)
     own = _text(payload, "agent_transcript_path")
     if own is not None:
-        return str(Path(own).expanduser())
+        return os.path.expanduser(own)
     if whole is None or not agent.replace("-", "").replace("_", "").isalnum():
         return None  # a name that is no name of a file
-    return str(Path(whole).expanduser().with_suffix("") / "subagents" / f"agent-{agent}.jsonl")
+    beside = os.path.expanduser(whole).removesuffix(".jsonl")
+    return os.path.join(beside, "subagents", f"agent-{agent}.jsonl")
 
 
 def parse_registry(raw: str) -> list[LiveSession]:
@@ -341,7 +340,7 @@ class ClaudeCodeHost:
     )
     hooks_key: str = "hooks"
 
-    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+    def is_present(self, *, which: Callable[[str], str | None] = on_path) -> bool:
         return which(self.binary_name) is not None
 
     def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
@@ -570,6 +569,9 @@ class ClaudeCodeHost:
         return claude_code.news(event, since, DELIVERY, _OUTPUT_OF)
 
     def live_sessions(self) -> list[LiveSession]:
+        # Deferred import: 10 ms of processor that a hook has no use for.
+        import subprocess
+
         cmd = " ".join(_REGISTRY_COMMAND)
         try:
             r = subprocess.run(  # noqa: S603  # argv is a literal list, no shell, no input from outside

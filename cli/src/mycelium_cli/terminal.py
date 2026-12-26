@@ -33,8 +33,8 @@ from pathlib import Path
 
 import httpx
 
-from mycelium_cli.config import config_dir
 from mycelium_cli.http import anon_client, error_code
+from mycelium_cli.paths import config_dir
 from mycelium_cli.ui import warn
 
 # An access token this close to its expiry is refreshed before use, so a

@@ -13,7 +13,7 @@ import json
 import os
 from pathlib import Path
 
-from mycelium_cli.config import state_dir
+from mycelium_cli.paths import state_dir
 
 
 def _path() -> Path:

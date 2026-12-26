@@ -80,7 +80,7 @@ def _started(monkeypatch: pytest.MonkeyPatch, mode: str) -> subprocess.Popen[Any
         started.append(popen(*args, **kwargs))
         return started[-1]
 
-    monkeypatch.setattr(session_hook.subprocess, "Popen", keep)
+    monkeypatch.setattr(subprocess, "Popen", keep)
     session_hook._detached(mode)
     monkeypatch.undo()
     assert len(started) == 1

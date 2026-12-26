@@ -255,12 +255,12 @@ def test_a_file_tool_with_no_path_says_so() -> None:
 
 
 def test_what_is_kept_of_a_call_is_taken_once_and_swept(tmp_path: Path) -> None:
-    kept = Kept(tmp_path / "calls")
+    kept = Kept(str(tmp_path / "calls"))
     assert kept.take("s/1") is None
     kept.sweep()  # nothing there yet, nothing raised
     kept.put("s/1", "/where")
-    assert (kept.directory.stat().st_mode & 0o777) == 0o700
-    (file,) = kept.directory.iterdir()
+    assert ((tmp_path / "calls").stat().st_mode & 0o777) == 0o700
+    (file,) = (tmp_path / "calls").iterdir()
     assert (file.stat().st_mode & 0o777) == 0o600
     assert kept.take("s/2") is None
     assert kept.take("s/1") == {"cwd": "/where", "tree": None}
@@ -271,12 +271,12 @@ def test_what_is_kept_of_a_call_is_taken_once_and_swept(tmp_path: Path) -> None:
     kept.sweep()
     assert kept.take("old") is None
     assert kept.take("new") is not None
-    kept._path("cut").write_text('{"cwd": ')
+    Path(kept._path("cut")).write_text('{"cwd": ')
     assert kept.take("cut") is None
 
 
 def test_only_a_shell_call_that_was_asked_keeps_something(tmp_path: Path) -> None:
-    claude, kept = _host("claude_code"), Kept(tmp_path)
+    claude, kept = _host("claude_code"), Kept(str(tmp_path))
     for payload in _payloads():
         for event in claude.events(payload, keep=kept):
             for call in event.calls:

@@ -2,38 +2,53 @@
 the names of the machine and the project, the tmux panes, and what the hooks
 wrote down (docs/adr/0078).
 
-How a host is read and answered is not here: it is the package
-``agent_harness_adapters`` (docs/adr/0134 decision 10). Like it, this module
-is the standard library and nothing else, because the hook imports both on
-every tool call of every session.
+The last is ``hook_state``, which a hook imports alone, and is named here too:
+whoever asks about a session asks this module. How a host is read and answered
+is the package ``agent_harness_adapters`` (docs/adr/0134 decision 10). The
+standard library and nothing else, in all three.
 """
 
 from __future__ import annotations
 
-import contextlib
-import json
 import os
 import socket
 import subprocess
-import tempfile
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import NamedTuple
 
-from agent_harness_adapters.vocabulary import HostId, LiveSession
-from mycelium_cli.config import state_dir
+from agent_harness_adapters.vocabulary import LiveSession
+from mycelium_cli.hook_state import (
+    HookState,
+    HookStateError,
+    all_states,
+    drop_state,
+    load_state,
+    log_path,
+    save_state,
+    sessions_dir,
+    state_refs,
+)
+
+__all__ = [
+    "HookState",
+    "HookStateError",
+    "Pane",
+    "all_states",
+    "drop_state",
+    "load_state",
+    "log_path",
+    "machine_label",
+    "panes_of",
+    "project_name",
+    "save_state",
+    "sessions_dir",
+    "state_refs",
+    "switch_to",
+    "tmux_panes",
+]
 
 
-class HookStateError(Exception):
-    """What this machine last sent for a session is on file and cannot be
-    read, or is not a session's state. It is not an answer: the session was
-    opened here, and only what was said of it is unknown. So it is never the
-    None of a session no hook opened, which accepts no messages and belongs
-    to no experiment. The message names the file and quotes nothing of it."""
-
-
-@dataclass(frozen=True, slots=True)
-class Pane:
+class Pane(NamedTuple):
     """Where a session is in tmux: what ``switch-client`` and a person need."""
 
     pane_id: str
@@ -180,152 +195,3 @@ def switch_to(pane: Pane) -> None:
         ],
         check=False,
     )
-
-
-# ---------------------------------------------------------------------------
-# What the hooks remember
-# ---------------------------------------------------------------------------
-
-
-@dataclass(slots=True)
-class HookState:
-    """What the hooks of one host session wrote down: the Mycelium session it
-    opened, the last attention they sent, the profile they sent it on, the
-    host identifier, the join key the agent was given, and whether its session
-    was opened as accepting messages, so that every reopening says the same.
-
-    ``sent`` is what makes a ``PostToolUse`` cost a file read and nothing
-    else when the session was already reported as working. ``join_key`` is
-    presented again whenever the session is reopened, so the server keeps it
-    and the key in the agent's context stays valid. The directory is the
-    user's own (mode 0700); the key grants membership of a worker in this
-    session's row and nothing else."""
-
-    host_ref: str
-    session_id: str
-    sent: str
-    profile: str | None = None
-    join_key: str | None = None
-    accepts_messages: bool = False
-    #: Whether the session was opened saying its waits carry when the person
-    #: last prompted, so that a reopening from a later hook says the same.
-    reports_person_prompts: bool = False
-    #: The session's directory, as its hooks last opened it: where the
-    #: boundary hook reads ``HEAD``'s reflog when a ``Stop`` names none
-    #: (docs/adr/0119). A local fact; it never reaches the server.
-    cwd: str | None = None
-    #: The arm of the restart experiment the server assigned (``A``, ``B``),
-    #: or None outside it. Read by the boundary hook, which does nothing
-    #: outside arm B, and written into every record of the reset shadow.
-    arm: str | None = None
-    #: Which host adapter owns this session state.
-    agent: str = HostId.CLAUDE_CODE.value
-    #: Last model reported by this session's hooks, when the host provides one.
-    model: str | None = None
-    #: Short digest of the last user prompt sent for hosts whose pre-invocation
-    #: hook re-fires with the same prompt when a subagent returns (``agy``).
-    last_prompt_hash: str | None = None
-
-    def to_json(self) -> dict[str, Any]:
-        return {
-            "host_ref": self.host_ref,
-            "session_id": self.session_id,
-            "sent": self.sent,
-            "profile": self.profile,
-            "join_key": self.join_key,
-            "accepts_messages": self.accepts_messages,
-            "reports_person_prompts": self.reports_person_prompts,
-            "cwd": self.cwd,
-            "arm": self.arm,
-            "agent": self.agent,
-            "model": self.model,
-            "last_prompt_hash": self.last_prompt_hash,
-        }
-
-
-def sessions_dir() -> Path:
-    return state_dir() / "sessions"
-
-
-def _state_path(host_ref: str) -> Path:
-    # The host's id is a uuid today; anything else is reduced to a safe name
-    # rather than trusted as a path component.
-    safe = "".join(c for c in host_ref if c.isalnum() or c in "-_")[:128] or "unnamed"
-    return sessions_dir() / f"{safe}.json"
-
-
-def load_state(host_ref: str) -> HookState | None:
-    """What this machine last sent for the session; None when it never
-    opened it, :class:`HookStateError` when the file does not say."""
-    path = _state_path(host_ref)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise HookStateError(f"{path} could not be read ({exc.strerror})") from exc
-    except ValueError as exc:  # not UTF-8, or not JSON
-        raise HookStateError(f"{path} does not hold a session's state") from exc
-    if not isinstance(data, dict) or not {"host_ref", "session_id"} <= data.keys():
-        raise HookStateError(f"{path} does not hold a session's state")
-    return HookState(
-        host_ref=str(data["host_ref"]),
-        session_id=str(data["session_id"]),
-        sent=str(data.get("sent") or ""),
-        profile=data.get("profile"),
-        join_key=data.get("join_key"),
-        accepts_messages=bool(data.get("accepts_messages")),
-        reports_person_prompts=bool(data.get("reports_person_prompts")),
-        cwd=data.get("cwd"),
-        arm=data.get("arm") if data.get("arm") in ("A", "B") else None,
-        agent=str(data.get("agent") or HostId.CLAUDE_CODE.value),
-        model=data.get("model"),
-        last_prompt_hash=data.get("last_prompt_hash"),
-    )
-
-
-def save_state(state: HookState) -> None:
-    """Atomically: two hooks of one session can run at once (async hooks are
-    not serialised), and a half-written file would lose the session id."""
-    d = sessions_dir()
-    d.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".json")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(state.to_json(), f)
-        os.replace(tmp, _state_path(state.host_ref))
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
-def drop_state(host_ref: str) -> None:
-    _state_path(host_ref).unlink(missing_ok=True)
-
-
-def state_refs() -> list[str]:
-    """The sessions this machine has a state file for."""
-    d = sessions_dir()
-    try:
-        files = os.listdir(d)
-    except FileNotFoundError:
-        return []
-    except OSError as exc:
-        raise HookStateError(f"{d} could not be read ({exc.strerror})") from exc
-    # One that begins with a dot is being written (:func:`save_state`).
-    return [f.removesuffix(".json") for f in files if f.endswith(".json") and f[0] != "."]
-
-
-def all_states() -> dict[str, HookState]:
-    """Every state this machine can read. One it cannot is left out here:
-    :func:`load_state` tells it to whoever asks for that session."""
-    out: dict[str, HookState] = {}
-    for ref in state_refs():
-        with contextlib.suppress(HookStateError):
-            if (st := load_state(ref)) is not None:
-                out[st.host_ref] = st
-    return out
-
-
-def log_path() -> Path:
-    return state_dir() / "hooks.log"

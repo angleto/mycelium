@@ -23,10 +23,8 @@ import enum
 import os
 import re
 import shlex
-import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 #: The executable every hook of ours runs, and the word by which an entry is
 #: first noticed.
@@ -64,8 +62,7 @@ _NOT_ONE_WORD = re.compile(r"[\s*?\[]")
 _OPTIONS = re.compile(r"(?:[ \t]+[\w@%+=:,./-]+)*", re.ASCII)
 
 
-@dataclass(frozen=True, slots=True)
-class HookCommand:
+class HookCommand(NamedTuple):
     """``mycelium-hook`` run by its path or its name, with options that ask
     for one thing it does (:func:`_asks_for_one_thing`)."""
 
@@ -142,6 +139,9 @@ def read(entry: dict[str, Any], executable: str) -> HookCommand | None:
         # one that begins with NAME= is no command at all).
         named = word == MARK or (os.path.isabs(word) and os.path.basename(word) == MARK)
         if named and (options := _options(rest)) is not None:
+            # Deferred import: for whoever reads settings, which no hook does.
+            import shutil
+
             return HookCommand(word, options, shutil.which(word))
     rest = text.removeprefix(executable)
     if rest != text and (options := _options(rest)) is not None:

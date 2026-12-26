@@ -29,27 +29,25 @@ broke the harness because Mycelium was unreachable would be uninstalled
 within the hour, and rightly.
 
 **It is cheap when there is nothing to say.** Tool-use hooks fire on every
-tool call. The decision is made with the standard library and a state file;
-only a change of state imports the HTTP client, which is most of the CLI's
-start-up time (0.7 to 0.9 s against 0.1 s, measured 2026-11-26).
+tool call. The decision is made from two small files, the session's state and
+the shadow's switches. What it takes to act on it is imported where it is used:
+the HTTP client above all, which is most of the CLI's start-up time (0.7 to
+0.9 s against 0.1 s, measured 2026-11-26), and the parts of the standard
+library a silent event has no use for, which were two thirds of what was left
+(a test holds the list).
 """
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
-import shlex
-import subprocess
 import sys
-import traceback
-import uuid
 from typing import Any
 
 from agent_harness_adapters import discovery
 from agent_harness_adapters.adapter import AgentHostAdapter
 from agent_harness_adapters.vocabulary import HookEvent, HookEventKind, HostId, StartSource
-from mycelium_cli import agent_host, hook_entry
+from mycelium_cli import hook_entry, hook_state, shadow_switches
 
 #: The variable the agent's shell gets the join key in; read by
 #: ``mycelium worker open``. Not imported from ``cmds.worker``, which pulls
@@ -66,8 +64,11 @@ _REPLY_HEAD = 4000
 
 
 def log(message: str) -> None:
+    # Deferred import: a silent event logs nothing.
+    import datetime as dt
+
     try:
-        p = agent_host.log_path()
+        p = hook_state.log_path()
         p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Kept short: the log is for "why does my session not show", and a
         # line per failure with the time answers it.
@@ -182,6 +183,9 @@ def _composed(session_id: str) -> str | None:
 
 
 def _as_uuid(value: Any) -> str | None:
+    # Deferred import: only a start that follows a reset asks.
+    import uuid
+
     try:
         return str(uuid.UUID(str(value)))
     except ValueError:
@@ -196,6 +200,8 @@ def _start(
     relay: bool,
 ) -> int:
     # Deferred imports: keep the no-change tool-call fast path stdlib-only.
+    import shlex
+
     from mycelium_cli import session_relay
     from mycelium_cli import session_sync as sync
     from mycelium_cli.http import CLIError
@@ -341,6 +347,9 @@ def _detached(mode: str, *, host: str | None = None) -> None:
     hand (task eb4ea7c0). Not ``-I``, which would also drop a ``PYTHONPATH``
     the person set, and with it an installation that relies on one: a
     directory named there stays on the path, whoever wrote it."""
+    # Deferred import: a silent event starts no process.
+    import subprocess
+
     argv = [sys.executable, "-P", "-m", "mycelium_cli.session_hook", mode]
     if host:
         argv.extend(["--host", host])
@@ -361,7 +370,9 @@ def _shadow(event: str, payload: dict[str, Any]) -> None:
     logged and goes no further: it must not stop the report of whether the
     session needs its person."""
     try:
-        # Deferred import: reset_shadow is only needed for Claude Code hooks.
+        if event not in shadow_switches.EVENTS or not shadow_switches.recording(payload):
+            return
+        # Deferred import: only a project the person allowed is recorded.
         from mycelium_cli import reset_shadow
 
         reset_shadow.observe(event, payload)
@@ -393,8 +404,8 @@ def handle(
     is_claude = resolved.host_id == HostId.CLAUDE_CODE.value
     state, unread = None, False
     try:
-        state = agent_host.load_state(parsed.host_ref)
-    except agent_host.HookStateError as exc:
+        state = hook_state.load_state(parsed.host_ref)
+    except hook_state.HookStateError as exc:
         # The next report opens the session again, which writes the file
         # anew: with another key for its agent, and without its messages
         # until it restarts, since whether it takes any was in the file.
@@ -467,7 +478,7 @@ def handle(
     return 0
 
 
-def _person_idle(ref: str, cwd: str, state: agent_host.HookState | None, *, agent: str) -> int:
+def _person_idle(ref: str, cwd: str, state: hook_state.HookState | None, *, agent: str) -> int:
     """Repeat the wait this machine last sent for the session, saying its
     person is away. Nothing when the last thing sent was not a wait: the
     hook never invents an attention it did not see."""
@@ -528,6 +539,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return handle(payload, relay=args == [hook_entry.RELAY_FLAG], host=host)
     except discovery.ADAPTER_FAULTS as exc:  # the hook never fails the session it observes
+        # Deferred import: a silent event has nothing to trace.
+        import traceback
+
         log(f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=3)}")
         return 0
 

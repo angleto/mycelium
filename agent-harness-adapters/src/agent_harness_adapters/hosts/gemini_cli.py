@@ -8,11 +8,10 @@ with ``notification_type == "ToolPermission"``, and turn end is ``AfterAgent``.
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.adapter import LastSent, on_path
 from agent_harness_adapters.delivery import (
     Call,
     Event,
@@ -126,7 +125,7 @@ class GeminiCliHost:
     )
     hooks_key: str = "hooks"
 
-    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+    def is_present(self, *, which: Callable[[str], str | None] = on_path) -> bool:
         return which(self.binary_name) is not None
 
     def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:

@@ -25,8 +25,9 @@ from agent_harness_adapters import discovery
 from agent_harness_adapters.vocabulary import HostId, LiveSession, StartSource
 from mycelium_cli import agent_host
 from mycelium_cli.cmds._common import active_profile, client, get_json
-from mycelium_cli.config import load_config, state_dir
+from mycelium_cli.config import load_config
 from mycelium_cli.http import CLIError
+from mycelium_cli.paths import state_dir
 
 #: A hook runs while the person works; a server that does not answer in this
 #: long is not one to wait for. The report is dropped, the next transition

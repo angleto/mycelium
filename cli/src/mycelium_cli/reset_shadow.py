@@ -27,7 +27,8 @@ at any scale:
 
 It runs inside the hook, so it holds to the hook's two properties
 (docs/adr/0078). Every error goes to the hook log and is swallowed. When it
-is off it costs an environment lookup and at most one small file read.
+is off it costs an environment lookup and at most one small file read, which
+are ``shadow_switches`` and not this module.
 
 Standard library only.
 """
@@ -44,8 +45,29 @@ from pathlib import Path
 from typing import Any
 
 from mycelium_cli import agent_host
-from mycelium_cli.config import state_dir
 from mycelium_cli.reset_rule import PARAMETERS, Observation, recommend
+from mycelium_cli.shadow_switches import (
+    ENV_SWITCH,
+    EVENTS,
+    Settings,
+    allow_path,
+    directory,
+    is_allowed,
+    recording,
+    session_switch,
+    settings,
+)
+
+#: What of the switches is asked of this module too: a hook asks them alone.
+__all__ = [
+    "ENV_SWITCH",
+    "EVENTS",
+    "Settings",
+    "allow_path",
+    "is_allowed",
+    "session_switch",
+    "settings",
+]
 
 #: The log is rotated once it passes this size, keeping one previous file.
 #: A prompt record is about 400 bytes, so the bound keeps roughly the last
@@ -56,21 +78,13 @@ LOG_LIMIT_BYTES = 40_000_000
 _DELEGATING_TOOLS = frozenset({"Agent", "Task"})
 
 
-def _dir() -> Path:
-    return state_dir() / "reset_shadow"
-
-
-def allow_path() -> Path:
-    return _dir() / "allow.json"
-
-
 def log_path() -> Path:
-    return _dir() / "log.jsonl"
+    return directory() / "log.jsonl"
 
 
 def _session_path(host_ref: str) -> Path:
     safe = "".join(c for c in host_ref if c.isalnum() or c in "-_")[:128] or "unnamed"
-    return _dir() / "sessions" / f"{safe}.json"
+    return directory() / "sessions" / f"{safe}.json"
 
 
 def _write_atomic(path: Path, data: dict[str, Any]) -> None:
@@ -90,33 +104,6 @@ def _write_atomic(path: Path, data: dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 # Which projects are allowed
 # ---------------------------------------------------------------------------
-
-
-#: The variable that turns the shadow off for one session.
-ENV_SWITCH = "MYCELIUM_RESET_SHADOW"
-
-
-@dataclass(frozen=True, slots=True)
-class Settings:
-    """What ``allow.json`` holds. ``enabled`` defaults to False: a file
-    written by ``allow`` alone records nothing until ``on``."""
-
-    enabled: bool = False
-    roots: tuple[str, ...] = ()
-
-
-def settings() -> Settings:
-    try:
-        data = json.loads(allow_path().read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return Settings()
-    if not isinstance(data, dict):
-        return Settings()
-    roots = data.get("roots")
-    return Settings(
-        enabled=data.get("enabled") is True,
-        roots=tuple(str(r) for r in roots) if isinstance(roots, list) else (),
-    )
 
 
 def _save_settings(s: Settings) -> None:
@@ -147,25 +134,6 @@ def set_enabled(enabled: bool) -> Settings:
     s = Settings(enabled=enabled, roots=settings().roots)
     _save_settings(s)
     return s
-
-
-def session_switch() -> bool | None:
-    """The per-session switch: False when the environment turns the shadow
-    off, None when it says nothing. An unrecognised value turns it off and is
-    reported, rather than resolving to "on"."""
-    raw = os.environ.get(ENV_SWITCH)
-    if raw is None or raw.strip().lower() == "on":
-        return None
-    if raw.strip().lower() != "off":
-        raise ValueError(f"{ENV_SWITCH}={raw!r} is neither 'on' nor 'off'; not recording")
-    return False
-
-
-def is_allowed(cwd: str, roots: list[str]) -> bool:
-    if not cwd:
-        return False
-    here = Path(cwd).resolve()
-    return any(here == Path(r) or Path(r) in here.parents for r in roots)
 
 
 # ---------------------------------------------------------------------------
@@ -300,22 +268,6 @@ def _now() -> str:
     return dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
 
 
-#: Every event ``observe`` reads. ``install-hooks`` must write each of them,
-#: and a test holds it to that: until 2.4.29 PostToolUseFailure was read here
-#: and never installed, so a failed tool call never marked the next prompt.
-EVENTS: frozenset[str] = frozenset(
-    {
-        "UserPromptSubmit",
-        "PostToolUseFailure",
-        "StopFailure",
-        "PostToolUse",
-        "PreCompact",
-        "SessionStart",
-        "SessionEnd",
-    }
-)
-
-
 def _base(ref: str, cwd: str) -> dict[str, Any]:
     """What every record carries. ``arm`` is the restart experiment's
     (docs/adr/0119), from the hooks' state file: ``A``, ``B``, or None for a
@@ -329,19 +281,6 @@ def _base(ref: str, cwd: str) -> dict[str, Any]:
     }
 
 
-def _recording(payload: dict[str, Any]) -> bool:
-    """The three switches, cheapest first. A ``ValueError`` from an
-    unrecognised session switch reaches the hook's own guard, which logs it."""
-    if session_switch() is False:
-        return False
-    if not allow_path().exists():
-        return False
-    current = settings()
-    if not current.enabled:
-        return False
-    return is_allowed(str(payload.get("cwd") or ""), list(current.roots))
-
-
 def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
     """Record what the server decided at the end of a turn (docs/adr/0119):
     ``boundary`` when it asked for the handoff, ``reset`` when it answered
@@ -349,7 +288,7 @@ def note_boundary(payload: dict[str, Any], action: str, reason: Any) -> None:
     records already say what the session did next."""
     if action not in ("write_handoff", "reset"):
         return
-    if not _recording(payload):
+    if not recording(payload):
         return
     ref = str(payload.get("session_id") or "")
     if not ref:
@@ -378,7 +317,7 @@ def note_clear(
     ``Stop`` hook's exit, with what the host's registry said meanwhile.
     Written by the launcher, under the ended conversation's host id. A reset
     whose clear was not typed is missed: not retried."""
-    if not _recording(payload):
+    if not recording(payload):
         return
     ref = str(payload.get("session_id") or "")
     if not ref:
@@ -401,7 +340,7 @@ def note_successor(payload: dict[str, Any], succeeds: str, opened: bool) -> None
     accepted the succession (docs/adr/0119 section 7). A reset with no such
     record never led to a working successor: the clear was missed, no new
     conversation reported, or the server refused the succession."""
-    if not _recording(payload):
+    if not recording(payload):
         return
     ref = str(payload.get("session_id") or "")
     if not ref:
@@ -427,7 +366,7 @@ def note_successor_prompt(
     successor's first turn (docs/adr/0119 section 6), why not, and how long
     after its ``SessionStart`` hook's exit. Written by the launcher, under
     the successor's host session id."""
-    if not _recording(payload):
+    if not recording(payload):
         return
     ref = str(payload.get("session_id") or "")
     if not ref:
@@ -493,7 +432,7 @@ def observe(event: str, payload: dict[str, Any]) -> None:
     # and its test says so, instead of running here and never being installed.
     if event not in EVENTS:
         return
-    if not _recording(payload):
+    if not recording(payload):
         return
     cwd = str(payload.get("cwd") or "")
     ref = str(payload.get("session_id") or "")

@@ -58,7 +58,7 @@ import httpx
 
 from mycelium_cli import agent_host, session_hook
 from mycelium_cli.cmds._common import client, get_json
-from mycelium_cli.config import state_dir
+from mycelium_cli.paths import state_dir
 from mycelium_cli.session_sync import HOOK_TIMEOUT_S
 
 #: How often the relay asks for a message: the longest a message waits once

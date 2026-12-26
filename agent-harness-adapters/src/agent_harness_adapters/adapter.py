@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -17,6 +16,14 @@ from agent_harness_adapters.vocabulary import (
 
 if TYPE_CHECKING:
     from agent_harness_adapters.records import News
+
+
+def on_path(name: str) -> str | None:
+    """``shutil.which``."""
+    # Deferred import: a host is looked for by commands, never by a hook.
+    import shutil
+
+    return shutil.which(name)
 
 
 class HostRegistryError(Exception):
@@ -56,7 +63,7 @@ class AgentHostAdapter(Protocol):
     #: The top-level key of the host's hooks file the events sit under.
     hooks_key: str
 
-    def is_present(self, *, which: Callable[[str], str | None] = shutil.which) -> bool:
+    def is_present(self, *, which: Callable[[str], str | None] = on_path) -> bool:
         """Whether this host's executable is available on PATH."""
 
     def parse_hook(self, payload: dict[str, Any], *, state: LastSent | None = None) -> HookEvent:
