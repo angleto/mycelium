@@ -16,6 +16,19 @@ from collections.abc import Callable
 from typing import Any
 
 from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.delivery import (
+    CountedOn,
+    EventKind,
+    HostDelivery,
+    HostEvent,
+    Limit,
+    OutputKind,
+    Over,
+    Receipt,
+    StartCause,
+    TextRule,
+    Unit,
+)
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -26,6 +39,44 @@ from agent_harness_adapters.vocabulary import (
 )
 
 _TURN_EVENTS = frozenset({"UserPromptSubmit", "Stop", "Interrupt"})
+
+
+#: "Codex limits each model-visible hook-output message to roughly 2,500
+#: tokens", and an entry may set another limit for its context (hooks
+#: reference, read on 26 December 2026; Codex was not run).
+_LIMIT = Limit(2_500, Unit.TOKENS, CountedOn.ENTRY, Over.PREVIEW)
+#: The payload may name no transcript, and what a transcript looks like is
+#: not promised and was not seen.
+_CONTEXT = TextRule(limit=_LIMIT, receipt=Receipt.NONE)
+_REFUSAL = TextRule(limit=_LIMIT, receipt=Receipt.ITSELF)
+
+_START = HostEvent((EventKind.STARTED,), frozenset({OutputKind.START_CONTEXT}))
+_END = HostEvent((EventKind.ENDING,), frozenset({OutputKind.REFUSE_END}))
+
+DELIVERY = HostDelivery(
+    events={
+        "SessionStart": _START,
+        "SubagentStart": _START,
+        "UserPromptSubmit": HostEvent((EventKind.PROMPTED,), frozenset({OutputKind.STEP_CONTEXT})),
+        "PreToolUse": HostEvent(
+            (EventKind.CALL_ASKED,),
+            frozenset({OutputKind.STEP_CONTEXT, OutputKind.REFUSE_CALL}),
+        ),
+        "PostToolUse": HostEvent((EventKind.CALLS_SETTLED,), frozenset({OutputKind.STEP_CONTEXT})),
+        "Stop": _END,
+        "SubagentStop": _END,
+    },
+    outputs={
+        OutputKind.START_CONTEXT: _CONTEXT,
+        OutputKind.STEP_CONTEXT: _CONTEXT,
+        OutputKind.REFUSE_CALL: _REFUSAL,
+        OutputKind.REFUSE_END: _REFUSAL,
+    },
+    causes=frozenset(StartCause),
+    # A subagent is named at its start and at its stop only: its calls carry
+    # the parent's session id and nothing that says they are its own.
+    subagents=False,
+)
 
 
 class CodexHost:
@@ -42,6 +93,7 @@ class CodexHost:
         usage_export=True,
         hub_session_id=False,
     )
+    delivery: HostDelivery = DELIVERY
     hook_events: frozenset[str] = frozenset(
         {
             "SessionStart",

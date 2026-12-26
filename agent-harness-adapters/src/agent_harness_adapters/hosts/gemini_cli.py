@@ -13,6 +13,15 @@ from collections.abc import Callable
 from typing import Any
 
 from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.delivery import (
+    EventKind,
+    HostDelivery,
+    HostEvent,
+    OutputKind,
+    Receipt,
+    StartCause,
+    TextRule,
+)
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -30,6 +39,38 @@ _BLOCKING_NOTIFICATIONS: dict[str, tuple[str, str]] = {
 }
 
 
+#: The reference gives no limit, and what a transcript looks like was not
+#: seen (hooks reference, read on 26 December 2026; Gemini CLI was not run).
+_CONTEXT = TextRule(limit=None, receipt=Receipt.NONE)
+_REFUSAL = TextRule(limit=None, receipt=Receipt.ITSELF)
+
+DELIVERY = HostDelivery(
+    events={
+        "SessionStart": HostEvent((EventKind.STARTED,), frozenset({OutputKind.START_CONTEXT})),
+        # It comes before the compaction, and takes no text.
+        "PreCompress": HostEvent((EventKind.STARTED,)),
+        # A text added here is for the turn only.
+        "BeforeAgent": HostEvent(
+            (EventKind.PROMPTED,), frozenset({OutputKind.STEP_CONTEXT}), passing=True
+        ),
+        "BeforeTool": HostEvent((EventKind.CALL_ASKED,), frozenset({OutputKind.REFUSE_CALL})),
+        "AfterTool": HostEvent((EventKind.CALLS_SETTLED,), frozenset({OutputKind.STEP_CONTEXT})),
+        "AfterAgent": HostEvent((EventKind.ENDING,), frozenset({OutputKind.REFUSE_END})),
+    },
+    outputs={
+        OutputKind.START_CONTEXT: _CONTEXT,
+        OutputKind.STEP_CONTEXT: _CONTEXT,
+        OutputKind.REFUSE_CALL: _REFUSAL,
+        OutputKind.REFUSE_END: _REFUSAL,
+    },
+    causes=frozenset(
+        {StartCause.STARTUP, StartCause.RESUME, StartCause.CLEAR, StartCause.COMPACTION}
+    ),
+    # No event of a subagent is documented.
+    subagents=False,
+)
+
+
 class GeminiCliHost:
     """Host adapter for Google Gemini CLI."""
 
@@ -44,6 +85,7 @@ class GeminiCliHost:
         usage_export=True,
         hub_session_id=True,
     )
+    delivery: HostDelivery = DELIVERY
     hook_events: frozenset[str] = frozenset(
         {
             "SessionStart",

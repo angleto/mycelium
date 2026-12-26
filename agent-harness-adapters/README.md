@@ -11,6 +11,8 @@ the second.
 | `agent_harness_adapters.vocabulary` | the closed types everything is said in. It imports nothing else of the package, because the server needs these and no adapter |
 | `agent_harness_adapters.adapter` | what an adapter provides |
 | `agent_harness_adapters.hosts` | the four adapters, one module each |
+| `agent_harness_adapters.delivery` | what delivering needs of a host: the events, the outputs that answer them, the limit of each text, and what a host lacks |
+| `agent_harness_adapters.files` | the files a call touched, and what could not be told of them |
 | `agent_harness_adapters.discovery` | which adapters there are, and which of their hosts are on this machine |
 
 The standard library is its only dependency, and `mycelium_cli` is not one: what

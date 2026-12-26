@@ -176,6 +176,13 @@ anything to say.
    `delivery`, beside the `capabilities` of ADR-0078. (`start_context` has its
    name there already, `context_injection`.)
 
+   Two of the five read like an output turned round, `call_refusal` for
+   `refuse_call` and `end_refusal` for `refuse_end`. They are two types on
+   purpose: an output is what a deliverer does at an event, a capability is what
+   a session has or lacks, and only the second reaches the hub and its page. One
+   table in the package says which capability stands for which output, and
+   nothing else pairs the names.
+
    | Name | Where the host's hooks run | A driven session without hooks |
    |---|---|---|
    | `step_context` | as the adapter declares | lacking: the protocol adds no text during a turn |
@@ -384,7 +391,10 @@ anything to say.
    ADR-0121 decision 7 stands: one reporter, the driver. Its closed list of
    events gains `call_asked` and `calls_settled`, which a driver over the Agent
    Client Protocol has from `tool_call` and `tool_call_update`, with their
-   locations. That protocol has no way to add text before the next step, nor a
+   locations. Three it had already are events here under other names: "session
+   known" is `started`, "turn begun" is `prompted` and "turn ended" is `ending`,
+   one that nothing can refuse any more. The package holds that table for every
+   driver. That protocol has no way to add text before the next step, nor a
    text to a refused permission, so a driver has none of the outputs of its own.
    (Some services take a message during a turn, `messages_in_turn`. That is the
    person's voice, and a method handed over through it would pass for theirs.)

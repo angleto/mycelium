@@ -37,6 +37,29 @@ class HostCapability(enum.StrEnum):
     MESSAGES_IN_TURN = "messages_in_turn"
 
 
+class DeliveryCapability(enum.StrEnum):
+    """What can be handed to a session, and known of it, where the host's
+    hooks run (docs/adr/0134, decision 3). A type of its own and not more
+    members of :class:`HostCapability`: it is the deliverer that knows these
+    and not whoever reports the session, and a server refuses an opening
+    that names a host capability it does not know.
+
+    A text at a session's start is not here: ``context_injection`` has said
+    that since docs/adr/0078. Which output each of the first three stands
+    for is ``delivery.CAPABILITY_OF``."""
+
+    #: A text the model reads before its next step.
+    STEP_CONTEXT = "step_context"
+    #: A call refused before it runs, with a text the model reads.
+    CALL_REFUSAL = "call_refusal"
+    #: A turn's end refused, with a text the model goes on from.
+    END_REFUSAL = "end_refusal"
+    #: The events of a subagent, told from the session's own.
+    SUBAGENT_EVENTS = "subagent_events"
+    #: Every text handed over can be looked for in the reader's record.
+    DELIVERY_RECEIPT = "delivery_receipt"
+
+
 class HookEventKind(enum.StrEnum):
     """Normalized lifecycle actions emitted by a host adapter's hook parser."""
 

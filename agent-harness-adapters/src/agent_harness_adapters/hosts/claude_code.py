@@ -9,6 +9,19 @@ from collections.abc import Callable
 from typing import Any
 
 from agent_harness_adapters.adapter import HostRegistryError, LastSent
+from agent_harness_adapters.delivery import (
+    CountedOn,
+    EventKind,
+    HostDelivery,
+    HostEvent,
+    Limit,
+    OutputKind,
+    Over,
+    Receipt,
+    StartCause,
+    TextRule,
+    Unit,
+)
 from agent_harness_adapters.vocabulary import (
     LIVE_STATUSES,
     HookEvent,
@@ -151,6 +164,48 @@ CLAUDE_HOOK_EVENTS: tuple[tuple[str, bool, int, bool], ...] = (
 )
 
 
+#: Each context string is measured alone, several hooks for one event
+#: included (hooks reference, read on 26 December 2026). Run on 2.1.358: one
+#: of 10,000 characters arrived whole and one of 10,001 as a preview.
+_CONTEXT = TextRule(
+    limit=Limit(10_000, Unit.CHARACTERS, CountedOn.TEXT, Over.PREVIEW),
+    receipt=Receipt.RECORD,
+)
+#: The reference gives the reason of a refusal no limit, and in the same run
+#: two of 12,000 characters arrived whole, a call's and a turn's.
+_REFUSAL = TextRule(limit=None, receipt=Receipt.ITSELF)
+
+_START = HostEvent((EventKind.STARTED,), frozenset({OutputKind.START_CONTEXT}))
+_END = HostEvent((EventKind.ENDING,), frozenset({OutputKind.REFUSE_END}))
+
+DELIVERY = HostDelivery(
+    events={
+        "SessionStart": _START,
+        "SubagentStart": _START,
+        "UserPromptSubmit": HostEvent((EventKind.PROMPTED,), frozenset({OutputKind.STEP_CONTEXT})),
+        "PreToolUse": HostEvent(
+            (EventKind.CALL_ASKED,),
+            frozenset({OutputKind.STEP_CONTEXT, OutputKind.REFUSE_CALL}),
+        ),
+        # Not PostToolUse and PostToolUseFailure, which are one process for
+        # each call: the batch has them all, those that failed included.
+        "PostToolBatch": HostEvent(
+            (EventKind.CALLS_SETTLED,), frozenset({OutputKind.STEP_CONTEXT})
+        ),
+        "Stop": _END,
+        "SubagentStop": _END,
+    },
+    outputs={
+        OutputKind.START_CONTEXT: _CONTEXT,
+        OutputKind.STEP_CONTEXT: _CONTEXT,
+        OutputKind.REFUSE_CALL: _REFUSAL,
+        OutputKind.REFUSE_END: _REFUSAL,
+    },
+    causes=frozenset(StartCause),
+    subagents=True,
+)
+
+
 def parse_registry(raw: str) -> list[LiveSession]:
     """Parse ``claude agents --json`` output, rejecting unknown shapes loudly."""
     cmd = " ".join(_REGISTRY_COMMAND)
@@ -202,6 +257,7 @@ class ClaudeCodeHost:
         usage_export=True,
         hub_session_id=True,
     )
+    delivery: HostDelivery = DELIVERY
     hook_events: frozenset[str] = frozenset(
         {
             "SessionStart",

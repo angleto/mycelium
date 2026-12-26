@@ -32,6 +32,14 @@ from pathlib import Path
 from typing import Any
 
 from agent_harness_adapters.adapter import LastSent
+from agent_harness_adapters.delivery import (
+    EventKind,
+    HostDelivery,
+    HostEvent,
+    OutputKind,
+    Receipt,
+    TextRule,
+)
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -44,6 +52,37 @@ from agent_harness_adapters.vocabulary import (
 #: Bounded byte window read from the tail of ``transcript_full.jsonl`` on Stop,
 #: so a multi-megabyte session transcript never stalls the hook or blows memory.
 _TRANSCRIPT_TAIL_BYTES = 262_144
+
+
+#: No limit is documented, and none was met: a text of over 18,000
+#: characters is whole in the transcript of one session, looked at in December
+#: 2026.
+_CONTEXT = TextRule(limit=None, receipt=Receipt.RECORD)
+_REFUSAL = TextRule(limit=None, receipt=Receipt.ITSELF)
+
+DELIVERY = HostDelivery(
+    events={
+        "SessionStart": HostEvent((EventKind.STARTED,), frozenset({OutputKind.START_CONTEXT})),
+        # It comes before every step of the model. The first of a turn is the
+        # prompt; at the others the calls of the step have settled, each told
+        # already by its own PostToolUse, which takes no text.
+        "PreInvocation": HostEvent(
+            (EventKind.PROMPTED, EventKind.CALLS_SETTLED), frozenset({OutputKind.STEP_CONTEXT})
+        ),
+        "PreToolUse": HostEvent((EventKind.CALL_ASKED,), frozenset({OutputKind.REFUSE_CALL})),
+        "PostToolUse": HostEvent((EventKind.CALLS_SETTLED,)),
+        "Stop": HostEvent((EventKind.ENDING,), frozenset({OutputKind.REFUSE_END})),
+    },
+    outputs={
+        OutputKind.START_CONTEXT: _CONTEXT,
+        OutputKind.STEP_CONTEXT: _CONTEXT,
+        OutputKind.REFUSE_CALL: _REFUSAL,
+        OutputKind.REFUSE_END: _REFUSAL,
+    },
+    # SessionStart gives no reason, and no event tells a compaction.
+    causes=frozenset(),
+    subagents=True,
+)
 
 
 def _infer_event_name(payload: dict[str, Any]) -> str:
@@ -135,6 +174,7 @@ class AgyHost:
         usage_export=True,
         hub_session_id=False,
     )
+    delivery: HostDelivery = DELIVERY
     hook_events: frozenset[str] = frozenset(
         {
             "SessionStart",
