@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -401,6 +402,35 @@ async def test_a_comparison_that_fails_leaves_the_creation(
                 await s.execute(similar_existing.sa_text(""))
     async with _session(ids) as s:
         assert (await tasks.get_task(s, org_id=ids[0], task_id=task.id)).title == task.title
+
+
+@pytest.mark.parametrize("answered", [0, 1, 2])
+async def test_a_short_answer_of_the_index_is_asked_again(
+    answered: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fewer than three is no proof that there are no more, be it none or two."""
+    ids = await _org()
+    three = await _filed(ids, "heron count drops", "heron count rises", "heron count holds")
+    async with _session(ids) as s:
+        task = await _task(s, ids, "heron count drops")
+        await s.flush()
+        execute, asked = s.execute, []
+
+        async def cut(stmt: Any, *a: Any, **kw: Any) -> Any:
+            got = await execute(stmt, *a, **kw)
+            if "<#>" not in str(stmt):
+                return got
+            asked.append(stmt)
+            rows = got.all()
+            return SimpleNamespace(all=lambda: rows[:answered] if len(asked) == 1 else rows)
+
+        monkeypatch.setattr(s, "execute", cut)
+        assert _ids(await similar_existing.to_task(s, task, may_read=True))[0] == three[0]
+        assert len(asked) == 2
+        asked.clear()
+        answered = 3
+        assert set(_ids(await similar_existing.to_task(s, task, may_read=True))) == set(three)
+        assert len(asked) == 1
 
 
 async def test_a_slow_comparison_is_given_up_and_the_task_is_made(

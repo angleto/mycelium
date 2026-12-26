@@ -49,7 +49,9 @@ can. The order works and the threshold does not.
    every creation, almost always for nothing.
 5. **Null is "not compared"** and an empty list is "nothing to say": the embedder
    was late or failed, the item is out of the index or has no title, or the
-   credential writes that kind and may not read it.
+   credential writes that kind and may not read it. An item that exists and has
+   no vector yet, because the embedder failed when it was made, is not among
+   those compared until the backfill writes one.
 6. **Left out**: what the text already names by its id, in any form, the parent,
    the trash, a note held at the review gate, what is out of the index.
 7. **The vector is the index's own**, computed once: the comparison asks for it
@@ -59,8 +61,8 @@ can. The order works and the threshold does not.
 
 The comparison runs in a savepoint that is always undone: it only reads, and
 what it sets for its query does not reach the rest of the transaction. If it
-fails, or its query runs for more than two seconds, the item is created and the
-answer says null.
+fails, or a query of it runs for more than two seconds, the item is created and
+the answer says null.
 
 It reads outside the project a request names (`X-Project-Id`). The row rule of
 the vectors keeps to that project and the ones of tasks and notes do not, so
@@ -74,8 +76,7 @@ every call (`plan_cache_mode`), because from the sixth on a connection Postgres
 kept one that reads every vector. The index is approximate: where many vectors
 of another kind are almost the same, its walk can end among them and answer
 fewer than three, or none. A short answer is therefore asked again of every
-vector, within the same two seconds, so that an empty list keeps meaning that
-there is nothing.
+vector, with two seconds of its own.
 
 ## Consequences
 

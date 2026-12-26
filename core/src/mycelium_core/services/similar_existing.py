@@ -12,7 +12,8 @@ never stopped. What is told depends on who reads it:
 
 None is "not compared": the embedder did not answer in time, the item is out
 of the index or has no title, or the caller may not read items of that kind.
-An empty list is "compared, and nothing to say".
+An empty list is "compared, and nothing to say". What is compared is what has a
+vector: an item made while the embedder failed waits for the backfill.
 
 The signal is the vector the index holds anyway: title and description for a
 task, the title for a note (docs/adr/0133). The perimeter is the workspace,
