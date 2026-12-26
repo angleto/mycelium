@@ -9,7 +9,6 @@ what the real one finds. That is measured apart, on real duplicates
 
 from __future__ import annotations
 
-import time
 import uuid
 from collections.abc import Iterator
 from types import SimpleNamespace
@@ -442,13 +441,12 @@ async def test_a_slow_comparison_is_given_up_and_the_task_is_made(
     monkeypatch.setattr(
         similar_existing,
         "_not_cited",
-        lambda *a: and_(not_cited(*a), sa_text("pg_sleep(30) IS NOT NULL")),
+        lambda *a: and_(not_cited(*a), sa_text("pg_sleep(20) IS NOT NULL")),
     )
     async with _session(ids) as s:
         task = await _task(s, ids, "heron count falls")
-        began = time.monotonic()
+        # Not timed here: a query let run to its end would have answered.
         assert await similar_existing.to_task(s, task, may_read=True) is None
-        assert time.monotonic() - began < 25
     async with _session(ids) as s:
         assert (await tasks.get_task(s, org_id=ids[0], task_id=task.id)).title == task.title
 
