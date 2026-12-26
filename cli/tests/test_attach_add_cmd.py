@@ -76,7 +76,7 @@ def test_note_attach_add_json_is_the_list_of_uploads(monkeypatch, tmp_path) -> N
     paths = _files(tmp_path, "x.pdf", "y.pdf")
     res = runner.invoke(app, ["--json", "note", "attach", "add", _NOTE, *paths])
     assert res.exit_code == 0, res.output
-    payload = json.loads(res.output)
+    payload = json.loads(res.stdout)
     assert [a["filename"] for a in payload] == ["x.pdf", "y.pdf"]
     assert {s["path"] for s in seen} == {f"/notes/{_NOTE}/attachments"}
 

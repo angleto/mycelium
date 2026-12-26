@@ -82,7 +82,7 @@ def test_note_list_prints_the_pages_it_was_asked_for(monkeypatch) -> None:
     monkeypatch.setattr(notes_cmd, "client", _cm)
     res = runner.invoke(app, ["--json", "note", "list", "-n", "55"])
     assert res.exit_code == 0, res.output
-    assert len(json.loads(res.output)) == 55
+    assert len(json.loads(res.stdout)) == 55
 
 
 def test_a_note_prefix_is_resolved_by_the_servers_lookup() -> None:

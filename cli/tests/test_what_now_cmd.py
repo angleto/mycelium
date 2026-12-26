@@ -117,7 +117,7 @@ def test_what_now_json_emits_full_envelope(monkeypatch) -> None:
     monkeypatch.setattr(wn, "client", _stub_client(cap, _ENVELOPE))
     res = runner.invoke(app, ["--json", "what-now", "-d", "60"])
     assert res.exit_code == 0, res.output
-    payload = json.loads(res.output)
+    payload = json.loads(res.stdout)
     assert payload["narrated"] is False
     assert payload["ranked"][0]["title"] == "Fix boiler"
 

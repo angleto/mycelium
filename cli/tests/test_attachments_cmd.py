@@ -85,7 +85,7 @@ def test_download_capability_json_includes_built_curls(monkeypatch) -> None:
     res = runner.invoke(app, ["--json", "attachments", "download-capability", "task", _TASK])
     assert res.exit_code == 0, res.output
     assert cap["body"]["ttl_seconds"] == 300  # default
-    payload = json.loads(res.output)
+    payload = json.loads(res.stdout)
     assert payload["token"].startswith("mycelium_cap_")
     assert payload["attachments"][0]["curl"].startswith("curl -fsS ")
 

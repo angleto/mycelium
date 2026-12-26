@@ -216,7 +216,7 @@ def test_show_still_shows_the_task_to_a_credential_that_can_read_only_tasks(
 
     res = runner.invoke(app, ["--json", "task", "show", _TASK])
     assert res.exit_code == 0, res.output
-    shown = json.loads(res.output)
+    shown = json.loads(res.stdout)
     assert shown["task"]["id"] == _TASK
     assert (shown["comments"], shown["reminders"], shown["ended_waits"]) == (None, None, None)
     assert {p["part"] for p in shown["left_out"]} == {"comments", "reminders", "ended_waits"}

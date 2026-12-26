@@ -134,5 +134,5 @@ def test_task_add_sends_the_key_it_was_given(monkeypatch: pytest.MonkeyPatch) ->
         app, ["--json", "task", "add", "x", "--no-editor", "--idempotency-key", "run-1"]
     )
     assert res.exit_code == 0, res.output
-    assert json.loads(res.output)["id"] == "abcdef12-0000"
+    assert json.loads(res.stdout)["id"] == "abcdef12-0000"
     assert [r.headers[IDEMPOTENCY_HEADER] for r in seen] == ["run-1"]
