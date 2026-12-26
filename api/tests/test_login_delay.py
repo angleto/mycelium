@@ -238,7 +238,7 @@ async def test_a_wrong_second_factor_counts_as_a_failure() -> None:
     email = _email()
     uid = await _account(email)
     async with admin_session() as s:
-        secret = M.setup(user=await A.get_user(s, user_id=uid)).secret
+        secret = (await M.setup(s, user=await A.get_user(s, user_id=uid))).secret
     async with admin_session() as s:
         await M.activate(
             s, user=await A.get_user(s, user_id=uid), totp_code=pyotp.TOTP(secret).now()
@@ -579,7 +579,7 @@ async def owner(monkeypatch: pytest.MonkeyPatch) -> _Owner:
         opened = (await c.post("/auth/login", json={"email": email, "password": _PW})).json()
     async with admin_session() as s:
         user = await A.get_user(s, user_id=uid)
-        totp = pyotp.TOTP(M.setup(user=user).secret)
+        totp = pyotp.TOTP((await M.setup(s, user=user)).secret)
         user.mfa_enabled_at = dt.datetime.now(dt.UTC)
     near = {totp.generate_otp(step + n) for n in range(-2, 3)}
     return _Owner(

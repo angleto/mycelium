@@ -125,10 +125,13 @@ def status(user: User) -> MfaStatus:
     )
 
 
-def setup(*, user: User) -> MfaSetup:
+async def setup(session: AsyncSession, *, user: User) -> MfaSetup:
     """Start (or restart) enrolment. Refuses if MFA is already active
-    (disable first). Mutates the ORM-attached ``user``; the caller's
-    session context flushes/commits."""
+    (disable first), as read once the account is held: a setup that had read it
+    before an activation and wrote after left the second factor on with a
+    secret that nobody had confirmed (measured on 30c94085). Mutates the
+    ORM-attached ``user``; the caller's session context flushes/commits."""
+    await _hold(session, user)
     if user.mfa_enabled_at is not None:
         raise ConflictError(MessageCode.AUTH_MFA_ALREADY_ENABLED)
     secret = pyotp.random_base32()

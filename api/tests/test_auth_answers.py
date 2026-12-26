@@ -217,7 +217,7 @@ async def test_a_secret_good_for_one_use_is_used_once(
         path = "/auth/login-mfa"
         async with admin_session() as s:
             user = await s.get_one(User, user_id)
-            totp = pyotp.TOTP(mfa.setup(user=user).secret)
+            totp = pyotp.TOTP((await mfa.setup(s, user=user)).secret)
             await s.flush()
             first = totp.generate_otp(59_999_999)
             backup = (await mfa.activate(s, user=user, totp_code=first)).backup_codes
@@ -240,7 +240,7 @@ async def test_one_code_signs_in_or_disables_the_second_factor(
     token = (await auth.login(email=email, password=_PASSWORD)).access_token
     async with admin_session() as s:
         user = await s.get_one(User, user_id)
-        totp = pyotp.TOTP(mfa.setup(user=user).secret)
+        totp = pyotp.TOTP((await mfa.setup(s, user=user)).secret)
         await s.flush()
         await mfa.activate(s, user=user, totp_code=totp.generate_otp(59_999_999))
     code = totp.generate_otp(60_000_000)
@@ -303,7 +303,7 @@ async def test_a_reset_with_a_second_factor_lets_its_owner_back_in() -> None:
     email, user_id = await _person()
     async with admin_session() as s:
         user = await s.get_one(User, user_id)
-        seed = mfa.setup(user=user).secret
+        seed = (await mfa.setup(s, user=user)).secret
         await s.flush()
         activated = await mfa.activate(s, user=user, totp_code=pyotp.TOTP(seed).now())
         codes = activated.backup_codes
@@ -489,6 +489,29 @@ async def test_a_changed_password_is_told_to_the_address(language: str) -> None:
     assert "/settings/connections" in sent[0].body and "/forgot-password" in sent[0].body
     assert ("password" in sent[0].subject) and ("sessioni" in sent[0].body) == (language == "it")
     assert await auth.login(email=email, password=_CHANGED_AGAIN)
+
+
+async def test_a_setup_beside_the_activation_does_not_replace_its_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The setup, asked while the account was not on yet, waits for the
+    activation and is then written after it. On 30c94085 it was let through: the
+    second factor was on with a secret that the owner's phone does not have."""
+    monkeypatch.setattr(mfa, "_step_now", lambda: 60_000_000)
+    email, user_id = await _person()
+    bearer = _bearer(await auth.login(email=email, password=_PASSWORD))
+    async with _client() as c, asyncio.TaskGroup() as group:
+        totp = pyotp.TOTP((await c.post("/mfa/setup", headers=bearer)).json()["secret"])
+        code = {"totp_code": totp.generate_otp(60_000_000)}
+        async with _held(select(User).where(User.id == user_id)) as stopped:
+            activation = group.create_task(c.post("/mfa/activate", json=code, headers=bearer))
+            await stopped(1)
+            setup = group.create_task(c.post("/mfa/setup", headers=bearer))
+            await stopped(2)
+        answers = [(await activation).status_code, (await setup).status_code]
+        login = {"email": email, "password": _PASSWORD, "totp_code": totp.generate_otp(60_000_001)}
+        answers.append((await c.post("/auth/login-mfa", json=login)).status_code)
+    assert answers == [200, 409, 200]
 
 
 # ---- a body that cannot be repeated ---------------------------------------

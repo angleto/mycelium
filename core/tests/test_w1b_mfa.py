@@ -38,7 +38,8 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
 async def _enabled(clock: _Clock, email: str, uid: uuid.UUID) -> tuple[pyotp.TOTP, list[str]]:
     """The second factor enabled with the code of the step before this one."""
     async with admin_session() as db:
-        totp = pyotp.TOTP(M.setup(user=await A.get_user(db, user_id=uid)).secret)
+        setup = await M.setup(db, user=await A.get_user(db, user_id=uid))
+        totp = pyotp.TOTP(setup.secret)
     async with admin_session() as db:
         user = await A.get_user(db, user_id=uid)
         code = totp.generate_otp(clock.step - 1)
@@ -120,7 +121,7 @@ async def test_totp_enrolment_gated_login_backup_and_disable(clock: _Clock) -> N
 
     # setup -> pending secret
     async with admin_session() as db:
-        s = M.setup(user=await A.get_user(db, user_id=uid))
+        s = await M.setup(db, user=await A.get_user(db, user_id=uid))
         secret = s.secret
     async with admin_session() as db:
         assert M.status(await A.get_user(db, user_id=uid)).pending is True
@@ -139,7 +140,7 @@ async def test_totp_enrolment_gated_login_backup_and_disable(clock: _Clock) -> N
     # re-setup is refused while enabled
     async with admin_session() as db:
         with pytest.raises(ConflictError):
-            M.setup(user=await A.get_user(db, user_id=uid))
+            await M.setup(db, user=await A.get_user(db, user_id=uid))
 
     # plain login now demands MFA
     with pytest.raises(AuthError):

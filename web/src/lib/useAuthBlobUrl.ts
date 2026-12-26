@@ -151,9 +151,9 @@ async function runAttempt(entry: Entry): Promise<Attempt> {
       return 'ok'
     }
     if (isTransientStatus(res.status)) return 'retry'
-    // 401 means authFetch already ran its own refresh-and-retry and dropped
-    // the session, so asking again now is pointless — but a mount after the
-    // user signs back in is not, hence transient rather than permanent.
+    // 401 means authFetch has already done what a new token can do, so
+    // asking again now is pointless — but a mount after the user signs back
+    // in is not, hence transient rather than permanent.
     return res.status === 401 ? 'transient' : 'permanent'
   } catch {
     clearTimeout(timer)

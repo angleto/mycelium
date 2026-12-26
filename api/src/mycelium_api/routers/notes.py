@@ -89,7 +89,7 @@ from mycelium_api.textstream import (
 )
 from mycelium_core.config import get_settings
 from mycelium_core.db import tenant_session
-from mycelium_core.errors import DomainError
+from mycelium_core.errors import AuthError, DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.note import NoteKind, NoteTurn
 from mycelium_core.models.note_link import NoteTaskLink
@@ -1368,22 +1368,10 @@ async def _agent_principal(
     but at the FastAPI dep boundary so this endpoint can be reached
     from the regular ingress without going through /mcp."""
     if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing or malformed Authorization header",
-        )
-    raw = authorization.split(" ", 1)[1].strip()
-    if not agent_tokens_svc.is_agent_token(raw):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Bearer is not a Mycelium agent token",
-        )
-    principal = await agent_tokens_svc.authenticate(raw)
+        raise AuthError(MessageCode.AUTH_MISSING_BEARER)
+    principal = await agent_tokens_svc.authenticate(authorization.split(" ", 1)[1].strip())
     if principal is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unknown / revoked / expired token",
-        )
+        raise AuthError(MessageCode.AGENT_TOKEN_INVALID)
     return principal
 
 

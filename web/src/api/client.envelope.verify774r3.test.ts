@@ -78,7 +78,7 @@ describe('envelope middleware, verifier attacks', () => {
         })
       if (first) {
         first = false
-        return new Response(null, { status: 401 })
+        return new Response(JSON.stringify({ code: 'auth.token_invalid' }), { status: 401 })
       }
       return new Response('', { status: 502 })
     }

@@ -54,7 +54,7 @@ async def mfa_setup(
     user_id: Annotated[uuid.UUID, Depends(current_user_id)],
 ) -> MfaSetupOut:
     async with admin_session() as s:
-        out = mfa_svc.setup(user=await get_user(s, user_id=user_id))
+        out = await mfa_svc.setup(s, user=await get_user(s, user_id=user_id))
     return MfaSetupOut(
         provisioning_uri=out.provisioning_uri,
         qr_png_base64=_qr_png_base64(out.provisioning_uri),

@@ -24,6 +24,7 @@ const DELAYED = 'Too many failed attempts for this address; try again in 30 seco
 let root: Root | null = null
 let host: HTMLDivElement | null = null
 let sent: unknown[] = []
+let answer: () => Response
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -36,7 +37,7 @@ beforeEach(async () => {
   localStorage.clear()
   await i18n.changeLanguage('en')
   sent = []
-  setSession({ token: 'access', workspaceId: 'ws-1' })
+  setSession({ token: 'access', refreshToken: 'r1', workspaceId: 'ws-1' })
   fetchMock.mockImplementation(async (input) => {
     const request = input instanceof Request ? input : new Request(input as string)
     switch (new URL(request.url, 'http://localhost').pathname) {
@@ -46,7 +47,9 @@ beforeEach(async () => {
         return json(200, { enabled: true, pending: false, backup_codes_remaining: 10 })
       case '/api/mfa/disable':
         sent.push(await request.json())
-        return json(429, { code: 'auth.login_delayed', detail: DELAYED })
+        return answer()
+      case '/api/auth/refresh':
+        return json(200, { token: 'access-2', refresh_token: 'r2' })
       default:
         return json(404, { code: 'x', detail: 'unstubbed' })
     }
@@ -63,9 +66,8 @@ afterEach(() => {
   localStorage.clear()
 })
 
-it('presents this browser with the code, and shows the wait', async () => {
-  rememberDeviceToken('owner@example.test', 'dt1.owner')
-  rememberDeviceToken('other@example.test', 'dt1.other')
+/** Opens the page and sends the code that turns the second factor off. */
+async function disableWith(code: string): Promise<HTMLDivElement> {
   const el = document.createElement('div')
   host = el
   document.body.appendChild(el)
@@ -84,14 +86,32 @@ it('presents this browser with the code, and shows the wait', async () => {
   })
   await act(async () => {
     const input = form.querySelector('input')!
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '123456')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, code)
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await act(async () => {
     form.requestSubmit()
     await new Promise((r) => setTimeout(r, 0))
   })
-  await vi.waitFor(() => expect(sent).toHaveLength(1))
-  expect(sent[0]).toEqual({ code: '123456', device_token: 'dt1.owner' })
+  return el
+}
+
+it('presents this browser with the code, and shows the wait', async () => {
+  answer = () => json(429, { code: 'auth.login_delayed', detail: DELAYED })
+  rememberDeviceToken('owner@example.test', 'dt1.owner')
+  rememberDeviceToken('other@example.test', 'dt1.other')
+  const el = await disableWith('123456')
   await vi.waitFor(() => expect(el.querySelector('.err')?.textContent).toBe(DELAYED))
+  expect(sent).toEqual([{ code: '123456', device_token: 'dt1.owner' }])
+})
+
+// Two on 30c94085: the page took the refusal for one of its session, renewed
+// it and sent the code again, and the server counts each.
+it('makes one attempt of a wrong code', async () => {
+  answer = () => json(401, { code: 'auth.invalid_totp', detail: 'Invalid authentication code' })
+  const el = await disableWith('000000')
+  await vi.waitFor(() =>
+    expect(el.querySelector('.err')?.textContent).toBe('Invalid authentication code'),
+  )
+  expect(sent).toEqual([{ code: '000000', device_token: null }])
 })

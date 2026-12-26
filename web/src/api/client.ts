@@ -15,6 +15,7 @@ import {
   SEARCH_CLICK_PATH,
   type SearchClickEvent,
   type components,
+  errCode,
   errMessage as sharedErrMessage,
   type paths,
   searchClickBody,
@@ -38,13 +39,57 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
   return turn
 }
 
+/** The refusals that are about the access token itself: expired or not ours,
+ * of a session that has ended, naming nobody. Every other 401 is about what the
+ * request says, a wrong password or a used link, and is never sent again: a
+ * wrong code to turn the second factor off went twice, and each time counted
+ * as an attempt (measured on 30c94085). The rule reads the answer and not the
+ * route, since a list of routes has to be told of every new one. The terminal
+ * has the same codes; api/tests/test_token_refusals.py holds both to the
+ * server's. */
+const TOKEN_REFUSED: ReadonlySet<string> = new Set([
+  'auth.token_invalid',
+  'auth.token_revoked',
+  'auth.token_no_sub',
+])
+
+/** Whether the server turned ``token`` down, so before the request did
+ * anything: to send it again is to send it once. Every 401 of the server has
+ * its code, and one with none was written on the way, by a proxy that refuses
+ * by itself or keeps the status and drops the words. There the token's own
+ * date decides: one that has expired cannot have let the request through. */
+async function refusesToken(response: Response, token: string): Promise<boolean> {
+  if (response.status !== 401) return false
+  const code = await refusalCode(response)
+  return code === undefined ? hasExpired(token) : TOKEN_REFUSED.has(code)
+}
+
+async function refusalCode(response: Response): Promise<string | undefined> {
+  const code: unknown = await response
+    .clone()
+    .json()
+    .then(errCode, () => undefined)
+  return typeof code === 'string' ? code : undefined
+}
+
+/** By the date it carries, read without checking it: the server does that. */
+function hasExpired(token: string): boolean {
+  try {
+    const claims = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    return (JSON.parse(atob(claims)) as { exp: number }).exp * 1000 <= Date.now()
+  } catch {
+    return false
+  }
+}
+
 /** A token to send again what was refused with ``refused``, or null when there
  * is none to have. ``renewed`` is false for one somebody else renewed, another
  * request of this tab or another tab: it may have expired since. The session
- * is dropped here, and only when the server refused to renew it. No answer (the
- * network, a 502 while the server restarts, a 429) leaves it as it is, for the
- * next request to renew: if the server had spent the token before its answer
- * was lost, that one is refused and the person signs in again. */
+ * is dropped here, and only when the server refused to renew it, which it says
+ * with a code. Anything else (the network, a 502 while the server restarts, a
+ * 429, a proxy's page) leaves it as it is, for the next request to renew: if
+ * the server had spent the token before its answer was lost, that one is
+ * refused and the person signs in again. */
 async function currentToken(refused: string): Promise<{ token: string; renewed: boolean } | null> {
   return inTurn(async () => {
     const s = takeStoredTokens()
@@ -62,7 +107,7 @@ async function currentToken(refused: string): Promise<{ token: string; renewed: 
       })
       if (getSession()?.refreshToken !== s.refreshToken) return null
       if (!res.ok) {
-        if (res.status < 500 && res.status !== 429) clearSession()
+        if (res.status < 500 && res.status !== 429 && (await refusalCode(res))) clearSession()
         return null
       }
       const data = (await res.json()) as { token: string; refresh_token: string }
@@ -74,17 +119,19 @@ async function currentToken(refused: string): Promise<{ token: string; renewed: 
   })
 }
 
-/** What ``send`` answers with a current token, or ``response``, the 401 given
- * to ``refused``, when there is none. */
-async function sentAgain(
-  refused: string,
+/** ``response``, the answer to a request sent with ``sent``, or what ``send``
+ * answers with a current token when that one was turned down and there is
+ * another to have. */
+async function orSentAgain(
+  sent: string,
   response: Response,
   send: (token: string) => Promise<Response>,
 ): Promise<Response> {
-  const first = await currentToken(refused)
+  if (!(await refusesToken(response, sent))) return response
+  const first = await currentToken(sent)
   if (!first) return response
   const answer = await send(first.token)
-  if (answer.status !== 401 || first.renewed) return answer
+  if (first.renewed || !(await refusesToken(answer, first.token))) return answer
   const second = await currentToken(first.token)
   return second ? send(second.token) : answer
 }
@@ -102,46 +149,31 @@ function applyAuthHeaders(headers: Headers, token: string): void {
 // `detail` comes back localized. X-Workspace-Id is a typed per-call
 // parameter (see workspaceHeader).
 //
-// On 401 the middleware tries one refresh and replays the original
-// request transparently; only if refresh fails do we drop the
-// session and let RequireAuth route to /login. The refresh path
-// itself is /auth/refresh (NoAuthMiddleware) so it can't loop.
-
-// Routes that take a credential of their own. Their 401 is about what was
-// sent (a wrong password, a used link), never about the open session.
-const TAKES_CREDENTIALS: ReadonlySet<string> = new Set<keyof paths>([
-  '/auth/login',
-  '/auth/login-mfa',
-  '/auth/verify-email',
-  '/auth/reset-password',
-])
+// When the server turns the token down the middleware renews it and
+// sends the original request again, transparently; only if the server
+// refuses to renew it do we drop the session and let RequireAuth route
+// to /login.
 
 // A copy of each request, made before it is sent: sending reads the body, and
 // a body once read cannot be sent again.
 const replays = new WeakMap<Request, Request>()
 
 const authMiddleware: Middleware = {
-  onRequest({ request, schemaPath }) {
+  onRequest({ request }) {
     const s = getSession()
     if (s) request.headers.set('Authorization', `Bearer ${s.token}`)
     if (s && isAdminMode()) request.headers.set('X-Admin-Mode', '1')
     const wr = s ? getWorkspaceRole() : ''
     if (wr) request.headers.set('X-Workspace-Role', wr)
     request.headers.set('Accept-Language', i18n.language)
-    if (s && !TAKES_CREDENTIALS.has(schemaPath)) replays.set(request, request.clone())
+    if (s) replays.set(request, request.clone())
     return request
   },
   async onResponse({ request, response }) {
     const replay = replays.get(request)
-    if (response.status !== 401 || !replay || !getSession()) return response
-    // Avoid recursion: a 401 on /auth/refresh itself means the
-    // refresh token is dead — drop session immediately.
-    if (new URL(request.url).pathname.endsWith('/auth/refresh')) {
-      clearSession()
-      return response
-    }
-    const refused = (request.headers.get('Authorization') ?? '').replace('Bearer ', '')
-    return sentAgain(refused, response, (token) => {
+    if (!replay || !getSession()) return response
+    const sent = (request.headers.get('Authorization') ?? '').replace('Bearer ', '')
+    return orSentAgain(sent, response, (token) => {
       const headers = new Headers(replay.headers)
       applyAuthHeaders(headers, token)
       return fetch(new Request(replay.clone(), { headers }))
@@ -224,7 +256,7 @@ export function workspaceHeader(): { 'x-workspace-id': string } {
 /** Raw authenticated fetch for binary endpoints (multipart upload,
  * file download) where the typed JSON client does not fit. Mirrors
  * authMiddleware exactly: same bearer, tenant, elevation and locale
- * headers, and the same 401 → clearSession behaviour, so it never
+ * headers, and the same renewal of a token turned down, so it never
  * escalates and stays consistent with the typed client. Do NOT set
  * Content-Type for FormData bodies — the browser adds the multipart
  * boundary. `path` is relative to the `/api` base. */
@@ -238,9 +270,9 @@ export async function authFetch(
   applyAuthHeaders(h, s.token)
   h.set('x-workspace-id', s.workspaceId)
   const res = await fetch(`/api${path}`, { ...init, headers: h })
-  if (res.status !== 401 || !getSession()) return res
-  // Same refresh-and-retry contract as the typed client.
-  return sentAgain(s.token, res, (token) => {
+  if (!getSession()) return res
+  // Same renewal as the typed client's.
+  return orSentAgain(s.token, res, (token) => {
     const headers = new Headers(init.headers)
     applyAuthHeaders(headers, token)
     headers.set('x-workspace-id', s.workspaceId)

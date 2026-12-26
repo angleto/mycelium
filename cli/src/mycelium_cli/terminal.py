@@ -34,7 +34,7 @@ from pathlib import Path
 import httpx
 
 from mycelium_cli.config import config_dir
-from mycelium_cli.http import anon_client
+from mycelium_cli.http import anon_client, error_code
 from mycelium_cli.ui import warn
 
 # An access token this close to its expiry is refreshed before use, so a
@@ -169,7 +169,9 @@ def access(path: Path, u: Unlocked, *, refused: str | None = None) -> str | None
     lock when it is about to expire, or when it is ``refused``, the one the
     server just turned down (docs/adr/0137). None when the session has
     ended: the server refused the refresh (a lock elsewhere, a password
-    reset, the deadline)."""
+    reset, the deadline), which it says with a code. A server that restarts
+    or is busy, and a proxy that answers for it, end nothing: any answer but
+    200 did, and the commands after it acted with the agent token."""
     if _usable(u.token, refused):
         return u.token
     with _locked():
@@ -184,7 +186,11 @@ def access(path: Path, u: Unlocked, *, refused: str | None = None) -> str | None
                 resp = c.post("/auth/refresh", json={"refresh_token": latest.refresh_token})
         except httpx.HTTPError:
             return latest.token  # unreachable: the command reports it
+        if resp.status_code == 429 or resp.status_code >= 500:
+            return latest.token
         if resp.status_code != 200:
+            if error_code(resp) is None:
+                return latest.token
             _ended(path, "this shell's session was ended by the server")
             return None
         body = resp.json()

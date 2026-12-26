@@ -33,11 +33,19 @@ Measured on 445d4774:
    closed, or finds itself closed; a login that read the old password reads it again while it
    holds the account, and opens nothing.
 3. **A token that names no refresh token is refused** with the same 401 as an expired one. Those
-   are the ones given before this change, at most an hour old. The page renews on any refusal. An
-   unlocked terminal renewed only by the clock, and would have answered 401 for what was left of
-   the hour: it now renews once on a refusal of the token and sends the command again, and when
-   the session has ended it says so and to unlock again.
-4. **The credentials of agents and the connected apps stay.** They are the person's work, running
+   are the ones given before this change, at most an hour old.
+4. **A client renews the session on a refusal that is about the token**, and sends the request
+   again once: the server had turned the token down before doing anything. It reads that from the
+   code of the answer (`auth.token_invalid`, `auth.token_revoked`, `auth.token_no_sub`), and the
+   page and the terminal have the same codes, held to the server's by a test. Every other 401 is
+   about what the request says and is not sent again: the page renewed on any, but for a list of
+   routes, and a wrong code to turn the second factor off went twice, two attempts for one
+   (measured on 30c94085, task 94ff5299). A 401 with no code is not the server's, which gives
+   each its own (so did 2.6.19), but a proxy's: the page then goes by the token's date, and the
+   terminal has already renewed by it before sending. A session is forgotten only when the server
+   refuses the renewal, with a code; a restart, a 429 or a proxy's page leaves it. An unlocked
+   terminal whose session has ended says so and to unlock again.
+5. **The credentials of agents and the connected apps stay.** They are the person's work, running
    where nobody is watching, and closing them would stop it. A mail to the address confirms the
    change, says that they stay, and where to see and remove them.
 
@@ -58,3 +66,5 @@ Measured on 445d4774:
 - **The family in the token, and a query for an open row of it.** For a family of 2,000 rotations
   among 100,000 rows PostgreSQL read the whole table to say it was closed: 22 ms for each request.
 - **A shorter life for the access token.** It narrows the time and closes nothing.
+- **A list of the routes whose 401 is not about the token.** The page had one, of four routes, and
+  the two of the second factor were not in it: every new route has to be remembered.

@@ -58,8 +58,10 @@ WORKER_HEADER = "X-Mycelium-Worker"
 STEP_KEY_HEADER = "Idempotency-Key"
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: The refusals that are about the token itself. A 401 can also be about what
-#: the request says, a wrong password: that one is never sent again.
-_TOKEN_REFUSED = frozenset({"auth.token_invalid", "auth.token_revoked"})
+#: the request says, a wrong password: that one is never sent again. The page
+#: has the same codes, and api/tests/test_token_refusals.py holds both to the
+#: server's.
+_TOKEN_REFUSED = frozenset({"auth.token_invalid", "auth.token_revoked", "auth.token_no_sub"})
 
 #: What a header can carry: printable ASCII that does not end in a space.
 _HEADER_VALUE = re.compile(r"[\x20-\x7e]*[\x21-\x7e]")

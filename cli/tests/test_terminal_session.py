@@ -207,11 +207,12 @@ def test_two_commands_refreshing_together_refresh_once(
 
 class _OneSession(BaseHTTPRequestHandler):
     """The server's half of one session: one access token is good, one refresh token gives the
-    next pair, and every other request is refused with ``refusal``."""
+    next pair, and every other request is refused with ``refusal``, a renewal with ``ended``."""
 
     good: str
     pairs: dict[str, tuple[str, str]]
     refusal: str
+    ended: tuple[int, dict[str, object]] = (401, {"code": MessageCode.AUTH_TOKEN_INVALID})
     asked: list[tuple[str, str, str]]
 
     def _serve(self) -> None:
@@ -222,9 +223,8 @@ class _OneSession(BaseHTTPRequestHandler):
             pair = cls.pairs.pop(json.loads(body)["refresh_token"], None)
             if pair is not None:
                 cls.good = pair[0]
-            status = 401 if pair is None else 200
-            answer: dict[str, object] = (
-                {} if pair is None else {"token": pair[0], "refresh_token": pair[1]}
+            status, answer = (
+                cls.ended if pair is None else (200, {"token": pair[0], "refresh_token": pair[1]})
             )
         else:
             cls.asked.append((self.command, bearer, body))
@@ -268,7 +268,12 @@ def _a_shell_unlocked_with(
 
 
 @pytest.mark.parametrize(
-    "refusal", [MessageCode.AUTH_TOKEN_INVALID, MessageCode.AUTH_TOKEN_REVOKED]
+    "refusal",
+    [
+        MessageCode.AUTH_TOKEN_INVALID,
+        MessageCode.AUTH_TOKEN_REVOKED,
+        MessageCode.AUTH_TOKEN_NO_SUB,
+    ],
 )
 def test_a_refused_token_is_renewed_and_the_command_sent_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
@@ -310,6 +315,31 @@ def test_a_session_ended_elsewhere_says_to_unlock_again(
         with _common.client() as c:
             assert c.get("/tasks").status_code == 200
     assert _OneSession.asked[-1][:2] == ("GET", "AGENT")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(502, {}), (429, {"code": MessageCode.AUTH_RATE_LIMITED}), (401, {}), (403, {})],
+    ids=["restarting", "busy", "a proxy's 401", "a proxy's 403"],
+)
+def test_only_the_server_ends_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: tuple[int, dict[str, object]]
+) -> None:
+    """Seen failing on f9d274a0: any answer but 200 to the renewal forgot the session, and the
+    commands typed after it acted with the agent token."""
+    from mycelium_cli.cmds import _common
+
+    old, new = _jwt(_later(minutes=30)), _jwt(_later(minutes=60))
+    _OneSession.good, _OneSession.pairs = "none", {}
+    _OneSession.refusal, _OneSession.asked = MessageCode.AUTH_TOKEN_INVALID, []
+    monkeypatch.setattr(_OneSession, "ended", answer)
+    with _a_shell_unlocked_with(old, monkeypatch, tmp_path):
+        with _common.client() as c:
+            assert c.get("/tasks").status_code == 401
+        _OneSession.pairs = {"r0": (new, "r1")}
+        with _common.client() as c:
+            assert c.get("/tasks").status_code == 200
+    assert [bearer for _, bearer, _ in _OneSession.asked] == [old, old, new]
 
 
 def test_a_refusal_of_what_was_typed_is_not_sent_again(
