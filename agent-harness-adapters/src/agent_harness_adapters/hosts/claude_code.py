@@ -6,18 +6,17 @@ import json
 import shutil
 import subprocess
 from collections.abc import Callable, Sequence
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from agent_harness_adapters.adapter import HostRegistryError, LastSent
 from agent_harness_adapters.delivery import (
-    Call,
     CountedOn,
     Event,
     EventKind,
     HostDelivery,
     HostEvent,
+    HostTool,
     Limit,
     Output,
     OutputKind,
@@ -25,11 +24,14 @@ from agent_harness_adapters.delivery import (
     Reader,
     Receipt,
     StartCause,
+    StartCopies,
     TextRule,
+    ToolKind,
     Unit,
     told,
+    with_asked,
 )
-from agent_harness_adapters.files import Kept, Touched, named, shell_call
+from agent_harness_adapters.files import Kept
 from agent_harness_adapters.vocabulary import (
     LIVE_STATUSES,
     HookEvent,
@@ -212,21 +214,25 @@ DELIVERY = HostDelivery(
         OutputKind.REFUSE_CALL: _REFUSAL,
         OutputKind.REFUSE_END: _REFUSAL,
     },
+    tools={
+        "Bash": HostTool(ToolKind.SHELL, "command"),
+        "Read": HostTool(ToolKind.READ, "file_path"),
+        "Write": HostTool(ToolKind.WRITE, "file_path"),
+        "Edit": HostTool(ToolKind.WRITE, "file_path"),
+        "MultiEdit": HostTool(ToolKind.WRITE, "file_path"),
+        "NotebookEdit": HostTool(ToolKind.WRITE, "notebook_path"),
+        # The second is the name it had before.
+        "Agent": HostTool(ToolKind.DELEGATE),
+        "Task": HostTool(ToolKind.DELEGATE),
+    },
     causes=frozenset(StartCause),
     subagents=True,
+    # A text holds 10,000 characters. Chosen from what one person's methods
+    # hand over (docs/adr/0134): a session wants one text, a subagent three at
+    # the median and five at the 90th percentile.
+    start_copies=StartCopies(session=2, subagent=4),
 )
 
-
-#: The tools that open the file they name, the argument that names it, and
-#: whether they write it.
-_FILE_TOOLS: dict[str, tuple[str, bool]] = {
-    "Read": ("file_path", False),
-    "Write": ("file_path", True),
-    "Edit": ("file_path", True),
-    "MultiEdit": ("file_path", True),
-    "NotebookEdit": ("notebook_path", True),
-}
-_SHELL = "Bash"
 
 #: ``SessionStart``'s word for each cause. ``SubagentStart`` gives none, and
 #: runs again when a subagent is taken up again.
@@ -267,23 +273,6 @@ def record_of(payload: dict[str, Any], agent: str | None) -> str | None:
     if whole is None or not agent.replace("-", "").replace("_", "").isalnum():
         return None  # a name that is no name of a file
     return str(Path(whole).expanduser().with_suffix("") / "subagents" / f"agent-{agent}.jsonl")
-
-
-def _call(
-    row: dict[str, Any], reader: Reader, cwd: str, keep: Kept | None, *, settled: bool
-) -> Call:
-    tool, call_id = str(row.get("tool_name") or ""), _text(row, "tool_use_id")
-    given = row.get("tool_input")
-    arguments = given if isinstance(given, dict) else {}
-    find: Callable[[], Touched] | None = None
-    before: Callable[[], None] | None = None
-    if tool in _FILE_TOOLS:
-        name, written = _FILE_TOOLS[tool]
-        find = partial(named, arguments.get(name), cwd, written=written)
-    elif tool == _SHELL:
-        key = f"{reader.session}/{call_id}"
-        find, before = shell_call(arguments.get("command"), cwd, key, keep if call_id else None)
-    return Call(tool, call_id, arguments, find_files=find, keep_before=None if settled else before)
 
 
 def parse_registry(raw: str) -> list[LiveSession]:
@@ -520,16 +509,24 @@ class ClaudeCodeHost:
         refused = kind is EventKind.ENDING and payload.get("stop_hook_active") is True
         reader = Reader(session, agent, _text(payload, "agent_type") if agent else None)
         cwd = str(payload.get("cwd") or "")
-        calls: tuple[Call, ...] = ()
+        batch = payload.get("tool_calls")
+        rows: list[Any] = []
         if kind is EventKind.CALL_ASKED:
-            calls = (_call(payload, reader, cwd, keep, settled=False),)
-        elif kind is EventKind.CALLS_SETTLED:
-            rows = payload.get("tool_calls")
-            calls = tuple(
-                _call(row, reader, cwd, keep, settled=True)
-                for row in (rows if isinstance(rows, list) else [])
-                if isinstance(row, dict)
+            rows = [payload]
+        elif kind is EventKind.CALLS_SETTLED and isinstance(batch, list):
+            rows = batch
+        calls = tuple(
+            DELIVERY.call(
+                str(row.get("tool_name") or ""),
+                _text(row, "tool_use_id"),
+                row.get("tool_input"),
+                scope=session,
+                cwd=cwd,
+                keep=keep,
             )
+            for row in rows
+            if isinstance(row, dict)
+        )
         event = Event(
             kind=kind,
             host=self.host_id,
@@ -546,13 +543,7 @@ class ClaudeCodeHost:
             calls=calls,
             already_refused=refused,
         )
-        commands = [c.arguments.get("command") for c in calls if c.tool == _SHELL]
-        if kind is not EventKind.CALLS_SETTLED or not commands:
-            return (event,)
-        # Deferred import: only a step with a shell command can hold the kit's.
-        from agent_harness_adapters.kit import with_asked
-
-        return with_asked(event, commands)
+        return with_asked(event)
 
     def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
         texts = told(DELIVERY, event, outputs)
@@ -576,7 +567,7 @@ class ClaudeCodeHost:
         # and is not known to have arrived.
         from agent_harness_adapters.records import claude_code
 
-        return claude_code.news(event, since, _OUTPUT_OF)
+        return claude_code.news(event, since, DELIVERY, _OUTPUT_OF)
 
     def live_sessions(self) -> list[LiveSession]:
         cmd = " ".join(_REGISTRY_COMMAND)

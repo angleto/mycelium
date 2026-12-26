@@ -10,64 +10,41 @@ from __future__ import annotations
 import os
 import shlex
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import replace
 from itertools import pairwise
-from typing import Any
+from typing import NamedTuple
 
-from agent_harness_adapters.delivery import Event, EventKind
-
-#: The command, and the options that name the parts of the work. Each takes
-#: names separated by commas, and may be given more than once.
+#: The command. Its options name the parts of the work: each takes names
+#: separated by commas, and may be given more than once.
 COMMAND = ("mycelium", "methods", "ask")
-FACETS, STACKS = "--facets", "--stacks"
 
 #: What ends a command and begins another, a line's end included.
 _BETWEEN = "();<>|&\n"
 
 
-def with_asked(settled: Event, commands: Iterable[Any]) -> tuple[Event, ...]:
-    """The calls that settled and, when one of them ran the kit's command,
-    what it asked for: two events of one reader at one moment."""
-    facets: list[str] = []
-    stacks: list[str] = []
-    found = False
-    for command in commands:
-        if (parts := asked(command)) is not None:
-            found = True
-            facets += parts[0]
-            stacks += parts[1]
-    if not found:
-        return (settled,)
-    ask = replace(
-        settled,
-        kind=EventKind.ASKED,
-        calls=(),
-        facets=tuple(dict.fromkeys(facets)),
-        stacks=tuple(dict.fromkeys(stacks)),
-    )
-    return settled, ask
+class Named(NamedTuple):
+    """What was asked for, by the option of the same name."""
+
+    registers: tuple[str, ...] = ()
+    facets: tuple[str, ...] = ()
+    stacks: tuple[str, ...] = ()
 
 
-def asked(command: Any) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
-    """The facets and the stacks a shell command asks for, or None when it
-    does not run the kit's command. A text the shell itself would not read
-    asks for nothing."""
-    if not isinstance(command, str) or COMMAND[1] not in command or COMMAND[2] not in command:
+def asked(commands: Iterable[str]) -> Named | None:
+    """What shell commands ask for, or None when none of them runs the kit's
+    command. A text the shell itself would not read asks for nothing."""
+    ours = [words for text in commands for words in _of_the_kit(text)]
+    if not ours:
         return None
-    facets: list[str] = []
-    stacks: list[str] = []
-    found = False
+    return Named(*(_values(ours, f"--{option}") for option in Named._fields))
+
+
+def _of_the_kit(text: str) -> list[list[str]]:
+    if COMMAND[1] not in text or COMMAND[2] not in text:
+        return []
     try:
-        for words in _commands(command):
-            if _is_ours(words):
-                found = True
-                facets += _named(words, FACETS)
-                stacks += _named(words, STACKS)
+        return [words for words in _commands(text) if _is_ours(words)]
     except ValueError:  # a quote left open
-        return None
-    if not found:
-        return None
-    return tuple(dict.fromkeys(facets)), tuple(dict.fromkeys(stacks))
+        return []
 
 
 def _commands(text: str) -> Iterator[list[str]]:
@@ -94,7 +71,10 @@ def _is_ours(words: Sequence[str]) -> bool:
     return (os.path.basename(rest[0]), rest[1], rest[2]) == COMMAND
 
 
-def _named(words: Sequence[str], option: str) -> list[str]:
-    values = [w.split("=", 1)[1] for w in words if w.startswith(option + "=")]
-    values += [after for word, after in pairwise(words) if word == option]
-    return [name.strip() for value in values for name in value.split(",") if name.strip()]
+def _values(ours: Iterable[Sequence[str]], option: str) -> tuple[str, ...]:
+    given: list[str] = []
+    for words in ours:
+        given += [w.split("=", 1)[1] for w in words if w.startswith(option + "=")]
+        given += [after for word, after in pairwise(words) if word == option]
+    names = (name.strip() for value in given for name in value.split(","))
+    return tuple(dict.fromkeys(name for name in names if name))

@@ -12,8 +12,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from agent_harness_adapters.delivery import Call, OutputKind
 
@@ -22,8 +21,7 @@ from agent_harness_adapters.delivery import Call, OutputKind
 AT_MOST = 16_000_000
 
 
-@dataclass(frozen=True, slots=True)
-class Arrived:
+class Arrived(NamedTuple):
     """A text a hook gave is in the reader's context."""
 
     #: None: the host does not say which output it was.
@@ -32,24 +30,21 @@ class Arrived:
     characters: int
 
 
-@dataclass(frozen=True, slots=True)
-class Stepped:
+class Stepped(NamedTuple):
     """The model answered. A text sent before this is in the record by now,
     or did not arrive."""
 
     message: str
 
 
-@dataclass(frozen=True, slots=True)
-class Compacted:
+class Compacted(NamedTuple):
     """Nearly all of the context is gone. ``kept``: the digests of the texts of
     hooks that are not."""
 
     kept: tuple[str, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class Seen:
+class Seen(NamedTuple):
     """A call that settled, for a run that was stopped before recording it."""
 
     call: Call
@@ -58,8 +53,7 @@ class Seen:
 Fact = Arrived | Stepped | Compacted | Seen
 
 
-@dataclass(frozen=True, slots=True)
-class News:
+class News(NamedTuple):
     #: How far the record was read: what the next reading starts from.
     read_to: int
     facts: tuple[Fact, ...] = ()
@@ -81,9 +75,12 @@ def read_added(
     that holds one of ``marks``, in order, and answer how far it was read. None:
     the file cannot be read.
 
-    ``since`` None, or past the end of the file (another file by the same
-    name), means that what is there is not news. A line still being written is
-    left for the next time; one that is no entry says nothing."""
+    A file that is not there yet was read to 0, whatever ``since`` is: Claude
+    Code begins a session's after the hooks of its start have run, and what
+    they handed over is the first thing in it. ``since`` None, or past the end
+    of the file (another file by the same name), means that what is there is
+    not news. A line still being written is left for the next time; one that
+    is no entry says nothing."""
     try:
         with open(path, "rb") as f:
             size = f.seek(0, os.SEEK_END)
@@ -97,6 +94,8 @@ def read_added(
                 if any(mark in line for mark in marks) and (entry := parse(line)) is not None:
                     tell(entry)
             return done
+    except FileNotFoundError:
+        return 0
     except OSError:
         return None
 

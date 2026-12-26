@@ -8,10 +8,8 @@ with ``notification_type == "ToolPermission"``, and turn end is ``AfterAgent``.
 
 from __future__ import annotations
 
-import json
 import shutil
 from collections.abc import Callable, Sequence
-from functools import partial
 from typing import Any
 
 from agent_harness_adapters.adapter import LastSent
@@ -21,6 +19,7 @@ from agent_harness_adapters.delivery import (
     EventKind,
     HostDelivery,
     HostEvent,
+    HostTool,
     Outcome,
     Output,
     OutputKind,
@@ -28,9 +27,11 @@ from agent_harness_adapters.delivery import (
     Receipt,
     StartCause,
     TextRule,
+    ToolKind,
     told,
+    with_asked,
 )
-from agent_harness_adapters.files import Kept, Touched, named, shell_call
+from agent_harness_adapters.files import Kept
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -72,6 +73,13 @@ DELIVERY = HostDelivery(
         OutputKind.REFUSE_CALL: _REFUSAL,
         OutputKind.REFUSE_END: _REFUSAL,
     },
+    # The name of the tool that starts a subagent is not in the reference.
+    tools={
+        "run_shell_command": HostTool(ToolKind.SHELL, "command"),
+        "read_file": HostTool(ToolKind.READ, "file_path"),
+        "write_file": HostTool(ToolKind.WRITE, "file_path"),
+        "replace": HostTool(ToolKind.WRITE, "file_path"),
+    },
     causes=frozenset(
         {StartCause.STARTUP, StartCause.RESUME, StartCause.CLEAR, StartCause.COMPACTION}
     ),
@@ -79,10 +87,6 @@ DELIVERY = HostDelivery(
     subagents=False,
 )
 
-
-#: The tools that open the file they name, and whether they write it.
-_FILE_TOOLS = {"read_file": False, "write_file": True, "replace": True}
-_SHELL = "run_shell_command"
 
 _CAUSES = {
     "startup": StartCause.STARTUP,
@@ -93,23 +97,6 @@ _CAUSES = {
 
 def _text(payload: dict[str, Any], key: str) -> str | None:
     return str(payload.get(key) or "").strip() or None
-
-
-def _call(payload: dict[str, Any], session: str, cwd: str, keep: Kept | None) -> Call:
-    """The payload names no call, so what it was asked with names it."""
-    tool = str(payload.get("tool_name") or "")
-    given, answered = payload.get("tool_input"), payload.get("tool_response")
-    arguments = given if isinstance(given, dict) else {}
-    find: Callable[[], Touched] | None = None
-    before: Callable[[], None] | None = None
-    if tool in _FILE_TOOLS:
-        find = partial(named, arguments.get("file_path"), cwd, written=_FILE_TOOLS[tool])
-    elif tool == _SHELL:
-        key = f"{session}/{json.dumps(arguments, sort_keys=True, default=str)}"
-        find, before = shell_call(arguments.get("command"), cwd, key, keep)
-    failed = isinstance(answered, dict) and bool(answered.get("error"))
-    outcome = Outcome.FAILED if failed else Outcome.UNKNOWN
-    return Call(tool, None, arguments, outcome, find_files=find, keep_before=before)
 
 
 class GeminiCliHost:
@@ -290,7 +277,19 @@ class GeminiCliHost:
         cwd = str(payload.get("cwd") or "")
         calls: tuple[Call, ...] = ()
         if kind in (EventKind.CALL_ASKED, EventKind.CALLS_SETTLED):
-            calls = (_call(payload, session, cwd, keep),)
+            answered = payload.get("tool_response")
+            failed = isinstance(answered, dict) and bool(answered.get("error"))
+            calls = (
+                DELIVERY.call(
+                    str(payload.get("tool_name") or ""),
+                    None,
+                    payload.get("tool_input"),
+                    Outcome.FAILED if failed else Outcome.UNKNOWN,
+                    scope=session,
+                    cwd=cwd,
+                    keep=keep,
+                ),
+            )
         source = str(payload.get("source") or "")
         event = Event(
             kind=kind,
@@ -306,13 +305,7 @@ class GeminiCliHost:
             calls=calls,
             already_refused=refused,
         )
-        commands = [c.arguments.get("command") for c in calls if c.tool == _SHELL]
-        if kind is not EventKind.CALLS_SETTLED or not commands:
-            return (event,)
-        # Deferred import: only a step with a shell command can hold the kit's.
-        from agent_harness_adapters.kit import with_asked
-
-        return with_asked(event, commands)
+        return with_asked(event)
 
     def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
         texts = told(DELIVERY, event, outputs)

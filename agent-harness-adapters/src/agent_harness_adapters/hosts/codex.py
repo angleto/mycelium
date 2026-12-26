@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Callable, Sequence
-from functools import partial
 from typing import Any
 
 from agent_harness_adapters.adapter import LastSent
@@ -24,6 +23,7 @@ from agent_harness_adapters.delivery import (
     EventKind,
     HostDelivery,
     HostEvent,
+    HostTool,
     Limit,
     Output,
     OutputKind,
@@ -32,10 +32,12 @@ from agent_harness_adapters.delivery import (
     Receipt,
     StartCause,
     TextRule,
+    ToolKind,
     Unit,
     told,
+    with_asked,
 )
-from agent_harness_adapters.files import Kept, Touched, of_patch, shell_call
+from agent_harness_adapters.files import Kept
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -79,14 +81,17 @@ DELIVERY = HostDelivery(
         OutputKind.REFUSE_CALL: _REFUSAL,
         OutputKind.REFUSE_END: _REFUSAL,
     },
+    # The name of the tool that starts a subagent is not in the reference.
+    tools={
+        "Bash": HostTool(ToolKind.SHELL, "command"),
+        "apply_patch": HostTool(ToolKind.WRITE, "command", patch=True),
+    },
     causes=frozenset(StartCause),
     # A subagent is named at its start and at its stop only: its calls carry
     # the parent's session id and nothing that says they are its own.
     subagents=False,
 )
 
-
-_SHELL, _PATCH = "Bash", "apply_patch"
 
 _CAUSES = {
     "startup": StartCause.STARTUP,
@@ -99,20 +104,6 @@ _CAUSES = {
 
 def _text(payload: dict[str, Any], key: str) -> str | None:
     return str(payload.get(key) or "").strip() or None
-
-
-def _call(payload: dict[str, Any], session: str, cwd: str, keep: Kept | None) -> Call:
-    tool, call_id = str(payload.get("tool_name") or ""), _text(payload, "tool_use_id")
-    given = payload.get("tool_input")
-    arguments = given if isinstance(given, dict) else {}
-    find: Callable[[], Touched] | None = None
-    before: Callable[[], None] | None = None
-    if tool == _PATCH:
-        find = partial(of_patch, arguments.get("command"), cwd)
-    elif tool == _SHELL:
-        key = f"{session}/{call_id}"
-        find, before = shell_call(arguments.get("command"), cwd, key, keep if call_id else None)
-    return Call(tool, call_id, arguments, find_files=find, keep_before=before)
 
 
 class CodexHost:
@@ -287,7 +278,16 @@ class CodexHost:
         cwd = str(payload.get("cwd") or "")
         calls: tuple[Call, ...] = ()
         if kind in (EventKind.CALL_ASKED, EventKind.CALLS_SETTLED):
-            calls = (_call(payload, session, cwd, keep),)
+            calls = (
+                DELIVERY.call(
+                    str(payload.get("tool_name") or ""),
+                    _text(payload, "tool_use_id"),
+                    payload.get("tool_input"),
+                    scope=session,
+                    cwd=cwd,
+                    keep=keep,
+                ),
+            )
         event = Event(
             kind=kind,
             host=self.host_id,
@@ -303,13 +303,7 @@ class CodexHost:
             calls=calls,
             already_refused=refused,
         )
-        commands = [c.arguments.get("command") for c in calls if c.tool == _SHELL]
-        if kind is not EventKind.CALLS_SETTLED or not commands:
-            return (event,)
-        # Deferred import: only a step with a shell command can hold the kit's.
-        from agent_harness_adapters.kit import with_asked
-
-        return with_asked(event, commands)
+        return with_asked(event)
 
     def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
         texts = told(DELIVERY, event, outputs)

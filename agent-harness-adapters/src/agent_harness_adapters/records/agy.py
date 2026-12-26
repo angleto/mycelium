@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_harness_adapters.delivery import Call, Event, Outcome, OutputKind
+from agent_harness_adapters.delivery import Event, HostDelivery, Outcome, OutputKind
 from agent_harness_adapters.records import Fact, News, Seen, Stepped, arrived, read_added
 
 _HEAD = (
@@ -29,17 +29,18 @@ _OUTPUT_OF = {
 _MARKS = (b'"SYSTEM_MESSAGE"', b'"PLANNER_RESPONSE"', b'"GENERIC"')
 
 
-def news(event: Event, since: int | None) -> News | None:
+def news(event: Event, since: int | None, delivery: HostDelivery) -> News | None:
     if event.transcript is None:
         return None
-    reading = _Reading()
+    reading = _Reading(event, delivery)
     read_to = read_added(event.transcript, since, _MARKS, reading.tell)
     return None if read_to is None else News(read_to, tuple(reading.facts))
 
 
 class _Reading:
-    def __init__(self) -> None:
+    def __init__(self, event: Event, delivery: HostDelivery) -> None:
         self.facts: list[Fact] = []
+        self._event, self._delivery = event, delivery
         self._asked: list[tuple[str, dict[str, Any]]] = []
 
     def tell(self, entry: dict[str, Any]) -> None:
@@ -57,7 +58,15 @@ class _Reading:
             ]
         elif kind == "GENERIC" and self._asked:
             tool, arguments = self._asked.pop(0)
-            self.facts.append(Seen(Call(tool, None, arguments, _outcome(entry))))
+            call = self._delivery.call(
+                tool,
+                None,
+                arguments,
+                _outcome(entry),
+                scope=self._event.reader.agent or self._event.reader.session,
+                cwd=self._event.cwd,
+            )
+            self.facts.append(Seen(call))
 
 
 def _unwrapped(content: str) -> tuple[OutputKind | None, str] | None:

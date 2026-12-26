@@ -9,9 +9,8 @@ import json
 import os
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 class Basis(enum.StrEnum):
@@ -25,15 +24,13 @@ class Basis(enum.StrEnum):
     COMMAND = "command"
 
 
-@dataclass(frozen=True, slots=True)
-class TouchedFile:
+class TouchedFile(NamedTuple):
     #: Absolute.
     path: str
     written: bool
 
 
-@dataclass(frozen=True, slots=True)
-class Touched:
+class Touched(NamedTuple):
     """The files of one call, and what could not be told of them.
 
     ``unread`` empty means that everything was read. A call whose files are
@@ -65,7 +62,7 @@ def _absolute(path: str, cwd: str) -> str:
     return os.path.normpath(os.path.join(cwd or os.getcwd(), os.path.expanduser(path)))
 
 
-def of_patch(patch: Any, cwd: str) -> Touched:
+def of_patch(patch: Any, cwd: str, *, written: bool) -> Touched:
     """The files of a patch in the form ``apply_patch`` takes, where a line
     names each file it adds, updates, deletes or moves to."""
     marks = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
@@ -73,7 +70,7 @@ def of_patch(patch: Any, cwd: str) -> Touched:
     found = [line[len(m) :].strip() for line in lines for m in marks if line.startswith(m)]
     if not found:
         return Touched(unread=("the patch names no file",))
-    return Touched(tuple(TouchedFile(_absolute(p, cwd), True) for p in dict.fromkeys(found)))
+    return Touched(tuple(TouchedFile(_absolute(p, cwd), written) for p in dict.fromkeys(found)))
 
 
 # ---------------------------------------------------------------------------
@@ -97,8 +94,7 @@ def tree(cwd: str) -> Mapping[str, Any] | None:
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class Kept:
+class Kept(NamedTuple):
     """What the process that sees a call asked leaves for the one that sees it
     settled: the directory the command started in, which the host may not
     tell at its end, and the tree as it was. One small file for a call, in a

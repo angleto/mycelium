@@ -21,9 +21,11 @@ from agent_harness_adapters.delivery import (
     Limit,
     OutputKind,
     Over,
+    Reader,
     Receipt,
     StartCause,
     TextRule,
+    ToolKind,
     Unit,
 )
 from agent_harness_adapters.vocabulary import DeliveryCapability, HostCapability
@@ -137,22 +139,72 @@ def test_only_the_prompt_of_gemini_carries_a_text_that_passes() -> None:
     assert passing == {("gemini_cli", "BeforeAgent")}
 
 
+#: host: what each kind of tool is called there. A name the host's reference
+#: does not give is not guessed: nothing is ``delegate`` on two of them.
+TOOLS = {
+    "claude_code": {
+        ToolKind.SHELL: {"Bash"},
+        ToolKind.READ: {"Read"},
+        ToolKind.WRITE: {"Write", "Edit", "MultiEdit", "NotebookEdit"},
+        ToolKind.DELEGATE: {"Agent", "Task"},
+    },
+    "codex": {ToolKind.SHELL: {"Bash"}, ToolKind.WRITE: {"apply_patch"}},
+    "agy": {
+        ToolKind.SHELL: {"run_command"},
+        ToolKind.READ: {"read_file"},
+        ToolKind.WRITE: {"write_file", "edit_file"},
+        ToolKind.DELEGATE: {"invoke_subagent"},
+    },
+    "gemini_cli": {
+        ToolKind.SHELL: {"run_shell_command"},
+        ToolKind.READ: {"read_file"},
+        ToolKind.WRITE: {"write_file", "replace"},
+    },
+}
+
+
+@pytest.mark.parametrize("host", sorted(DECIDED))
+def test_a_kind_of_tool_has_its_names_on_each_host(host: str) -> None:
+    said = _of(host)
+    assert {k: set(said.tools_of({k})) for k in ToolKind} == {
+        k: TOOLS[host].get(k, set()) for k in ToolKind
+    }
+    # A matcher made of `other` would name every tool there is.
+    assert said.tools_of({ToolKind.OTHER}) == ()
+
+
+def test_a_start_has_as_many_copies_as_its_reader_needs() -> None:
+    session, subagent = Reader("s"), Reader("s", "a")
+    assert [_of("claude_code").copies(r) for r in (session, subagent)] == [2, 4]
+    for host in ("codex", "agy", "gemini_cli"):
+        assert [_of(host).copies(r) for r in (session, subagent)] == [1, 1], host
+
+
 def test_an_output_no_event_carries_is_not_declared() -> None:
     rule = TextRule(None, Receipt.NONE)
     event = HostEvent((EventKind.ENDING,), frozenset({END}))
     with pytest.raises(ValueError, match="refuse_call"):
-        HostDelivery({"Stop": event}, {END: rule, CALL: rule}, frozenset(), subagents=False)
+        HostDelivery(
+            events={"Stop": event},
+            outputs={END: rule, CALL: rule},
+            tools={},
+            causes=frozenset(),
+            subagents=False,
+        )
     with pytest.raises(ValueError, match="refuse_end"):
-        HostDelivery({"Stop": event}, {}, frozenset(), subagents=False)
+        HostDelivery(
+            events={"Stop": event}, outputs={}, tools={}, causes=frozenset(), subagents=False
+        )
 
 
 def test_a_host_that_only_starts_a_reader_says_the_rest_is_missing() -> None:
     """Receipts too: with nothing beside the start text to look for, the one
     output there is decides."""
     only = HostDelivery(
-        {"Start": HostEvent((EventKind.STARTED,), frozenset({START}))},
-        {START: TextRule(None, Receipt.NONE)},
-        frozenset(),
+        events={"Start": HostEvent((EventKind.STARTED,), frozenset({START}))},
+        outputs={START: TextRule(None, Receipt.NONE)},
+        tools={},
+        causes=frozenset(),
         subagents=False,
     )
     assert only.declared() == []

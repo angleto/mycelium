@@ -136,14 +136,15 @@ anything to say.
    | `prompted` | | `UserPromptSubmit` | same | `PreInvocation` | `BeforeAgent` |
    | `call_asked` | tool, arguments, call id | `PreToolUse` | same | `PreToolUse` | `BeforeTool` |
    | `calls_settled` | per call: tool, arguments, outcome, files touched | `PostToolBatch` | `PostToolUse`, one call | `PostToolUse`, one call | `AfterTool`, one call |
-   | `asked` | the facets and stacks the model names | a settled call of the kit's own command | same | same | same |
+   | `asked` | the registers, facets and stacks the model names | a settled call of the kit's own command | same | same | same |
    | `ending` | turn, or subagent; whether an end was already refused | `Stop`, `SubagentStop` | same | `Stop` | `AfterAgent` |
 
    The observer's own kinds (attention, person idle, close) stay as they are. A
    failed call is a settled call with that outcome, not another event. *Files
    touched* is a field of a settled call, computed by the adapter, not an event:
-   a second event for the same fact would be a second thing to deliver on. An
-   outcome the host does not tell is `unknown`, never `ok`. On Claude Code that
+   a second event for the same fact would be a second thing to deliver on. A call
+   also says what its tool is for (shell, read, write, delegate, or other),
+   because what is delivered cannot name the tools of four hosts. An outcome the host does not tell is `unknown`, never `ok`. On Claude Code that
    is every call of a batch: a call has its arguments and its result as text,
    and one that failed or was refused differs only in what that text says.
    Nothing decided here needs more: a command that failed may still have written
@@ -168,7 +169,9 @@ anything to say.
    asked at most once per turn, only of a reader that started, and the adapter
    holds each host's own guard against a loop. Changing a call's arguments,
    which Claude Code and agy allow, is not an output: what runs would no longer
-   be what a person or a rule approved.
+   be what a person or a rule approved. The adapter declares too how many copies
+   empty the queue at a start (decision 5), apart for a session and for a
+   subagent, since what they need differs and the limit is the host's.
 
    The sessions page says what a session lacks, and of these it is the deliverer
    that knows, not whoever reports the session. So the five new names are a
@@ -299,6 +302,10 @@ anything to say.
    own transcript, after the last compaction or among the messages it kept. Only
    the third is "delivered", in the record and in anything the kit reports.
 
+   - A reader's record may not exist yet when its start is handed over: Claude
+     Code's began 1.2 s after the hook of a session's start had run, and 0.95 s
+     after a subagent's. Such a record was read to its beginning, not to its end,
+     or the texts of the start would never be found.
    - It is looked for from the model's next message on, not before. In a session
      made for this, 26 texts of 26 were in the transcript by the following step,
      and 3 of 10 were not yet there when the next hook of the *same* step ran.

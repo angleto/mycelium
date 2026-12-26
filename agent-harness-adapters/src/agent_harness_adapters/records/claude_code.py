@@ -11,9 +11,9 @@ entries it kept."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, NamedTuple
 
-from agent_harness_adapters.delivery import Call, Event, Outcome, OutputKind
+from agent_harness_adapters.delivery import Event, HostDelivery, Outcome, OutputKind
 from agent_harness_adapters.records import (
     Arrived,
     Compacted,
@@ -39,24 +39,38 @@ _MARKS = (
 _LOOK_BACK = 4_000_000
 
 
-def news(event: Event, since: int | None, output_of: Mapping[str, OutputKind]) -> News | None:
+def news(
+    event: Event, since: int | None, delivery: HostDelivery, output_of: Mapping[str, OutputKind]
+) -> News | None:
     path = event.transcript
     if path is None:
         return None
-    reading = _Reading(path, since or 0, event, output_of)
+    reading = _Reading(path, since or 0, event, delivery, output_of)
     read_to = read_added(path, since, _MARKS, reading.tell)
     return None if read_to is None else News(read_to, tuple(reading.facts))
 
 
+class _Asked(NamedTuple):
+    tool: str
+    arguments: dict[str, Any]
+    #: Where the session was when it asked.
+    cwd: str
+
+
 class _Reading:
     def __init__(
-        self, path: str, since: int, event: Event, output_of: Mapping[str, OutputKind]
+        self,
+        path: str,
+        since: int,
+        event: Event,
+        delivery: HostDelivery,
+        output_of: Mapping[str, OutputKind],
     ) -> None:
         self.facts: list[Fact] = []
         self._path, self._since = path, since
-        self._output_of = output_of
+        self._event, self._delivery, self._output_of = event, delivery, output_of
         self._whole_session = event.reader.agent is None
-        self._asked: dict[str, tuple[str, dict[str, Any]]] = {}
+        self._asked: dict[str, _Asked] = {}
         self._answer: str | None = None
 
     def tell(self, entry: dict[str, Any]) -> None:
@@ -68,19 +82,19 @@ class _Reading:
         elif kind == "system" and entry.get("subtype") == "compact_boundary":
             self.facts.append(Compacted(self._kept(entry)))
         elif kind == "assistant":
-            self._stepped(_message(entry))
+            self._stepped(entry)
         elif kind == "user":
             for block in _blocks(_message(entry)):
                 if block.get("type") == "tool_result":
                     self._settled(block)
 
-    def _stepped(self, message: dict[str, Any]) -> None:
-        answer = str(message.get("id") or "")
+    def _stepped(self, entry: dict[str, Any]) -> None:
+        answer = str(_message(entry).get("id") or "")
         # One answer is an entry for each of its blocks.
         if answer and answer != self._answer:
             self._answer = answer
             self.facts.append(Stepped(answer))
-        self._asked.update(_asked_in(message))
+        self._asked.update(_asked_in(entry))
 
     def _settled(self, block: dict[str, Any]) -> None:
         call_id = str(block.get("tool_use_id") or "")
@@ -92,13 +106,21 @@ class _Reading:
         # An error is a call that failed or one that was refused, and only the
         # words of the result tell which.
         outcome = Outcome.UNKNOWN if block.get("is_error") is True else Outcome.OK
-        self.facts.append(Seen(Call(found[0], call_id, found[1], outcome)))
+        call = self._delivery.call(
+            found.tool,
+            call_id,
+            found.arguments,
+            outcome,
+            scope=self._event.reader.session,
+            cwd=found.cwd or self._event.cwd,
+        )
+        self.facts.append(Seen(call))
 
-    def _before(self, call_id: str) -> tuple[str, dict[str, Any]] | None:
+    def _before(self, call_id: str) -> _Asked | None:
         for line in _backwards(self._path, self._since, _LOOK_BACK):
             if call_id.encode() in line and b'"tool_use"' in line:
                 entry = parse(line)
-                found = _asked_in(_message(entry)).get(call_id) if entry is not None else None
+                found = _asked_in(entry).get(call_id) if entry is not None else None
                 if found is not None:
                     return found
         return None
@@ -129,8 +151,8 @@ def texts_of(entry: dict[str, Any], output_of: Mapping[str, OutputKind]) -> list
     return [arrived(output, t) for t in texts if isinstance(t, str)]
 
 
-def _message(entry: dict[str, Any] | None) -> dict[str, Any]:
-    message = (entry or {}).get("message")
+def _message(entry: dict[str, Any]) -> dict[str, Any]:
+    message = entry.get("message")
     return message if isinstance(message, dict) else {}
 
 
@@ -139,10 +161,11 @@ def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
-def _asked_in(message: dict[str, Any]) -> dict[str, tuple[str, dict[str, Any]]]:
+def _asked_in(entry: dict[str, Any]) -> dict[str, _Asked]:
+    cwd = str(entry.get("cwd") or "")
     return {
-        str(b.get("id")): (str(b.get("name") or ""), b["input"])
-        for b in _blocks(message)
+        str(b.get("id")): _Asked(str(b.get("name") or ""), b["input"], cwd)
+        for b in _blocks(_message(entry))
         if b.get("type") == "tool_use" and isinstance(b.get("input"), dict)
     }
 

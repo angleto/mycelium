@@ -28,7 +28,6 @@ import hashlib
 import json
 import shutil
 from collections.abc import Callable, Sequence
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,14 +38,17 @@ from agent_harness_adapters.delivery import (
     EventKind,
     HostDelivery,
     HostEvent,
+    HostTool,
     Output,
     OutputKind,
     Reader,
     Receipt,
     TextRule,
+    ToolKind,
     told,
+    with_asked,
 )
-from agent_harness_adapters.files import Kept, Touched, named, shell_call
+from agent_harness_adapters.files import Kept
 from agent_harness_adapters.vocabulary import (
     HookEvent,
     HookEventKind,
@@ -89,37 +91,22 @@ DELIVERY = HostDelivery(
         OutputKind.REFUSE_CALL: _REFUSAL,
         OutputKind.REFUSE_END: _REFUSAL,
     },
+    tools={
+        "run_command": HostTool(ToolKind.SHELL, "CommandLine"),
+        "read_file": HostTool(ToolKind.READ, "Path"),
+        "write_file": HostTool(ToolKind.WRITE, "Path"),
+        "edit_file": HostTool(ToolKind.WRITE, "Path"),
+        "invoke_subagent": HostTool(ToolKind.DELEGATE),
+    },
     # SessionStart gives no reason, and no event tells a compaction.
     causes=frozenset(),
     subagents=True,
 )
 
 
-#: The tools that open the file they name, and whether they write it.
-_FILE_TOOLS = {"read_file": False, "write_file": True, "edit_file": True}
-_SHELL = "run_command"
 #: The one reason a turn ends for of itself. At any other (the person stopped
 #: it, an error) there is no end to refuse.
 _ENDED_ITSELF = "NO_TOOL_CALL"
-
-
-def _call(payload: dict[str, Any], conversation: str, cwd: str, keep: Kept | None) -> Call:
-    given = payload.get("toolCall")
-    row = given if isinstance(given, dict) else {}
-    args = row.get("args")
-    arguments = args if isinstance(args, dict) else {}
-    tool, call_id = str(row.get("name") or ""), str(row.get("id") or "").strip() or None
-    find: Callable[[], Touched] | None = None
-    before: Callable[[], None] | None = None
-    if tool in _FILE_TOOLS:
-        find = partial(named, arguments.get("Path"), cwd, written=_FILE_TOOLS[tool])
-    elif tool == _SHELL:
-        # A call may have no id: what it was asked with names it then, which
-        # is enough within one conversation, whose calls run in order.
-        what = call_id or json.dumps(arguments, sort_keys=True, default=str)
-        key = f"{conversation}/{what}"
-        find, before = shell_call(arguments.get("CommandLine"), cwd, key, keep)
-    return Call(tool, call_id, arguments, find_files=find, keep_before=before)
 
 
 def _infer_event_name(payload: dict[str, Any]) -> str:
@@ -378,7 +365,18 @@ class AgyHost:
                 kind, said = EventKind.CALLS_SETTLED, None
         calls: tuple[Call, ...] = ()
         if name in ("PreToolUse", "PostToolUse"):
-            calls = (_call(payload, conversation, cwd, keep),)
+            asked = payload.get("toolCall")
+            row = asked if isinstance(asked, dict) else {}
+            calls = (
+                DELIVERY.call(
+                    str(row.get("name") or ""),
+                    str(row.get("id") or "").strip() or None,
+                    row.get("args"),
+                    scope=conversation,
+                    cwd=cwd,
+                    keep=keep,
+                ),
+            )
         refused = name == "Stop" and payload.get("continuationActive") is True
         itself = str(payload.get("terminationReason") or _ENDED_ITSELF) == _ENDED_ITSELF
         event = Event(
@@ -393,13 +391,7 @@ class AgyHost:
             calls=calls,
             already_refused=refused,
         )
-        commands = [c.arguments.get("CommandLine") for c in calls if c.tool == _SHELL]
-        if kind is not EventKind.CALLS_SETTLED or not commands:
-            return (event,)
-        # Deferred import: only a step with a shell command can hold the kit's.
-        from agent_harness_adapters.kit import with_asked
-
-        return with_asked(event, commands)
+        return with_asked(event)
 
     def answer(self, event: Event, outputs: Sequence[Output]) -> dict[str, Any] | None:
         """In the form agy takes it: one key it does not know, and the whole
@@ -420,7 +412,7 @@ class AgyHost:
         # and is not known to have arrived.
         from agent_harness_adapters.records import agy
 
-        return agy.news(event, since)
+        return agy.news(event, since, DELIVERY)
 
     def live_sessions(self) -> list[LiveSession]:
         return []

@@ -30,9 +30,10 @@ from agent_harness_adapters.delivery import (
     OutputKind,
     Reader,
     StartCause,
+    ToolKind,
 )
 from agent_harness_adapters.files import Basis, Kept, TouchedFile
-from agent_harness_adapters.kit import asked
+from agent_harness_adapters.kit import Named, asked
 from agent_harness_adapters.records import Arrived, Compacted, News, Seen, Stepped, digest
 
 RECORDED = Path(__file__).parent / "recorded"
@@ -214,6 +215,31 @@ def test_each_hosts_file_tools(
     (call,) = event.calls
     assert [(f.path, f.written) for f in call.files.files] == files
     assert call.files.unread == ()
+
+
+def test_a_call_of_the_record_is_read_from_where_it_was_asked(tmp_path: Path) -> None:
+    call = {"type": "tool_use", "id": "t", "name": "Read", "input": {"file_path": "a.py"}}
+    entries = [
+        {"type": "assistant", "cwd": "/w/there", "message": {"id": "m", "content": [call]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t"}]}},
+    ]
+    path = tmp_path / "t.jsonl"
+    path.write_text("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in entries))
+    (seen,) = [f for f in _read("claude_code", path, 0).facts if isinstance(f, Seen)]
+    assert seen.call.files.files == (TouchedFile("/w/there/a.py", False),)
+
+
+def test_every_host_says_what_its_tools_are_for() -> None:
+    payload = {"hook_event_name": "PreToolUse", "session_id": "s", "tool_name": "Grep"}
+    assert _host("claude_code").events(payload)[0].calls[0].kind is ToolKind.OTHER
+    batch = next(p for p in _payloads() if p["hook_event_name"] == "PostToolBatch")
+    calls = _host("claude_code").events(batch)[0].calls
+    assert [c.kind for c in calls] == [ToolKind.READ, ToolKind.SHELL, ToolKind.WRITE]
+    assert [c.command for c in calls] == [None, "cat nofile; exit 3", None]
+    agy = _event(
+        "agy", "PreToolUse", toolCall={"name": "run_command", "args": {"CommandLine": "l"}}
+    )
+    assert (agy.calls[0].kind, agy.calls[0].command) == (ToolKind.SHELL, "l")
 
 
 def test_a_file_tool_with_no_path_says_so() -> None:
@@ -426,23 +452,26 @@ def test_gemini_says_a_compaction_before_it_and_a_call_that_failed() -> None:
 @pytest.mark.parametrize(
     ("command", "parts"),
     [
-        ("mycelium methods ask --facets a,b --stacks c", (("a", "b"), ("c",))),
-        ("/opt/bin/mycelium methods ask --facets=a --facets 'b, a'", (("a", "b"), ())),
-        ("cd x && A=1 mycelium methods ask --stacks c | cat", ((), ("c",))),
-        ("true # not this\nmycelium methods ask --facets a", (("a",), ())),
-        ("mycelium methods ask", ((), ())),
+        ("mycelium methods ask --facets a,b --stacks c", Named((), ("a", "b"), ("c",))),
+        ("/opt/bin/mycelium methods ask --facets=a --facets 'b, a'", Named((), ("a", "b"))),
+        ("cd x && A=1 mycelium methods ask --registers c | cat", Named(("c",))),
+        ("true # not this\nmycelium methods ask --facets a", Named((), ("a",))),
+        ("mycelium methods ask", Named()),
         ("echo mycelium methods ask --facets a", None),
         ("# mycelium methods ask --facets a", None),
         ("mycelium methods list", None),
         ("mycelium methods ask --facets 'a", None),
         ("mycelium-other methods ask", None),
-        (None, None),
     ],
 )
-def test_the_kits_command_is_found_where_it_runs(
-    command: str | None, parts: tuple[tuple[str, ...], tuple[str, ...]] | None
-) -> None:
-    assert asked(command) == parts
+def test_the_kits_command_is_found_where_it_runs(command: str, parts: Named | None) -> None:
+    assert asked([command]) == parts
+
+
+def test_two_of_the_kits_commands_in_a_step_ask_for_both() -> None:
+    both = ["mycelium methods ask --facets a", "ls", "mycelium methods ask --facets b,a --stacks c"]
+    assert asked(both) == Named((), ("a", "b"), ("c",))
+    assert asked([]) is None
 
 
 @pytest.mark.parametrize(
@@ -475,12 +504,12 @@ def test_the_kits_command_is_found_where_it_runs(
 def test_a_settled_call_of_the_kit_is_two_events_of_one_reader(
     host: str, name: str, payload: dict[str, Any]
 ) -> None:
-    command = "mycelium methods ask --facets a --stacks c"
+    command = "mycelium methods ask --registers r --facets a --stacks c"
     body = json.loads(json.dumps(payload).replace("{}", command))
     body |= {"hook_event_name": name, "session_id": "s", "conversationId": "s", "cwd": "/w"}
     settled, ask = _host(host).events(body, named_event=name)
     assert (settled.kind, ask.kind) == (EventKind.CALLS_SETTLED, EventKind.ASKED)
-    assert (ask.facets, ask.stacks, ask.calls) == (("a",), ("c",), ())
+    assert (ask.registers, ask.facets, ask.stacks, ask.calls) == (("r",), ("a",), ("c",), ())
     assert (ask.reader, ask.carries) == (settled.reader, settled.carries)
     # Asked and not run yet, it asks for nothing.
     if host != "claude_code":
@@ -525,6 +554,12 @@ def test_the_recorded_transcript_says_what_arrived() -> None:
     ]
     answers = [f.message for f in news.facts if isinstance(f, Stepped)]
     assert len(answers) == len(set(answers)) == 6, "one for each answer, not for each block"
+    # A run that was stopped finds there what its calls touched, as it would
+    # have found it in the payload it lost.
+    touched = [f.call.files for f in news.facts if isinstance(f, Seen)]
+    assert touched[0].files == (TouchedFile("/work/project/a.py", False),)
+    assert touched[2].files == (TouchedFile("/work/project/c.txt", True),)
+    assert touched[1].unread and touched[3].unread
     # A text is in the record before the answer that had it in its context.
     kinds = [type(f).__name__ for f in news.facts]
     assert kinds.index("Arrived") < kinds.index("Stepped")
@@ -585,8 +620,24 @@ def test_a_line_still_being_written_waits_and_another_file_is_not_news(tmp_path:
     size = path.stat().st_size
     assert _read("claude_code", path, None) == News(size)
     assert _read("claude_code", path, size + 1) == News(size), "a shorter file is another one"
-    gone = Event(EventKind.PROMPTED, "claude_code", "x", Reader("s"), "", transcript="/no/such")
-    assert _host("claude_code").news(gone, 0) is None
+    unreadable = Event(EventKind.PROMPTED, "claude_code", "x", Reader("s"), "", transcript="/")
+    assert _host("claude_code").news(unreadable, 0) is None
+
+
+@pytest.mark.parametrize("host", ["claude_code", "agy"])
+def test_a_record_that_has_not_begun_was_read_to_its_start(host: str, tmp_path: Path) -> None:
+    """The real client begins a session's file after the hooks of its start:
+    1.2 seconds after, in the recorded run. What they handed over is the first
+    thing in it, so whoever asked before has to be told to read from there."""
+    path = tmp_path / "t.jsonl"
+    before = _read(host, path, None)
+    assert before == _read(host, path, 0) == News(0)
+    if host == "claude_code":
+        path.write_bytes((RECORDED / "claude_code_2_1_358_session.jsonl").read_bytes())
+        found = {
+            f.sha256 for f in _read(host, path, before.read_to).facts if isinstance(f, Arrived)
+        }
+        assert digest("TEXT-START main") in found
 
 
 def test_a_compaction_says_which_texts_it_kept(tmp_path: Path) -> None:
@@ -659,6 +710,9 @@ def test_agys_record_gives_back_the_text_without_its_wrapper(tmp_path: Path) -> 
         ("run_command", {"CommandLine": "b"}, Outcome.FAILED),
         ("read_file", {"Path": "/w/x"}, Outcome.UNKNOWN),
     ]
+    assert [f.call.files.files for f in facts if isinstance(f, Seen)][2] == (
+        TouchedFile("/w/x", False),
+    )
 
 
 def test_a_host_whose_record_is_not_known_has_no_news(tmp_path: Path) -> None:
