@@ -157,3 +157,25 @@ paths = [
 ]
 regexTarget = "secret"
 regexes = ['''^wh-secret-1234$''']
+
+[[allowlists]]
+# Inspected on 2026-12-26 (task 32f751d7, commit 97643a41): the password of a
+# person the browser test signs up on its own throwaway server. The commit is
+# named by the check that closed its task and is not rewritten, so only an
+# allowlist clears the scan of the history. Another value in the same file is
+# reported again.
+description = "Made-up password of the possession browser test"
+condition = "AND"
+paths = ['''^web/e2e/possession\.spec\.ts$''']
+regexTarget = "secret"
+regexes = ['''^E2eOwnerPw12345$''']
+
+[[allowlists]]
+# Inspected on 2026-12-26 (task f5a8f50a, commit d3182cdf): what the test types
+# in the password field of the sign-up page, sent to nobody. For the rest, as
+# the one above.
+description = "Made-up password of the sign-up page test"
+condition = "AND"
+paths = ['''^web/src/routes/RegisterRoute\.test\.tsx$''']
+regexTarget = "secret"
+regexes = ['''^pw-strong-123$''']
