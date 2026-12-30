@@ -12,7 +12,10 @@ from mycelium_core.services.rbac import ensure_role
 
 
 def test_render_basic_and_params() -> None:
-    assert render(MessageCode.AUTH_INVALID_TOTP) == "Invalid authentication code"
+    assert (
+        render(MessageCode.AUTH_INVALID_TOTP)
+        == "Invalid authentication code. Each code works once: use the next one"
+    )
     assert (
         render(
             MessageCode.RBAC_ROLE_INSUFFICIENT,
