@@ -167,7 +167,12 @@ async def get_task(
 
 
 async def _hold_at_version(
-    session: AsyncSession, *, org_id: uuid.UUID, task_id: uuid.UUID, expected_version: int
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    expected_version: int,
+    also_hold: uuid.UUID | None = None,
 ) -> Task:
     """The task at ``expected_version``, its row held until the transaction
     ends; the stale-version conflict if it has moved on.
@@ -180,17 +185,33 @@ async def _hold_at_version(
     link being written on the task is not in its way), and it is taken
     before the lease's, in the order ``task_leases`` takes the two.
 
+    When ``also_hold`` names another task (a duplicate close's target), both
+    rows are locked upfront in ``ORDER BY Task.id`` order so concurrent closes
+    in a cycle cannot deadlock after holding only ``task_id`` before
+    ``task_leases._close_evidence`` reads the target.
+
     The row, not the instance the session may hold: a session that read the
     task before somebody else's write compared the version it remembered,
     which refuses the version the caller was just given and lets the stale
     one through."""
-    stmt = (
-        select(Task)
-        .where(Task.id == task_id)
-        .with_for_update(of=Task, key_share=True)
-        .execution_options(populate_existing=True)
-    )
-    task = (await session.execute(stmt)).scalar_one_or_none()
+    if also_hold is not None and also_hold != task_id:
+        stmt = (
+            select(Task)
+            .where(Task.id.in_((task_id, also_hold)))
+            .order_by(Task.id)
+            .with_for_update(of=Task, key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        rows = (await session.execute(stmt)).scalars().all()
+        task = next((r for r in rows if r.id == task_id), None)
+    else:
+        stmt = (
+            select(Task)
+            .where(Task.id == task_id)
+            .with_for_update(of=Task, key_share=True)
+            .execution_options(populate_existing=True)
+        )
+        task = (await session.execute(stmt)).scalar_one_or_none()
     if task is None or task.deleted_at is not None:
         raise NotFoundError(MessageCode.TASK_NOT_FOUND)
     if task.version != expected_version:
@@ -1688,7 +1709,11 @@ async def set_state(
     # state the task is no longer in, and "not allowed from here" or "take
     # it first" would be true of a move nobody asked for (task cb21b16d).
     task = await _hold_at_version(
-        session, org_id=org_id, task_id=task_id, expected_version=expected_version
+        session,
+        org_id=org_id,
+        task_id=task_id,
+        expected_version=expected_version,
+        also_hold=duplicate_of,
     )
     if not _lease_checked:
         await _leases.assert_may_move(

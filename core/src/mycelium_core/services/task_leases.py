@@ -1485,11 +1485,15 @@ async def _close_evidence(
         # the one order every such pair of closes agrees on, so the second
         # waits for the first rather than the two deadlocking; it then reads
         # the original as the first left it.
+        # Taken in the order of their ids (also held upfront by
+        # ``tasks.set_state``), with FOR NO KEY UPDATE to match
+        # ``_hold_at_version`` and avoid lock upgrades against concurrent
+        # FOR KEY SHARE foreign-key checks.
         await session.execute(
             select(Task.id)
             .where(Task.id.in_((task_id, duplicate_of)))
             .order_by(Task.id)
-            .with_for_update(of=Task)
+            .with_for_update(of=Task, key_share=True)
         )
         found = (
             await session.execute(
