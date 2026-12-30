@@ -32,6 +32,7 @@ from test_verify_ef7d062d_attacks import _Mailbox  # type: ignore[import-not-fou
 from test_verify_ef7d062d_r2_attacks import _EchoLLM  # type: ignore[import-not-found]
 
 from mycelium_api.main import app
+from mycelium_core.db import admin_session
 from mycelium_core.models.email import EmailResponderJob
 from mycelium_core.models.memory_blob import MemoryBlob, Reach
 from mycelium_core.models.memory_exposure import (
@@ -42,8 +43,8 @@ from mycelium_core.models.memory_exposure import (
 )
 from mycelium_core.models.note import NoteKind
 from mycelium_core.models.task_lease import TaskLease
+from mycelium_core.models.user import User
 from mycelium_core.models.verification import FailureCause
-from mycelium_core.security import create_access_token
 from mycelium_core.services import annotations as annotations_svc
 from mycelium_core.services import (
     assistant,
@@ -55,6 +56,7 @@ from mycelium_core.services import (
     taxonomy,
     work_handoff,
 )
+from mycelium_core.services import auth as auth_svc
 from mycelium_core.services import email as email_svc
 from mycelium_core.services import memory as memory_svc
 from mycelium_core.services import notes as notes_svc
@@ -179,8 +181,10 @@ def _as_agent(shelf: _Shelf) -> Iterator[None]:
 
 @asynccontextmanager
 async def _rest(shelf: _Shelf, worker: uuid.UUID | None = None) -> AsyncIterator[AsyncClient]:
+    async with admin_session() as s:
+        pair = await auth_svc._issue_login_pair(s, user=await s.get_one(User, shelf.o.user))
     head = {
-        "Authorization": f"Bearer {create_access_token(user_id=str(shelf.o.user))}",
+        "Authorization": f"Bearer {pair.access_token}",
         "X-Workspace-Id": str(shelf.o.org),
     } | ({"X-Mycelium-Worker": str(worker)} if worker else {})
     async with AsyncClient(

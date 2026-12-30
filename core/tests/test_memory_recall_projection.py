@@ -37,9 +37,11 @@ from mycelium_core.models.agent_token import AgentToken
 from mycelium_core.models.ai_assistant import AiAssistant
 from mycelium_core.models.memory_blob import Reach
 from mycelium_core.models.tag import TagKind
+from mycelium_core.models.user import User
+from mycelium_core.services import auth as auth_svc
 from mycelium_core.services import identities, taxonomy
 from mycelium_core.services import memory as memory_svc
-from mycelium_core.services.auth import create_access_token, signup
+from mycelium_core.services.auth import signup
 from mycelium_mcp.server import _PRINCIPAL, memory_get_blob, whoami
 from mycelium_mcp.tools_memory import TOOLS as MEMORY_TOOLS
 
@@ -333,7 +335,10 @@ async def test_mcp_rest_and_cli_return_identical_compact_projection(
     assert mcp_compact == whoami_entries
 
     # 2. REST GET /memory/recall (compact and include_tags=true).
-    jwt_token = create_access_token(user_id=str(user))
+    async with admin_session() as s:
+        jwt_token = (
+            await auth_svc._issue_login_pair(s, user=await s.get_one(User, user))
+        ).access_token
     headers = {"Authorization": f"Bearer {jwt_token}", "X-Workspace-Id": str(org)}
     async with AsyncClient(transport=ASGITransport(app=fastapi_app), base_url="http://test") as c:
         r_compact = await c.get("/memory/recall", headers=headers)
