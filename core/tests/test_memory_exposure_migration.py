@@ -5,7 +5,9 @@ new pods arrive, and the way back leaves nothing that version cannot read.
 
 from __future__ import annotations
 
+import datetime as dt
 import uuid
+from decimal import Decimal
 from pathlib import Path
 
 import sqlalchemy as sa
@@ -27,6 +29,11 @@ def test_the_counters_stay_and_the_way_back_leaves_no_citation_of_a_memory(
     cfg = Config(CFG)
     engine = sa.create_engine(own_migrated_database)
     org, blob, note, source = (uuid.uuid4() for _ in range(4))
+    seen_at = dt.datetime(2026, 12, 20, 12, 34, 56, tzinfo=dt.UTC)
+    expected_counters = (7, Decimal("1.500000"), seen_at, "cold")
+    select_counters = sa.text(
+        "SELECT access_count, access_score, last_accessed_at, tier FROM memory_blobs WHERE id = :b"
+    )
     try:
         command.downgrade(cfg, BEFORE)
         assert _columns(engine) >= _COUNTERS
@@ -34,13 +41,23 @@ def test_the_counters_stay_and_the_way_back_leaves_no_citation_of_a_memory(
             c.execute(sa.text("SET LOCAL session_replication_role = replica"))
             c.execute(
                 sa.text(
-                    "INSERT INTO memory_blobs (id, org_id, namespace, text, access_count, tier)"
-                    " VALUES (:id, :org, 'note', 'x', 7, 'cold')"
+                    "INSERT INTO memory_blobs (id, org_id, namespace, text, access_count,"
+                    " access_score, last_accessed_at, tier)"
+                    " VALUES (:id, :org, 'note', 'x', :count, :score, :seen, :tier)"
                 ),
-                {"id": blob, "org": org},
+                {
+                    "id": blob,
+                    "org": org,
+                    "count": expected_counters[0],
+                    "score": expected_counters[1],
+                    "seen": expected_counters[2],
+                    "tier": expected_counters[3],
+                },
             )
         command.upgrade(cfg, "0139")
         assert _columns(engine) >= _COUNTERS
+        with engine.connect() as c:
+            assert tuple(c.execute(select_counters, {"b": blob}).one()) == expected_counters
         with engine.begin() as c:
             c.execute(sa.text("SET LOCAL session_replication_role = replica"))
             c.execute(
@@ -75,7 +92,10 @@ def test_the_counters_stay_and_the_way_back_leaves_no_citation_of_a_memory(
                 {"s": source},
             ).all()
             counted = c.execute(
-                sa.text("SELECT text, access_count, tier FROM memory_blobs WHERE id = :b"),
+                sa.text(
+                    "SELECT text, access_count, access_score, last_accessed_at, tier"
+                    " FROM memory_blobs WHERE id = :b"
+                ),
                 {"b": blob},
             ).one()
         assert "memory_exposure" not in sa.inspect(engine).get_table_names()
@@ -83,6 +103,10 @@ def test_the_counters_stay_and_the_way_back_leaves_no_citation_of_a_memory(
             ("dangling", None, None),
             ("resolved", "note", note),
         ]
-        assert tuple(counted) == ("x", 7, "cold")
+        assert tuple(counted) == ("x", *expected_counters)
+        command.upgrade(cfg, "0139")
+        assert _columns(engine) >= _COUNTERS
+        with engine.connect() as c:
+            assert tuple(c.execute(select_counters, {"b": blob}).one()) == expected_counters
     finally:
         engine.dispose()
