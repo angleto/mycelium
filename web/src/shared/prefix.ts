@@ -100,7 +100,7 @@ export function parsePrefixQuery(raw: string): ParsedPrefixQuery | null {
   const km = /^(task|note|memory):(.*)$/.exec(s)
   if (km) {
     kind = km[1] as LookupKind
-    s = km[2]
+    s = km[2] ?? ''
   }
   if (!HEX_PREFIX_RE.test(s)) return null
   return { prefix: s, kind }
