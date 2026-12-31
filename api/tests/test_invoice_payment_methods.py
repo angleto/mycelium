@@ -363,7 +363,8 @@ async def test_pdf_locale_en_xml_stays_italian() -> None:
         assert pdf.content[:4] == b"%PDF"
         # The XML preview is unaffected by locale -> Italian wording.
         xml = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
-        assert "Operazione effettuata in regime forfettario" in xml
+        assert "Operazione effettuata in regime forfetario" in xml
+        assert "D.Lgs. 19 giugno 2026, n. 117" in xml
 
 
 def test_invoice_pdf_labels_cover_all_supported_locales() -> None:

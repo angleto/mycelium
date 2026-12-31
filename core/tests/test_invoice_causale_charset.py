@@ -20,6 +20,7 @@ from mycelium_core.models.invoice import DocumentType, Invoice, InvoiceLine, Iss
 from mycelium_core.services.invoice_format import (
     FORFETTARIO_CAUSALE,
     _build_xml,
+    extract_emitted_causali,
     fatturapa_text,
     is_forfettario_causale,
 )
@@ -33,13 +34,14 @@ STRIPE_LINE = "1 \u00d7 Starter (at \u20ac50.00 / month)"
 STRIPE_LINE_EMITTED = "1 \u00d7 Starter (at EUR50.00 / month)"
 
 
-def _issuer(regime: str = "RF01") -> IssuerProfile:
+def _issuer(regime: str = "RF01", statutory_causali: list[str] | None = None) -> IssuerProfile:
     return IssuerProfile(
         country_code="IT",
         vat_number="01234567890",
         tax_code=None,
         legal_name="Acme Srl",
         tax_regime=regime,
+        statutory_causali=statutory_causali,
         address="Via Roma 1",
         postal_code="00100",
         city="Roma",
@@ -71,6 +73,7 @@ def _xml(
     notes: str | None = None,
     description: str = "consulting",
     client_name: str = "Client SpA",
+    statutory_causali: list[str] | None = None,
 ) -> str:
     invoice = Invoice(
         document_type=DocumentType.TD01,
@@ -97,7 +100,7 @@ def _xml(
     )
     return _build_xml(
         invoice,
-        _issuer(regime),
+        _issuer(regime, statutory_causali=statutory_causali),
         _client(client_name),
         [line],
         "202600001",
@@ -182,10 +185,61 @@ def test_forfettario_invoice_carrying_the_dicitura_emits_exactly_one_causale() -
 
 def test_forfettario_invoice_with_its_own_causale_keeps_the_statutory_one_too() -> None:
     """The fix. Causale is maxOccurs="unbounded", so an operator-written causale
-    no longer displaces the L.190/2014 dicitura from the document."""
-    xml = _xml(regime="RF19", purpose="Acconto contratto 2026")
-    assert _causali(xml) == ["Acconto contratto 2026", FORFETTARIO_CAUSALE]
+    no longer displaces the statutory D.Lgs. 117/2026 dicitura from the document."""
+    xml = _xml(regime="RF19", purpose="Acconto contratto 2027")
+    assert _causali(xml) == ["Acconto contratto 2027", FORFETTARIO_CAUSALE]
     assert validate_fatturapa(xml) == []
+
+
+def test_default_forfettario_causale_references_dlgs_117_2026() -> None:
+    assert "D.Lgs. 19 giugno 2026, n. 117" in FORFETTARIO_CAUSALE
+    assert "232-243" in FORFETTARIO_CAUSALE
+    assert "234" in FORFETTARIO_CAUSALE
+    assert "190/2014" not in FORFETTARIO_CAUSALE
+    assert len(FORFETTARIO_CAUSALE) <= 200
+
+
+def test_custom_multiple_statutory_causali_are_additive_and_xsd_valid() -> None:
+    iva = (
+        "Operazione effettuata senza applicazione dell'IVA ai sensi "
+        "dell'art. 234, comma 1, lett. a), D.Lgs. 117/2026 (regime forfetario)."
+    )
+    ritenuta = (
+        "Compenso non soggetto a ritenuta d'acconto ai sensi dell'art. 235, "
+        "comma 4, del D.Lgs. 19 giugno 2026, n. 117, in quanto relativo a "
+        "reddito soggetto a imposta sostitutiva."
+    )
+    xml = _xml(
+        regime="RF19",
+        purpose="Consulenza gennaio 2027",
+        statutory_causali=[iva, ritenuta],
+    )
+    assert _causali(xml) == ["Consulenza gennaio 2027", iva, ritenuta]
+    assert validate_fatturapa(xml) == []
+
+    # Duplicate detection ignores trailing whitespace and typographic apostrophes.
+    xml_dedup = _xml(
+        regime="RF19",
+        purpose=iva.replace("'", "\u2019") + "  ",
+        statutory_causali=[iva, ritenuta],
+    )
+    assert _causali(xml_dedup) == [iva + "  ", ritenuta]
+    assert validate_fatturapa(xml_dedup) == []
+
+
+def test_ordinary_issuer_can_configure_explicit_statutory_causali() -> None:
+    custom = "Operazione fuori campo IVA ai sensi art. 7-ter DPR 633/72"
+    xml = _xml(regime="RF01", purpose="Servizi UE", statutory_causali=[custom])
+    assert _causali(xml) == ["Servizi UE", custom]
+    assert validate_fatturapa(xml) == []
+
+
+def test_extract_emitted_causali_reads_frozen_xml_and_rejects_invalid() -> None:
+    xml = _xml(regime="RF19", purpose="Acconto", notes="Nota libera")
+    assert extract_emitted_causali(xml) == ["Acconto", "Nota libera", FORFETTARIO_CAUSALE]
+    assert extract_emitted_causali(None) is None
+    assert extract_emitted_causali("") is None
+    assert extract_emitted_causali("<broken") is None
 
 
 def test_the_dicitura_is_not_duplicated_by_stray_whitespace_or_typography() -> None:

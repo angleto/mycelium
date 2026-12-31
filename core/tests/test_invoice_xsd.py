@@ -368,6 +368,9 @@ def _forfettario_xml(riferimento: str | None = None) -> str:
 
 
 def test_forfettario_emits_default_riferimento_normativo() -> None:
+    assert "117/2026" in FORFETTARIO_RIFERIMENTO_NORMATIVO
+    assert "190/2014" not in FORFETTARIO_RIFERIMENTO_NORMATIVO
+    assert len(FORFETTARIO_RIFERIMENTO_NORMATIVO) <= 100
     xml = _forfettario_xml()
     assert validate_fatturapa(xml) == []
     assert (

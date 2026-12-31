@@ -20,12 +20,21 @@ from mycelium_core.models.invoice import (
     InvoiceLineAltriDati,
     IssuerProfile,
 )
-from mycelium_core.services.invoice_format import Totals
+from mycelium_core.services.invoice_format import (
+    BOLLO_DICITURA,
+    FORFETTARIO_CAUSALE,
+    Totals,
+    _build_xml,
+    is_default_bollo_dicitura,
+    is_forfettario_causale,
+)
 from mycelium_core.services.invoice_pdf import (
+    _FORFETTARIO_GLOSS,
     _addr,
     _altri_dati_table,
     _it_money,
     _it_unit_price,
+    _resolve_pdf_causali,
     build_pdf,
 )
 
@@ -342,3 +351,64 @@ def test_unit_price_prints_stored_precision_only_when_it_matters() -> None:
     # are enough: the default invoice's bytes are untouched.
     for v in ("0.00", "9.99", "1234.50", "-7.25"):
         assert _it_unit_price(Decimal(v)) == _it_money(Decimal(v))
+
+
+def test_forfettario_glosses_reference_dlgs_117_2026() -> None:
+    assert set(_FORFETTARIO_GLOSS) == {"en", "de", "fr", "es"}
+    for loc, gloss in _FORFETTARIO_GLOSS.items():
+        assert "117/2026" in gloss, loc
+        assert "190/2014" not in gloss, loc
+
+
+def test_resolve_pdf_causali_draft_uses_issuer_configured_wordings() -> None:
+    inv, _, _, _ = _doc()
+    inv.purpose = "Consulenza"
+    custom_a = "Dicitura IVA personalizzata"
+    custom_b = "Dicitura ritenuta personalizzata"
+    issuer = _issuer(statutory_causali=[custom_a, custom_b])
+    assert _resolve_pdf_causali(inv, issuer) == ["Consulenza", custom_a, custom_b]
+    # Custom wording never triggers the built-in D.Lgs. 117/2026 gloss.
+    assert not is_forfettario_causale(custom_a)
+    assert not is_default_bollo_dicitura("Bollo personalizzato")
+    assert is_default_bollo_dicitura(BOLLO_DICITURA)
+
+
+def test_resolve_pdf_causali_emitted_invoice_keeps_frozen_xml_wording() -> None:
+    inv, client, lines, _ = _doc()
+    inv.purpose = "Acconto 2026"
+    inv.notes = "Nota cortesia"
+    old_wording = "Operazione effettuata in regime forfettario ex L. 190/2014"
+    old_issuer = _issuer(statutory_causali=[old_wording])
+    inv.xml = _build_xml(
+        inv,
+        old_issuer,
+        client,
+        lines,
+        "202600001",
+        document_date=dt.date(2026, 12, 30),
+    )
+    # After emission, the issuer updates to 2027 D.Lgs. 117/2026 wordings.
+    updated_issuer = _issuer(statutory_causali=[FORFETTARIO_CAUSALE])
+    # Notes are stripped because build_pdf renders invoice.notes separately.
+    assert _resolve_pdf_causali(inv, updated_issuer) == ["Acconto 2026", old_wording]
+
+
+def test_build_pdf_escapes_custom_wordings_and_stamp_duty_note() -> None:
+    inv, client, lines, totals = _doc()
+    client.invoice_language = "en"
+    issuer = _issuer(
+        statutory_causali=["Dicitura <custom> & test"],
+        stamp_duty_wording="Bollo <custom> & nota",
+    )
+    pdf = build_pdf(
+        inv,
+        issuer,
+        client,
+        lines,
+        totals,
+        number="A-1",
+        is_draft=False,
+        logo=None,
+        document_date=dt.date(2027, 1, 5),
+    )
+    assert pdf[:4] == b"%PDF" and len(pdf) > 1000

@@ -2,12 +2,13 @@
 document: the legal document is the FatturaPA XML transited via SdI).
 
 Pure-Python (reportlab built-in fonts only, no external font files).
-The forfettario diciture (L.190/2014 purpose, and the virtual-stamp
-note when stamp_duty applies) are printed verbatim in Italian and followed
-by a parenthetical English-language description when the client's
-locale is non-Italian: the legal value is in the original wording,
-the parenthetical is descriptive only, mirroring how AdE itself
-prints bilingual invoices for foreign cessionari.
+The statutory diciture (D.Lgs. 117/2026 default or issuer-configured entries,
+and the virtual-stamp note when stamp_duty applies) are printed verbatim in
+Italian and followed by a parenthetical foreign-language description when the
+client's locale is non-Italian and the wording matches the built-in default:
+the legal value is in the original wording, the parenthetical is descriptive
+only, mirroring how AdE itself prints bilingual invoices for foreign
+cessionari.
 
 The locale is the client's ``invoice_language`` (BCP47 tag); NULL
 means ``it``. The FatturaPA XML is never translated (the legal
@@ -48,14 +49,17 @@ from mycelium_core.models.invoice import (
 from mycelium_core.services.date_format import format_date
 from mycelium_core.services.image_validation import image_is_decodable as logo_is_decodable
 from mycelium_core.services.invoice_format import (
-    BOLLO_DICITURA,
-    FORFETTARIO_CAUSALE,
     Totals,
     _amount8,
-    _is_forfettario,
     _line_total,
     _q2,
     _q4,
+    effective_stamp_duty_wording,
+    effective_statutory_causali,
+    extract_emitted_causali,
+    fatturapa_text,
+    has_causale,
+    is_default_bollo_dicitura,
     is_forfettario_causale,
 )
 from mycelium_core.services.payment_methods import (
@@ -256,18 +260,22 @@ _LABELS: dict[str, dict[str, str]] = {
 # text appears between parentheses below it. NOT a legal translation,
 # only a courtesy explanation for the foreign reader.
 _FORFETTARIO_GLOSS: dict[str, str] = {
-    "en": ("Operation under Italian VAT-exempt forfettario regime, Law 190/2014, art. 1 §§ 54-89"),
+    "en": (
+        "Operation under Italian VAT-exempt forfettario regime, "
+        "Legislative Decree 117/2026, arts. 232-243 and art. 234(1)(a)"
+    ),
     "de": (
         "Vorgang im italienischen Pauschalsteuerregime (Forfettario), "
-        "Gesetz Nr. 190/2014 Art. 1 §§ 54-89, von der italienischen MwSt. befreit"
+        "GvD Nr. 117/2026 Art. 232-243 und Art. 234 Abs. 1 Buchst. a, "
+        "von der italienischen MwSt. befreit"
     ),
     "fr": (
         "Opération sous régime forfaitaire italien d'exonération de TVA, "
-        "Loi 190/2014 art. 1 §§ 54-89"
+        "Décret législatif 117/2026, art. 232-243 et art. 234 al. 1 let. a"
     ),
     "es": (
         "Operación bajo régimen forfetario italiano de exención de IVA, "
-        "Ley 190/2014 art. 1 §§ 54-89"
+        "Decreto Legislativo 117/2026, arts. 232-243 y art. 234 apdo. 1 letra a"
     ),
 }
 
@@ -280,6 +288,41 @@ _BOLLO_GLOSS: dict[str, str] = {
         "Decreto MEF de 17 junio 2014, art. 6"
     ),
 }
+
+
+def _resolve_pdf_causali(invoice: Invoice, issuer: IssuerProfile | None) -> list[str]:
+    """Causale lines to print on the courtesy PDF.
+
+    For an already-emitted invoice carrying frozen ``invoice.xml``, read the
+    emitted ``<Causale>`` elements verbatim (stripping the ``invoice.notes``
+    chunks that the XML serializer appends and ``build_pdf`` renders in their
+    own block below), so updating the issuer profile never rewrites the wording
+    of a document issued earlier. For drafts (no XML yet), mirror
+    ``invoice_format._build_xml`` by appending every effective statutory
+    causale that is not already present.
+    """
+    emitted = extract_emitted_causali(invoice.xml)
+    if emitted is not None:
+        if invoice.notes:
+            norm_notes = fatturapa_text(invoice.notes)
+            note_chunks = [norm_notes[i : i + 200] for i in range(0, len(norm_notes), 200)]
+            if note_chunks:
+                n = len(note_chunks)
+                offset = (
+                    1
+                    if emitted
+                    and invoice.purpose
+                    and emitted[0] == fatturapa_text(invoice.purpose)[:200]
+                    else 0
+                )
+                if emitted[offset : offset + n] == note_chunks:
+                    return emitted[:offset] + emitted[offset + n :]
+        return emitted
+    causali = [invoice.purpose] if invoice.purpose else []
+    for statutory in effective_statutory_causali(issuer):
+        if not has_causale(causali, statutory):
+            causali.append(statutory)
+    return causali
 
 
 def _locale(client: ClientProfile | None) -> str:
@@ -631,7 +674,6 @@ def build_pdf(
     right = ParagraphStyle("right", parent=base, alignment=2)
     flow: list[object] = []
 
-    is_forf = _is_forfettario(issuer)
     # ``number`` (the would-be code, e.g. "EXAMPLE-2") is the value the
     # caller resolved in InvoicePreview. We display it verbatim and add
     # a small DRAFT/BOZZA marker only when the document is not yet
@@ -904,38 +946,33 @@ def build_pdf(
         flow.append(pay)
         flow.append(Spacer(1, 5 * mm))
 
-    # --- forfettario diciture (Italian verbatim + foreign-locale gloss) ---
+    # --- statutory diciture (Italian verbatim + foreign-locale gloss) ---
     # The Italian wording carries the legal value (it identifies the
     # specific Italian statute); the parenthetical gloss is a courtesy
     # explanation for a non-Italian reader and is never relied upon
-    # legally. When locale == "it" no gloss is printed.
-    # Mirrors the XML serializer (``invoice_format._build_xml``): the statutory
-    # dicitura is APPENDED when the invoice carries a causale of its own,
-    # rather than occupying the single slot. Without this the courtesy document
-    # and the legal one diverge in exactly the case the serializer change
-    # exists for -- operator writes a causale, XML compliant, PDF silently
-    # missing the mandatory wording. Rendered from the stored text, NOT from
-    # ``fatturapa_text``: a PDF is not bound by the Latin-1 tracciato and
-    # should show a foreign counterpart's name as it is really spelled.
-    causali = [invoice.purpose] if invoice.purpose else []
-    if is_forf and not any(is_forfettario_causale(c) for c in causali):
-        causali.append(FORFETTARIO_CAUSALE)
+    # legally. When locale == "it" no gloss is printed. A gloss is only
+    # attached when the wording matches the built-in default verbatim, so a
+    # custom wording configured by the issuer never gets a contradictory gloss.
+    # For emitted invoices, _resolve_pdf_causali reads the frozen XML so later
+    # profile edits never alter an already-emitted document's PDF wording.
+    causali = _resolve_pdf_causali(invoice, issuer)
     for causale in causali:
-        flow.append(Paragraph(causale, small))
+        flow.append(Paragraph(escape(causale), small))
         if loc != "it" and is_forfettario_causale(causale):
             gloss = _FORFETTARIO_GLOSS.get(loc)
             if gloss:
-                flow.append(Paragraph(f"<i>({gloss})</i>", small))
-    if is_forf and totals.stamp_duty and totals.stamp_duty > 0:
+                flow.append(Paragraph(f"<i>({escape(gloss)})</i>", small))
+    if totals.stamp_duty and totals.stamp_duty > 0:
+        bollo_text = effective_stamp_duty_wording(issuer)
         flow.append(Spacer(1, 1 * mm))
-        flow.append(Paragraph(BOLLO_DICITURA, small))
-        if loc != "it":
+        flow.append(Paragraph(escape(bollo_text), small))
+        if loc != "it" and is_default_bollo_dicitura(bollo_text):
             gloss = _BOLLO_GLOSS.get(loc)
             if gloss:
-                flow.append(Paragraph(f"<i>({gloss})</i>", small))
+                flow.append(Paragraph(f"<i>({escape(gloss)})</i>", small))
     if invoice.notes:
         flow.append(Spacer(1, 2 * mm))
-        flow.append(Paragraph(invoice.notes, small))
+        flow.append(Paragraph(escape(invoice.notes), small))
 
     doc.build(flow)
     return buf.getvalue()

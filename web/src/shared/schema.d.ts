@@ -18011,6 +18011,10 @@ export interface components {
             default_iban?: string | null;
             /** Legal Reference */
             legal_reference?: string | null;
+            /** Statutory Causali */
+            statutory_causali?: string[] | null;
+            /** Stamp Duty Wording */
+            stamp_duty_wording?: string | null;
             /** First Name */
             first_name?: string | null;
             /** Last Name */
@@ -18093,6 +18097,16 @@ export interface components {
             default_iban: string | null;
             /** Legal Reference */
             legal_reference: string | null;
+            /** Statutory Causali */
+            statutory_causali: string[] | null;
+            /** Stamp Duty Wording */
+            stamp_duty_wording: string | null;
+            /** Effective Statutory Causali */
+            effective_statutory_causali: string[];
+            /** Effective Legal Reference */
+            effective_legal_reference: string | null;
+            /** Effective Stamp Duty Wording */
+            effective_stamp_duty_wording: string;
             /** First Name */
             first_name: string | null;
             /** Last Name */
@@ -18176,6 +18190,10 @@ export interface components {
             default_iban?: string | null;
             /** Legal Reference */
             legal_reference?: string | null;
+            /** Statutory Causali */
+            statutory_causali?: string[] | null;
+            /** Stamp Duty Wording */
+            stamp_duty_wording?: string | null;
             /** First Name */
             first_name?: string | null;
             /** Last Name */

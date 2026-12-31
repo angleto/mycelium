@@ -9597,6 +9597,10 @@ async def set_issuer_profile(
     city: str = "",
     sdi_code: str | None = None,
     timezone: str | None = None,
+    tax_regime: str | None = None,
+    legal_reference: str | None = None,
+    statutory_causali: list[str] | None = None,
+    stamp_duty_wording: str | None = None,
 ) -> dict[str, Any]:
     """Create-or-update the default issuer profile, the invoice
     "intestazione" (admin). Idempotent on the org default: updates it if
@@ -9606,7 +9610,15 @@ async def set_issuer_profile(
     ``timezone`` is the IANA zone (e.g. "Europe/Rome") the issuer's
     invoices take their date and numbering year in. Omitted: unchanged on
     an existing profile, Europe/Rome on a new one of an Italian issuer
-    and UTC on any other. Documents already issued keep their date."""
+    and UTC on any other. Documents already issued keep their date.
+
+    ``tax_regime`` (e.g. "RF01", "RF19"), ``legal_reference``
+    (DatiRiepilogo/RiferimentoNormativo, max 100 chars), ``statutory_causali``
+    (ordered <Causale> entries, each max 200 FatturaPA Latin-1 chars), and
+    ``stamp_duty_wording`` (courtesy PDF virtual stamp-duty note) are left
+    unchanged on update when omitted. Pass ``""`` for ``legal_reference`` or
+    ``stamp_duty_wording``, or ``[]`` for ``statutory_causali``, to clear the
+    override and restore the regime default."""
     async with _tenant(token, org_id) as (s, org, user):
         await _require_scope(s, "invoices:write")
         current = await invoice_svc.get_default_issuer_profile(s, org_id=org, actor_id=user)
@@ -9624,6 +9636,10 @@ async def set_issuer_profile(
                 city=city,
                 sdi_code=sdi_code,
                 timezone=timezone,
+                tax_regime=tax_regime or "RF01",
+                legal_reference=legal_reference,
+                statutory_causali=statutory_causali,
+                stamp_duty_wording=stamp_duty_wording,
                 is_default=True,
             )
         else:
@@ -9640,6 +9656,14 @@ async def set_issuer_profile(
                 values["sdi_code"] = sdi_code
             if timezone is not None:
                 values["timezone"] = timezone
+            if tax_regime is not None:
+                values["tax_regime"] = tax_regime
+            if legal_reference is not None:
+                values["legal_reference"] = legal_reference
+            if statutory_causali is not None:
+                values["statutory_causali"] = statutory_causali
+            if stamp_duty_wording is not None:
+                values["stamp_duty_wording"] = stamp_duty_wording
             p = await invoice_svc.update_issuer_profile(
                 s,
                 org_id=org,
@@ -9651,6 +9675,13 @@ async def set_issuer_profile(
             "id": str(p.id),
             "label": p.label,
             "legal_name": p.legal_name,
+            "tax_regime": p.tax_regime,
+            "legal_reference": p.legal_reference,
+            "statutory_causali": p.statutory_causali,
+            "stamp_duty_wording": p.stamp_duty_wording,
+            "effective_statutory_causali": invoice_format_svc.effective_statutory_causali(p),
+            "effective_legal_reference": invoice_format_svc.effective_legal_reference(p),
+            "effective_stamp_duty_wording": invoice_format_svc.effective_stamp_duty_wording(p),
             "timezone": p.timezone,
             "is_default": p.is_default,
             "version": p.version,
@@ -10197,6 +10228,13 @@ async def list_issuer_profiles(token: str, org_id: str) -> list[dict[str, Any]]:
                 "label": p.label,
                 "legal_name": p.legal_name,
                 "vat_number": p.vat_number,
+                "tax_regime": p.tax_regime,
+                "legal_reference": p.legal_reference,
+                "statutory_causali": p.statutory_causali,
+                "stamp_duty_wording": p.stamp_duty_wording,
+                "effective_statutory_causali": invoice_format_svc.effective_statutory_causali(p),
+                "effective_legal_reference": invoice_format_svc.effective_legal_reference(p),
+                "effective_stamp_duty_wording": invoice_format_svc.effective_stamp_duty_wording(p),
                 "timezone": p.timezone,
                 "is_default": p.is_default,
             }

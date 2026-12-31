@@ -104,21 +104,25 @@ class Totals:
 _BOLLO_THRESHOLD = Decimal("77.47")
 _BOLLO_AMOUNT = Decimal("2.00")
 _FORFETTARIO_NATURA = "N2.2"
-# L. 190/2014 art. 1 commi 54-89: the mandatory purpose that identifies
-# the forfettario regime on the invoice (verbatim, no trailing period).
+# D.Lgs. 19 giugno 2026, n. 117 (arts. 232-243, art. 234 c. 1 lett. a)): the
+# default statutory purpose identifying the forfettario regime on invoices
+# issued from 2027-01-01 onwards (176 chars, <= 200, Basic Latin). Issuers can
+# override or extend this list via ``IssuerProfile.statutory_causali``.
 FORFETTARIO_CAUSALE = (
-    "Operazione effettuata in regime forfettario ai sensi dell'articolo 1, "
-    "commi da 54 a 89, della Legge n. 190/2014 e successive modificazioni"
+    "Operazione effettuata in regime forfetario ai sensi degli artt. 232-243 "
+    "del D.Lgs. 19 giugno 2026, n. 117, senza applicazione dell'IVA ai sensi "
+    "dell'art. 234, comma 1, lett. a)"
 )
 # Free-text dicitura printed on the human-readable PDF when the virtual
 # stamp duty applies (it is not transmitted in the XML, only the
 # structured DatiBollo is). Wording follows DM 17/06/2014 art.6 c.3 (the
 # formula AdE itself uses on the courtesy PDF of a forfettario invoice).
+# Issuers can override this via ``IssuerProfile.stamp_duty_wording``.
 BOLLO_DICITURA = "Bollo assolto ai sensi del decreto MEF 17 GIUGNO 2014 (ART. 6)"
 # DatiRiepilogo/RiferimentoNormativo default for the forfettario regime when
-# the issuer profile sets none (max 100 latin chars, XSD String100LatinType).
+# the issuer profile sets none (87 chars, <= 100 latin chars, XSD String100LatinType).
 FORFETTARIO_RIFERIMENTO_NORMATIVO = (
-    "Operazione in franchigia da IVA ai sensi dell'art.1, commi 54-89, L.190/2014"
+    "Operazione in franchigia da IVA ai sensi dell'art. 234, c. 1, lett. a), D.Lgs. 117/2026"
 )
 
 
@@ -137,19 +141,96 @@ def emitted_numero(inv: Invoice) -> str:
     return f"{inv.series}-{inv.number}"
 
 
-def is_forfettario_causale(value: str | None) -> bool:
-    """Whether a stored causale IS the statutory L.190/2014 dicitura.
+def effective_statutory_causali(issuer: IssuerProfile | None) -> list[str]:
+    """Ordered statutory ``<Causale>`` entries active for ``issuer``.
 
-    One definition for the two readers that must agree: the XML serializer,
-    which appends the dicitura when it is not already there, and the courtesy
-    PDF, which hangs the foreign-locale gloss off it. Compared after the same
-    normalisation the XML applies, plus a strip, because a dicitura pasted into
-    the Causale field with a trailing space is the same dicitura and the two
-    call sites disagreeing about that is exactly how a document ends up
-    carrying it twice."""
+    Configured ``issuer.statutory_causali`` wins when non-empty; otherwise an
+    RF19 issuer falls back to the built-in D.Lgs. 117/2026 wording and other
+    regimes emit none.
+    """
+    if issuer is not None and issuer.statutory_causali:
+        cleaned = [c.strip() for c in issuer.statutory_causali if c and c.strip()]
+        if cleaned:
+            return cleaned
+    if _is_forfettario(issuer):
+        return [FORFETTARIO_CAUSALE]
+    return []
+
+
+def effective_legal_reference(issuer: IssuerProfile | None) -> str | None:
+    """``DatiRiepilogo/RiferimentoNormativo`` active for ``issuer``."""
+    if issuer is not None and issuer.legal_reference and issuer.legal_reference.strip():
+        return issuer.legal_reference.strip()
+    if _is_forfettario(issuer):
+        return FORFETTARIO_RIFERIMENTO_NORMATIVO
+    return None
+
+
+def effective_stamp_duty_wording(issuer: IssuerProfile | None) -> str:
+    """Stamp-duty wording printed on the courtesy PDF for ``issuer``."""
+    if issuer is not None and issuer.stamp_duty_wording and issuer.stamp_duty_wording.strip():
+        return issuer.stamp_duty_wording.strip()
+    return BOLLO_DICITURA
+
+
+def has_causale(existing: Sequence[str], candidate: str) -> bool:
+    """Whether ``candidate`` is already present in ``existing`` after FatturaPA
+    normalisation and stripping."""
+    target = fatturapa_text(candidate).strip()
+    return bool(target) and any(fatturapa_text(c).strip() == target for c in existing)
+
+
+def is_forfettario_causale(value: str | None) -> bool:
+    """Whether a stored causale IS the built-in D.Lgs. 117/2026 dicitura.
+
+    One definition for the readers that must agree: compared after the same
+    normalisation the XML applies, plus a strip, so a dicitura pasted into
+    the Causale field with a trailing space or typographic punctuation matches
+    and never triggers a duplicate emission or a mismatched foreign gloss.
+    """
     if not value:
         return False
     return fatturapa_text(value).strip() == FORFETTARIO_CAUSALE
+
+
+def is_default_bollo_dicitura(value: str | None) -> bool:
+    """Whether ``value`` matches the built-in DM MEF 17/06/2014 stamp-duty note."""
+    if not value:
+        return False
+    return fatturapa_text(value).strip() == BOLLO_DICITURA
+
+
+def extract_emitted_causali(xml: str | None) -> list[str] | None:
+    """Extract ordered ``<Causale>`` texts from a frozen FatturaPA XML document.
+
+    Returns ``None`` when ``xml`` is empty or cannot be parsed; returns an empty
+    list when the document is valid XML with no ``<Causale>`` elements.
+    """
+    if not xml:
+        return None
+    # Deferred import: lxml is only needed when reading back frozen XML.
+    import lxml.etree as lxml_et
+
+    parser = lxml_et.XMLParser(resolve_entities=False, no_network=True)
+    try:
+        root = lxml_et.fromstring(xml.encode("utf-8"), parser=parser)
+    except lxml_et.XMLSyntaxError:
+        return None
+    dgd = next(
+        (
+            el
+            for el in root.iter()
+            if el.tag == "DatiGeneraliDocumento" or el.tag.endswith("}DatiGeneraliDocumento")
+        ),
+        None,
+    )
+    if dgd is None:
+        return None
+    return [
+        child.text
+        for child in dgd
+        if (child.tag == "Causale" or child.tag.endswith("}Causale")) and child.text
+    ]
 
 
 def _is_forfettario(issuer: IssuerProfile | None) -> bool:
@@ -662,18 +743,14 @@ def _build_xml(
     if inv.notes:
         notes = fatturapa_text(inv.notes)
         causali.extend(notes[i : i + 200] for i in range(0, len(notes), 200))
-    # L.190/2014 art. 1 commi 54-89 requires the dicitura on a forfettario
-    # invoice. It is ADDITIVE here rather than a value occupying ``purpose``:
-    # Causale is maxOccurs="unbounded", so a document can carry both the
-    # operator's own causale and the statutory one, and the statutory one can
-    # no longer be displaced by anything a person types in the Causale field
-    # or an integration supplies. Emitted only when not already present (the
-    # create-time default at ``invoice.create_draft`` still fills ``purpose``
-    # for a blank forfettario draft, and every already-drafted invoice carries
-    # it there), so this adds an element to documents that were missing it and
-    # changes nothing about the ones that were not.
-    if _is_forfettario(fiscal) and not any(is_forfettario_causale(c) for c in causali):
-        causali.append(FORFETTARIO_CAUSALE)
+    # Statutory causali (defaults to D.Lgs. 117/2026 for RF19, or the issuer's
+    # configured list of entries). Emitted additively: Causale is
+    # maxOccurs="unbounded", so a document carries both the operator's own
+    # causale and every configured statutory wording, and none can be displaced
+    # by anything typed in the Causale field or supplied by an integration.
+    for statutory in effective_statutory_causali(fiscal):
+        if not has_causale(causali, statutory):
+            causali.append(fatturapa_text(statutory)[:200])
     for causale in causali:
         _sub(dgd, "Causale", causale)
     dbs = _sub(body, "DatiBeniServizi")
@@ -701,9 +778,7 @@ def _build_xml(
     groups = _riepilogo_groups(lines)
     # RiferimentoNormativo: the issuer's text, else the forfettario default;
     # emitted only for groups carrying a Natura, after Imposta (XSD order).
-    rif_normativo = fiscal.legal_reference or (
-        FORFETTARIO_RIFERIMENTO_NORMATIVO if _is_forfettario(fiscal) else None
-    )
+    rif_normativo = effective_legal_reference(fiscal)
     for rate, vat_nature in sorted(groups, key=lambda k: (k[0], k[1] or "")):
         imp = _q2(groups[(rate, vat_nature)])
         rie = _sub(dbs, "DatiRiepilogo")
@@ -769,9 +844,15 @@ __all__ = [
     "_resolve_line_tax",
     "_riepilogo_groups",
     "_sub",
+    "effective_legal_reference",
+    "effective_stamp_duty_wording",
+    "effective_statutory_causali",
     "emitted_numero",
+    "extract_emitted_causali",
     "fatturapa_text",
+    "has_causale",
     "is_basic_latin",
+    "is_default_bollo_dicitura",
     "is_forfettario_causale",
     "is_latin1",
 ]

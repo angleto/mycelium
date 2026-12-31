@@ -22,6 +22,12 @@ const profile = {
   postal_code: '',
   city: '',
   tax_regime: 'RF01',
+  legal_reference: null,
+  statutory_causali: null,
+  stamp_duty_wording: null,
+  effective_statutory_causali: [],
+  effective_legal_reference: null,
+  effective_stamp_duty_wording: 'Bollo assolto ai sensi del decreto MEF 17 GIUGNO 2014 (ART. 6)',
   timezone: 'Europe/Rome',
   // A year no clock of a test machine answers.
   numbering_year: 2091,
@@ -78,6 +84,15 @@ function type(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+function typeTextarea(input: HTMLTextAreaElement, value: string) {
+  const set = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    'value',
+  )!.set!
+  set.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
 describe('IssuerProfiles', () => {
   it.each([
     ['Europe/Lisbon', 'Europe/Lisbon'],
@@ -91,6 +106,61 @@ describe('IssuerProfiles', () => {
     await act(async () => type(zone, written))
     await act(async () => button(i18n.t('invoices.saveProfile')).click())
     expect(h.PATCH.mock.calls[0][1].body.timezone).toBe(sent)
+  })
+
+  it('sends statutory invoice wordings as parsed array and strings, clearing empty to null', async () => {
+    await act(async () => button(i18n.t('invoices.edit')).click())
+    const causali = host.querySelector<HTMLTextAreaElement>(
+      '[aria-describedby="issuer-statutory-causali-hint"]',
+    )!
+    const legalRef = host.querySelector<HTMLInputElement>(
+      '[aria-describedby="issuer-legal-reference-hint"]',
+    )!
+    const bollo = host.querySelector<HTMLInputElement>(
+      '[aria-describedby="issuer-stamp-duty-wording-hint"]',
+    )!
+
+    await act(async () => {
+      typeTextarea(causali, 'Line one\n\n  Line two  \n')
+      type(legalRef, 'Art. 234 D.Lgs. 117/2026')
+      type(bollo, 'Custom bollo')
+    })
+    await act(async () => button(i18n.t('invoices.saveProfile')).click())
+    expect(h.PATCH.mock.calls[0][1].body.statutory_causali).toEqual([
+      'Line one',
+      'Line two',
+    ])
+    expect(h.PATCH.mock.calls[0][1].body.legal_reference).toBe(
+      'Art. 234 D.Lgs. 117/2026',
+    )
+    expect(h.PATCH.mock.calls[0][1].body.stamp_duty_wording).toBe('Custom bollo')
+
+    h.PATCH.mockClear()
+    await act(async () => button(i18n.t('invoices.edit')).click())
+    await act(async () => {
+      typeTextarea(
+        host.querySelector<HTMLTextAreaElement>(
+          '[aria-describedby="issuer-statutory-causali-hint"]',
+        )!,
+        '   \n  ',
+      )
+      type(
+        host.querySelector<HTMLInputElement>(
+          '[aria-describedby="issuer-legal-reference-hint"]',
+        )!,
+        '   ',
+      )
+      type(
+        host.querySelector<HTMLInputElement>(
+          '[aria-describedby="issuer-stamp-duty-wording-hint"]',
+        )!,
+        '',
+      )
+    })
+    await act(async () => button(i18n.t('invoices.saveProfile')).click())
+    expect(h.PATCH.mock.calls[0][1].body.statutory_causali).toBeNull()
+    expect(h.PATCH.mock.calls[0][1].body.legal_reference).toBeNull()
+    expect(h.PATCH.mock.calls[0][1].body.stamp_duty_wording).toBeNull()
   })
 
   it('offers a new counter for the year the server numbers in', async () => {

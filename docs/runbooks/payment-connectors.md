@@ -129,7 +129,8 @@ The provider's text is not discarded: it still describes the supply on the line
 
 Leaving `default_purpose` empty is valid — `Causale` is `<0.N>` in the
 tracciato, and a document without one is perfectly conformant. On a forfettario
-issuer the statutory L.190/2014 dicitura is emitted regardless, as an additional
+issuer the issuer's statutory forfettario dicitura (D.Lgs. 117/2026 by default,
+configurable on the issuer profile) is emitted regardless, as an additional
 `Causale`, and can no longer be displaced by anything anyone types.
 
 ### Retry, Recompose, Rebuild XML: three verbs, and only one of them rebuilds

@@ -71,10 +71,8 @@ from mycelium_core.services.image_validation import (
 
 # Pure formatting / tax-math / XML helpers live in invoice_format
 # (#54). Imported with their original names so every call site in this
-# module is unchanged. ``BOLLO_DICITURA`` is re-exported because
-# invoice_pdf imports it from here.
+# module is unchanged.
 from mycelium_core.services.invoice_format import (
-    FORFETTARIO_CAUSALE,
     Totals,
     _bare_id_codice,
     _build_xml,
@@ -82,7 +80,9 @@ from mycelium_core.services.invoice_format import (
     _effective_iban,
     _is_forfettario,
     _resolve_line_tax,
+    effective_statutory_causali,
     emitted_numero,
+    fatturapa_text,
     is_basic_latin,
     is_latin1,
 )
@@ -143,6 +143,8 @@ _PROFILE_FIELDS = frozenset(
         "timezone",
         "default_iban",
         "legal_reference",
+        "statutory_causali",
+        "stamp_duty_wording",
         "first_name",
         "last_name",
         "pec",
@@ -256,6 +258,8 @@ async def create_issuer_profile(
     timezone: str | None = None,
     default_iban: str | None = None,
     legal_reference: str | None = None,
+    statutory_causali: Sequence[str] | None = None,
+    stamp_duty_wording: str | None = None,
     first_name: str | None = None,
     last_name: str | None = None,
     pec: str | None = None,
@@ -305,6 +309,9 @@ async def create_issuer_profile(
     default_payment_method_code = validate_modalita(default_payment_method_code)
     default_payment_terms_days = validate_terms_days(default_payment_terms_days)
     postal_code = validate_issuer_cap(postal_code) or ""
+    legal_reference = validate_legal_reference(legal_reference)
+    validated_statutory_causali = validate_statutory_causali(statutory_causali)
+    stamp_duty_wording = validate_stamp_duty_wording(stamp_duty_wording)
     p = IssuerProfile(
         org_id=org_id,
         label=label,
@@ -326,6 +333,8 @@ async def create_issuer_profile(
         timezone=normalize_timezone(timezone) or default_timezone(country_code),
         default_iban=default_iban,
         legal_reference=legal_reference,
+        statutory_causali=validated_statutory_causali,
+        stamp_duty_wording=stamp_duty_wording,
         first_name=first_name,
         last_name=last_name,
         pec=pec,
@@ -387,6 +396,18 @@ async def update_issuer_profile(
     if "postal_code" in values:
         values["postal_code"] = validate_issuer_cap(
             values["postal_code"]  # type: ignore[arg-type]
+        )
+    if "legal_reference" in values:
+        values["legal_reference"] = validate_legal_reference(
+            values["legal_reference"]  # type: ignore[arg-type]
+        )
+    if "statutory_causali" in values:
+        values["statutory_causali"] = validate_statutory_causali(
+            values["statutory_causali"]  # type: ignore[arg-type]
+        )
+    if "stamp_duty_wording" in values:
+        values["stamp_duty_wording"] = validate_stamp_duty_wording(
+            values["stamp_duty_wording"]  # type: ignore[arg-type]
         )
     if "logo_kind" in values and values["logo_kind"] not in _LOGO_KINDS:
         raise DomainError(MessageCode.DOMAIN_ERROR, detail=f"logo_kind {values['logo_kind']!r}")
@@ -1056,16 +1077,19 @@ async def create_draft(
             if cp is not None
             else "A"
         )
-    # Forfettario (RF19): default the mandatory L.190/2014 purpose when
-    # the caller gave none (an explicit purpose is always honoured).
+    # Default purpose from the issuer's active statutory causali when the
+    # caller gave none (defaults to D.Lgs. 117/2026 for RF19; an explicit
+    # purpose is always honoured and coexists additively with statutory entries).
     purpose = validate_purpose(purpose)
     # Validated before anything is written, so a provider number SdI
     # would refuse never reaches a row: the alternative is discovering it
     # at the gate, after the counterpart has been resolved and the client
     # created.
     number_label = validate_number_label(number_label)
-    if purpose is None and _is_forfettario(issuer):
-        purpose = FORFETTARIO_CAUSALE
+    if purpose is None:
+        statutory = effective_statutory_causali(issuer)
+        if statutory:
+            purpose = statutory[0]
     inv = Invoice(
         org_id=org_id,
         client_tag_id=client_tag_id,
@@ -1515,6 +1539,97 @@ def validate_number_label(value: str | None) -> str | None:
         raise DomainError(
             MessageCode.INVOICE_NUMBER_LABEL_INVALID,
             detail=f"{text[:24]}: SdI refuses a number with no digit in it (00425)",
+        )
+    return text
+
+
+_STATUTORY_CAUSALI_MAX_ITEMS = 10
+_LEGAL_REFERENCE_MAX = 100
+_STAMP_DUTY_WORDING_MAX = 300
+
+
+def validate_statutory_causali(values: Sequence[str] | None) -> list[str] | None:
+    """Validate issuer-configured statutory ``<Causale>`` entries at the write boundary.
+
+    Each entry emits as its own FatturaPA ``<Causale>`` element
+    (``String200LatinType``), so validate both raw and FatturaPA-normalised
+    lengths (e.g. ``€`` expands to ``EUR``) and reject entries with no Latin-1
+    characters. Empty/whitespace-only input clears the override (returns ``None``).
+    """
+    if values is None:
+        return None
+    if isinstance(values, (str, bytes)):
+        raise DomainError(
+            MessageCode.INVOICE_INVALID,
+            detail="statutory_causali: must be a list of strings",
+        )
+    cleaned = [entry.strip() for entry in values if entry and entry.strip()]
+    if not cleaned:
+        return None
+    if len(cleaned) > _STATUTORY_CAUSALI_MAX_ITEMS:
+        raise DomainError(
+            MessageCode.INVOICE_INVALID,
+            detail=(
+                f"statutory_causali: at most {_STATUTORY_CAUSALI_MAX_ITEMS} entries "
+                f"({len(cleaned)} given)"
+            ),
+        )
+    for idx, entry in enumerate(cleaned):
+        wire = fatturapa_text(entry).strip()
+        if not wire:
+            raise DomainError(
+                MessageCode.INVOICE_INVALID,
+                detail=f"statutory_causali[{idx}]: contains no FatturaPA Latin-1 characters",
+            )
+        if len(entry) > _PURPOSE_MAX or len(wire) > _PURPOSE_MAX:
+            raise DomainError(
+                MessageCode.INVOICE_INVALID,
+                detail=(
+                    f"statutory_causali[{idx}]: at most {_PURPOSE_MAX} FatturaPA characters "
+                    f"({max(len(entry), len(wire))} given)"
+                ),
+            )
+    return cleaned
+
+
+def validate_legal_reference(value: str | None) -> str | None:
+    """Validate ``IssuerProfile.legal_reference`` against ``String100LatinType``."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    wire = fatturapa_text(text).strip()
+    if not wire:
+        raise DomainError(
+            MessageCode.INVOICE_INVALID,
+            detail="legal_reference: contains no FatturaPA Latin-1 characters",
+        )
+    if len(text) > _LEGAL_REFERENCE_MAX or len(wire) > _LEGAL_REFERENCE_MAX:
+        raise DomainError(
+            MessageCode.INVOICE_INVALID,
+            detail=(
+                f"legal_reference: at most {_LEGAL_REFERENCE_MAX} FatturaPA characters "
+                f"({max(len(text), len(wire))} given)"
+            ),
+        )
+    return text
+
+
+def validate_stamp_duty_wording(value: str | None) -> str | None:
+    """Validate ``IssuerProfile.stamp_duty_wording`` (courtesy PDF note)."""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > _STAMP_DUTY_WORDING_MAX:
+        raise DomainError(
+            MessageCode.INVOICE_INVALID,
+            detail=(
+                f"stamp_duty_wording: at most {_STAMP_DUTY_WORDING_MAX} characters "
+                f"({len(text)} given)"
+            ),
         )
     return text
 

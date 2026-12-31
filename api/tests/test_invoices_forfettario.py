@@ -18,11 +18,13 @@ import uuid
 from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
-
-_FORFETTARIO_CAUSALE = (
-    "Operazione effettuata in regime forfettario ai sensi dell'articolo 1, "
-    "commi da 54 a 89, della Legge n. 190/2014 e successive modificazioni"
+from mycelium_core.services.invoice_format import (
+    BOLLO_DICITURA,
+    FORFETTARIO_CAUSALE,
+    FORFETTARIO_RIFERIMENTO_NORMATIVO,
 )
+
+_FORFETTARIO_CAUSALE = FORFETTARIO_CAUSALE
 
 
 def _email() -> str:
@@ -392,3 +394,166 @@ async def test_ordinary_regime_rf01_is_untouched() -> None:
         assert "<Natura>" not in xml
         assert "<ImportoTotaleDocumento>244.00</ImportoTotaleDocumento>" in xml
         assert "RF01" in xml
+
+
+async def test_issuer_statutory_wordings_configurable_and_immutable_after_emit() -> None:
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://t") as c:
+        h = await _owner(c)
+        assert "D.Lgs. 19 giugno 2026, n. 117" in FORFETTARIO_CAUSALE
+        assert "117/2026" in FORFETTARIO_RIFERIMENTO_NORMATIVO
+
+        # Create RF19 profile with defaults: effective_* expose 2027 D.Lgs. 117/2026 wording.
+        prof = (
+            await c.post(
+                "/issuer-profiles",
+                headers=h,
+                json={
+                    "label": "DI",
+                    "legal_name": "Mario Rossi",
+                    "tax_code": "RSSMRA80A01H501U",
+                    "vat_number": "01112223334",
+                    "tax_regime": "RF19",
+                    "address": "Via Verdi 1",
+                    "postal_code": "10100",
+                    "city": "Torino",
+                    "province": "TO",
+                },
+            )
+        ).json()
+        assert prof["statutory_causali"] is None
+        assert prof["effective_statutory_causali"] == [FORFETTARIO_CAUSALE]
+        assert prof["effective_legal_reference"] == FORFETTARIO_RIFERIMENTO_NORMATIVO
+        assert prof["effective_stamp_duty_wording"] == BOLLO_DICITURA
+
+        client = (
+            await c.post(
+                "/clients",
+                headers=h,
+                json={
+                    "name": "C27",
+                    "legal_name": "CLIENTE SRL",
+                    "country_code": "IT",
+                    "vat_number": "02223334448",
+                    "tax_code": "02223334448",
+                    "sdi_code": "WXYZ123",
+                    "address": "Via Roma 2",
+                    "postal_code": "20100",
+                    "city": "Milano",
+                    "province": "MI",
+                },
+            )
+        ).json()
+
+        # Configure custom multi-entry statutory causali, legal_reference, stamp_duty_wording.
+        wording_iva = (
+            "Operazione effettuata senza applicazione dell'IVA ai sensi "
+            "dell'art. 234, comma 1, lett. a), D.Lgs. 117/2026 (regime forfetario)."
+        )
+        wording_ritenuta = (
+            "Compenso non soggetto a ritenuta d'acconto ai sensi dell'art. 235, "
+            "comma 4, del D.Lgs. 19 giugno 2026, n. 117."
+        )
+        custom_ref = "Art. 234 c.1 lett. a) D.Lgs. 117/2026"
+        custom_bollo = "Imposta di bollo assolta virtualmente (test)"
+        patched = (
+            await c.patch(
+                f"/issuer-profiles/{prof['id']}",
+                headers=h,
+                json={
+                    "statutory_causali": [wording_iva, wording_ritenuta],
+                    "legal_reference": custom_ref,
+                    "stamp_duty_wording": custom_bollo,
+                },
+            )
+        ).json()
+        assert patched["effective_statutory_causali"] == [wording_iva, wording_ritenuta]
+        assert patched["effective_legal_reference"] == custom_ref
+        assert patched["effective_stamp_duty_wording"] == custom_bollo
+
+        # Draft created after edit inherits the custom wording and emits both <Causale> tags.
+        inv = (
+            await c.post(
+                "/invoices",
+                headers=h,
+                json={"client_tag_id": client["id"], "series": "A"},
+            )
+        ).json()
+        assert inv["purpose"] == wording_iva
+        await c.post(
+            f"/invoices/{inv['id']}/lines",
+            headers=h,
+            json={
+                "expected_version": inv["version"],
+                "description": "Consulenza",
+                "unit_price": "100.00",
+                "quantity": "1",
+            },
+        )
+        xml_preview = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
+        assert f"<Causale>{wording_iva}</Causale>" in xml_preview
+        assert f"<Causale>{wording_ritenuta}</Causale>" in xml_preview
+        assert f"<RiferimentoNormativo>{custom_ref}</RiferimentoNormativo>" in xml_preview
+
+        # Transmit freezes the emitted XML.
+        ver = (await c.get(f"/invoices/{inv['id']}", headers=h)).json()["version"]
+        tx = await c.post(
+            f"/invoices/{inv['id']}/transmit",
+            headers=h,
+            json={"expected_version": ver},
+        )
+        assert tx.status_code == 200
+
+        # Updating the profile later must NOT alter the transmitted invoice's XML or PDF response.
+        updated_wording = "Nuova dicitura normativa successiva"
+        upd = await c.patch(
+            f"/issuer-profiles/{prof['id']}",
+            headers=h,
+            json={"statutory_causali": [updated_wording]},
+        )
+        assert upd.status_code == 200
+        frozen_xml = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
+        assert wording_iva in frozen_xml
+        assert wording_ritenuta in frozen_xml
+        assert updated_wording not in frozen_xml
+        pdf_resp = await c.get(f"/invoices/{inv['id']}/pdf", headers=h)
+        assert pdf_resp.status_code == 200 and pdf_resp.content[:4] == b"%PDF"
+
+        # Validation rejects entries exceeding FatturaPA Latin-1 length after EUR expansion.
+        bad = await c.patch(
+            f"/issuer-profiles/{prof['id']}",
+            headers=h,
+            json={"statutory_causali": ["€" * 70]},  # 210 chars after EUR expansion
+        )
+        assert bad.status_code in (400, 422)
+        bad_empty = await c.patch(
+            f"/issuer-profiles/{prof['id']}",
+            headers=h,
+            json={"statutory_causali": ["株式会社"]},
+        )
+        assert bad_empty.status_code in (400, 422)
+        bad_ref = await c.patch(
+            f"/issuer-profiles/{prof['id']}",
+            headers=h,
+            json={"legal_reference": "a" * 101},
+        )
+        assert bad_ref.status_code == 422
+
+        # Clearing overrides restores built-in D.Lgs. 117/2026 defaults.
+        cleared = (
+            await c.patch(
+                f"/issuer-profiles/{prof['id']}",
+                headers=h,
+                json={
+                    "statutory_causali": [],
+                    "legal_reference": "",
+                    "stamp_duty_wording": "",
+                },
+            )
+        ).json()
+        assert cleared["statutory_causali"] is None
+        assert cleared["legal_reference"] is None
+        assert cleared["stamp_duty_wording"] is None
+        assert cleared["effective_statutory_causali"] == [FORFETTARIO_CAUSALE]
+        assert cleared["effective_legal_reference"] == FORFETTARIO_RIFERIMENTO_NORMATIVO
+        assert cleared["effective_stamp_duty_wording"] == BOLLO_DICITURA

@@ -3365,7 +3365,18 @@ export const en = {
     regimeRF01: 'RF01 — ordinary',
     regimeRF19: 'RF19 — flat-rate (forfettario)',
     regimeRF19Hint:
-      'Flat-rate: invoices are issued with 0% VAT + Natura N2.2 and the mandatory L.190/2014 causale, plus the €2 virtual stamp duty over €77.47. Required for a forfettario VAT number.',
+      'Flat-rate: invoices are issued with 0% VAT + Natura N2.2 and the mandatory D.Lgs. 117/2026 causale (customisable below), plus the €2 virtual stamp duty over €77.47. Required for a forfettario VAT number.',
+    statutoryWordings: 'Statutory invoice wordings',
+    statutoryCausali: 'Statutory causali (one per line, max 200 chars each)',
+    statutoryCausaliHint:
+      'One wording per line (e.g. line 1 VAT exemption, line 2 withholding-tax exclusion): each line emits as a separate <Causale> element. Leave blank for the regime default.',
+    statutoryCausaliPlaceholder: 'Leave blank to use the regime default wording',
+    legalReference: 'VAT legal reference (RiferimentoNormativo, max 100 chars)',
+    legalReferenceHint:
+      'Emitted in DatiRiepilogo/RiferimentoNormativo for lines with a VAT Natura. Leave blank for the regime default.',
+    stampDutyWording: 'Virtual stamp duty wording (courtesy PDF)',
+    stampDutyWordingHint:
+      'Printed on the courtesy PDF when virtual stamp duty applies. Leave blank for the DM MEF 17/06/2014 art. 6 default.',
     defaultIban: 'Default payment IBAN',
     saveProfile: 'Save profile',
     delete: 'Delete',

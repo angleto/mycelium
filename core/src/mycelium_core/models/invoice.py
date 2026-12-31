@@ -35,6 +35,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy import Enum as SAEnum
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -144,8 +145,17 @@ class IssuerProfile(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, B
     default_iban: Mapped[str | None] = mapped_column(String(34), nullable=True)
     # Free-text legal reference for the VAT exemption, emitted in
     # DatiRiepilogo/RiferimentoNormativo for lines carrying a Natura (max 100
-    # latin chars, XSD String100LatinType). NULL -> a default for RF19.
+    # latin chars, XSD String100LatinType). NULL -> default for RF19
+    # (D.Lgs. 117/2026).
     legal_reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Ordered statutory <Causale> entries emitted on every invoice for this
+    # issuer (each <= 200 FatturaPA Latin-1 chars, emitted as a distinct
+    # <Causale> element). NULL -> regime default ([FORFETTARIO_CAUSALE] for
+    # RF19, empty for other regimes).
+    statutory_causali: Mapped[list[str] | None] = mapped_column(ARRAY(Text()), nullable=True)
+    # Free-text stamp-duty wording printed on the courtesy PDF when virtual
+    # stamp duty applies. NULL -> default BOLLO_DICITURA (DM MEF 17/06/2014).
+    stamp_duty_wording: Mapped[str | None] = mapped_column(String(300), nullable=True)
     # Contact channels. PEC is printed on the courtesy PDF; the others go
     # in optional CedentePrestatore/Contatti (XSD: Telefono/Fax/Email).
     # All facoltative; none are emitted when NULL.

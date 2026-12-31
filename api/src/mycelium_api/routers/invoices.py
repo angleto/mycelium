@@ -60,7 +60,12 @@ from mycelium_core.models.membership import Role
 from mycelium_core.models.sdi_mandate import SdiMandate
 from mycelium_core.services import invoice as svc
 from mycelium_core.services import sdi_mandate as msvc
-from mycelium_core.services.invoice_format import _line_total
+from mycelium_core.services.invoice_format import (
+    _line_total,
+    effective_legal_reference,
+    effective_stamp_duty_wording,
+    effective_statutory_causali,
+)
 from mycelium_core.services.issuer_calendar import issuer_date, utc_now
 from mycelium_core.services.rbac import ensure_role
 from mycelium_core.services.sdi_inbound import parse_scarto_errors
@@ -184,6 +189,11 @@ def _ip_out(p: IssuerProfile) -> IssuerProfileOut:
         numbering_year=issuer_date(p, utc_now()).year,
         default_iban=p.default_iban,
         legal_reference=p.legal_reference,
+        statutory_causali=p.statutory_causali,
+        stamp_duty_wording=p.stamp_duty_wording,
+        effective_statutory_causali=effective_statutory_causali(p),
+        effective_legal_reference=effective_legal_reference(p),
+        effective_stamp_duty_wording=effective_stamp_duty_wording(p),
         first_name=p.first_name,
         last_name=p.last_name,
         pec=p.pec,
@@ -260,6 +270,8 @@ async def create_issuer_profile(
         timezone=body.timezone,
         default_iban=body.default_iban,
         legal_reference=body.legal_reference,
+        statutory_causali=body.statutory_causali,
+        stamp_duty_wording=body.stamp_duty_wording,
         first_name=body.first_name,
         last_name=body.last_name,
         pec=body.pec,

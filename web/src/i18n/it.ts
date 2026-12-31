@@ -3356,7 +3356,18 @@ export const it: Catalog = {
     regimeRF01: 'RF01 — ordinario',
     regimeRF19: 'RF19 — forfettario',
     regimeRF19Hint:
-      'Forfettario: le fatture sono emesse con IVA 0% + Natura N2.2 e la dicitura obbligatoria L.190/2014, più il bollo virtuale da €2 oltre €77,47. Obbligatorio per una partita IVA forfettaria.',
+      'Forfettario: le fatture sono emesse con IVA 0% + Natura N2.2 e la dicitura obbligatoria D.Lgs. 117/2026 (personalizzabile qui sotto), più il bollo virtuale da €2 oltre €77,47. Obbligatorio per una partita IVA forfettaria.',
+    statutoryWordings: 'Diciture normative in fattura',
+    statutoryCausali: 'Causali normative obbligatorie (una per riga, max 200 caratteri)',
+    statutoryCausaliHint:
+      'Una dicitura per riga (es. riga 1 franchigia IVA, riga 2 esclusione ritenuta d’acconto): ogni riga viene emessa come elemento <Causale> separato. Lascia vuoto per il default di regime.',
+    statutoryCausaliPlaceholder: 'Lascia vuoto per usare la dicitura di default del regime',
+    legalReference: 'Riferimento normativo IVA (RiferimentoNormativo, max 100 caratteri)',
+    legalReferenceHint:
+      'Emesso in DatiRiepilogo/RiferimentoNormativo per le righe con Natura IVA. Lascia vuoto per il default di regime.',
+    stampDutyWording: 'Dicitura bollo virtuale (PDF di cortesia)',
+    stampDutyWordingHint:
+      'Stampata sul PDF di cortesia quando si applica il bollo virtuale. Lascia vuoto per la dicitura DM MEF 17/06/2014 art. 6.',
     defaultIban: 'IBAN pagamento predefinito',
     saveProfile: 'Salva profilo',
     delete: 'Elimina',

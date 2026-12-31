@@ -3250,6 +3250,8 @@ class IssuerProfileIn(BaseModel):
     # Fallback payment IBAN (precedence: invoice > client > issuer).
     default_iban: str | None = Field(default=None, max_length=34)
     legal_reference: str | None = Field(default=None, max_length=100)
+    statutory_causali: list[str] | None = Field(default=None, max_length=10)
+    stamp_duty_wording: str | None = Field(default=None, max_length=300)
     first_name: str | None = Field(default=None, max_length=60)
     last_name: str | None = Field(default=None, max_length=60)
     # Optional contact channels. PEC prints on the PDF; the rest go in
@@ -3295,6 +3297,8 @@ class IssuerProfilePatchIn(BaseModel):
     rea: str | None = Field(default=None, max_length=40)
     default_iban: str | None = Field(default=None, max_length=34)
     legal_reference: str | None = Field(default=None, max_length=100)
+    statutory_causali: list[str] | None = Field(default=None, max_length=10)
+    stamp_duty_wording: str | None = Field(default=None, max_length=300)
     first_name: str | None = Field(default=None, max_length=60)
     last_name: str | None = Field(default=None, max_length=60)
     pec: str | None = Field(default=None, max_length=320)
@@ -3333,6 +3337,11 @@ class IssuerProfileOut(BaseModel):
     rea: str | None
     default_iban: str | None
     legal_reference: str | None
+    statutory_causali: list[str] | None
+    stamp_duty_wording: str | None
+    effective_statutory_causali: list[str]
+    effective_legal_reference: str | None
+    effective_stamp_duty_wording: str
     first_name: str | None
     last_name: str | None
     pec: str | None

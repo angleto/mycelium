@@ -246,6 +246,9 @@ const EMPTY = {
   tax_regime: 'RF01',
   timezone: '',
   default_iban: '',
+  legal_reference: '',
+  statutory_causali: '',
+  stamp_duty_wording: '',
   pec: '',
   email: '',
   phone: '',
@@ -382,6 +385,9 @@ export function IssuerProfiles() {
         tax_regime: p.tax_regime ?? 'RF01',
         timezone: p.timezone,
         default_iban: p.default_iban ?? '',
+        legal_reference: p.legal_reference ?? '',
+        statutory_causali: (p.statutory_causali ?? []).join('\n'),
+        stamp_duty_wording: p.stamp_duty_wording ?? '',
         pec: p.pec ?? '',
         email: p.email ?? '',
         phone: p.phone ?? '',
@@ -434,6 +440,10 @@ export function IssuerProfiles() {
     }
     const h = workspaceHeader()
     const termsDays = form.default_payment_terms_days.trim()
+    const statutoryLines = form.statutory_causali
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
     const common = {
       label: form.label,
       legal_name: isPerson ? null : form.legal_name || null,
@@ -449,6 +459,9 @@ export function IssuerProfiles() {
       sdi_code: form.sdi_code || null,
       timezone: form.timezone.trim() || null,
       default_iban: form.default_iban || null,
+      legal_reference: form.legal_reference.trim() || null,
+      statutory_causali: statutoryLines.length > 0 ? statutoryLines : null,
+      stamp_duty_wording: form.stamp_duty_wording.trim() || null,
       pec: form.pec || null,
       email: form.email || null,
       phone: form.phone || null,
@@ -464,7 +477,7 @@ export function IssuerProfiles() {
     }
     // tax_regime drives forfettario (RF19) invoicing — it is a hard
     // fiscal/legal fact, NOT a constant: a flat-rate (forfettario)
-    // issuer MUST be RF19 or the invoice is non-compliant (no L.190
+    // issuer MUST be RF19 or the invoice is non-compliant (no statutory RF19
     // purpose, wrong VAT). country_code/country default IT but are
     // editable (VAT country, symmetric with the client); all are
     // required by IssuerProfileIn and must ride PATCH too (else 422).
@@ -803,6 +816,70 @@ export function IssuerProfiles() {
           {form.tax_regime === 'RF19' && (
             <p className="hint">{t('invoices.regimeRF19Hint')}</p>
           )}
+          {(() => {
+            const editingProfile =
+              edit && edit !== 'new'
+                ? profiles.find((p) => p.id === edit)
+                : undefined
+            return (
+              <>
+                <div className="row">
+                  <label className="lbl--wide">
+                    {t('invoices.statutoryCausali')}
+                    <textarea
+                      rows={3}
+                      aria-describedby="issuer-statutory-causali-hint"
+                      placeholder={
+                        editingProfile?.effective_statutory_causali.join('\n') ||
+                        t('invoices.statutoryCausaliPlaceholder')
+                      }
+                      value={form.statutory_causali}
+                      onChange={(e) =>
+                        setForm({ ...form, statutory_causali: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <p className="hint" id="issuer-statutory-causali-hint">
+                  {t('invoices.statutoryCausaliHint')}
+                </p>
+                <div className="row">
+                  <label className="lbl--wide">
+                    {t('invoices.legalReference')}
+                    <input
+                      maxLength={100}
+                      aria-describedby="issuer-legal-reference-hint"
+                      placeholder={editingProfile?.effective_legal_reference ?? ''}
+                      value={form.legal_reference}
+                      onChange={(e) =>
+                        setForm({ ...form, legal_reference: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <p className="hint" id="issuer-legal-reference-hint">
+                  {t('invoices.legalReferenceHint')}
+                </p>
+                <div className="row">
+                  <label className="lbl--wide">
+                    {t('invoices.stampDutyWording')}
+                    <input
+                      maxLength={300}
+                      aria-describedby="issuer-stamp-duty-wording-hint"
+                      placeholder={editingProfile?.effective_stamp_duty_wording ?? ''}
+                      value={form.stamp_duty_wording}
+                      onChange={(e) =>
+                        setForm({ ...form, stamp_duty_wording: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+                <p className="hint" id="issuer-stamp-duty-wording-hint">
+                  {t('invoices.stampDutyWordingHint')}
+                </p>
+              </>
+            )
+          })()}
           <div className="row">
             <label>
               {t('invoices.timezone')}
