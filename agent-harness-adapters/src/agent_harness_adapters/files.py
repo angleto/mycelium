@@ -77,19 +77,51 @@ def of_patch(patch: Any, cwd: str, *, written: bool) -> Touched:
 
 
 def of_command(command: Any, cwd: str, before: Mapping[str, Any] | None) -> Touched:
-    """The files a shell command touched: those that changed between
-    ``before`` and now, and those its text names.
+    """The files a shell command touched: those its text names, and (when
+    ``before`` holds a snapshot from :func:`tree`) those that changed on disk
+    between ``before`` and now."""
+    if not isinstance(command, str) or not command.strip():
+        return Touched(basis=Basis.COMMAND, unread=("the call names no command",))
+    if not cwd or not os.path.isdir(cwd):
+        return Touched(basis=Basis.COMMAND, unread=(f"directory does not exist: {cwd}",))
+    from pathlib import Path
 
-    Neither is read yet. Until it is, every command says so, and none passes
-    for one that touched nothing."""
-    del command, cwd, before
-    return Touched(basis=Basis.COMMAND, unread=("the files of a shell command are not read yet",))
+    from agent_harness_adapters import _shell_files
+
+    resolved = Path(cwd).resolve()
+    top = _shell_files.repo_root(resolved)
+    root = top or resolved
+    cmd_files, unread = _shell_files.shell_files(command, root)
+    found: dict[str, bool] = {}
+    for path, written in cmd_files:
+        key = str(path)
+        found[key] = found.get(key, False) or written
+    basis = Basis.COMMAND
+    if before is not None:
+        after = _shell_files.tree_state(top) if top is not None else None
+        if after is not None:
+            basis = Basis.TREE
+            for path in _shell_files.tree_writes(dict(before), after):
+                found[str(path)] = True
+        else:
+            unread.append("the tree could not be compared after the command")
+    return Touched(
+        files=tuple(TouchedFile(p, w) for p, w in sorted(found.items())),
+        basis=basis,
+        unread=tuple(unread),
+    )
 
 
 def tree(cwd: str) -> Mapping[str, Any] | None:
-    """What :func:`of_command` compares a tree with. None: not taken."""
-    del cwd
-    return None
+    """What :func:`of_command` compares a tree with. None outside a git
+    working tree, for a missing directory, or past the time bound."""
+    if not cwd or not os.path.isdir(cwd):
+        return None
+    from pathlib import Path
+
+    from agent_harness_adapters import _shell_files
+
+    return _shell_files.tree_state(Path(cwd).resolve())
 
 
 class Kept(NamedTuple):
