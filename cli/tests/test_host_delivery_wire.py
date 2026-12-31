@@ -794,6 +794,26 @@ def test_agys_record_gives_back_the_text_without_its_wrapper(tmp_path: Path) -> 
     )
 
 
+def test_the_recorded_agy_transcript_says_what_arrived() -> None:
+    """Recorded on agy 1.6.7 with a PreInvocation step_context answer and a
+    PreToolUse refuse_call answer from AgyHost."""
+    path = RECORDED / "agy_1_6_7_session.jsonl"
+    news = _read("agy", path, 0)
+    assert news.read_to == path.stat().st_size
+    arrived = [f for f in news.facts if isinstance(f, Arrived)]
+    assert arrived == [
+        Arrived(STEP, digest("ADAPTER-STEP-538A8BAA"), 21),
+        Arrived(STEP, digest("ADAPTER-STEP-538A8BAA"), 21),
+    ]
+    assert [f.message for f in news.facts if isinstance(f, Stepped)] == ["2", "5"]
+    seen = [f.call for f in news.facts if isinstance(f, Seen)]
+    assert [(c.tool, c.outcome) for c in seen] == [("run_command", Outcome.UNKNOWN)]
+    # The transcript carries both the refusal reason and the step token back to the model.
+    last = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+    assert "ADAPTER-REFUSE-538A8BAA" in last["content"]
+    assert "ADAPTER-STEP-538A8BAA" in last["content"]
+
+
 def test_a_host_whose_record_is_not_known_has_no_news(tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
     path.write_text("{}\n")
