@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import enum
+import json
 import os
 import re
 import shutil
@@ -54,7 +55,7 @@ from rich.text import Text
 from agent_harness_adapters import discovery
 from agent_harness_adapters.adapter import AgentHostAdapter, HostRegistryError
 from agent_harness_adapters.vocabulary import HostId, LiveSession
-from mycelium_cli import __version__, agent_host, plugin_state, session_relay
+from mycelium_cli import __version__, agent_host, methods_store, plugin_state, session_relay
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.config import Profile, config_path, load_config
 from mycelium_cli.credentials import Credential, credentials_path, load_credential
@@ -90,6 +91,7 @@ class Status(enum.StrEnum):
     PASS = "pass"  # noqa: S105  # the name of an outcome, not a password
     WARN = "warn"
     FAIL = "fail"
+    UNKNOWN = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -542,6 +544,240 @@ def _check_stored_credential(base_url: str, profile: str, now: dt.datetime) -> C
         return _not_accepted(exc)
 
 
+# ---------------------------------------------------------------------------
+# Kit integrity checks (strictly read-only, shared plugin_state model)
+# ---------------------------------------------------------------------------
+
+
+def _read_json_strict(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    """Read a JSON object strictly read-only.
+
+    Returns ``(None, None)`` when absent, ``(data, None)`` when valid, or
+    ``(None, error_reason)`` when the file exists but cannot be parsed or read.
+    """
+    if not path.exists() and not path.is_symlink():
+        return None, None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        return None, f"{path} could not be read ({type(exc).__name__})"
+    except ValueError as exc:
+        return None, f"{path} is invalid JSON ({type(exc).__name__})"
+    if not isinstance(raw, dict):
+        return None, f"{path} does not hold a JSON object"
+    return raw, None
+
+
+def check_kit_global_files(home: Path | None = None) -> Check:
+    """Verify global user instruction files contain no product/kit text."""
+    name = "kit: global instructions"
+    leaks, unread = plugin_state.find_global_instruction_leaks(home)
+    if unread:
+        where = ", ".join(f"{p} ({err})" for p, err in unread)
+        return Check(
+            name,
+            Status.UNKNOWN,
+            f"inspection failed: could not read {where}",
+            "restore read permissions on global instruction files and re-run mycelium doctor",
+        )
+    if leaks:
+        where = ", ".join(f"{p} ({marker})" for p, marker in leaks)
+        return Check(
+            name,
+            Status.FAIL,
+            f"product text found in global user instruction file(s): {where}",
+            "remove Mycelium kit instructions from global CLAUDE.md/AGENTS.md/GEMINI.md files",
+        )
+    return Check(name, Status.PASS, "no product text in global user instruction files")
+
+
+def check_kit_plugin(adapter: AgentHostAdapter, executable: str) -> Check:
+    """Audit one host's kit plugin state using the shared ``plugin_state`` model."""
+    name = f"kit: {adapter.display_name}"
+    path = plugin_state.host_settings_path(adapter)
+    claude = adapter.host_id == HostId.CLAUDE_CODE.value
+    installer = "mycelium session install-hooks" + ("" if claude else f" --host {adapter.host_id}")
+    install = f"{installer} --apply"
+    try:
+        document = plugin_state.read_settings(path)
+        audit = plugin_state.inspect_host_kit_entries(adapter, document, executable)
+    except CLIError as exc:
+        return Check(
+            name,
+            Status.UNKNOWN,
+            f"inspection failed: {exc}",
+            f"repair or fix permissions on {path}, then re-run mycelium doctor",
+        )
+    if audit.clone_paths:
+        details = ", ".join(f"{exe} (in {root})" for exe, root in audit.clone_paths)
+        return Check(
+            name,
+            Status.FAIL,
+            f"hook executable points into a development git clone: {details}",
+            f"install a released mycelium-cli and run: {install}",
+        )
+    if audit.authorless_entries:
+        events = ", ".join(audit.authorless_entries)
+        return Check(
+            name,
+            Status.FAIL,
+            f"hook entry without a valid kit author/format on: {events}",
+            f"replace unowned kit entries in {path} and run: {install}",
+        )
+    if audit.disabled_or_unreviewed is not None:
+        return Check(
+            name,
+            Status.FAIL,
+            f"plugin installed-but-unreviewed or disabled ({audit.disabled_or_unreviewed})",
+            f"review and enable hooks for {adapter.display_name} in {path}",
+        )
+    if audit.installed_count == 0:
+        return Check(
+            name,
+            Status.WARN,
+            f"kit hooks not installed in {path}",
+            f"Run: {install}",
+        )
+    if audit.stale_events:
+        events = ", ".join(audit.stale_events)
+        return Check(
+            name,
+            Status.FAIL,
+            f"stale kit hook registration in {path}: {events} would change",
+            f"Run: {install}",
+        )
+    if audit.lacking_capabilities:
+        lacking = ", ".join(audit.lacking_capabilities)
+        return Check(
+            name,
+            Status.PASS,
+            f"installed and current (unsupported host capabilities: {lacking})",
+        )
+    return Check(name, Status.PASS, f"installed and current in {path}")
+
+
+def check_methods_cache(*, now: dt.datetime | None = None) -> Check:
+    """Audit the local methods cache, health ledger, and credential read-only."""
+    name = "kit: methods release"
+    active_raw, active_err = _read_json_strict(Path(methods_store.active_path()))
+    if active_err is not None:
+        return Check(
+            name,
+            Status.UNKNOWN,
+            f"inspection failed: {active_err}",
+            "inspect or remove the corrupted active.json and run mycelium methods sync",
+        )
+    health_raw, health_err = _read_json_strict(Path(methods_store.health_path()))
+    if health_err is not None:
+        return Check(
+            name,
+            Status.UNKNOWN,
+            f"inspection failed: {health_err}",
+            "inspect or remove the corrupted health.json and re-run mycelium doctor",
+        )
+    cred_raw, cred_err = _read_json_strict(Path(methods_store.credential_path()))
+    if cred_err is not None:
+        return Check(
+            name,
+            Status.UNKNOWN,
+            f"inspection failed: {cred_err}",
+            "repair or replace methods_credential.json and run mycelium auth login",
+        )
+
+    faults = (health_raw or {}).get("faults")
+    if isinstance(faults, dict) and faults:
+        kinds = ", ".join(sorted(str(k) for k in faults))
+        return Check(
+            name,
+            Status.FAIL,
+            f"methods engine fault(s) recorded: {kinds}",
+            "run: mycelium methods status --json",
+        )
+
+    status = str((active_raw or {}).get("status") or "none")
+    release_sha = (active_raw or {}).get("release_sha256")
+    rel_root = Path(methods_store.releases_dir())
+    cached_dirs: list[str] = []
+    if rel_root.exists():
+        try:
+            cached_dirs = [p.name for p in rel_root.iterdir() if p.is_dir()]
+        except OSError as exc:
+            return Check(
+                name,
+                Status.UNKNOWN,
+                f"inspection failed: could not list {rel_root} ({type(exc).__name__})",
+                f"restore read permissions on {rel_root}",
+            )
+
+    if status in ("withdrawn", "stopped"):
+        if release_sha or cached_dirs:
+            return Check(
+                name,
+                Status.FAIL,
+                f"{status} methods release still cached locally",
+                "run: mycelium methods sync",
+            )
+        return Check(
+            name,
+            Status.WARN,
+            f"methods release was {status}; no release is active",
+            "activate a new release in Mycelium if you want personal methods",
+        )
+    if status == "unverified":
+        since = (active_raw or {}).get("unverified_since") or "an unknown time"
+        return Check(
+            name,
+            Status.FAIL,
+            f"active release is unverified since {since} (release scripts disabled)",
+            "Run: mycelium auth login",
+        )
+    if status == "disabled":
+        return Check(name, Status.PASS, "methods delivery intentionally disabled")
+
+    now_ts = (now or dt.datetime.now(dt.UTC)).timestamp()
+    expiry_warn = methods_store.credential_expiry_warning(cred_raw, now_ts=now_ts)
+
+    if status == "verified":
+        if not isinstance(release_sha, str) or not release_sha:
+            return Check(
+                name,
+                Status.FAIL,
+                "active.json reports verified with no release digest",
+                "run: mycelium methods sync",
+            )
+        bundle_file = rel_root / release_sha / "bundle.json"
+        bundle_raw, bundle_err = _read_json_strict(bundle_file)
+        if bundle_err is not None or bundle_raw is None:
+            return Check(
+                name,
+                Status.FAIL,
+                f"active release {release_sha[:12]} cache missing or unreadable",
+                "run: mycelium methods sync",
+            )
+        from agent_harness_adapters.evaluator import Bundle, BundleError
+
+        try:
+            Bundle(bundle_raw)
+        except BundleError as exc:
+            return Check(
+                name,
+                Status.FAIL,
+                f"active release {release_sha[:12]} has invalid schema ({exc})",
+                "activate a schema-4 release or run: mycelium methods sync",
+            )
+        if expiry_warn and "expired" in expiry_warn.lower():
+            return Check(name, Status.FAIL, expiry_warn, "Run: mycelium auth login")
+        if expiry_warn:
+            return Check(name, Status.WARN, expiry_warn, "Run: mycelium auth login")
+        return Check(name, Status.PASS, f"active verified release {release_sha[:12]}")
+
+    if expiry_warn and "expired" in expiry_warn.lower():
+        return Check(name, Status.FAIL, expiry_warn, "Run: mycelium auth login")
+    if expiry_warn:
+        return Check(name, Status.WARN, expiry_warn, "Run: mycelium auth login")
+    return Check(name, Status.PASS, "healthy: zero active methods releases")
+
+
 def examine() -> list[Check]:
     now = dt.datetime.now(dt.UTC)
     try:
@@ -580,6 +816,9 @@ def examine() -> list[Check]:
         checks.append(
             _guarded(f"hooks: {adapter.display_name}", partial(check_hooks, adapter, command))
         )
+        checks.append(
+            _guarded(f"kit: {adapter.display_name}", partial(check_kit_plugin, adapter, command))
+        )
         if adapter.capabilities.wake:
             checks.append(_guarded("relay", partial(check_relay, adapter)))
     unfound = _check_hosts_not_found(found, command)
@@ -590,11 +829,18 @@ def examine() -> list[Check]:
                 "hooks", Status.PASS, "no agent host on this machine, so there is none to install"
             )
         )
+    checks.append(_guarded("kit: global instructions", check_kit_global_files))
+    checks.append(_guarded("kit: methods release", partial(check_methods_cache, now=now)))
     checks.append(_guarded("hooks log", partial(check_log, now)))
     return checks
 
 
-_COLOUR = {Status.PASS: "green", Status.WARN: "yellow", Status.FAIL: "red"}
+_COLOUR = {
+    Status.PASS: "green",
+    Status.WARN: "yellow",
+    Status.FAIL: "red",
+    Status.UNKNOWN: "magenta",
+}
 
 
 def doctor(
@@ -605,11 +851,11 @@ def doctor(
     """Say what is wrong between this CLI, the server, your agents' hooks and
     the relay, and what to do about each. It changes nothing.
 
-    Exits 1 when a check fails; a warning does not change the exit code."""
+    Exits 1 when a check fails or cannot be inspected; warnings keep exit 0."""
     if json:
         set_json_mode(True)
     checks = examine()
-    failed = any(c.status is Status.FAIL for c in checks)
+    failed = any(c.status in (Status.FAIL, Status.UNKNOWN) for c in checks)
     if json_mode():
         emit_json({"ok": not failed, "checks": [asdict(c) for c in checks]})
     else:

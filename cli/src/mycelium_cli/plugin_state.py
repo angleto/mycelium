@@ -34,6 +34,21 @@ from mycelium_cli.http import CLIError
 #: Global instruction files the installer must never write or overwrite.
 FORBIDDEN_INSTRUCTION_FILES = frozenset({"claude.md", "agents.md", "gemini.md"})
 
+#: Conventional global user instruction file paths audited read-only by doctor.
+GLOBAL_INSTRUCTION_PATHS: tuple[str, ...] = (
+    "~/.claude/CLAUDE.md",
+    "~/.codex/AGENTS.md",
+    "~/.gemini/GEMINI.md",
+)
+
+#: Markers identifying kit/product text that must not live in global instruction files.
+PRODUCT_TEXT_MARKERS: tuple[str, ...] = (
+    "mycelium-hook",
+    "mycelium session install-hooks",
+    "mycelium methods",
+    "<!-- mycelium:",
+)
+
 #: Prefix for sibling temporary files written before atomic ``os.replace``.
 TEMP_PREFIX = ".mycelium-settings-"
 
@@ -571,3 +586,109 @@ def write_settings_atomic(path: Path, document: dict[str, Any]) -> Path:
         tmp_path.unlink(missing_ok=True)
         raise
     return target
+
+
+@dataclass(frozen=True)
+class HostKitAudit:
+    """Read-only audit of one host's installed kit hook entries."""
+
+    installed_count: int
+    authorless_entries: tuple[str, ...]
+    clone_paths: tuple[tuple[str, str], ...]
+    disabled_or_unreviewed: str | None
+    stale_events: tuple[str, ...]
+    lacking_capabilities: tuple[str, ...]
+
+
+def find_global_instruction_leaks(
+    home: Path | None = None,
+) -> tuple[list[tuple[Path, str]], list[tuple[Path, str]]]:
+    """Scan global user instruction files read-only for product text markers.
+
+    Returns ``(leaks, unread_errors)`` where ``leaks`` holds ``(path, marker)``
+    pairs and ``unread_errors`` holds ``(path, error_name)`` pairs for any
+    existing file that could not be inspected.
+    """
+    leaks: list[tuple[Path, str]] = []
+    unread: list[tuple[Path, str]] = []
+    for template in GLOBAL_INSTRUCTION_PATHS:
+        path = (
+            home / template[2:]
+            if home is not None and template.startswith("~/")
+            else Path(template).expanduser()
+        )
+        if not path.exists() and not path.is_symlink():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            unread.append((path, type(exc).__name__))
+            continue
+        lowered = text.lower()
+        for marker in PRODUCT_TEXT_MARKERS:
+            if marker.lower() in lowered:
+                leaks.append((path, marker))
+                break
+    return leaks, unread
+
+
+def _entry_author_missing(entry: Mapping[str, Any], adapter: AgentHostAdapter) -> bool:
+    """True when a kit-like entry lacks an explicit owner/author marker."""
+    if "author" in entry and not str(entry.get("author") or "").strip():
+        return True
+    owner_key = OWNER_KEYS.get(adapter.host_id)
+    if owner_key and "author" not in entry:
+        if entry.get("owner") == "" or entry.get("managed_by") == "":
+            return True
+    return False
+
+
+def inspect_host_kit_entries(
+    adapter: AgentHostAdapter, document: Mapping[str, Any], command: str
+) -> HostKitAudit:
+    """Audit ``document`` strictly read-only against this module's expected state."""
+    import copy
+
+    hooks = read_hooks(dict(document), adapter, command)
+    installed_count = 0
+    authorless: list[str] = []
+    clone_paths: list[tuple[str, str]] = []
+    raw_hooks = document.get(adapter.hooks_key)
+    if isinstance(raw_hooks, Mapping):
+        for event_name, entries in raw_hooks.items():
+            if not isinstance(entries, list):
+                continue
+            for raw_entry in our_hooks(entries):
+                if _entry_author_missing(raw_entry, adapter):
+                    authorless.append(str(event_name))
+                else:
+                    parsed = hook_entry.read(raw_entry, command)
+                    if parsed is None:
+                        authorless.append(str(event_name))
+    for event_name, parsed_entries in hooks.items():
+        for parsed in parsed_entries:
+            if parsed is None:
+                if event_name not in authorless:
+                    authorless.append(str(event_name))
+                continue
+            installed_count += 1
+            clone = development_clone_root(parsed.executable)
+            if clone is not None:
+                clone_paths.append((parsed.executable, str(clone)))
+    disabled = is_disabled_or_unreviewed(adapter, dict(document))
+    stale = (
+        tuple(reconcile_hooks(copy.deepcopy(dict(document)), adapter, command))
+        if installed_count > 0
+        else ()
+    )
+    lacking = (
+        tuple(adapter.delivery.lacking()) if isinstance(adapter, DeliveringHost) else ("delivery",)
+    )
+    return HostKitAudit(
+        installed_count=installed_count,
+        authorless_entries=tuple(sorted(set(authorless))),
+        clone_paths=tuple(sorted(set(clone_paths))),
+        disabled_or_unreviewed=disabled,
+        stale_events=stale,
+        lacking_capabilities=lacking,
+    )
