@@ -35,6 +35,7 @@ import { ClientSearch } from './ClientSearch'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { useMediaQuery, MOBILE_QUERY } from '../lib/useMediaQuery'
 import { EntityDialogs } from './EntityDialogs'
+import { AttachmentPreviewModal } from './AttachmentPreviewModal'
 import type { components } from '../shared'
 import i18n from '../i18n'
 
@@ -644,6 +645,7 @@ export function AppShell() {
           {/* A task or a note is opened as a dialog over the page, with an
               address (lib/open.ts). */}
           <EntityDialogs />
+          <AttachmentPreviewModal />
         </main>
       </div>
     </div>

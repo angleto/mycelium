@@ -5,6 +5,7 @@ import {
   useState,
   type FormEvent,
 } from 'react'
+import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
@@ -61,11 +62,14 @@ export function NoteDetailRoute({
   id,
   onLeave: leave,
   inDialog = false,
+  headSlot = null,
 }: {
   id: string
   onLeave: (to: string) => void
   /** Rendered inside EntityDialogs, whose title bar already copies the ID. */
   inDialog?: boolean
+  /** Optional portal slot in the dialog nav bar so actions never scroll away. */
+  headSlot?: HTMLElement | null
 }) {
   const { t } = useTranslation()
 
@@ -625,106 +629,117 @@ export function NoteDetailRoute({
         />
       )}
       <SimilarExisting kind="note" id={id} />
-      <header className="notedetail__header">
-        <div className="notedetail__headeractions">
-          <span
-            className="notedetail__savestate hint"
-            role="status"
-            aria-live="polite"
+      {(() => {
+        const headerActions = (
+          <div
+            className={
+              'notedetail__headeractions' + (headSlot ? ' notedetail__headeractions--nav' : '')
+            }
           >
-            {noteSaving
-              ? t('notes.saving')
-              : anyDirty
-                ? t('notes.unsaved')
-                : t('notes.autosaved')}
-          </span>
-          {!inDialog && (
-            <CopyIdButton
-              id={id}
-              label={t('notes.copyId')}
-              copiedLabel={t('notes.idCopied')}
-            />
-          )}
-          <PinButton kind="note" id={note.id} />
-          <FocusHereButton tags={note.tags} />
-          <button
-            type="button"
-            className="btn--sm"
-            disabled={anyDirty === false || noteSaving}
-            onClick={() => void saveAll()}
-          >
-            {noteSaving ? t('notes.saving') : t('notes.saveNote')}
-          </button>
-          <span className="notedetail__headersep" aria-hidden="true" />
-          <button
-            type="button"
-            className="btn--ghost btn--sm"
-            title={t('notes.toTaskHint')}
-            disabled={converting}
-            onClick={() => void onConvert()}
-          >
-            {t('notes.toTask')}
-          </button>
-          <button
-            type="button"
-            className="btn--ghost btn--sm"
-            title={t('notes.promoteHint')}
-            disabled={converting || !!note.promoted_at}
-            onClick={() => void onPromote()}
-          >
-            {note.promoted_at ? t('notes.promotedShort') : t('notes.promote')}
-          </button>
-          <button
-            type="button"
-            className="btn--ghost btn--sm"
-            disabled={converting}
-            onClick={() => void onTaskFromSelection()}
-          >
-            {t('notes.fromSelection')}
-          </button>
-          <button
-            type="button"
-            className="btn--ghost btn--sm"
-            title={t('notes.protectHint')}
-            onClick={() => void protectNote()}
-          >
-            {note.protected ? t('notes.unprotect') : t('notes.protect')}
-          </button>
-          {note.humus_kind != null && (
+            <span
+              className="notedetail__savestate hint"
+              role="status"
+              aria-live="polite"
+            >
+              {noteSaving
+                ? t('notes.saving')
+                : anyDirty
+                  ? t('notes.unsaved')
+                  : t('notes.autosaved')}
+            </span>
+            {!inDialog && (
+              <CopyIdButton
+                id={id}
+                label={t('notes.copyId')}
+                copiedLabel={t('notes.idCopied')}
+              />
+            )}
+            <PinButton kind="note" id={note.id} />
+            <FocusHereButton tags={note.tags} />
+            <button
+              type="button"
+              className="btn--sm"
+              disabled={anyDirty === false || noteSaving}
+              onClick={() => void saveAll()}
+            >
+              {noteSaving ? t('notes.saving') : t('notes.saveNote')}
+            </button>
+            <span className="notedetail__headersep" aria-hidden="true" />
             <button
               type="button"
               className="btn--ghost btn--sm"
-              title={t('notes.restoreSourceHint')}
-              onClick={() => void restoreSource()}
+              title={t('notes.toTaskHint')}
+              disabled={converting}
+              onClick={() => void onConvert()}
             >
-              {t('notes.restoreSource')}
+              {t('notes.toTask')}
             </button>
-          )}
-          <div className="notedetail__headeractions-danger">
             <button
               type="button"
               className="btn--ghost btn--sm"
-              onClick={() => void archiveNote()}
+              title={t('notes.promoteHint')}
+              disabled={converting || !!note.promoted_at}
+              onClick={() => void onPromote()}
             >
-              {t('notes.archive')}
+              {note.promoted_at ? t('notes.promotedShort') : t('notes.promote')}
             </button>
             <button
               type="button"
-              className="btn--danger btn--sm"
-              onClick={() => void delNote()}
+              className="btn--ghost btn--sm"
+              disabled={converting}
+              onClick={() => void onTaskFromSelection()}
             >
-              {t('notes.deleteBtn')}
+              {t('notes.fromSelection')}
             </button>
             <button
               type="button"
-              className="btn--danger btn--sm"
-              onClick={() => void eraseNote()}
+              className="btn--ghost btn--sm"
+              title={t('notes.protectHint')}
+              onClick={() => void protectNote()}
             >
-              {t('notes.erase')}
+              {note.protected ? t('notes.unprotect') : t('notes.protect')}
             </button>
+            {note.humus_kind != null && (
+              <button
+                type="button"
+                className="btn--ghost btn--sm"
+                title={t('notes.restoreSourceHint')}
+                onClick={() => void restoreSource()}
+              >
+                {t('notes.restoreSource')}
+              </button>
+            )}
+            <div className="notedetail__headeractions-danger">
+              <button
+                type="button"
+                className="btn--ghost btn--sm"
+                onClick={() => void archiveNote()}
+              >
+                {t('notes.archive')}
+              </button>
+              <button
+                type="button"
+                className="btn--danger btn--sm"
+                onClick={() => void delNote()}
+              >
+                {t('notes.deleteBtn')}
+              </button>
+              <button
+                type="button"
+                className="btn--danger btn--sm"
+                onClick={() => void eraseNote()}
+              >
+                {t('notes.erase')}
+              </button>
+            </div>
           </div>
-        </div>
-      </header>
+        )
+        return headSlot ? (
+          createPortal(headerActions, headSlot)
+        ) : (
+          <header className="notedetail__header">{headerActions}</header>
+        )
+      })()}
 
       {note.promoted_at && <p className="banner">{t('notes.promotedHint')}</p>}
       <GeneratedFromNotePanel noteId={id} />

@@ -7,9 +7,11 @@ import { parseMentionHref } from '../lib/mentions'
 import { useAttachmentMedia } from '../lib/useAuthBlobUrl'
 import { attachmentKind, isMarkdown } from '../lib/attachmentKind'
 import { isAttachmentRef, openAttachmentByRef } from '../lib/attachmentRef'
+import { isExternalImageHref, previewAttachment } from '../lib/attachmentPreview'
 import { copyToClipboard } from '../lib/clipboard'
 import { HOVER_HIDE_AFTER_MS, HOVER_SHOW_AFTER_MS, placeHoverBar } from '../lib/hoverBar'
 import type { ImageUploadParent } from '../lib/imageUpload'
+import { openEntity, targetOfPath } from '../lib/open'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../lib/readViewPlugins'
 import { EntityRef } from './EntityRef'
 import { Mermaid } from './Mermaid'
@@ -139,6 +141,9 @@ function AuthMedia({
       <HoverLink
         href={src}
         className="md-att"
+        onPreview={() =>
+          previewAttachment({ kind: 'attachment', href: src, parent, filename: displayName })
+        }
         onOpen={() => {
           void openAttachmentByRef(src, parent, displayName)
         }}
@@ -290,6 +295,7 @@ function HoverLink({
   className,
   target,
   rel,
+  onPreview,
   onOpen,
   children,
 }: {
@@ -297,7 +303,8 @@ function HoverLink({
   className?: string
   target?: string
   rel?: string
-  onOpen: () => void
+  onPreview?: () => void
+  onOpen?: () => void
   children: ReactNode
 }) {
   const { t } = useTranslation()
@@ -396,7 +403,7 @@ function HoverLink({
         onClick={(e) => {
           if (className === 'md-att') {
             e.preventDefault()
-            onOpen()
+            onOpen?.()
           }
         }}
       >
@@ -409,19 +416,36 @@ function HoverLink({
         role="toolbar"
         aria-label={t('eref.actions')}
       >
-        <button
-          type="button"
-          className="btn--ghost btn--sm eref__btn"
-          aria-label={t('eref.openLink')}
-          title={t('eref.openLink')}
-          onClick={() => {
-            window.clearTimeout(timer.current)
-            setOpen(false)
-            onOpen()
-          }}
-        >
-          <span aria-hidden="true">↗</span>
-        </button>
+        {onPreview && (
+          <button
+            type="button"
+            className="btn--ghost btn--sm eref__btn"
+            aria-label={t('eref.preview')}
+            title={t('eref.preview')}
+            onClick={() => {
+              window.clearTimeout(timer.current)
+              setOpen(false)
+              onPreview()
+            }}
+          >
+            <span aria-hidden="true">👁</span>
+          </button>
+        )}
+        {onOpen && (
+          <button
+            type="button"
+            className="btn--ghost btn--sm eref__btn"
+            aria-label={t('eref.openLink')}
+            title={t('eref.openLink')}
+            onClick={() => {
+              window.clearTimeout(timer.current)
+              setOpen(false)
+              onOpen()
+            }}
+          >
+            <span aria-hidden="true">↗</span>
+          </button>
+        )}
         <button
           type="button"
           className="btn--ghost btn--sm eref__btn"
@@ -453,6 +477,9 @@ function AttachmentLink({
     <HoverLink
       href={href}
       className="md-att"
+      onPreview={() =>
+        previewAttachment({ kind: 'attachment', href, parent, filename: name })
+      }
       onOpen={() => {
         void openAttachmentByRef(href, parent, name)
       }}
@@ -506,11 +533,33 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
     if (rawHref.startsWith('#')) {
       return <a href={rawHref}>{children}</a>
     }
+    const entity = targetOfPath(rawHref)
+    if (entity) {
+      return (
+        <HoverLink
+          href={rawHref}
+          onPreview={() => openEntity(entity)}
+        >
+          {children}
+        </HoverLink>
+      )
+    }
+    const extImg = isExternalImageHref(rawHref)
     return (
       <HoverLink
         href={rawHref}
         target="_blank"
         rel="noopener noreferrer"
+        onPreview={
+          extImg
+            ? () =>
+                previewAttachment({
+                  kind: 'external-image',
+                  href: rawHref,
+                  title: nodeText(children),
+                })
+            : undefined
+        }
         onOpen={() => {
           window.open(rawHref, '_blank', 'noopener,noreferrer')
         }}

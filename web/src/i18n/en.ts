@@ -9,6 +9,7 @@ export const en = {
     copy: 'Copy the reference',
     copyLink: 'Copy link',
     openLink: 'Open link',
+    preview: 'Preview',
     copied: 'Copied',
     copyFailed: 'Could not copy',
     person: 'person',

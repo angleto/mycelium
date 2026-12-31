@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { api, authFetch, errMessage, workspaceHeader } from '../api/client'
 import { takeSeed } from '../lib/open'
@@ -113,11 +114,14 @@ export function TaskDetailRoute({
   id,
   onLeave: leave,
   inDialog = false,
+  headSlot = null,
 }: {
   id: string
   onLeave: (to: string) => void
   /** Rendered inside EntityDialogs, whose title bar already copies the ID. */
   inDialog?: boolean
+  /** Optional portal slot in the dialog nav bar so state/priority/actions never scroll away. */
+  headSlot?: HTMLElement | null
 }) {
   const { t } = useTranslation()
   // Annotations on the task description (its work diary + review). One
@@ -950,74 +954,82 @@ export function TaskDetailRoute({
         />
       )}
       <SimilarExisting kind="task" id={id} />
-      <header className="taskdetail__header">
-        {/* The two most-used controls (advance the state, start/stop the
-            clock) plus the autosave status live in the header so they
-            stay visible on every breakpoint — never behind the mobile
-            properties accordion. The structural actions (new child,
-            archive, delete) sit here too, no longer buried at the bottom
-            of the form. The "State" caption is dropped; the options name
-            the control and the aria-label carries it for screen readers. */}
-        {/* Possession, said BEFORE anybody tries to move the task
-            (ADR-0063). Learning it from a refusal is learning it too
-            late: the edit is already lost, and the refusal used to be
-            the generic conflict message, which told the person to
-            reload -- round a loop that cannot terminate, because
-            reloading changes nothing about who holds it. Rendered only
-            when somebody actually holds it, which is the uncommon
-            case. */}
-        {/* Past its deadline a hold is not a hold: the server hands the
-            task to whoever asks next, and the sweep only tidies the row
-            afterwards. Filtering on ``released_at`` alone showed the old
-            holder's name for as long as that took, and told the reader
-            to wait for something that had already happened. The verdict
-            is the one predicate in shared/leases, the same the board
-            badge reads. */}
-        <DecidedNotice decision={task.decided_against} />
-        <WaitNotice title={task.title} holds={task.held_back_by ?? []} ask={endWait} />
-        {endedWaits}
-        <TaskHold key={id} taskId={id} possession={possession} onChanged={reload} />
-        {/* Two groups that wrap as units. The work controls (state, clock)
-            lead, because they are what the page is opened for; the tools
-            follow: quiet icons, the one structural action used often (new
-            child), and a menu for the two that remove the task from view.
-            Eleven controls in one wrapping row read as three ragged lines
-            on a phone, with Delete a thumb's width from the state select. */}
-        <div className="taskdetail__headeractions">
-          <div className="taskdetail__work">
-            {task && <TaskStateControl task={task} graph={graph} moves={moves} />}
-            <TaskTimer taskId={id} />
-            <span className="taskdetail__savestate hint" aria-live="polite">
-              {dirty ? t('tasks.unsaved') : t('tasks.saved')}
-            </span>
-          </div>
-          <div className="taskdetail__tools">
-            {!inDialog && (
-              <CopyIdButton
-                id={id}
-                label={t('tasks.copyId')}
-                copiedLabel={t('tasks.idCopied')}
+      {(() => {
+        const headerActions = (
+          <div
+            className={
+              'taskdetail__headeractions' + (headSlot ? ' taskdetail__headeractions--nav' : '')
+            }
+          >
+            <div className="taskdetail__work">
+              {task && <TaskStateControl task={task} graph={graph} moves={moves} />}
+              <div className="taskdetail__prioritybar">
+                <label className="taskdetail__priorityctrl">
+                  <span className="sr-only">{t('tasks.importance')}</span>
+                  <ScaleSelect
+                    value={importance}
+                    onChange={onImp}
+                    labelsKey="tasks.impLabels"
+                  />
+                </label>
+                <label className="taskdetail__priorityctrl">
+                  <span className="sr-only">{t('tasks.urgency')}</span>
+                  <ScaleSelect
+                    value={urgency}
+                    onChange={onUrg}
+                    labelsKey="tasks.urgLabels"
+                  />
+                </label>
+                <PriorityChip
+                  priority={task.priority}
+                  score={task.importance * task.urgency}
+                />
+              </div>
+              <TaskTimer taskId={id} />
+              <span className="taskdetail__savestate hint" aria-live="polite">
+                {dirty ? t('tasks.unsaved') : t('tasks.saved')}
+              </span>
+            </div>
+            <div className="taskdetail__tools">
+              {!inDialog && (
+                <CopyIdButton
+                  id={id}
+                  label={t('tasks.copyId')}
+                  copiedLabel={t('tasks.idCopied')}
+                />
+              )}
+              <PinButton kind="task" id={id} />
+              <FocusHereButton tags={task?.tags} variant="icon" />
+              <button
+                type="button"
+                className="btn--sm"
+                onClick={() => void onNewChild()}
+                title={t('tasks.newChildHint')}
+              >
+                {t('tasks.newChild')}
+              </button>
+              <MoreMenu
+                items={[
+                  { label: t('tasks.archive'), onSelect: () => void onArchive() },
+                  { label: t('tasks.delete'), onSelect: () => void onDelete(), danger: true },
+                ]}
               />
-            )}
-            <PinButton kind="task" id={id} />
-            <FocusHereButton tags={task?.tags} variant="icon" />
-            <button
-              type="button"
-              className="btn--sm"
-              onClick={() => void onNewChild()}
-              title={t('tasks.newChildHint')}
-            >
-              {t('tasks.newChild')}
-            </button>
-            <MoreMenu
-              items={[
-                { label: t('tasks.archive'), onSelect: () => void onArchive() },
-                { label: t('tasks.delete'), onSelect: () => void onDelete(), danger: true },
-              ]}
-            />
+            </div>
           </div>
-        </div>
-      </header>
+        )
+        return (
+          <>
+            {headSlot && createPortal(headerActions, headSlot)}
+            <header className="taskdetail__header">
+              <DecidedNotice decision={task.decided_against} />
+              <WaitNotice title={task.title} holds={task.held_back_by ?? []} ask={endWait} />
+              {endedWaits}
+              <TaskHold key={id} taskId={id} possession={possession} onChanged={reload} />
+              {!headSlot && headerActions}
+            </header>
+          </>
+        )
+      })()}
       {task.deleted_at != null && (
         <p className="banner">
           {t('trash.deleted')}
@@ -1177,6 +1189,30 @@ export function TaskDetailRoute({
           )}
           {(!isMobile || propsOpen) && (
             <div className="taskdetail__asidebody">
+              {!headSlot && (
+                <div className="row">
+                  <label>
+                    {t('tasks.importance')}
+                    <ScaleSelect
+                      value={importance}
+                      onChange={onImp}
+                      labelsKey="tasks.impLabels"
+                    />
+                  </label>
+                  <label>
+                    {t('tasks.urgency')}
+                    <ScaleSelect
+                      value={urgency}
+                      onChange={onUrg}
+                      labelsKey="tasks.urgLabels"
+                    />
+                  </label>
+                  <PriorityChip
+                    priority={task.priority}
+                    score={task.importance * task.urgency}
+                  />
+                </div>
+              )}
               <fieldset className="taskdetail__assignee">
                 <legend>{t('assigneePicker.label')}</legend>
                 <AssigneePicker
@@ -1208,32 +1244,6 @@ export function TaskDetailRoute({
                   }}
                   onAdd={(tid) => void addTag(tid)}
                   onRemove={(tid) => void removeTag(tid)}
-                />
-              </div>
-              <div className="row">
-                <label>
-                  {t('tasks.importance')}
-                  <ScaleSelect
-                    value={importance}
-                    onChange={onImp}
-                    labelsKey="tasks.impLabels"
-                  />
-                </label>
-                <label>
-                  {t('tasks.urgency')}
-                  <ScaleSelect
-                    value={urgency}
-                    onChange={onUrg}
-                    labelsKey="tasks.urgLabels"
-                  />
-                </label>
-                {/* priority comes from the server (importance x urgency); the
-                    SPA never derives it in JS. Both axes are mandatory since
-                    migration 0102, so the score is always surfaced in the
-                    tooltip. */}
-                <PriorityChip
-                  priority={task.priority}
-                  score={task.importance * task.urgency}
                 />
               </div>
               <div className="row">

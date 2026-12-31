@@ -75,6 +75,41 @@ function EntityIdBadge({ target }: { target: OpenTarget }) {
   )
 }
 
+function EntityDialogItem({
+  target,
+  onClose,
+  onCloseAll,
+  onLeave,
+}: {
+  target: OpenTarget
+  onClose: () => void
+  onCloseAll?: () => void
+  onLeave: (to: string) => void
+}) {
+  const [headSlot, setHeadSlot] = useState<HTMLDivElement | null>(null)
+  return (
+    <ModalShell
+      // The kind and the code, not a title: the title is the screen's
+      // first field, editable, and a copy of it up here would be the
+      // text of whatever link opened it, or stale after a rename.
+      // Clickable to copy the full ID.
+      title={<EntityIdBadge target={target} />}
+      headExtra={<div className="entity-dialog__headslot" ref={setHeadSlot} />}
+      panelClassName="modal__panel--detail entity-dialog"
+      onClose={onClose}
+      onCloseAll={onCloseAll}
+    >
+      <div className="modal__body entity-dialog__body">
+        {target.kind === 'task' ? (
+          <TaskDetailRoute id={target.id} onLeave={onLeave} inDialog headSlot={headSlot} />
+        ) : (
+          <NoteDetailRoute id={target.id} onLeave={onLeave} inDialog headSlot={headSlot} />
+        )}
+      </div>
+    </ModalShell>
+  )
+}
+
 export function EntityDialogs() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -129,25 +164,13 @@ export function EntityDialogs() {
   return (
     <>
       {targets.map((target, i) => (
-        <ModalShell
+        <EntityDialogItem
           key={`${i}:${target.kind}:${target.id}`}
-          // The kind and the code, not a title: the title is the screen's
-          // first field, editable, and a copy of it up here would be the
-          // text of whatever link opened it, or stale after a rename.
-          // Clickable to copy the full ID.
-          title={<EntityIdBadge target={target} />}
-          panelClassName="modal__panel--detail entity-dialog"
+          target={target}
           onClose={close}
           onCloseAll={targets.length > 1 ? closeAll : undefined}
-        >
-          <div className="modal__body entity-dialog__body">
-            {target.kind === 'task' ? (
-              <TaskDetailRoute id={target.id} onLeave={leave} inDialog />
-            ) : (
-              <NoteDetailRoute id={target.id} onLeave={leave} inDialog />
-            )}
-          </div>
-        </ModalShell>
+          onLeave={leave}
+        />
       ))}
     </>
   )

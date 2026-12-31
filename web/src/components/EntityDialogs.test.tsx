@@ -264,6 +264,8 @@ describe('a task opens as a dialog with an address', () => {
     expect(dialogs()[0].querySelector('.modal__close-all')).toBeNull()
     expect(dialogs()[0].querySelector('.taskdetail__tools .chip--copy')).toBeNull()
     expect(dialogs()[0].querySelector('.entity-dialog__idbadge')).not.toBeNull()
+    expect(dialogs()[0].querySelector('.entity-dialog__headslot .taskdetail__headeractions--nav')).not.toBeNull()
+    expect(dialogs()[0].querySelector('.entity-dialog__headslot .taskdetail__prioritybar')).not.toBeNull()
 
     await act(async () => root.unmount())
     root = createRoot(host)

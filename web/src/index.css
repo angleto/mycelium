@@ -2481,13 +2481,37 @@ button.btn--danger:hover {
 .modal__close-all:focus-visible {
   opacity: 1;
 }
+.modal__head > strong:has(> .entity-dialog__idbadge) {
+  display: inline-flex;
+  align-items: center;
+  overflow: visible;
+  flex: none;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+}
+.modal__panel--detail > .modal__head {
+  flex-wrap: wrap;
+  gap: var(--sp-6) var(--sp-8);
+}
+.modal__panel--detail > .modal__head > .modal__sp {
+  display: none;
+}
+.entity-dialog__headslot {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .entity-dialog__idbadge {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-6);
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   padding: var(--sp-2) var(--sp-6);
-  margin-left: calc(var(--sp-6) * -1);
   border-radius: var(--radius-4);
 }
 .entity-dialog__idicon {
@@ -6038,14 +6062,24 @@ button.btn--danger:hover {
   gap: var(--sp-6) var(--sp-12);
   flex-wrap: wrap;
 }
-.entity-dialog__body .taskdetail__header,
-.entity-dialog__body .notedetail__header {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  background: var(--surface);
-  padding: var(--sp-8) 0;
-  border-bottom: 1px solid var(--border);
+.taskdetail__headeractions--nav,
+.notedetail__headeractions--nav {
+  width: 100%;
+}
+.taskdetail__prioritybar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  flex-wrap: wrap;
+}
+.taskdetail__priorityctrl {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+}
+.taskdetail__prioritybar select {
+  padding: var(--sp-2) var(--sp-6);
+  font-size: 0.85rem;
 }
 .props-group {
   border: 1px solid var(--border);

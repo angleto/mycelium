@@ -100,6 +100,21 @@ describe('MarkdownView leaves no attachment link unhandled', () => {
     expect(classesOf(anchors, BARE)).toContain('md-att')
   })
 
+  it('offers an in-app Preview button on PDF attachment links', () => {
+    const anchors = render(
+      <MarkdownView
+        text="[006_estratto Honda Auto 2026 OTT DIC.pdf](/attachments/8aa21a68-0d5b-4773-9b37-c666c1338c2b/download)"
+      />,
+    )
+    const pdf = anchors.find((a) => a.textContent?.includes('Honda Auto'))
+    expect(pdf).toBeDefined()
+    expect(Array.from(pdf!.classList)).toContain('md-att')
+    const rootSpan = pdf!.closest('.eref')
+    expect(rootSpan).not.toBeNull()
+    const previewBtn = rootSpan!.querySelector('button[aria-label="eref.preview"], button[title="Preview"]')
+    expect(previewBtn).not.toBeNull()
+  })
+
   it('leaves an ordinary link ordinary, so the assertions are not vacuous', () => {
     const anchors = render(<MarkdownView text={BODY} parent={PARENT} />)
     expect(classesOf(anchors, EXTERNAL)).not.toContain('md-att')

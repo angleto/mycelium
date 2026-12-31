@@ -3,10 +3,12 @@ import type { Extension } from '@codemirror/state'
 import { EditorView, ViewPlugin } from '@codemirror/view'
 import i18n from '../../i18n'
 import { isAttachmentRef, openAttachmentByRef } from '../attachmentRef'
+import { isExternalImageHref, previewAttachment } from '../attachmentPreview'
 import { copyToClipboard } from '../clipboard'
 import { HOVER_HIDE_AFTER_MS, HOVER_SHOW_AFTER_MS, placeHoverBarAtRect } from '../hoverBar'
 import type { ImageUploadParent } from '../imageUpload'
 import { parseMentionHref } from '../mentions'
+import { openEntity, targetOfPath } from '../open'
 
 interface LinkHit {
   from: number
@@ -65,6 +67,7 @@ export function linkHoverBar(getParent: () => ImageUploadParent | undefined): Ex
   return ViewPlugin.fromClass(
     class {
       bar: HTMLSpanElement
+      previewBtn: HTMLButtonElement
       openBtn: HTMLButtonElement
       copyBtn: HTMLButtonElement
       showTimer: number | undefined
@@ -84,6 +87,14 @@ export function linkHoverBar(getParent: () => ImageUploadParent | undefined): Ex
         this.bar.setAttribute('aria-label', i18n.t('eref.actions'))
         this.bar.className = 'eref__bar'
 
+        this.previewBtn = document.createElement('button')
+        this.previewBtn.type = 'button'
+        this.previewBtn.className = 'btn--ghost btn--sm eref__btn'
+        this.previewBtn.setAttribute('aria-label', i18n.t('eref.preview'))
+        this.previewBtn.title = i18n.t('eref.preview')
+        this.previewBtn.innerHTML = '<span aria-hidden="true">👁</span>'
+        this.previewBtn.addEventListener('click', this.onPreview)
+
         this.openBtn = document.createElement('button')
         this.openBtn.type = 'button'
         this.openBtn.className = 'btn--ghost btn--sm eref__btn'
@@ -100,7 +111,7 @@ export function linkHoverBar(getParent: () => ImageUploadParent | undefined): Ex
         this.copyBtn.innerHTML = '<span aria-hidden="true">⧉</span>'
         this.copyBtn.addEventListener('click', this.onCopy)
 
-        this.bar.append(this.openBtn, this.copyBtn)
+        this.bar.append(this.previewBtn, this.openBtn, this.copyBtn)
         this.bar.addEventListener('pointerenter', this.cancelHide)
         this.bar.addEventListener('pointerleave', this.scheduleHide)
         view.dom.appendChild(this.bar)
@@ -108,6 +119,28 @@ export function linkHoverBar(getParent: () => ImageUploadParent | undefined): Ex
         view.contentDOM.addEventListener('pointermove', this.onPointerMove)
         view.contentDOM.addEventListener('pointerleave', this.scheduleHide)
         window.addEventListener('scroll', this.reposition, true)
+      }
+
+      onPreview = (e: MouseEvent) => {
+        e.preventDefault()
+        const hit = this.active
+        if (!hit) return
+        const { href, label } = hit
+        const rawHref = href
+        const parent = getParent()
+        this.hideNow()
+        if (isAttachmentRef(href, parent)) {
+          previewAttachment({ kind: 'attachment', href, parent, filename: label })
+          return
+        }
+        const entity = targetOfPath(rawHref)
+        if (entity) {
+          openEntity(entity)
+          return
+        }
+        if (isExternalImageHref(rawHref)) {
+          previewAttachment({ kind: 'external-image', href: rawHref, title: label })
+        }
       }
 
       onOpen = (e: MouseEvent) => {
@@ -181,6 +214,12 @@ export function linkHoverBar(getParent: () => ImageUploadParent | undefined): Ex
       showFor(hit: LinkHit) {
         this.active = hit
         this.isOpen = true
+        const parent = getParent()
+        const isAtt = isAttachmentRef(hit.href, parent)
+        const entity = !isAtt ? targetOfPath(hit.href) : null
+        const isExtImg = !isAtt && !entity && isExternalImageHref(hit.href)
+        this.previewBtn.hidden = !(isAtt || entity || isExtImg)
+        this.openBtn.hidden = Boolean(entity)
         this.copyBtn.innerHTML = '<span aria-hidden="true">⧉</span>'
         this.copyBtn.title = `${i18n.t('eref.copyLink')}: ${hit.href}`
         this.bar.classList.add('eref__bar--open')
@@ -225,6 +264,7 @@ export function linkHoverBar(getParent: () => ImageUploadParent | undefined): Ex
         this.view.contentDOM.removeEventListener('pointerleave', this.scheduleHide)
         this.bar.removeEventListener('pointerenter', this.cancelHide)
         this.bar.removeEventListener('pointerleave', this.scheduleHide)
+        this.previewBtn.removeEventListener('click', this.onPreview)
         this.openBtn.removeEventListener('click', this.onOpen)
         this.copyBtn.removeEventListener('click', this.onCopy)
         window.removeEventListener('scroll', this.reposition, true)
