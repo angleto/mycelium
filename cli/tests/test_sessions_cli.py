@@ -26,7 +26,7 @@ from typer.testing import CliRunner
 from agent_harness_adapters import discovery
 from agent_harness_adapters.adapter import HostRegistryError
 from agent_harness_adapters.hosts import claude_code as claude_host
-from agent_harness_adapters.vocabulary import LiveSession
+from agent_harness_adapters.vocabulary import LiveSession, StartSource
 from mycelium_cli import agent_host, launcher, reset_shadow, session_hook
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds import session as session_cmd
@@ -206,18 +206,42 @@ def test_a_state_that_cannot_be_read_is_logged_and_the_session_opened_again(
     agent_host.save_state(agent_host.HookState("s-3", "sid", "working:", arm="B"))
     [path] = agent_host.sessions_dir().glob("*.json")
     path.write_text("{", encoding="utf-8")
+    with pytest.raises(agent_host.HookStateError):
+        reset_shadow._base("s-3", "/w")
     done: list[str] = []
+
+    def _fake_open(host_ref: str, *_a: Any, **_k: Any) -> None:
+        done.append("open")
+        agent_host.save_state(agent_host.HookState(host_ref, "sid-new", "working:"))
+
+    class _FakeResp:
+        status_code = 200
+        text = "{}"
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _FakeClient:
+        def __enter__(self) -> _FakeClient:
+            return self
+
+        def __exit__(self, *_a: object) -> None:
+            return None
+
+        def post(self, path: str, json: dict[str, Any]) -> _FakeResp:
+            assert path == "/sessions/report" and json["session_id"] == "sid-new"
+            done.append("report")
+            return _FakeResp()
+
     monkeypatch.setattr(sync, "logged_in", lambda: True)
-    monkeypatch.setattr(sync, "open_session", lambda *_a, **_k: done.append("open"))
-    monkeypatch.setattr(sync, "report", lambda *_a, **_k: done.append("report"))
+    monkeypatch.setattr(sync, "open_session", _fake_open)
+    monkeypatch.setattr(sync, "client", lambda **_k: _FakeClient())
 
     code, _ = _run_hook({"hook_event_name": "PostToolUse", "session_id": "s-3"}, monkeypatch)
 
     assert (code, done) == (0, ["open", "report"])
     logged = agent_host.log_path().read_text(encoding="utf-8")
     assert f"state: {path} does not hold a session's state" in logged
-    with pytest.raises(agent_host.HookStateError):
-        reset_shadow._base("s-3", "/w")
 
 
 @pytest.mark.parametrize(
@@ -444,7 +468,7 @@ _A_SUBAGENT_COMPACTS = {
 _OF_THE_SUBAGENT = ("agent_id", "agent_type")
 
 
-@pytest.mark.parametrize("source", [*(s.value for s in agent_host.StartSource), "fork", None])
+@pytest.mark.parametrize("source", [*(s.value for s in StartSource), "fork", None])
 def test_a_subagents_start_is_not_a_start_of_its_session(
     source: str | None, start: _Start, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -476,7 +500,7 @@ def test_a_subagents_start_is_not_a_start_of_its_session(
 @pytest.mark.parametrize(
     ("source", "said"),
     [
-        *((s.value, s.value) for s in agent_host.StartSource),
+        *((s.value, s.value) for s in StartSource),
         # A cause the server does not know is left unsaid.
         ("fork", None),
     ],

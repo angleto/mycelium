@@ -138,9 +138,7 @@ class LiveSession(NamedTuple):
     agent: str = HostId.CLAUDE_CODE.value
 
 
-class HookEvent(NamedTuple):
-    """Normalized event parsed from one host's hook payload."""
-
+class _HookEvent(NamedTuple):
     host: str
     kind: HookEventKind
     host_ref: str
@@ -166,13 +164,62 @@ class HookEvent(NamedTuple):
     reports_person_prompts: bool = False
     raw_event: str = ""
 
-    def __post_init__(self) -> None:
+
+class HookEvent(_HookEvent):
+    """Normalized event parsed from one host's hook payload."""
+
+    __slots__ = ()
+
+    def __new__(
+        cls,
+        host: str,
+        kind: HookEventKind,
+        host_ref: str,
+        cwd: str = "",
+        attention: str | None = None,
+        blocked_on: str | None = None,
+        prompt: str | None = None,
+        prompt_hash: str | None = None,
+        reply: str | None = None,
+        turn_key: str | None = None,
+        model: str | None = None,
+        agent_id: str | None = None,
+        root_host_ref: str | None = None,
+        transcript_path: str | None = None,
+        is_turn_end: bool = False,
+        source: str | None = None,
+        person_prompt_at: str | None = None,
+        reports_person_prompts: bool = False,
+        raw_event: str = "",
+    ) -> HookEvent:
         """An empty or blank ``agent_id`` names nobody: the event is the
         session's own. Decided here, so an adapter passes on what its host
         sent. Three adapters each held a copy of the rule, and one from
         another package that held none had every start of its sessions
         dropped as a subagent's, with nothing in the log."""
-        object.__setattr__(self, "agent_id", str(self.agent_id or "").strip() or None)
+        normalized_agent_id = str(agent_id or "").strip() or None
+        return super().__new__(
+            cls,
+            host=host,
+            kind=kind,
+            host_ref=host_ref,
+            cwd=cwd,
+            attention=attention,
+            blocked_on=blocked_on,
+            prompt=prompt,
+            prompt_hash=prompt_hash,
+            reply=reply,
+            turn_key=turn_key,
+            model=model,
+            agent_id=normalized_agent_id,
+            root_host_ref=root_host_ref,
+            transcript_path=transcript_path,
+            is_turn_end=is_turn_end,
+            source=source,
+            person_prompt_at=person_prompt_at,
+            reports_person_prompts=reports_person_prompts,
+            raw_event=raw_event,
+        )
 
 
 class StartOutput(NamedTuple):
