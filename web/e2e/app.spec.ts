@@ -347,12 +347,11 @@ test('task work note: open from task + billable timer in the note', async ({
     .getByRole('button', { name: /create note|crea nota/i })
     .click()
   // Create opens the note in its dialog; derive the task from there. Scope
-  // to the detail pane (.notedetail): the list behind the dialog carries a
-  // "Derive task" button per note (notes.derive), so an unscoped role query
-  // is strict-mode-ambiguous.
+  // to the dialog (.entity-dialog), because note actions live in the modal
+  // head bar while the list behind the dialog carries one button per row.
   await page.waitForURL(/open=note%3A[0-9a-f-]+/, { timeout: 15_000 })
   await page
-    .locator('.notedetail')
+    .locator('.entity-dialog')
     .getByRole('button', { name: /derive task|genera task/i })
     .click()
   // Deriving (ADR-0029) puts the new task in the note's dialog; capture
