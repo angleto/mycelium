@@ -197,3 +197,31 @@ The room in a string, the number of strings an event can carry and the unit they
 belong to the adapter of each host. Whether a string arrived belongs to the engine's ledger: one
 that was lost puts its units back at the front of what is owed. Which tags a file reveals, and when
 a given fact is true, are decided before the evaluator is asked.
+
+## Generic public packager (`mycelium methods pack`)
+
+Anyone without a private handbook repository can compile plain Markdown notes with YAML
+frontmatter into a valid schema-4 `bundle.json`, `cases.jsonl`, `routing.json`, `release.json`,
+and uploadable `.tar.gz` archive:
+
+```yaml
+---
+id: sql-index-fk
+name: Indexed migrations
+register: studio
+facet: sql
+on: [started, calls_settled]
+glob: ["**/*.sql"]
+---
+Add an explicit index for every new foreign-key column.
+```
+
+Run:
+
+```bash
+mycelium methods pack ./rules --lock lock.json --version 1.0.0 --commit <40-hex-sha> --out release.tar.gz
+```
+
+The packager accepts only the closed set of event names (`started`, `prompted`, `call_asked`,
+`calls_settled`, `asked`, `ending`), rejects symlinks, traversal segments, and reserved public kit
+bootstrap paths, and validates the compiled `bundle.json` with `agent_harness_adapters.evaluator`.

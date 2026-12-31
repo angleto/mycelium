@@ -235,6 +235,21 @@ def is_reserved_bootstrap_path(path: str) -> bool:
     )
 
 
+def _manifest_files_map(parsed: Mapping[str, Any]) -> dict[str, dict[str, Any]] | None:
+    """Normalize ``manifest["files"]`` (server list or legacy dict) to ``{path: entry}``."""
+    raw = parsed.get("files")
+    if isinstance(raw, dict):
+        return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+    if isinstance(raw, list):
+        out: dict[str, dict[str, Any]] = {}
+        for item in raw:
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                return None
+            out[item["path"]] = item
+        return out
+    return None
+
+
 def _check_manifest_sha(manifest_bytes: bytes, expected_sha256: str) -> dict[str, Any]:
     import hashlib
 
@@ -245,8 +260,8 @@ def _check_manifest_sha(manifest_bytes: bytes, expected_sha256: str) -> dict[str
         parsed = json.loads(manifest_bytes.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         raise StoreError(f"malformed manifest.json: {exc}") from exc
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("files"), dict):
-        raise StoreError("manifest.json must be an object with a 'files' map")
+    if not isinstance(parsed, dict) or _manifest_files_map(parsed) is None:
+        raise StoreError("manifest.json must be an object with a valid 'files' list or map")
     return parsed
 
 
@@ -306,7 +321,9 @@ def safe_unpack_release(
 
     manifest_bytes, _ = extracted[_MANIFEST_NAME]
     manifest = _check_manifest_sha(manifest_bytes, expected_manifest_sha256)
-    manifest_files: dict[str, Any] = manifest["files"]
+    manifest_files = _manifest_files_map(manifest)
+    if manifest_files is None:
+        raise StoreError("manifest.json must contain a valid 'files' list or map")
     archive_payload_paths = {p for p in extracted if p != _MANIFEST_NAME}
     expected_paths: set[str] = set()
     for raw_path, entry in manifest_files.items():
@@ -820,12 +837,12 @@ def sync_from_hub(
                 current.release_sha256,
                 "malformed manifest JSON",
             )
-        if not isinstance(manifest_obj, dict) or not isinstance(manifest_obj.get("files"), dict):
+        if not isinstance(manifest_obj, dict) or _manifest_files_map(manifest_obj) is None:
             _record_sync_attempt(SyncOutcome.MALFORMED_RESPONSE, now_ts=now_ts)
             return SyncResult(
                 SyncOutcome.MALFORMED_RESPONSE,
                 current.release_sha256,
-                "manifest lacks files map",
+                "manifest lacks valid files list or map",
             )
         if manifest_sha == current.release_sha256 and current.status == "verified":
             clear_health_fault("credential_unverified")

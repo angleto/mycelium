@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from mycelium_cli import methods_ledger, methods_store
+from mycelium_cli import methods_ledger, methods_pack, methods_store
 from mycelium_cli.ui import emit_json, json_mode, out
 
 app = typer.Typer(
@@ -121,3 +122,40 @@ def compare(
             f"delivered={row['delivered_count']} unconfirmed={row['unconfirmed_count']} "
             f"units={row['unique_units']}"
         )
+
+
+@app.command("pack")
+def pack(
+    source_dir: Annotated[Path, typer.Argument(help="Directory of generic *.md method notes.")],
+    lock: Annotated[Path, typer.Option("--lock", help="Path to lock JSON file.")],
+    version: Annotated[str, typer.Option("--version", help="Declared release version.")],
+    commit: Annotated[str, typer.Option("--commit", help="40-char hex commit SHA.")],
+    output: Annotated[Path, typer.Option("--out", help="Destination .tar.gz archive path.")],
+) -> None:
+    """Compile generic method notes into a schema-4 release archive for upload."""
+    try:
+        res = methods_pack.pack_directory(
+            source_dir,
+            lock_bytes=lock.read_bytes(),
+            version=version,
+            commit=commit,
+        )
+    except (OSError, methods_pack.PackError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_bytes(res.archive_bytes)
+    payload = {
+        "out": str(output),
+        "units": res.unit_count,
+        "bundle_sha256": res.bundle_sha256,
+        "release_sha256": res.release_sha256,
+        "bytes": len(res.archive_bytes),
+    }
+    if json_mode():
+        emit_json(payload)
+        return
+    out().print(
+        f"Packed {res.unit_count} unit(s) into {output} "
+        f"(bundle {res.bundle_sha256[:12]}, {len(res.archive_bytes)} bytes)"
+    )
