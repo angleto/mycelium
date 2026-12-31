@@ -1780,6 +1780,11 @@ export const it: Catalog = {
       fromNote_one: 'la nota, {{count}} parte diversa',
       fromNote_other: 'la nota, {{count}} parti diverse',
       more: 'Mostra il resto',
+      budgetTitle: 'Budget del contesto sempre attivo',
+      budgetStartup: 'Avvio: {{baseline}} -> {{candidate}} caratteri (delta {{delta}}, tetto {{ceiling}}, server {{server}})',
+      budgetEvent: 'Evento peggiore ({{event}}): {{baseline}} -> {{candidate}} caratteri (delta {{delta}}, tetto {{ceiling}})',
+      budgetTrigger: 'Tag trigger nel caso peggiore: {{tags}}',
+      budgetExceeded: 'Supera il tetto configurato.',
     },
     secrets: {
       title: 'Segreti inventati dichiarati come esempio: {{count}}, di cui nuovi: {{fresh}}',

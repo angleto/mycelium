@@ -74,7 +74,7 @@ from mycelium_core.models.note_part import NotePart, NotePartTrash
 from mycelium_core.models.note_tag import NoteTag
 from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.redact import Finding, findings
-from mycelium_core.services import audit, note_lineage, personal_workspace
+from mycelium_core.services import audit, methods_budget, note_lineage, personal_workspace
 from mycelium_core.services import caller as caller_svc
 from mycelium_core.services.agent_setup import refuse_reserved_bootstrap_paths
 from mycelium_core.services.rbac import require_role
@@ -476,6 +476,11 @@ async def build(
         ).scalars()
     )
     examples = await _examples(session, files=files, stored=stored, declared=declared)
+    v4_bundle = _v4_bundle_bytes(declared, files)
+    if v4_bundle is not None:
+        await methods_budget.validate_release_bytes(
+            session, person_id=actor_id, bundle_bytes=v4_bundle
+        )
     entries = {
         path: _entry(content, composed[path].source if path in composed else None)
         | ({"secret_example": True} if path in examples else {})
@@ -867,6 +872,13 @@ async def activate(
     listed = {f.path: f.sha256 for f in _Digests.model_validate_json(manifest).files}
     if listed != {path: c.sha256 for path, c in held.items()}:
         raise ConflictError(MessageCode.METHODS_DIGEST_DIFFERS)
+    if RELEASE_FILE in held:
+        declared = _read(Declared, held[RELEASE_FILE].data, RELEASE_FILE)
+        v4_bundle = _v4_bundle_bytes(declared, held)
+        if v4_bundle is not None:
+            await methods_budget.validate_release_bytes(
+                session, person_id=actor_id, bundle_bytes=v4_bundle
+            )
     if replaces is not None:
         await _end(session, replaces, ActivationEnd.replaced)
     activation = MethodActivation(
@@ -899,6 +911,56 @@ class _Digested(_Data):
 
 class _Digests(_Data):
     files: list[_Digested]
+
+
+def _v4_bundle_bytes(declared: Declared, files: Mapping[str, Content]) -> bytes | None:
+    """Return ``bundle.json`` bytes for schema-4 bundles, refuse >4, skip <4."""
+    schema_num = declared.bundle.schema_number
+    if schema_num > 4:
+        raise UnprocessableError(
+            MessageCode.METHODS_FILE_INVALID,
+            path=declared.bundle.path,
+            field="schema",
+            reason=f"unsupported bundle schema {schema_num} (max supported: 4)",
+        )
+    if schema_num != 4:
+        return None
+    bundle_content = files.get(declared.bundle.path)
+    if bundle_content is None:
+        raise UnprocessableError(MessageCode.METHODS_FILE_MISSING, path=declared.bundle.path)
+    return bundle_content.data
+
+
+async def measure_if_v4(
+    session: AsyncSession,
+    release: MethodRelease,
+    *,
+    budget: methods_budget.PersonBudget,
+) -> methods_budget.BundleMeasurementOut | None:
+    """Measure a stored schema-4 release using the shared evaluator; None for legacy <4."""
+    held = await contents(session, release)
+    if RELEASE_FILE not in held:
+        return None
+    declared = _read(Declared, held[RELEASE_FILE].data, RELEASE_FILE)
+    v4_bundle = _v4_bundle_bytes(declared, held)
+    if v4_bundle is None:
+        return None
+    return methods_budget.measure_bundle(
+        v4_bundle,
+        server_startup_text=budget.server_startup_text,
+    )
+
+
+async def active_v4_bundle_bytes(session: AsyncSession) -> bytes | None:
+    """Return the active release's schema-4 ``bundle.json`` bytes, or None."""
+    active_bundle = await bundle_for(session)
+    if active_bundle.release is None:
+        return None
+    held = await contents(session, active_bundle.release)
+    if RELEASE_FILE not in held:
+        return None
+    declared = _read(Declared, held[RELEASE_FILE].data, RELEASE_FILE)
+    return _v4_bundle_bytes(declared, held)
 
 
 async def _end(session: AsyncSession, activation_id: uuid.UUID, why: ActivationEnd) -> None:

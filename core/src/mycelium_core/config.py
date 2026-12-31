@@ -317,6 +317,11 @@ class Settings(BaseSettings):
     kit_artifact_sha256: str | None = None
     kit_adapters_artifact_url: str | None = None
     kit_adapters_artifact_sha256: str | None = None
+    # Server-side schema-4 methods context budget and duplicate detection (task 7d00549c).
+    methods_startup_ceiling_chars: int = 16000
+    methods_event_ceiling_chars: int = 24000
+    methods_max_selector_combinations: int = 1024
+    methods_server_startup_text: str = ""
 
     # Inbound payment connectors: provider events -> FatturaPA (ADR-0051).
     # Fail-closed like the outbound side: OFF by default, so an unconfigured

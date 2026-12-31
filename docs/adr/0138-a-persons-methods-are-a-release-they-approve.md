@@ -149,6 +149,27 @@ execute under the same OS user account and therefore share filesystem
 authority. Path reservations stop a methods archive from directly overwriting
 kit bootstrap or host configuration paths, but cannot isolate a compromised
 executable running as the same OS user.
+
+## Server-side context budget and duplicate refusal (task 7d00549c)
+
+Amends decision 3 for schema-4 bundles: while the server never parses private
+handbook rule grammar, it evaluates schema-4 `bundle.json` bytes with the
+shared stdlib-only `agent_harness_adapters.evaluator` at build time, at
+activation time (rejecting stale approvals after a ceiling drop or startup-text
+change), and whenever a person updates their ADR-0127 server startup text
+override (`PUT /methods/startup-text`).
+
+- Ceilings (`methods_startup_ceiling_chars`, `methods_event_ceiling_chars`)
+  and the startup text override (`methods_startup_text_override`) live on
+  `users` (migration `0142`) and are human-only (`PUT /methods/budget`,
+  `PUT /methods/startup-text`).
+- Normalized duplicate sentences co-deliverable on the same event — between
+  two units or against the server startup text — are refused naming both
+  sources; identical sentences behind provably mutually exclusive conditions
+  pass.
+- `GET /methods/releases/{release_id}/diff` returns `context_budget` with
+  baseline, candidate, server startup chars, deltas, ceilings, and worst-case
+  triggering tags, rendered on the approval screen.
 - **Deleting the row of an expired release.** It weighs 237 bytes, and 101 for
   each activation. Without it a person who had stopped the methods 91 days
   before read that none had ever been approved.

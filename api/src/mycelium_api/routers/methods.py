@@ -40,6 +40,9 @@ router = APIRouter(route_class=StepKeyRoute, prefix="/methods", tags=["methods"]
 
 _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/agent-setup", "methods.agent_setup", "get_agent_setup"),
+    ("GET", "/budget", "methods.budget_get", "get_methods_budget"),
+    ("PUT", "/budget", "methods.budget_set", "set_methods_budget"),
+    ("PUT", "/startup-text", "methods.startup_text_set", "set_methods_startup_text"),
     ("GET", "/active", "methods.active", "get_active_methods"),
     ("GET", "/releases", "methods.releases", "list_method_releases"),
     ("GET", "/releases/{release_id}/diff", "methods.diff", "diff_method_release"),

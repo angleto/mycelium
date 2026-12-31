@@ -59,7 +59,7 @@ handles (see the generated `tasks` section below). An agent never needs to
 over-fetch the org table and filter in its head.
 
 <!-- BEGIN GENERATED: mcp tool inventory (scripts/gen_mcp_coverage.py) -->
-**394 tools across 26 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
+**395 tools across 26 domains.** This inventory is generated from the live registry by `scripts/gen_mcp_coverage.py` — do not edit by hand; run `make mcp-coverage` to refresh. The one-line summary is each tool's first docstring line, so it cannot drift from the code.
 
 ### search (3)
 
@@ -196,13 +196,14 @@ over-fetch the org table and filter in its head.
 | `agent_stop_all` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `agent_stops_list` | What became of the stops you asked for, one per session. |
 
-### methods (8)
+### methods (9)
 
 | Tool | Summary |
 |---|---|
 | `agent_setup` | Server build identity, matching public kit archive reference and sha256, |
 | `methods_activate` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `methods_active` | The release your sessions and machines receive, in every workspace, or |
+| `methods_budget_get` | Your configured always-on methods context ceilings, server startup text |
 | `methods_diff` | What a release changes against the active one: each file, for one made |
 | `methods_release_build` | Build a release of the person's methods: a command that sends a tar.gz |
 | `methods_releases_list` | The releases of your methods made in this workspace, newest first. |

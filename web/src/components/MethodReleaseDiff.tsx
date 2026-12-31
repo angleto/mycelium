@@ -76,6 +76,47 @@ export function MethodReleaseDiff({
         })}
       </p>
 
+      {shown.context_budget && (
+        <section className="methods__budget" aria-label={t('methods.diff.budgetTitle')}>
+          <h4>{t('methods.diff.budgetTitle')}</h4>
+          <p>
+            {t('methods.diff.budgetStartup', {
+              baseline: shown.context_budget.baseline?.startup_total_chars ?? 0,
+              candidate: shown.context_budget.candidate.startup_total_chars,
+              delta:
+                shown.context_budget.startup_delta_chars >= 0
+                  ? `+${shown.context_budget.startup_delta_chars}`
+                  : `${shown.context_budget.startup_delta_chars}`,
+              ceiling: shown.context_budget.startup_ceiling_chars,
+              server: shown.context_budget.server_startup_chars,
+            })}
+          </p>
+          <p>
+            {t('methods.diff.budgetEvent', {
+              event: shown.context_budget.candidate.worst_event.event,
+              baseline: shown.context_budget.baseline?.worst_event.max_chars ?? 0,
+              candidate: shown.context_budget.candidate.worst_event.max_chars,
+              delta:
+                shown.context_budget.worst_event_delta_chars >= 0
+                  ? `+${shown.context_budget.worst_event_delta_chars}`
+                  : `${shown.context_budget.worst_event_delta_chars}`,
+              ceiling: shown.context_budget.event_ceiling_chars,
+            })}
+          </p>
+          <p className="muted">
+            {t('methods.diff.budgetTrigger', {
+              tags:
+                shown.context_budget.candidate.worst_event.tags.join(', ') || 'none',
+            })}
+          </p>
+          {shown.context_budget.exceeds_ceiling && (
+            <p className="err" role="alert">
+              {t('methods.diff.budgetExceeded')}
+            </p>
+          )}
+        </section>
+      )}
+
       {shown.secret_examples > 0 && (
         <>
           <h4>

@@ -17,6 +17,7 @@ TOOLS: dict[str, Any] = {
     name: bind_tool(mcp, op_ctx, op_id, name=name)
     for name, op_id in (
         ("agent_setup", "methods.agent_setup"),
+        ("methods_budget_get", "methods.budget_get"),
         ("methods_active", "methods.active"),
         ("methods_releases_list", "methods.releases"),
         ("methods_diff", "methods.diff"),

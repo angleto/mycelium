@@ -276,6 +276,7 @@ OF_NO_TASK: dict[str, tuple[str, ...]] = {
     "the releases of a person's methods, no task's": (
         "agent_setup",
         "methods_active",
+        "methods_budget_get",
         "methods_diff",
         "methods_releases_list",
         "notes_export_capability",

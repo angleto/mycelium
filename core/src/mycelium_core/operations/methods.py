@@ -34,6 +34,7 @@ from mycelium_core.services import agent_setup as agent_setup_svc
 from mycelium_core.services import capability_tokens as capabilities
 from mycelium_core.services import method_machines as machines_svc
 from mycelium_core.services import methods as svc
+from mycelium_core.services import methods_budget as budget_svc
 
 METHODS = "methods"
 
@@ -86,6 +87,7 @@ class ReleasesOut(BaseModel):
     items: list[ReleaseOut]
     next_cursor: str | None
     truncated: bool
+    context_budget: budget_svc.ContextBudgetDiffOut | None = None
 
 
 @operation(
@@ -222,6 +224,7 @@ class DiffOut(BaseModel):
     files: list[FileChangeOut]
     next_cursor: str | None
     truncated: bool
+    context_budget: budget_svc.ContextBudgetDiffOut | None = None
 
 
 def _file_out(f: svc.FileChange) -> FileChangeOut:
@@ -281,6 +284,32 @@ async def diff(ctx: OpCtx, p: DiffIn) -> DiffOut:
     against = bundle.release
     found = await svc.diff(ctx.session, release, against)
     findings = await _findings(ctx, release, found) if after is None else []
+    context_budget: budget_svc.ContextBudgetDiffOut | None = None
+    if after is None:
+        person_budget = await budget_svc.effective_budget(ctx.session, ctx.actor_id)
+        candidate_m = await svc.measure_if_v4(ctx.session, release, budget=person_budget)
+        if candidate_m is not None:
+            baseline_m = (
+                await svc.measure_if_v4(ctx.session, against, budget=person_budget)
+                if against is not None
+                else None
+            )
+            base_startup = baseline_m.startup_total_chars if baseline_m is not None else 0
+            base_event = baseline_m.worst_event.max_chars if baseline_m is not None else 0
+            exceeds = (
+                candidate_m.startup_total_chars > person_budget.startup_ceiling_chars
+                or candidate_m.worst_event.max_chars > person_budget.event_ceiling_chars
+            )
+            context_budget = budget_svc.ContextBudgetDiffOut(
+                startup_ceiling_chars=person_budget.startup_ceiling_chars,
+                event_ceiling_chars=person_budget.event_ceiling_chars,
+                server_startup_chars=candidate_m.server_startup_chars,
+                baseline=baseline_m,
+                candidate=candidate_m,
+                startup_delta_chars=candidate_m.startup_total_chars - base_startup,
+                worst_event_delta_chars=candidate_m.worst_event.max_chars - base_event,
+                exceeds_ceiling=exceeds,
+            )
     rows = [f for f in found.files if after is None or f.path > after[0]]
     items, cursor, truncated = text_window.page(
         rows[: p.limit + 1],
@@ -302,6 +331,7 @@ async def diff(ctx: OpCtx, p: DiffIn) -> DiffOut:
         files=[_file_out(f) for f in items],
         next_cursor=cursor,
         truncated=truncated,
+        context_budget=context_budget,
     )
 
 
@@ -577,13 +607,121 @@ async def agent_setup(ctx: OpCtx, p: AgentSetupIn) -> agent_setup_svc.AgentSetup
     return agent_setup_svc.build_agent_setup(p.host)
 
 
+class MethodsBudgetGetIn(BaseModel):
+    pass
+
+
+class MethodsBudgetOut(BaseModel):
+    startup_ceiling_chars: int
+    event_ceiling_chars: int
+    server_startup_chars: int
+    user_startup_override: str | None
+    active_release_exceeds_ceiling: bool
+
+
+@operation(
+    "methods.budget_get",
+    domain=METHODS,
+    kind=Kind.READ,
+    access="methods:read",
+    params=MethodsBudgetGetIn,
+    result=MethodsBudgetOut,
+)
+async def budget_get(ctx: OpCtx, p: MethodsBudgetGetIn) -> MethodsBudgetOut:
+    """Your configured always-on methods context ceilings, server startup text
+    length, and whether your active schema-4 release exceeds them."""
+    b = await budget_svc.effective_budget(ctx.session, ctx.actor_id)
+    active_bundle = await svc.bundle_for(ctx.session)
+    exceeds = False
+    if active_bundle.release is not None:
+        m = await svc.measure_if_v4(ctx.session, active_bundle.release, budget=b)
+        if m is not None:
+            exceeds = (
+                m.startup_total_chars > b.startup_ceiling_chars
+                or m.worst_event.max_chars > b.event_ceiling_chars
+            )
+    return MethodsBudgetOut(
+        startup_ceiling_chars=b.startup_ceiling_chars,
+        event_ceiling_chars=b.event_ceiling_chars,
+        server_startup_chars=len(b.server_startup_text),
+        user_startup_override=b.user_startup_override,
+        active_release_exceeds_ceiling=exceeds,
+    )
+
+
+class MethodsBudgetSetIn(BaseModel):
+    startup_ceiling_chars: int = Field(ge=200, le=500_000)
+    event_ceiling_chars: int = Field(ge=200, le=500_000)
+
+
+@operation(
+    "methods.budget_set",
+    domain=METHODS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=MethodsBudgetSetIn,
+    result=MethodsBudgetOut,
+    only="rest",
+    why="changing context ceilings is a human-only setting never callable by an agent",
+)
+async def budget_set(ctx: OpCtx, p: MethodsBudgetSetIn) -> MethodsBudgetOut:
+    """Set your always-on methods context ceilings (human-only)."""
+    await budget_svc.update_budget(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        startup_ceiling_chars=p.startup_ceiling_chars,
+        event_ceiling_chars=p.event_ceiling_chars,
+    )
+    current: MethodsBudgetOut = await budget_get(ctx, MethodsBudgetGetIn())
+    return current
+
+
+class StartupTextSetIn(BaseModel):
+    startup_text: str | None = Field(
+        default=None,
+        max_length=50_000,
+        json_schema_extra=null(NullMeans.clears),
+        description="Optional server startup text override; null clears it.",
+    )
+
+
+@operation(
+    "methods.startup_text_set",
+    domain=METHODS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=StartupTextSetIn,
+    result=MethodsBudgetOut,
+    only="rest",
+    why="updating server startup text is a human-only setting checked against active methods",
+)
+async def startup_text_set(ctx: OpCtx, p: StartupTextSetIn) -> MethodsBudgetOut:
+    """Update your server startup text override (ADR-0127), validating any
+    active schema-4 methods release before saving to prevent budget drift."""
+    active_bytes = await svc.active_v4_bundle_bytes(ctx.session)
+    await budget_svc.update_startup_text(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.actor_id,
+        startup_text=p.startup_text,
+        active_bundle_bytes=active_bytes,
+    )
+    current: MethodsBudgetOut = await budget_get(ctx, MethodsBudgetGetIn())
+    return current
+
+
 __all__ = [
     "METHODS",
     "ActiveOut",
     "AgentSetupIn",
+    "MethodsBudgetOut",
     "ReleaseOut",
     "active",
     "agent_setup",
+    "budget_get",
+    "budget_set",
     "machine_out",
     "release_out",
+    "startup_text_set",
 ]

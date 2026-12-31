@@ -583,6 +583,13 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/invoices/{invoice_id}/trash"),
         ("POST", "/invoices/{invoice_id}/unarchive"),
         ("GET", "/invoices/{invoice_id}/xml"),
+        # Methods binary transfers and machine-credential redemption (task b2b4f38b):
+        # carry raw tar.gz/JSON bodies or authenticate without a person session.
+        ("GET", "/methods/archive"),
+        ("GET", "/methods/manifest"),
+        ("POST", "/methods/export"),
+        ("POST", "/methods/machines"),
+        ("POST", "/methods/releases"),
         # Managing an inbound connector mints a credential: the same carve-out
         # as issuer keys and agent tokens, a person in the app only.
         ("GET", "/ingest-connectors"),

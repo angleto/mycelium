@@ -1786,6 +1786,11 @@ export const en = {
       fromNote_one: 'the note, {{count}} part differs',
       fromNote_other: 'the note, {{count}} parts differ',
       more: 'Show the rest',
+      budgetTitle: 'Always-on context budget',
+      budgetStartup: 'Startup: {{baseline}} -> {{candidate}} chars (delta {{delta}}, ceiling {{ceiling}}, server {{server}})',
+      budgetEvent: 'Worst event ({{event}}): {{baseline}} -> {{candidate}} chars (delta {{delta}}, ceiling {{ceiling}})',
+      budgetTrigger: 'Worst-case trigger tags: {{tags}}',
+      budgetExceeded: 'Exceeds your configured ceiling.',
     },
     secrets: {
       title: 'Invented secrets declared as examples: {{count}}, new ones: {{fresh}}',

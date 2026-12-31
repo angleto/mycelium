@@ -8638,6 +8638,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/methods/budget": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Methods Budget
+         * @description Your configured always-on methods context ceilings, server startup text
+         *     length, and whether your active schema-4 release exceeds them.
+         */
+        get: operations["get_methods_budget_methods_budget_get"];
+        /**
+         * Set Methods Budget
+         * @description Set your always-on methods context ceilings (human-only).
+         */
+        put: operations["set_methods_budget_methods_budget_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/startup-text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Methods Startup Text
+         * @description Update your server startup text override (ADR-0127), validating any
+         *     active schema-4 methods release before saving to prevent budget drift.
+         */
+        put: operations["set_methods_startup_text_methods_startup_text_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/methods/active": {
         parameters: {
             query?: never;
@@ -12923,6 +12969,26 @@ export interface components {
             /** Built At */
             built_at: string;
         };
+        /** BundleMeasurementOut */
+        BundleMeasurementOut: {
+            /** Server Startup Chars */
+            server_startup_chars: number;
+            /** Startup Methods Chars */
+            startup_methods_chars: number;
+            /** Startup Total Chars */
+            startup_total_chars: number;
+            /** Startup Worst Tags */
+            startup_worst_tags: string[];
+            /** Startup Unit Ids */
+            startup_unit_ids: string[];
+            worst_event: components["schemas"]["EventMeasureOut"];
+            /** Per Event */
+            per_event: components["schemas"]["EventMeasureOut"][];
+            /** Combinations Checked */
+            combinations_checked: number;
+            /** Duplicates */
+            duplicates: components["schemas"]["DuplicateFindingOut"][];
+        };
         /**
          * BuyerVerdict
          * @enum {string}
@@ -13673,6 +13739,23 @@ export interface components {
             /** Task Count */
             task_count: number;
         };
+        /** ContextBudgetDiffOut */
+        ContextBudgetDiffOut: {
+            /** Startup Ceiling Chars */
+            startup_ceiling_chars: number;
+            /** Event Ceiling Chars */
+            event_ceiling_chars: number;
+            /** Server Startup Chars */
+            server_startup_chars: number;
+            baseline: components["schemas"]["BundleMeasurementOut"] | null;
+            candidate: components["schemas"]["BundleMeasurementOut"];
+            /** Startup Delta Chars */
+            startup_delta_chars: number;
+            /** Worst Event Delta Chars */
+            worst_event_delta_chars: number;
+            /** Exceeds Ceiling */
+            exceeds_ceiling: boolean;
+        };
         /**
          * ContextOmission
          * @description Something the context does not carry whole, and how to have it: the
@@ -14188,6 +14271,7 @@ export interface components {
             next_cursor: string | null;
             /** Truncated */
             truncated: boolean;
+            context_budget?: components["schemas"]["ContextBudgetDiffOut"] | null;
         };
         /** DigestEventOut */
         DigestEventOut: {
@@ -14418,6 +14502,17 @@ export interface components {
          * @enum {string}
          */
         DrivenFailure: "service_failed" | "session_gone" | "still_running";
+        /** DuplicateFindingOut */
+        DuplicateFindingOut: {
+            /** Event */
+            event: string;
+            /** Source A */
+            source_a: string;
+            /** Source B */
+            source_b: string;
+            /** Sentence */
+            sentence: string;
+        };
         /**
          * EditSessionSealIn
          * @description Body of ``POST /{tasks|notes}/{id}/edit-session/seal``.
@@ -15084,6 +15179,17 @@ export interface components {
          * @enum {string}
          */
         EventKind: "task_created" | "state_changed" | "description_edited" | "comment" | "time_entry";
+        /** EventMeasureOut */
+        EventMeasureOut: {
+            /** Event */
+            event: string;
+            /** Max Chars */
+            max_chars: number;
+            /** Tags */
+            tags: string[];
+            /** Unit Ids */
+            unit_ids: string[];
+        };
         /**
          * ExecKind
          * @enum {string}
@@ -19306,6 +19412,26 @@ export interface components {
             /** @default local */
             basis?: components["schemas"]["CostBasis"];
         };
+        /** MethodsBudgetOut */
+        MethodsBudgetOut: {
+            /** Startup Ceiling Chars */
+            startup_ceiling_chars: number;
+            /** Event Ceiling Chars */
+            event_ceiling_chars: number;
+            /** Server Startup Chars */
+            server_startup_chars: number;
+            /** User Startup Override */
+            user_startup_override: string | null;
+            /** Active Release Exceeds Ceiling */
+            active_release_exceeds_ceiling: boolean;
+        };
+        /** MethodsBudgetSetIn */
+        MethodsBudgetSetIn: {
+            /** Startup Ceiling Chars */
+            startup_ceiling_chars: number;
+            /** Event Ceiling Chars */
+            event_ceiling_chars: number;
+        };
         /** MfaActivateIn */
         MfaActivateIn: {
             /** Totp Code */
@@ -22219,6 +22345,7 @@ export interface components {
             next_cursor: string | null;
             /** Truncated */
             truncated: boolean;
+            context_budget?: components["schemas"]["ContextBudgetDiffOut"] | null;
         };
         /** ReminderIn */
         ReminderIn: {
@@ -24160,6 +24287,14 @@ export interface components {
          * @enum {string}
          */
         StartSection: "held" | "queue" | "contracts" | "decisions" | "holders";
+        /** StartupTextSetIn */
+        StartupTextSetIn: {
+            /**
+             * Startup Text
+             * @description Optional server startup text override; null clears it.
+             */
+            startup_text?: string | null;
+        };
         /** StateOut */
         StateOut: {
             /**
@@ -45576,6 +45711,122 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentSetupOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_methods_budget_methods_budget_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MethodsBudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_methods_budget_methods_budget_put: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MethodsBudgetSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MethodsBudgetOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_methods_startup_text_methods_startup_text_put: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartupTextSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MethodsBudgetOut"];
                 };
             };
             /** @description Validation Error */

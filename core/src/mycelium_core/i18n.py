@@ -569,6 +569,9 @@ class MessageCode(enum.StrEnum):
     METHODS_MACHINE_NOT_FOUND = "methods.machine_not_found"
     METHODS_HOST_UNSUPPORTED = "methods.host_unsupported"
     METHODS_BOOTSTRAP_PATH_RESERVED = "methods.bootstrap_path_reserved"
+    METHODS_CONTEXT_CEILING_EXCEEDED = "methods.context_ceiling_exceeded"
+    METHODS_DUPLICATE_SENTENCE = "methods.duplicate_sentence"
+    METHODS_COMBINATIONS_UNBOUNDED = "methods.combinations_unbounded"
     WORKSPACE_PERSONAL_METHODS_ACTIVE = "workspace.personal_methods_active"
     SESSION_MESSAGE_FAILURE_WORDS = "session.message_failure_words"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
@@ -2497,6 +2500,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "{path} targets a reserved public kit bootstrap path and cannot be part of a "
             "personal methods release"
         ),
+        MessageCode.METHODS_CONTEXT_CEILING_EXCEEDED: (
+            "Context budget exceeded for {scope}: {total_chars} chars exceeds ceiling of "
+            "{ceiling_chars} chars (trigger: {trigger})"
+        ),
+        MessageCode.METHODS_DUPLICATE_SENTENCE: (
+            "Duplicate normalized sentence co-deliverable on '{event}' between "
+            "{source_a} and {source_b}: '{sentence}'"
+        ),
+        MessageCode.METHODS_COMBINATIONS_UNBOUNDED: (
+            "Reachable tag selector combinations ({count}) exceed limit of {limit}"
+        ),
         MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
             "A release of methods made in this workspace is active ({version}): stop it or "
             "activate one of another workspace first"
@@ -4273,6 +4287,18 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.METHODS_BOOTSTRAP_PATH_RESERVED: (
             "{path} punta a un percorso riservato del bootstrap del kit pubblico e non può "
             "far parte di una release personale dei metodi"
+        ),
+        MessageCode.METHODS_CONTEXT_CEILING_EXCEEDED: (
+            "Tetto di contesto superato per {scope}: {total_chars} caratteri superano il limite "
+            "di {ceiling_chars} caratteri (trigger: {trigger})"
+        ),
+        MessageCode.METHODS_DUPLICATE_SENTENCE: (
+            "Frase normalizzata duplicata co-consegnabile su '{event}' tra "
+            "{source_a} e {source_b}: '{sentence}'"
+        ),
+        MessageCode.METHODS_COMBINATIONS_UNBOUNDED: (
+            "Le combinazioni raggiungibili dei selettori di tag ({count}) superano il limite "
+            "di {limit}"
         ),
         MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
             "Una release dei metodi fatta in questo spazio è attiva ({version}): va fermata, o "

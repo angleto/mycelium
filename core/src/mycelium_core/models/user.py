@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import BigInteger, DateTime, LargeBinary, SmallInteger, String, Text, text
+from sqlalchemy import BigInteger, DateTime, Integer, LargeBinary, SmallInteger, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -81,3 +81,8 @@ class User(UUIDPKMixin, TimestampMixin, Base):
     avatar_updated_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Per-person always-on methods context ceilings and startup text override
+    # (task 7d00549c, migration 0142). Modified only by human sessions.
+    methods_startup_ceiling_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    methods_event_ceiling_chars: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    methods_startup_text_override: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -483,6 +483,11 @@ async def _compose(
     else:
         intro = say(MessageCode.STARTUP_NO_PROJECT, project=short(called) if called else '""')
     lead = [intro]
+    user_startup_row = (
+        await session.execute(select(User.methods_startup_text_override).where(User.id == actor_id))
+    ).scalar_one_or_none()
+    if user_startup_row and user_startup_row.strip():
+        lead.append(user_startup_row.strip())
     if held:
         # One line a held task, as many as a part of the budget holds: a
         # session may hold any number. A task past them has no context here
