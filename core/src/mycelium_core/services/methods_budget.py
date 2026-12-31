@@ -451,9 +451,10 @@ def _eval_event(
     else:
         has_started = "started" in bundle.events
         started_facts = _event_facts(bundle, "started") if has_started else ()
-        # `calls_settled` always follows a session start; measuring it from an
-        # empty Record would double-count the startup band on top of the touch.
-        if not (has_started and event_name == "calls_settled"):
+        # `calls_settled` and `asked` are mid-session delta events following a
+        # session start; measuring them from an empty Record would double-count
+        # the startup band on top of the selected delta.
+        if not (has_started and event_name in ("calls_settled", "asked")):
             for tag_set in tag_sets:
                 # Measure directly from fresh Record (e.g. `asked` or events without prior start).
                 try:
@@ -482,7 +483,7 @@ def _eval_event(
                     if not base.issubset(tag_set):
                         continue
                     extra = tag_set - base
-                    if not extra:
+                    if not extra or any(bundle.tags[t]["kind"] == "register" for t in extra):
                         continue
                     rec = Record()
                     try:
