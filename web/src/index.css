@@ -2490,6 +2490,8 @@ button.btn--danger:hover {
   line-clamp: unset;
 }
 .modal__panel--detail > .modal__head {
+  position: relative;
+  z-index: 2;
   flex-wrap: wrap;
   gap: var(--sp-6) var(--sp-8);
 }
@@ -6114,7 +6116,11 @@ button.btn--danger:hover {
 .taskdetail__navfield .statemove {
   display: inline-flex;
   align-items: center;
-  height: 100%;
+  min-height: 100%;
+  height: auto;
+}
+.taskdetail__navfield .statemove > select {
+  height: 1.9rem;
 }
 .taskdetail__prioritybar {
   display: inline-flex;
@@ -6300,6 +6306,17 @@ button.btn--danger:hover {
 .taskdetail__headeractions .chip.prio {
   padding: 0 var(--sp-8);
   margin: 0;
+}
+/* When TaskStateControl opens its duplicate/decision evidence picker or shows
+   an inline refusal, let the nav pill expand instead of overflowing beneath
+   .modal__body. */
+.taskdetail__headeractions .taskdetail__navfield:has(.statemove__evidence),
+.taskdetail__headeractions .taskdetail__navfield:has(.statemove__err:not(:empty)) {
+  height: auto;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: var(--sp-4);
+  padding-bottom: var(--sp-4);
 }
 @media (pointer: coarse) {
   .taskdetail__headeractions :is(.chip--copy, .btn--sm, .taskdetail__navfield),
