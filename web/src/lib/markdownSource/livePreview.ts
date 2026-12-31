@@ -10,6 +10,7 @@ import {
 import { overlaps, revealedRanges, revealOwner } from './reveal'
 import { isInlineLink } from './commands'
 import { TaskBoxWidget } from './widgets'
+import { linkHoverBar } from './linkHoverBar'
 import { picture, wrappedPreview, wrapsLine } from './wrappedPreview'
 import type { ImageUploadParent } from '../imageUpload'
 
@@ -343,5 +344,10 @@ export function livePreview(opts: {
   getParent?: () => ImageUploadParent | undefined
 }): Extension {
   const getParent = opts.getParent ?? (() => undefined)
-  return [makeLivePreviewPlugin(getParent), wrappedPreview(getParent), inlineFacePlugin]
+  return [
+    makeLivePreviewPlugin(getParent),
+    wrappedPreview(getParent),
+    inlineFacePlugin,
+    linkHoverBar(getParent),
+  ]
 }

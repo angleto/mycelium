@@ -115,7 +115,9 @@ function answerAll(task: unknown = TASK): void {
     // Shape matters, not just status: a panel that reads `data.tags.length`
     // crashes on `[]` exactly as it would on a wrong payload in production,
     // which is the contract a double owes: the real one, failure modes included.
-    const body = OBJECT_ENDPOINTS.has(url)
+    const body = url.startsWith('/garden/classify/')
+      ? { tags: [], links: [], maturity: null, signals_used: [] }
+      : OBJECT_ENDPOINTS.has(url)
       ? url === `/tasks/${TASK.id}`
         ? task
         : url === '/workspaces/me'
@@ -252,5 +254,27 @@ describe('a task opens as a dialog with an address', () => {
       new URL(typeof c[0] === 'string' ? c[0] : (c[0] as Request).url, 'http://t').pathname,
     )
     expect(urls).not.toContain(`/api/tasks/${TASK.id}`)
+  })
+
+  it('shows close-all only when more than one dialog is stacked and omits the duplicate copy button', async () => {
+    answerAll()
+    mount(`/tasks?q=una&${OPEN}`)
+    await settle()
+    expect(dialogs()).toHaveLength(1)
+    expect(dialogs()[0].querySelector('.modal__close-all')).toBeNull()
+    expect(dialogs()[0].querySelector('.taskdetail__tools .chip--copy')).toBeNull()
+    expect(dialogs()[0].querySelector('.entity-dialog__idbadge')).not.toBeNull()
+
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    const second = '11111111-1111-4000-8000-000000000002'
+    mount(`/tasks?q=una&${OPEN}&open=task%3A${second}`)
+    await settle()
+    expect(dialogs()).toHaveLength(2)
+    const closeAllBtn = dialogs()[1].querySelector('.modal__close-all') as HTMLButtonElement
+    expect(closeAllBtn).not.toBeNull()
+    await act(async () => closeAllBtn.click())
+    expect(dialogs()).toHaveLength(0)
+    expect(path()).toBe('/tasks?q=una')
   })
 })

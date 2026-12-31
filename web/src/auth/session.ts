@@ -17,6 +17,10 @@ export type Session = {
 
 const KEY = 'mycelium.session'
 const LAST_WS = 'mycelium.lastWorkspace'
+// Per-user last workspace map ({ [userId]: workspaceId }), preserved across
+// explicit logout so a returning user lands where they left off without ever
+// leaking their workspace id to another account signing in on the same browser.
+const LAST_WS_BY_USER = 'mycelium.lastWorkspaceByUser'
 // Sudo-style admin elevation: an admin account runs as a normal user
 // and only acts as admin while this is on (cleared on logout). It is
 // purely a client signal; the server re-checks the capability and the
@@ -79,7 +83,40 @@ export function setWorkspaceRole(role: string): void {
   emit()
 }
 
-export function lastWorkspaceId(): string | null {
+function readLastWsMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(LAST_WS_BY_USER)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v) out[k] = v
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function saveLastWsForUser(userId: string | null, workspaceId: string): void {
+  if (!userId) return
+  try {
+    const map = readLastWsMap()
+    map[userId] = workspaceId
+    localStorage.setItem(LAST_WS_BY_USER, JSON.stringify(map))
+  } catch {
+    /* ignore storage quota / privacy mode errors */
+  }
+}
+
+export function lastWorkspaceId(userId?: string | null): string | null {
+  const uid = userId !== undefined ? userId : currentUserId()
+  if (uid) {
+    const remembered = readLastWsMap()[uid]
+    if (remembered) return remembered
+    return null
+  }
   return localStorage.getItem(LAST_WS)
 }
 
@@ -91,6 +128,7 @@ export function setSession(s: Session): void {
   cache = s
   localStorage.setItem(KEY, JSON.stringify(s))
   localStorage.setItem(LAST_WS, s.workspaceId)
+  saveLastWsForUser(userIdOf(s.token), s.workspaceId)
   emit()
 }
 
@@ -121,6 +159,7 @@ export function setActiveWorkspace(workspaceId: string): void {
   cache = { ...(takeStoredTokens() ?? cache), workspaceId }
   localStorage.setItem(KEY, JSON.stringify(cache))
   localStorage.setItem(LAST_WS, workspaceId)
+  saveLastWsForUser(userIdOf(cache.token), workspaceId)
   emit()
 }
 
@@ -164,10 +203,9 @@ export function clearSession(): void {
   localStorage.removeItem(KEY)
   localStorage.removeItem(ADMIN_MODE)
   localStorage.removeItem(WS_ROLE)
-  // Also the remembered workspace: it only ever matters across an
-  // explicit logout (a reload still has the session), and leaving it
-  // behind means the NEXT account on this browser starts from the
-  // previous user's last workspace id.
+  // Remove the untagged legacy pointer so another account on this browser
+  // never inherits it; LAST_WS_BY_USER stays keyed by JWT sub so the same
+  // account returns to its own last workspace on the next login.
   localStorage.removeItem(LAST_WS)
   emit()
 }
@@ -179,7 +217,7 @@ export function currentUserId(): string | null {
   return cache && userIdOf(cache.token)
 }
 
-function userIdOf(token: string): string | null {
+export function userIdOf(token: string): string | null {
   try {
     const part = token.split('.')[1]
     const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'))

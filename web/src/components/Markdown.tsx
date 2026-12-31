@@ -1,12 +1,14 @@
 import Markdown from 'react-markdown'
 import type { Components } from 'react-markdown'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import 'katex/dist/katex.min.css'
 import { parseMentionHref } from '../lib/mentions'
 import { useAttachmentMedia } from '../lib/useAuthBlobUrl'
 import { attachmentKind, isMarkdown } from '../lib/attachmentKind'
 import { isAttachmentRef, openAttachmentByRef } from '../lib/attachmentRef'
+import { copyToClipboard } from '../lib/clipboard'
+import { HOVER_HIDE_AFTER_MS, HOVER_SHOW_AFTER_MS, placeHoverBar } from '../lib/hoverBar'
 import type { ImageUploadParent } from '../lib/imageUpload'
 import { readViewRehypePlugins, readViewRemarkPlugins } from '../lib/readViewPlugins'
 import { EntityRef } from './EntityRef'
@@ -134,16 +136,15 @@ function AuthMedia({
     // A non-image file referenced with image syntax: a clickable link
     // beats a broken <img>. Resolves + auth-fetches like any md-att link.
     return (
-      <a
+      <HoverLink
         href={src}
         className="md-att"
-        onClick={(e) => {
-          e.preventDefault()
+        onOpen={() => {
           void openAttachmentByRef(src, parent, displayName)
         }}
       >
         {displayName ?? src}
-      </a>
+      </HoverLink>
     )
   }
   // image (and absolute-URL passthrough): bare <img>, or wrapped in a
@@ -271,6 +272,173 @@ function nodeText(children: ReactNode): string | undefined {
 // than by the browser: Markdown.test.tsx asserts that every attachment href
 // this renderer emits carries it, which is what allows nothing else in the
 // app to watch for unhandled ones.
+function copyableUrl(href: string): string {
+  if (href.startsWith('/')) {
+    try {
+      return new URL(href, window.location.origin).href
+    } catch {
+      return href
+    }
+  }
+  return href
+}
+
+/** Shared top-layer hover action bar for regular links and attachment links
+ *  in the read view (Open + Copy link), matching EntityRef's `.eref__bar`. */
+function HoverLink({
+  href,
+  className,
+  target,
+  rel,
+  onOpen,
+  children,
+}: {
+  href: string
+  className?: string
+  target?: string
+  rel?: string
+  onOpen: () => void
+  children: ReactNode
+}) {
+  const { t } = useTranslation()
+  const rootRef = useRef<HTMLSpanElement>(null)
+  const anchorRef = useRef<HTMLAnchorElement>(null)
+  const barRef = useRef<HTMLSpanElement>(null)
+  const [open, setOpen] = useState(false)
+  const [copied, setCopied] = useState<'copied' | 'failed' | null>(null)
+  const timer = useRef<number | undefined>(undefined)
+  const copyTimer = useRef<number | undefined>(undefined)
+  const pointerX = useRef<number | null>(null)
+
+  const after = (ms: number, fn: () => void) => {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(fn, ms)
+  }
+  const focusInside = () => rootRef.current?.contains(document.activeElement) ?? false
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current)
+      window.clearTimeout(copyTimer.current)
+    },
+    [],
+  )
+
+  useLayoutEffect(() => {
+    const el = barRef.current
+    const anchor = anchorRef.current
+    if (!open || !el || !anchor) return
+    const popover = typeof el.showPopover === 'function'
+    if (popover && !el.matches(':popover-open')) el.showPopover()
+    const follow = () => placeHoverBar(anchor, el, pointerX.current)
+    follow()
+    window.addEventListener('scroll', follow, true)
+    window.addEventListener('resize', follow)
+    return () => {
+      window.removeEventListener('scroll', follow, true)
+      window.removeEventListener('resize', follow)
+      if (popover && el.matches(':popover-open')) el.hidePopover()
+    }
+  }, [open])
+
+  const copyLabel =
+    copied === 'copied'
+      ? t('eref.copied')
+      : copied === 'failed'
+        ? t('eref.copyFailed')
+        : t('eref.copyLink')
+
+  const onCopy = async () => {
+    const ok = await copyToClipboard(copyableUrl(href), t('common.copyManual'))
+    setCopied(ok ? 'copied' : 'failed')
+    window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(null), 1500)
+  }
+
+  return (
+    <span
+      className="eref"
+      ref={rootRef}
+      onPointerEnter={(e: PointerEvent) => {
+        if (e.pointerType !== 'touch') {
+          pointerX.current = e.clientX
+          after(HOVER_SHOW_AFTER_MS, () => setOpen(true))
+        }
+      }}
+      onPointerMove={(e: PointerEvent) => {
+        if (e.pointerType !== 'touch' && !barRef.current?.contains(e.target as Node | null)) {
+          pointerX.current = e.clientX
+        }
+      }}
+      onPointerLeave={() => {
+        after(HOVER_HIDE_AFTER_MS, () => {
+          if (!focusInside()) setOpen(false)
+        })
+      }}
+      onFocus={() => {
+        window.clearTimeout(timer.current)
+        pointerX.current = null
+        setOpen(true)
+      }}
+      onBlur={(e: FocusEvent) => {
+        if (!rootRef.current?.contains(e.relatedTarget as Node | null)) {
+          window.clearTimeout(timer.current)
+          setOpen(false)
+        }
+      }}
+    >
+      <a
+        ref={anchorRef}
+        href={href}
+        className={className}
+        target={target}
+        rel={rel}
+        onClick={(e) => {
+          if (className === 'md-att') {
+            e.preventDefault()
+            onOpen()
+          }
+        }}
+      >
+        {children}
+      </a>
+      <span
+        ref={barRef}
+        popover="manual"
+        className={open ? 'eref__bar eref__bar--open' : 'eref__bar'}
+        role="toolbar"
+        aria-label={t('eref.actions')}
+      >
+        <button
+          type="button"
+          className="btn--ghost btn--sm eref__btn"
+          aria-label={t('eref.openLink')}
+          title={t('eref.openLink')}
+          onClick={() => {
+            window.clearTimeout(timer.current)
+            setOpen(false)
+            onOpen()
+          }}
+        >
+          <span aria-hidden="true">↗</span>
+        </button>
+        <button
+          type="button"
+          className="btn--ghost btn--sm eref__btn"
+          aria-label={copyLabel}
+          title={`${copyLabel}: ${href}`}
+          onClick={() => void onCopy()}
+        >
+          <span aria-hidden="true">{copied === 'copied' ? '✓' : '⧉'}</span>
+          <span className="sr-only" role="status">
+            {copied ? copyLabel : ''}
+          </span>
+        </button>
+      </span>
+    </span>
+  )
+}
+
 function AttachmentLink({
   href,
   parent,
@@ -282,16 +450,15 @@ function AttachmentLink({
 }) {
   const name = nodeText(children)
   return (
-    <a
+    <HoverLink
       href={href}
       className="md-att"
-      onClick={(e) => {
-        e.preventDefault()
+      onOpen={() => {
         void openAttachmentByRef(href, parent, name)
       }}
     >
       {children}
-    </a>
+    </HoverLink>
   )
 }
 
@@ -319,7 +486,8 @@ function isLoneImageParagraph(node: unknown): boolean {
 function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
   return {
   a({ href, children }) {
-    const m = href ? parseMentionHref(href) : null
+    const rawHref = href
+    const m = rawHref ? parseMentionHref(rawHref) : null
     if (m) {
       // A mention link (ADR-0073), the same chip as `@<code>`; its label is
       // what shows until the entity resolves, then the live title does.
@@ -332,10 +500,23 @@ function makeComponents(parent?: ImageUploadParent, depth = 0): Components {
         </AttachmentLink>
       )
     }
+    if (!rawHref) {
+      return <a>{children}</a>
+    }
+    if (rawHref.startsWith('#')) {
+      return <a href={rawHref}>{children}</a>
+    }
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer">
+      <HoverLink
+        href={rawHref}
+        target="_blank"
+        rel="noopener noreferrer"
+        onOpen={() => {
+          window.open(rawHref, '_blank', 'noopener,noreferrer')
+        }}
+      >
         {children}
-      </a>
+      </HoverLink>
     )
   },
   img({ src, alt, title }) {

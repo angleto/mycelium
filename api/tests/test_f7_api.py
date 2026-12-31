@@ -282,6 +282,20 @@ async def test_f7_api_flow() -> None:
         )
         assert paid.status_code == 200 and paid.json()["payment_status"] == "paid"
 
+        stale_unpaid = await c.post(
+            f"/invoices/{inv['id']}/unpaid",
+            headers=h,
+            params={"expected_version": paid.json()["version"] - 1},
+        )
+        assert stale_unpaid.status_code == 409
+
+        unpaid = await c.post(
+            f"/invoices/{inv['id']}/unpaid",
+            headers=h,
+            params={"expected_version": paid.json()["version"]},
+        )
+        assert unpaid.status_code == 200 and unpaid.json()["payment_status"] == "unpaid"
+
         cross = await c.get(
             "/invoices",
             headers={"Authorization": f"Bearer {a['token']}", "X-Workspace-Id": b["workspace_id"]},

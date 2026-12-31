@@ -215,6 +215,7 @@ export function RichEditor({
   annotations,
   inlineAnnotations,
   viewRef,
+  hideJumpBar = false,
 }: {
   value: string
   onChange: (v: string) => void
@@ -246,6 +247,8 @@ export function RichEditor({
   // the editor to a comment/suggestion's anchored text. Populated below
   // via useImperativeHandle.
   viewRef?: Ref<AnnotationViewHandle>
+  /** Hide the document-jump bar (start/end/%) in compact composers such as comments. */
+  hideJumpBar?: boolean
 }) {
   const { t } = useTranslation()
   // Which of the two views this editor is showing. One app-wide preference:
@@ -696,56 +699,89 @@ export function RichEditor({
               srcHandle?.focus()
             }}
           >
-            {mode === 'visual' ? '¶' : 'md'}
+            {mode === 'visual' ? (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            ) : (
+              <svg
+                width="18"
+                height="16"
+                viewBox="0 0 24 18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="1.5" y="1.5" width="21" height="15" rx="2.5" />
+                <path d="M5.5 12.5v-7l3 3.5 3-3.5v7" />
+                <path d="M16.5 5.5v7" />
+                <path d="M14 10l2.5 2.5L19 10" />
+              </svg>
+            )}
           </button>
           {/* Position navigation: jump to the start / end of the document,
               or type a percentage (e.g. 30) to land ~30% through it.
-              Deliberately OUTSIDE the collapsible tools span and not gated
-              on the annotation layer: every editor (comment cards and
-              composers included) keeps these reachable whenever the bar is
-              visible. */}
-          <button
-            type="button"
-            className="btn--ghost btn--sm rte__fmt rte__goto"
-            title={t('editor.goToStart', { defaultValue: 'Go to the start' })}
-            aria-label={t('editor.goToStart', { defaultValue: 'Go to the start' })}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => goToFraction(0)}
-          >
-            ⤒
-          </button>
-          <button
-            type="button"
-            className="btn--ghost btn--sm rte__fmt rte__goto"
-            title={t('editor.goToEnd', { defaultValue: 'Go to the end' })}
-            aria-label={t('editor.goToEnd', { defaultValue: 'Go to the end' })}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => goToFraction(1)}
-          >
-            ⤓
-          </button>
-          <input
-            type="number"
-            min={0}
-            max={100}
-            className="rte__goto-pct"
-            value={pctInput}
-            placeholder="%"
-            title={t('editor.goToPercent', {
-              defaultValue: 'Go to a percentage of the document (press Enter)',
-            })}
-            aria-label={t('editor.goToPercent', {
-              defaultValue: 'Go to a percentage of the document (press Enter)',
-            })}
-            onMouseDown={(e) => e.stopPropagation()}
-            onChange={(e) => setPctInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                goToPercent()
-              }
-            }}
-          />
+              Omitted in compact composers when `hideJumpBar` is set. */}
+          {!hideJumpBar && (
+            <>
+              <button
+                type="button"
+                className="btn--ghost btn--sm rte__fmt rte__goto"
+                title={t('editor.goToStart', { defaultValue: 'Go to the start' })}
+                aria-label={t('editor.goToStart', { defaultValue: 'Go to the start' })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => goToFraction(0)}
+              >
+                ⤒
+              </button>
+              <button
+                type="button"
+                className="btn--ghost btn--sm rte__fmt rte__goto"
+                title={t('editor.goToEnd', { defaultValue: 'Go to the end' })}
+                aria-label={t('editor.goToEnd', { defaultValue: 'Go to the end' })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => goToFraction(1)}
+              >
+                ⤓
+              </button>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                className="rte__goto-pct"
+                value={pctInput}
+                placeholder="%"
+                title={t('editor.goToPercent', {
+                  defaultValue: 'Go to a percentage of the document (press Enter)',
+                })}
+                aria-label={t('editor.goToPercent', {
+                  defaultValue: 'Go to a percentage of the document (press Enter)',
+                })}
+                onMouseDown={(e) => e.stopPropagation()}
+                onChange={(e) => setPctInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    goToPercent()
+                  }
+                }}
+              />
+            </>
+          )}
           {showTools && (
           <span className="rte__tools">
           {/* Annotation triggers, when this editor carries the inline

@@ -83,6 +83,29 @@ export function isPrefixCandidate(raw: string): boolean {
   return HEX_PREFIX_RE.test(raw.trim().toLowerCase())
 }
 
+export interface ParsedPrefixQuery {
+  prefix: string
+  kind: LookupKind | null
+}
+
+/** Parse a pasted or typed ID reference such as ``b1455d31``, ``@b1455d31``,
+ *  ``b1455d31.``, ``@b1455d31.``, ``@task:b1455d31,`` or ``note:b1455d31)``.
+ *  Returns the bare lowercase hex prefix and optional kind filter, or null
+ *  when the input is not an entity code. */
+export function parsePrefixQuery(raw: string): ParsedPrefixQuery | null {
+  let s = raw.trim().toLowerCase()
+  s = s.replace(/^[([{"'«`]+/, '').replace(/[.,;:!?)\]}"'»`]+$/, '')
+  if (s.startsWith('@')) s = s.slice(1)
+  let kind: LookupKind | null = null
+  const km = /^(task|note|memory):(.*)$/.exec(s)
+  if (km) {
+    kind = km[1] as LookupKind
+    s = km[2]
+  }
+  if (!HEX_PREFIX_RE.test(s)) return null
+  return { prefix: s, kind }
+}
+
 export function isFullUuid(raw: string): boolean {
   return FULL_UUID_RE.test(raw.trim())
 }

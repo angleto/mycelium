@@ -39,8 +39,15 @@ import { clearOnWorkspaceChange } from './tenantCache'
 
 export type { LookupKind, LookupMatch, LookupOpts, LookupOut }
 export { RESOLVE_ID, referenceLookup }
-export { findAtRefs, findHandleRefs, formatAtRef, isFullUuid, isPrefixCandidate } from '../shared'
-export type { AtKind, AtRef, HandleRef } from '../shared'
+export {
+  findAtRefs,
+  findHandleRefs,
+  formatAtRef,
+  isFullUuid,
+  isPrefixCandidate,
+  parsePrefixQuery,
+} from '../shared'
+export type { AtKind, AtRef, HandleRef, ParsedPrefixQuery } from '../shared'
 
 // Of every kind: the kinds asked are part of the key, so what is read under a
 // key is of the kinds its caller names, which is what the casts below say.

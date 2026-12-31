@@ -6,6 +6,8 @@ export const it: Catalog = {
   eref: {
     actions: 'Azioni su questo riferimento',
     copy: 'Copia il riferimento',
+    copyLink: 'Copia link',
+    openLink: 'Apri link',
     copied: 'Copiato',
     copyFailed: 'Copia non riuscita',
     person: 'persona',
@@ -379,6 +381,7 @@ export const it: Catalog = {
     on: 'sì',
     off: 'no',
     close: 'Chiudi',
+    closeAll: 'Chiudi tutto',
     cancel: 'Annulla',
     yes: 'Sì',
     no: 'No',
@@ -2042,6 +2045,8 @@ export const it: Catalog = {
     saved: 'Salvato.',
     unsaved: 'Modifiche non salvate',
     properties: 'Proprietà',
+    propsScheduleBilling: 'Pianificazione e fatturazione',
+    propsGovernance: 'Governance',
     conflict: 'Il task e cambiato nel frattempo; ricaricata la versione corrente.',
     heldBy: 'Tenuto da {{holder}} fino alle {{until}}',
     heldIdle:
@@ -3131,6 +3136,9 @@ export const it: Catalog = {
     repliesHidden: 'Risposte nascoste nel thread compresso',
     // Istruzioni: un commento di una persona assegnato a un assistente.
     assignTo: 'Assegna a (facoltativo)',
+    assignToggle: 'Assegna',
+    assignedPill: 'Assegnato: @{{handle}}',
+    anchorToggle: 'Ancora a passaggio',
     assignHint:
       "Assegnato a un assistente, questo commento è un'istruzione: l'assistente risponde con dei suggerimenti, e la chiudi tu.",
     assign: 'Assegna',
@@ -3462,6 +3470,10 @@ export const it: Catalog = {
       unpaid: 'Non pagata',
       paid: 'Pagata',
     },
+    markUnpaid: 'Segna non pagata',
+    markedPaid: 'Fattura segnata come pagata.',
+    markedUnpaid: 'Fattura segnata come non pagata.',
+    updatingPayment: 'Aggiornamento…',
     sdi: {
       timeline: 'Cronologia trasmissione SdI',
       viewXml: 'vedi XML',

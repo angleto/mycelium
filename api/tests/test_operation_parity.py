@@ -575,6 +575,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/invoices/{invoice_id}/notifications"),
         ("GET", "/invoices/{invoice_id}/notifications/{notification_id}/xml"),
         ("POST", "/invoices/{invoice_id}/paid"),
+        ("POST", "/invoices/{invoice_id}/unpaid"),
         ("GET", "/invoices/{invoice_id}/pdf"),
         ("GET", "/invoices/{invoice_id}/preview"),
         ("POST", "/invoices/{invoice_id}/reopen"),

@@ -30,6 +30,7 @@ export function ModalShell({
   panelClassName,
   initialFocus,
   onClose,
+  onCloseAll,
   children,
 }: {
   title: ReactNode
@@ -41,6 +42,8 @@ export function ModalShell({
    *  which is always safe: it is the one control that destroys nothing. */
   initialFocus?: RefObject<HTMLElement | null>
   onClose: () => void
+  /** When multiple dialogs are stacked, closes every open dialog at once. */
+  onCloseAll?: () => void
   children: ReactNode
 }) {
   const { t } = useTranslation()
@@ -131,6 +134,30 @@ export function ModalShell({
           <strong id={titleId}>{title}</strong>
           {headExtra}
           <span className="modal__sp" />
+          {onCloseAll && (
+            <button
+              type="button"
+              className="btn--ghost btn--sm modal__close-all"
+              aria-label={t('common.closeAll')}
+              title={t('common.closeAll')}
+              onClick={onCloseAll}
+            >
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 5L9 11M9 5L3 11" />
+                <path d="M7.5 3.5L13 9M13 3.5L7.5 9" opacity="0.6" />
+              </svg>
+            </button>
+          )}
           <button
             ref={closeRef}
             type="button"

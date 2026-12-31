@@ -152,12 +152,15 @@ def test_tagged_release_without_sha256_is_unconfigured(
     clean_setup_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MYCELIUM_VERSION", "2.8.0")
+    monkeypatch.setenv("MYCELIUM_KIT_ARTIFACT_SHA256", "   ")
+    monkeypatch.setenv("MYCELIUM_KIT_ADAPTERS_ARTIFACT_SHA256", "")
     get_settings.cache_clear()
 
     out = svc.build_agent_setup("gemini_cli")
     assert out.kit_artifact.release_tag == "2.8.0"
     assert out.kit_artifact.url is not None
     assert out.kit_artifact.sha256 is None
+    assert out.kit_artifact.adapters_sha256 is None
     assert out.kit_artifact.digest_status == "unconfigured"
 
 

@@ -2884,6 +2884,38 @@ async def mark_paid(
     return inv
 
 
+async def mark_unpaid(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
+) -> Invoice:
+    """Revert an invoice's payment reconciliation flag to unpaid."""
+    grant = await require_owner(session, org_id=org_id, actor_id=actor_id)
+    inv = await _lock_invoice(
+        session,
+        grant=grant,
+        org_id=org_id,
+        actor_id=actor_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
+    inv.payment_status = PaymentStatus.unpaid
+    inv.version += 1
+    await session.flush()
+    await audit.log(
+        session,
+        org_id=org_id,
+        actor_id=actor_id,
+        entity="invoice",
+        entity_id=invoice_id,
+        action="mark_unpaid",
+    )
+    return inv
+
+
 def _require_settled(inv: Invoice) -> None:
     if (
         inv.state is InvoiceState.transmitted

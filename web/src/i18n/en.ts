@@ -7,6 +7,8 @@ export const en = {
   eref: {
     actions: 'Actions on this reference',
     copy: 'Copy the reference',
+    copyLink: 'Copy link',
+    openLink: 'Open link',
     copied: 'Copied',
     copyFailed: 'Could not copy',
     person: 'person',
@@ -380,6 +382,7 @@ export const en = {
     on: 'on',
     off: 'off',
     close: 'Close',
+    closeAll: 'Close all',
     cancel: 'Cancel',
     yes: 'Yes',
     no: 'No',
@@ -2045,6 +2048,8 @@ export const en = {
     saved: 'Saved.',
     unsaved: 'Unsaved changes',
     properties: 'Properties',
+    propsScheduleBilling: 'Schedule & Billing',
+    propsGovernance: 'Governance',
     conflict: 'The task changed meanwhile; reloaded the current version.',
     heldBy: 'Held by {{holder}} until {{until}}',
     heldIdle:
@@ -3138,6 +3143,9 @@ export const en = {
     repliesHidden: 'Replies hidden in the collapsed thread',
     // Instructions: a person's comment assigned to an assistant.
     assignTo: 'Assign to (optional)',
+    assignToggle: 'Assign',
+    assignedPill: 'Assigned: @{{handle}}',
+    anchorToggle: 'Anchor passage',
     assignHint:
       'Assigned to an assistant, this comment is an instruction: the assistant answers with suggestions, and you close it.',
     assign: 'Assign',
@@ -3474,6 +3482,10 @@ export const en = {
       unpaid: 'Unpaid',
       paid: 'Paid',
     },
+    markUnpaid: 'Mark unpaid',
+    markedPaid: 'Invoice marked as paid.',
+    markedUnpaid: 'Invoice marked as unpaid.',
+    updatingPayment: 'Updating…',
     sdi: {
       timeline: 'SdI transmission timeline',
       viewXml: 'view XML',

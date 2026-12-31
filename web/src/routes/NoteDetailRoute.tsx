@@ -60,9 +60,12 @@ type Project = components['schemas']['ProjectOut']
 export function NoteDetailRoute({
   id,
   onLeave: leave,
+  inDialog = false,
 }: {
   id: string
   onLeave: (to: string) => void
+  /** Rendered inside EntityDialogs, whose title bar already copies the ID. */
+  inDialog?: boolean
 }) {
   const { t } = useTranslation()
 
@@ -635,11 +638,13 @@ export function NoteDetailRoute({
                 ? t('notes.unsaved')
                 : t('notes.autosaved')}
           </span>
-          <CopyIdButton
-            id={id}
-            label={t('notes.copyId')}
-            copiedLabel={t('notes.idCopied')}
-          />
+          {!inDialog && (
+            <CopyIdButton
+              id={id}
+              label={t('notes.copyId')}
+              copiedLabel={t('notes.idCopied')}
+            />
+          )}
           <PinButton kind="note" id={note.id} />
           <FocusHereButton tags={note.tags} />
           <button

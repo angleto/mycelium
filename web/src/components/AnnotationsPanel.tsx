@@ -202,6 +202,8 @@ export function AnnotationsPanel({
   const [body, setBody] = useState('')
   const [quote, setQuote] = useState('')
   const [assignee, setAssignee] = useState<string | null>(null)
+  const [showAssign, setShowAssign] = useState(false)
+  const [showAnchor, setShowAnchor] = useState(false)
   const [showSuggest, setShowSuggest] = useState(false)
   const [sugOrig, setSugOrig] = useState('')
   const [sugProp, setSugProp] = useState('')
@@ -318,6 +320,8 @@ export function AnnotationsPanel({
       setBody('')
       setQuote('')
       setAssignee(null)
+      setShowAssign(false)
+      setShowAnchor(false)
       setAnchorPrefix('')
       setAnchorSuffix('')
       await reload()
@@ -575,6 +579,7 @@ export function AnnotationsPanel({
               value={editBody}
               onChange={setEditBody}
               imageUploadParent={imageUploadParent}
+              hideJumpBar
             />
             {/* Sticky sibling of .anno__actions: on a long edit the Save /
                 Cancel pair stays reachable just like the view-mode bar. */}
@@ -795,6 +800,7 @@ export function AnnotationsPanel({
               onChange={setReplyBody}
               imageUploadParent={imageUploadParent}
               placeholder={t('annotations.replyPlaceholder', { defaultValue: 'Reply…' })}
+              hideJumpBar
             />
             <button type="button" className="btn--sm" onClick={() => void sendReply(a)}>
               {t('annotations.send', { defaultValue: 'Send' })}
@@ -867,34 +873,62 @@ export function AnnotationsPanel({
           placeholder={t('annotations.commentPlaceholder', {
             defaultValue: 'Add a comment…',
           })}
+          hideJumpBar
         />
-        <input
-          type="text"
-          value={quote}
-          onChange={(e) => setQuote(e.target.value)}
-          placeholder={t('annotations.anchorPlaceholder', {
-            defaultValue: 'Anchor to a passage (optional)',
-          })}
-        />
-        <div className="anno-pop__assign">
-          <div className="anno-pop__assign-hint">{t('annotations.assignTo')}</div>
-          <AssigneePicker value={assignee} onChange={setAssignee} />
-          <div className="anno-pop__assign-hint">{t('annotations.assignHint')}</div>
-        </div>
         <div className="anno-panel__composer-actions">
           <button type="button" className="btn--sm" onClick={() => void addComment()}>
             {t('annotations.comment', { defaultValue: 'Comment' })}
           </button>
+          <button
+            type="button"
+            className={
+              'btn--sm ' + (showAssign || assignee ? 'anno-pill--active' : 'btn--ghost')
+            }
+            aria-expanded={showAssign || Boolean(assignee)}
+            onClick={() => setShowAssign((v) => !v)}
+          >
+            {assignee
+              ? t('annotations.assignedPill', { handle: assignee })
+              : t('annotations.assignToggle')}
+          </button>
+          <button
+            type="button"
+            className={
+              'btn--sm ' + (showAnchor || quote ? 'anno-pill--active' : 'btn--ghost')
+            }
+            aria-expanded={showAnchor || Boolean(quote)}
+            onClick={() => setShowAnchor((v) => !v)}
+          >
+            {t('annotations.anchorToggle')}
+          </button>
           {allowSuggest && (
             <button
               type="button"
-              className="btn--sm btn--ghost"
+              className={'btn--sm ' + (showSuggest ? 'anno-pill--active' : 'btn--ghost')}
+              aria-expanded={showSuggest}
               onClick={() => setShowSuggest((v) => !v)}
             >
               {t('annotations.suggestToggle', { defaultValue: 'Suggest an edit' })}
             </button>
           )}
         </div>
+        {(showAnchor || Boolean(quote)) && (
+          <input
+            type="text"
+            value={quote}
+            onChange={(e) => setQuote(e.target.value)}
+            placeholder={t('annotations.anchorPlaceholder', {
+              defaultValue: 'Anchor to a passage (optional)',
+            })}
+          />
+        )}
+        {(showAssign || Boolean(assignee)) && (
+          <div className="anno-pop__assign">
+            <div className="anno-pop__assign-hint">{t('annotations.assignTo')}</div>
+            <AssigneePicker value={assignee} onChange={setAssignee} />
+            <div className="anno-pop__assign-hint">{t('annotations.assignHint')}</div>
+          </div>
+        )}
         {allowSuggest && showSuggest && (
           <div className="anno-panel__suggest">
             <input

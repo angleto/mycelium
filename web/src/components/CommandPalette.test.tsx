@@ -29,15 +29,19 @@ vi.mock('../api/client', () => ({
   workspaceHeader: () => ({}),
 }))
 vi.mock('../api/notes', () => ({ findNotes: vi.fn(async () => []) }))
-vi.mock('../lib/prefixLookup', () => ({
-  RESOLVE_ID: {},
-  isPrefixCandidate: (s: string) => /^[0-9a-f]{4,}$/.test(s),
-  lookupPrefix: vi.fn(async () => ({
-    matches: [
-      { kind: 'note', id: NOTE_ID, title: 'The note', route_url: `/notes/${NOTE_ID}` },
-    ],
-  })),
-}))
+vi.mock('../lib/prefixLookup', async () => {
+  const { parsePrefixQuery } = await import('../shared')
+  return {
+    RESOLVE_ID: {},
+    isPrefixCandidate: (s: string) => /^[0-9a-f]{4,}$/.test(s),
+    parsePrefixQuery,
+    lookupPrefix: vi.fn(async () => ({
+      matches: [
+        { kind: 'note', id: NOTE_ID, title: 'The note', route_url: `/notes/${NOTE_ID}` },
+      ],
+    })),
+  }
+})
 vi.mock('../lib/recents', () => ({ resolveRecents: async () => [], pushRecent: vi.fn() }))
 vi.mock('../lib/open', () => ({ openEntity: vi.fn(), targetOfPath: () => null }))
 

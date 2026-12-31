@@ -33,8 +33,8 @@ export type { ApiError } from './errors'
 export { errCode, errMessage, errParam } from './errors'
 
 export type { LookupKind, LookupMatch, LookupOut, LookupOpts } from './prefix'
-export { RESOLVE_ID, findAtRefs, findHandleRefs, formatAtRef, isPrefixCandidate, isFullUuid, lookupCacheKey, lookupPath, referenceLookup } from './prefix'
-export type { AtKind, AtRef, HandleRef } from './prefix'
+export { RESOLVE_ID, findAtRefs, findHandleRefs, formatAtRef, isPrefixCandidate, isFullUuid, lookupCacheKey, lookupPath, parsePrefixQuery, referenceLookup } from './prefix'
+export type { AtKind, AtRef, HandleRef, ParsedPrefixQuery } from './prefix'
 
 export type { RecentRef, RecentResolution } from './recents'
 export {

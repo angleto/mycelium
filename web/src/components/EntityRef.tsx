@@ -10,6 +10,7 @@ import {
   watchTarget,
 } from '../lib/entityTargets'
 import { openEntity } from '../lib/open'
+import { HOVER_HIDE_AFTER_MS, HOVER_SHOW_AFTER_MS, placeHoverBar } from '../lib/hoverBar'
 import { PinButton } from './PinButton'
 
 // The one chip a written reference shows as (task dd291bc6), wherever it is:
@@ -51,23 +52,6 @@ import { PinButton } from './PinButton'
 // element, and the editor still knows a press on the bar is the bar's
 // (widgets.ts, ignoreEvent).
 
-const SHOW_AFTER_MS = 350
-// Long enough to cross the gap between the chip and the bar.
-const HIDE_AFTER_MS = 150
-const GAP_PX = 6
-
-/** Places the bar above the chip's first line box (below it when there is
- *  no room above), inside the viewport. */
-function place(chip: HTMLElement, bar: HTMLElement): void {
-  const line = chip.getClientRects()[0] ?? chip.getBoundingClientRect()
-  const b = bar.getBoundingClientRect()
-  const above = line.top - b.height - GAP_PX
-  const top = above >= GAP_PX ? above : line.bottom + GAP_PX
-  const left = Math.max(GAP_PX, Math.min(line.left, window.innerWidth - b.width - GAP_PX))
-  bar.style.top = `${Math.round(top)}px`
-  bar.style.left = `${Math.round(left)}px`
-}
-
 /** Whether the bar is open, and the handlers on the chip's root that open
  *  and close it. A pointer leaving closes it only with no focus inside. */
 function useBar(
@@ -77,6 +61,7 @@ function useBar(
 ) {
   const [open, setOpen] = useState(false)
   const timer = useRef<number | undefined>(undefined)
+  const pointerX = useRef<number | null>(null)
   const after = (ms: number, fn: () => void) => {
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(fn, ms)
@@ -92,7 +77,7 @@ function useBar(
     // Not in every DOM (jsdom has no popovers): there the class alone shows it.
     const popover = typeof el.showPopover === 'function'
     if (popover && !el.matches(':popover-open')) el.showPopover()
-    const follow = () => place(anchor, el)
+    const follow = () => placeHoverBar(anchor, el, pointerX.current)
     follow()
     window.addEventListener('scroll', follow, true)
     window.addEventListener('resize', follow)
@@ -111,15 +96,25 @@ function useBar(
     },
     handlers: {
       onPointerEnter: (e: PointerEvent) => {
-        if (e.pointerType !== 'touch') after(SHOW_AFTER_MS, () => setOpen(true))
+        if (e.pointerType !== 'touch') {
+          pointerX.current = e.clientX
+          after(HOVER_SHOW_AFTER_MS, () => setOpen(true))
+        }
+      },
+      onPointerMove: (e: PointerEvent) => {
+        // Keep the bar rock-steady once the user moves onto it to click a button.
+        if (e.pointerType !== 'touch' && !bar.current?.contains(e.target as Node | null)) {
+          pointerX.current = e.clientX
+        }
       },
       onPointerLeave: () => {
-        after(HIDE_AFTER_MS, () => {
+        after(HOVER_HIDE_AFTER_MS, () => {
           if (!focusInside()) setOpen(false)
         })
       },
       onFocus: () => {
         window.clearTimeout(timer.current)
+        pointerX.current = null
         setOpen(true)
       },
       onBlur: (e: FocusEvent) => {

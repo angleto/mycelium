@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { openTargets, parseOpen, searchWith, searchWithoutTop, targetOfPath } from './open'
+import {
+  openTargets,
+  parseOpen,
+  searchWith,
+  searchWithoutAll,
+  searchWithoutTop,
+  targetOfPath,
+} from './open'
 
 // The address of an open dialog (ADR-0099): what is read back from it is
 // what was written into it, and nothing a page put in its own search is
@@ -20,6 +27,8 @@ describe('the address of the dialogs', () => {
     expect(searchWithoutTop(two)).toBe(one)
     expect(searchWithoutTop(one)).toBe('?q=roadmap&tag=x')
     expect(searchWithoutTop(`?open=task%3A${A}`)).toBe('')
+    expect(searchWithoutAll(`${two}&comment=${A}`)).toBe('?q=roadmap&tag=x')
+    expect(searchWithoutAll(`?open=task%3A${A}&comment=${B}`)).toBe('')
   })
 
   it('does not stack the same entity on itself', () => {

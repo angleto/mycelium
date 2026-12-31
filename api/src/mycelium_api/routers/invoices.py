@@ -1010,6 +1010,22 @@ async def mark_paid(
     return _inv_out(inv)
 
 
+@router.post("/invoices/{invoice_id}/unpaid", response_model=InvoiceOut)
+async def mark_unpaid(
+    invoice_id: uuid.UUID,
+    expected_version: Annotated[int, Query(ge=1)],
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
+) -> InvoiceOut:
+    inv = await svc.mark_unpaid(
+        ctx.session,
+        org_id=ctx.org_id,
+        actor_id=ctx.user_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
+    return _inv_out(inv)
+
+
 @router.post("/invoices/{invoice_id}/reopen", response_model=InvoiceOut)
 async def reopen_rejected(
     invoice_id: uuid.UUID,

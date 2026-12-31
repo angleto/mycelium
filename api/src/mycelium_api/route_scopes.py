@@ -419,6 +419,7 @@ ROUTE_SCOPES: dict[tuple[str, str], object] = {
     ("GET", "/invoices/{invoice_id}/notifications"): "invoices:read",
     ("GET", "/invoices/{invoice_id}/notifications/{notification_id}/xml"): "invoices:read",
     ("POST", "/invoices/{invoice_id}/paid"): "invoices:write",
+    ("POST", "/invoices/{invoice_id}/unpaid"): "invoices:write",
     ("GET", "/invoices/{invoice_id}/pdf"): "invoices:read",
     ("GET", "/invoices/{invoice_id}/preview"): "invoices:read",
     ("POST", "/invoices/{invoice_id}/reopen"): "invoices:write",

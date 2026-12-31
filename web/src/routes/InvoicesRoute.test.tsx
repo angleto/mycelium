@@ -15,6 +15,7 @@ import i18n from '../i18n'
 
 const h = vi.hoisted(() => ({
   PATCH: vi.fn(),
+  POST: vi.fn(),
   invoice: {} as Record<string, unknown>,
   preview: {} as Record<string, unknown>,
 }))
@@ -33,6 +34,7 @@ vi.mock('../api/client', async (orig) => ({
               : [],
       }),
     PATCH: h.PATCH,
+    POST: h.POST,
   },
 }))
 
@@ -105,6 +107,7 @@ async function open(
 
 beforeEach(async () => {
   h.PATCH.mockReset().mockResolvedValue({ data: {} })
+  h.POST.mockReset().mockResolvedValue({ data: {} })
   await i18n.changeLanguage('en')
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -268,5 +271,41 @@ describe('the due date of a draft', () => {
       type(labelled<HTMLInputElement>(i18n.t('invoices.termsDays'), 'input'), '60'),
     )
     expect(hint()).toBe(i18n.t('invoices.due.afterSave'))
+  })
+
+  it('toggles emitted invoice payment status between Mark paid and Mark unpaid with feedback', async () => {
+    await open({ state: 'transmitted', number: 1, payment_status: 'unpaid', version: 4 })
+    h.POST.mockImplementationOnce(async () => {
+      h.invoice = { ...h.invoice, payment_status: 'paid', version: 5 }
+      return { data: h.invoice }
+    })
+    await press(i18n.t('invoices.paid'))
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(h.POST).toHaveBeenCalledWith(
+      '/invoices/{invoice_id}/paid',
+      expect.objectContaining({
+        params: expect.objectContaining({ query: { expected_version: 4 } }),
+      }),
+    )
+    expect(document.body.textContent).toContain(i18n.t('invoices.markedPaid'))
+    expect(document.body.textContent).toContain(i18n.t('invoices.markUnpaid'))
+
+    h.POST.mockImplementationOnce(async () => {
+      h.invoice = { ...h.invoice, payment_status: 'unpaid', version: 6 }
+      return { data: h.invoice }
+    })
+    await press(i18n.t('invoices.markUnpaid'))
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(h.POST).toHaveBeenCalledWith(
+      '/invoices/{invoice_id}/unpaid',
+      expect.objectContaining({
+        params: expect.objectContaining({ query: { expected_version: 5 } }),
+      }),
+    )
+    expect(document.body.textContent).toContain(i18n.t('invoices.markedUnpaid'))
   })
 })

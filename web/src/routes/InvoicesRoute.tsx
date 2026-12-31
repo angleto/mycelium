@@ -478,6 +478,7 @@ export function InvoicesRoute() {
   const [list, setList] = useState<Invoice[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
+  const [paymentBusy, setPaymentBusy] = useState(false)
   // List filters: lifecycle multi-select (default work-in-progress) + an
   // orthogonal paid/unpaid toggle group. Both restored from localStorage
   // so the selection survives reloads / sessions.
@@ -1548,9 +1549,25 @@ export function InvoicesRoute() {
               {err}
             </p>
           )}
-          <p className="hint">
-            {isDraft ? t('invoices.draftEditable') : t('invoices.emitted')}
-          </p>
+          {msg && (
+            <p className="ok" role="status">
+              {msg}
+            </p>
+          )}
+          <div className="row" style={{ alignItems: 'center' }}>
+            <p className="hint" style={{ margin: 0 }}>
+              {isDraft ? t('invoices.draftEditable') : t('invoices.emitted')}
+            </p>
+            {!isDraft && (
+              <span
+                className={
+                  'chip' + (sel.payment_status === 'paid' ? ' chip--ok' : '')
+                }
+              >
+                {t(`invoices.paymentStatus.${sel.payment_status}`)}
+              </span>
+            )}
+          </div>
 
           {preview && (
             <div className="docpanel">
@@ -2495,13 +2512,33 @@ export function InvoicesRoute() {
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
+                  disabled={paymentBusy}
+                  onClick={() => {
+                    const markAsUnpaid = sel.payment_status === 'paid'
+                    setPaymentBusy(true)
                     void act(() =>
-                      api.POST('/invoices/{invoice_id}/paid', versioned(sel.id, sel.version)),
-                    ).then((ok) => ok && void openInvoice(sel.id))
-                  }
+                      markAsUnpaid
+                        ? api.POST('/invoices/{invoice_id}/unpaid', versioned(sel.id, sel.version))
+                        : api.POST('/invoices/{invoice_id}/paid', versioned(sel.id, sel.version)),
+                    )
+                      .then(async (ok) => {
+                        if (ok) {
+                          await openInvoice(sel.id)
+                          setMsg(
+                            markAsUnpaid
+                              ? t('invoices.markedUnpaid')
+                              : t('invoices.markedPaid'),
+                          )
+                        }
+                      })
+                      .finally(() => setPaymentBusy(false))
+                  }}
                 >
-                  {t('invoices.paid')}
+                  {paymentBusy
+                    ? t('invoices.updatingPayment')
+                    : sel.payment_status === 'paid'
+                      ? t('invoices.markUnpaid')
+                      : t('invoices.paid')}
                 </button>
                 <button
                   type="button"

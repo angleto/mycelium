@@ -13,8 +13,8 @@ import {
 } from '../api/client'
 import { findNotes } from '../api/notes'
 import {
-  isPrefixCandidate,
   lookupPrefix,
+  parsePrefixQuery,
   RESOLVE_ID,
   type LookupMatch,
 } from '../lib/prefixLookup'
@@ -107,14 +107,14 @@ export function CommandPalette() {
   // titles are never stored (lib/recents.ts), so the section fills in
   // when the lookups return.
   const [recent, setRecent] = useState<RecentRow[]>([])
-  // id matches are kept keyed by the prefix they were resolved for, so a
-  // stale or non-prefix query simply stops contributing rows (gated in
-  // the memo) without a synchronous clear inside an effect.
+  // id matches are kept keyed by the parsed prefix and kind they were resolved
+  // for, so a stale or non-prefix query simply stops contributing rows (gated
+  // in the memo) without a synchronous clear inside an effect.
   const [idLookup, setIdLookup] = useState<{
-    prefix: string
+    key: string
     matches: LookupMatch[]
     failed: boolean
-  }>({ prefix: '', matches: [], failed: false })
+  }>({ key: '', matches: [], failed: false })
   // Server-side task and note hits in the server's order, keyed by the
   // query they resolved for (same staleness guard as idLookup). ``total``
   // counts the raw hits fetched so far, which is the next page's offset;
@@ -155,7 +155,7 @@ export function CommandPalette() {
     setLastOpen(open)
     setQ('')
     setSel(0)
-    setIdLookup({ prefix: '', matches: [], failed: false })
+    setIdLookup({ key: '', matches: [], failed: false })
     setServer({ q: '', total: 0, hits: [], more: false })
     setRecent([])
   }
@@ -193,21 +193,26 @@ export function CommandPalette() {
   }, [open])
 
   // Resolve the id branch as the user types a code (async setState).
+  // Accepts bare codes (`b1455d31`), `@`-prefixed (`@b1455d31`), typed
+  // (`@task:b1455d31`), and pasted trailing punctuation (`@b1455d31.`).
+  const parsedId = useMemo(() => parsePrefixQuery(q), [q])
+  const parsedIdKey = parsedId ? `${parsedId.kind ?? ''}:${parsedId.prefix}` : ''
   useEffect(() => {
-    const s = q.trim().toLowerCase()
-    if (!isPrefixCandidate(s)) return
+    if (!parsedId) return
+    const kinds: readonly ('task' | 'note')[] =
+      parsedId.kind === 'task' || parsedId.kind === 'note' ? [parsedId.kind] : ['task', 'note']
     let active = true
     // The row shows the task's state, so it is read each time it is asked for.
     // A code nothing has is an answer; no answer is a failure, and says so.
-    void lookupPrefix(s, { ...RESOLVE_ID, kinds: ['task', 'note'], refresh: true })
+    void lookupPrefix(parsedId.prefix, { ...RESOLVE_ID, kinds: [...kinds], refresh: true })
       .catch(() => null)
       .then((res) => {
-        if (active) setIdLookup({ prefix: s, matches: res?.matches ?? [], failed: !res })
+        if (active) setIdLookup({ key: parsedIdKey, matches: res?.matches ?? [], failed: !res })
       })
     return () => {
       active = false
     }
-  }, [q])
+  }, [parsedId, parsedIdKey])
 
   // Server-side task + note search (debounced + abortable). Augments
   // the instant client-side title filter with the FTS + pgvector
@@ -279,7 +284,7 @@ export function CommandPalette() {
       // subtitle is where that is said. A garden proposal says so: it opens
       // on the review reading view, where it is read and decided.
       idMatches:
-        idLookup.prefix === needle
+        parsedIdKey && idLookup.key === parsedIdKey
           ? idLookup.matches.map((m) => ({
               kind: m.kind,
               id: m.id,
@@ -299,7 +304,7 @@ export function CommandPalette() {
         ...notes.map((x) => ({ kind: 'note' as const, id: x.id, title: x.title })),
       ],
     })
-  }, [q, idLookup, server, tasks, notes, recent, t])
+  }, [q, parsedIdKey, idLookup, server, tasks, notes, recent, t])
 
   if (!open) return null
 
@@ -415,7 +420,7 @@ export function CommandPalette() {
             <li className="cmdk__empty">
               {!needle
                 ? t('cmdk.hint')
-                : idLookup.failed && idLookup.prefix === needle.toLowerCase()
+                : idLookup.failed && parsedIdKey && idLookup.key === parsedIdKey
                   ? t('cmdk.codeFailed')
                   : t('cmdk.noResults')}
             </li>

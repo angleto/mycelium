@@ -2473,6 +2473,31 @@ button.btn--danger:hover {
 .modal__head > button {
   flex: none;
 }
+.modal__close-all {
+  padding: var(--sp-2) var(--sp-6);
+  opacity: 0.72;
+}
+.modal__close-all:hover,
+.modal__close-all:focus-visible {
+  opacity: 1;
+}
+.entity-dialog__idbadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  font-weight: 600;
+  padding: var(--sp-2) var(--sp-6);
+  margin-left: calc(var(--sp-6) * -1);
+  border-radius: var(--radius-4);
+}
+.entity-dialog__idicon {
+  opacity: 0.5;
+  font-size: 0.85em;
+}
+.entity-dialog__idbadge:hover .entity-dialog__idicon,
+.entity-dialog__idbadge:focus-visible .entity-dialog__idicon {
+  opacity: 1;
+}
 .modal__foot {
   border-top: 1px solid var(--border);
   flex-wrap: wrap;
@@ -6013,6 +6038,34 @@ button.btn--danger:hover {
   gap: var(--sp-6) var(--sp-12);
   flex-wrap: wrap;
 }
+.entity-dialog__body .taskdetail__header,
+.entity-dialog__body .notedetail__header {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: var(--surface);
+  padding: var(--sp-8) 0;
+  border-bottom: 1px solid var(--border);
+}
+.props-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-6) var(--sp-8);
+  background: var(--surface);
+}
+.props-group__summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.85rem;
+  color: var(--text-h);
+  user-select: none;
+}
+.props-group__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
+}
 .taskdetail__back {
   margin: 0;
 }
@@ -8392,7 +8445,7 @@ button.btn--danger:hover {
 }
 .anno-panel__composer textarea,
 .anno-panel__suggest input,
-.anno-panel__composer input,
+.anno-panel__composer input:not(.rte__goto-pct),
 .anno__reply-box textarea,
 .anno__edit textarea {
   width: 100%;
@@ -8403,7 +8456,14 @@ button.btn--danger:hover {
 }
 .anno-panel__composer-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--sp-4);
+}
+.anno-pill--active {
+  background: var(--accent-weak);
+  color: var(--text-h);
+  border: 1px solid var(--accent);
 }
 .parts-editor__comments {
   margin-top: var(--sp-6);

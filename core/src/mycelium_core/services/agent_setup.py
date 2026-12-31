@@ -211,8 +211,8 @@ def build_agent_setup(host: str) -> AgentSetupOut:
     else:
         adapters_url = None
 
-    sha256 = settings.kit_artifact_sha256
-    adapters_sha256 = settings.kit_adapters_artifact_sha256
+    sha256 = (settings.kit_artifact_sha256 or "").strip() or None
+    adapters_sha256 = (settings.kit_adapters_artifact_sha256 or "").strip() or None
     if url is not None and sha256:
         digest_status: DigestStatus = "verified"
     elif not is_release_tag:

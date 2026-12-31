@@ -1,6 +1,6 @@
 import { api, workspaceHeader } from '../api/client'
 import { findNotes } from '../api/notes'
-import { isPrefixCandidate, lookupPrefix } from './prefixLookup'
+import { lookupPrefix, parsePrefixQuery } from './prefixLookup'
 
 // The two typeahead searches the editors share.
 //
@@ -41,11 +41,18 @@ export async function searchCandidates(query: string, only: AtTarget | null = nu
   // A code already typed after the `@` resolves first, so the writer sees
   // what it names before the title matches.
   const kinds = (['task', 'note'] as const).filter(want)
-  if (kinds.length && isPrefixCandidate(q)) {
-    const res = await lookupPrefix(q, { kinds: [...kinds] })
-    for (const m of res?.matches ?? []) {
-      seen.add(m.id)
-      out.push({ kind: m.kind, id: m.id, label: m.title ?? m.id })
+  const parsed = parsePrefixQuery(q)
+  if (kinds.length && parsed) {
+    const narrowed =
+      parsed.kind === 'task' || parsed.kind === 'note'
+        ? kinds.filter((k) => k === parsed.kind)
+        : kinds
+    if (narrowed.length) {
+      const res = await lookupPrefix(parsed.prefix, { kinds: [...narrowed] })
+      for (const m of res?.matches ?? []) {
+        seen.add(m.id)
+        out.push({ kind: m.kind, id: m.id, label: m.title ?? m.id })
+      }
     }
   }
   for (const t of tk?.data ?? []) {
@@ -79,8 +86,11 @@ export async function searchEntities(query: string): Promise<EntityCand[]> {
     out.push({ kind, id, label })
   }
   // A hex prefix resolves deterministically via /lookup, shown first.
-  if (isPrefixCandidate(q)) {
-    const res = await lookupPrefix(q.toLowerCase(), { kinds: ['task', 'note'] })
+  const parsed = parsePrefixQuery(q)
+  if (parsed) {
+    const kinds =
+      parsed.kind === 'task' || parsed.kind === 'note' ? [parsed.kind] : (['task', 'note'] as const)
+    const res = await lookupPrefix(parsed.prefix, { kinds: [...kinds] })
     for (const m of res?.matches ?? []) take(m.kind, m.id, m.title ?? m.id)
   }
   // Title substring over the workspace's tasks + notes (same instant

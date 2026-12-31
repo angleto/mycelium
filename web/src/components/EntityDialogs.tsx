@@ -1,13 +1,15 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { ModalShell } from './ModalShell'
 import { useCurrentLocation } from '../lib/currentAddress'
+import { copyToClipboard } from '../lib/clipboard'
 import { NoteDetailRoute } from '../routes/NoteDetailRoute'
 import { TaskDetailRoute } from '../routes/TaskDetailRoute'
 import {
   openTargets,
   searchWith,
+  searchWithoutAll,
   searchWithoutTop,
   setOpener,
   targetOfPath,
@@ -30,8 +32,50 @@ import {
 
 type Pushed = { openDepth?: number }
 
-export function EntityDialogs() {
+const COPY_FLASH_MS = 1500
+const COPY_FAIL_FLASH_MS = 5000
+
+/** The modal head badge ("task 82de5531") doubling as the copy-ID control,
+ *  so the detail header inside the dialog does not need a second copy button. */
+function EntityIdBadge({ target }: { target: OpenTarget }) {
   const { t } = useTranslation()
+  const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle')
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  const label = target.kind === 'task' ? t('tasks.copyId') : t('notes.copyId')
+  const copiedLabel = target.kind === 'task' ? t('tasks.idCopied') : t('notes.idCopied')
+  const text = `${t(`eref.${target.kind}`)} ${target.id.slice(0, 8)}`
+  const flash =
+    state === 'done' ? copiedLabel : state === 'failed' ? t('common.copyFailed') : null
+
+  const onCopy = async () => {
+    const ok = await copyToClipboard(target.id, t('common.copyManual'))
+    setState(ok ? 'done' : 'failed')
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setState('idle'), ok ? COPY_FLASH_MS : COPY_FAIL_FLASH_MS)
+  }
+
+  return (
+    <button
+      type="button"
+      className="btn--ghost btn--sm entity-dialog__idbadge"
+      title={flash ?? target.id}
+      aria-label={label}
+      onClick={() => void onCopy()}
+    >
+      <span>{flash ?? text}</span>
+      <span className="entity-dialog__idicon" aria-hidden="true">
+        {state === 'done' ? '✓' : state === 'failed' ? '✕' : '⧉'}
+      </span>
+      <span className="sr-only" role="status" aria-live="polite">
+        {flash ?? ''}
+      </span>
+    </button>
+  )
+}
+
+export function EntityDialogs() {
   const location = useLocation()
   const navigate = useNavigate()
   const targets = openTargets(location.search)
@@ -60,6 +104,14 @@ export function EntityDialogs() {
     else navigate({ pathname: loc.pathname, search: searchWithoutTop(loc.search), hash: loc.hash }, { replace: true })
   }, [here, navigate])
 
+  const closeAll = useCallback(() => {
+    const loc = here()
+    navigate(
+      { pathname: loc.pathname, search: searchWithoutAll(loc.search), hash: loc.hash },
+      { replace: true },
+    )
+  }, [here, navigate])
+
   // A gesture that leaves the entity (archive, delete, convert, new child):
   // the task or note it lands on takes the top dialog's place, and Back
   // still returns to the page under them; a landing on a page closes it.
@@ -82,15 +134,17 @@ export function EntityDialogs() {
           // The kind and the code, not a title: the title is the screen's
           // first field, editable, and a copy of it up here would be the
           // text of whatever link opened it, or stale after a rename.
-          title={`${t(`eref.${target.kind}`)} ${target.id.slice(0, 8)}`}
+          // Clickable to copy the full ID.
+          title={<EntityIdBadge target={target} />}
           panelClassName="modal__panel--detail entity-dialog"
           onClose={close}
+          onCloseAll={targets.length > 1 ? closeAll : undefined}
         >
           <div className="modal__body entity-dialog__body">
             {target.kind === 'task' ? (
-              <TaskDetailRoute id={target.id} onLeave={leave} />
+              <TaskDetailRoute id={target.id} onLeave={leave} inDialog />
             ) : (
-              <NoteDetailRoute id={target.id} onLeave={leave} />
+              <NoteDetailRoute id={target.id} onLeave={leave} inDialog />
             )}
           </div>
         </ModalShell>

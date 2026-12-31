@@ -82,6 +82,15 @@ export function searchWithoutTop(search: string): string {
   return s ? `?${s}` : ''
 }
 
+/** The search with every open dialog (and any comment anchor) removed. */
+export function searchWithoutAll(search: string): string {
+  const p = new URLSearchParams(search)
+  p.delete(OPEN_PARAM)
+  p.delete(COMMENT_PARAM)
+  const s = p.toString()
+  return s ? `?${s}` : ''
+}
+
 /** The entity an in-app address names: `/tasks/<uuid>` or `/notes/<uuid>`,
  *  with nothing after it. Anything else is a page, and stays a page. */
 export function targetOfPath(path: string): OpenTarget | null {

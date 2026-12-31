@@ -86,12 +86,38 @@ function annoSig(
 // is no back link. The gestures that leave the task -- archive, delete, new
 // child, new linked note -- call ``leave(to)``: the host closes the dialog,
 // or puts the task or note `to` names in its place.
+function PropsGroup({
+  title,
+  initiallyOpen,
+  children,
+}: {
+  title: string
+  initiallyOpen: boolean
+  children: React.ReactNode
+}) {
+  const [toggled, setToggled] = useState<boolean | null>(null)
+  const isOpen = toggled ?? initiallyOpen
+  return (
+    <details
+      className="props-group"
+      open={isOpen}
+      onToggle={(e) => setToggled(e.currentTarget.open)}
+    >
+      <summary className="props-group__summary">{title}</summary>
+      <div className="props-group__body">{children}</div>
+    </details>
+  )
+}
+
 export function TaskDetailRoute({
   id,
   onLeave: leave,
+  inDialog = false,
 }: {
   id: string
   onLeave: (to: string) => void
+  /** Rendered inside EntityDialogs, whose title bar already copies the ID. */
+  inDialog?: boolean
 }) {
   const { t } = useTranslation()
   // Annotations on the task description (its work diary + review). One
@@ -966,11 +992,13 @@ export function TaskDetailRoute({
             </span>
           </div>
           <div className="taskdetail__tools">
-            <CopyIdButton
-              id={id}
-              label={t('tasks.copyId')}
-              copiedLabel={t('tasks.idCopied')}
-            />
+            {!inDialog && (
+              <CopyIdButton
+                id={id}
+                label={t('tasks.copyId')}
+                copiedLabel={t('tasks.idCopied')}
+              />
+            )}
             <PinButton kind="task" id={id} />
             <FocusHereButton tags={task?.tags} variant="icon" />
             <button
@@ -1149,282 +1177,292 @@ export function TaskDetailRoute({
           )}
           {(!isMobile || propsOpen) && (
             <div className="taskdetail__asidebody">
-        <div className="row">
-          <label>
-            {t('tasks.importance')}
-            <ScaleSelect
-              value={importance}
-              onChange={onImp}
-              labelsKey="tasks.impLabels"
-            />
-          </label>
-          <label>
-            {t('tasks.urgency')}
-            <ScaleSelect
-              value={urgency}
-              onChange={onUrg}
-              labelsKey="tasks.urgLabels"
-            />
-          </label>
-          {/* priority comes from the server (importance x urgency); the
-              SPA never derives it in JS. Both axes are mandatory since
-              migration 0102, so the score is always surfaced in the
-              tooltip. */}
-          <PriorityChip
-            priority={task.priority}
-            score={task.importance * task.urgency}
-          />
-        </div>
-        <div className="row">
-          <label>
-            {t('tasks.due')}
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => onDueDate(e.target.value)}
-            />
-          </label>
-          <label>
-            {t('tasks.dueTime')}
-            <input
-              type="time"
-              value={dueTime}
-              onChange={(e) => onDueTime(e.target.value)}
-              disabled={!dueDate}
-            />
-          </label>
-        </div>
-        <fieldset className="taskdetail__appointment">
-          <legend>{t('tasks.appointment')}</legend>
-          <p className="hint">{t('tasks.appointmentHint')}</p>
-          <div className="row">
-            <label>
-              {t('tasks.appointmentStart')}
-              <input
-                type="datetime-local"
-                value={apptStartAt}
-                onChange={(e) => onApptStart(e.target.value)}
-              />
-            </label>
-            <label>
-              {t('tasks.appointmentDuration')}
-              <input
-                type="number"
-                min={1}
-                step={5}
-                value={apptDuration}
-                onChange={(e) => onApptDuration(e.target.value)}
-                placeholder="min"
-              />
-            </label>
-            {(apptStartAt || apptDuration) && (
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => clearAppointment()}
-                title={t('tasks.appointmentClear')}
-              >
-                {t('tasks.appointmentClear')}
-              </button>
-            )}
-          </div>
-        </fieldset>
-        <fieldset className="taskdetail__assignee">
-          <legend>{t('assigneePicker.label')}</legend>
-          <AssigneePicker
-            value={task.assignee_handle ?? null}
-            onChange={(next) => void autosave({ assignee_handle: next ?? '' })}
-          />
-        </fieldset>
-        <fieldset className="taskdetail__verifier">
-          <legend>{t('verifierPicker.label')}</legend>
-          <p className="hint">{t('verifierPicker.hint')}</p>
-          <AssigneePicker
-            value={task.verifier_handle ?? null}
-            onChange={(next) => void saveVerifier(next)}
-            labels={{
-              none: t('verifierPicker.none'),
-              clear: t('verifierPicker.clear'),
-            }}
-          />
-        </fieldset>
-        <fieldset className="taskdetail__owner">
-          <legend>{t('tasks.ownerLabel')}</legend>
-          <p className="hint">{t('tasks.ownerHint')}</p>
-          <OwnerPicker
-            value={task.owner_id ?? null}
-            onChange={(nextOwnerId) =>
-              void autosave({ owner_id: nextOwnerId })
-            }
-          />
-        </fieldset>
-        <label>
-          {t('tasks.billable')}
-          <select
-            value={bill}
-            onChange={(e) => onBill(e.target.value as '' | 'yes' | 'no')}
-          >
-            <option value="">{t('tasks.billInherit')}</option>
-            <option value="yes">{t('tasks.billYes')}</option>
-            <option value="no">{t('tasks.billNo')}</option>
-          </select>
-        </label>
-        <div>
-          <strong>{t('tasks.reminders')}</strong>{' '}
-          <span className="hint">{t('tasks.remHint')}</span>
-          <div className="row" style={{ flexWrap: 'wrap' }}>
-            {reminders.map((r) => {
-              const ch = (r as { channels?: string[] | null }).channels
-              return (
-                <span key={r.id} className="chip">
-                  {fmtOffset(r.offset_minutes)}
-                  {ch && ch.length ? ` · ${ch.join('/')}` : ''}
-                  <button
-                    type="button"
-                    className="btn--ghost btn--sm"
-                    onClick={() => void removeReminder(r.id)}
-                  >
-                    ✕
-                  </button>
-                </span>
-              )
-            })}
-          </div>
-          <div className="row">
-            <select
-              value={remCustom ? 'custom' : remOff}
-              onChange={(e) => {
-                const v = e.target.value
-                if (v === 'custom') {
-                  setRemCustom(true)
-                } else {
-                  setRemCustom(false)
-                  setRemOff(v)
-                }
-              }}
-            >
-              <option value="0">{t('tasks.remAtDue')}</option>
-              <option value="5">{t('tasks.remBefore', { v: '5m' })}</option>
-              <option value="10">{t('tasks.remBefore', { v: '10m' })}</option>
-              <option value="30">{t('tasks.remBefore', { v: '30m' })}</option>
-              <option value="60">{t('tasks.remBefore', { v: '1h' })}</option>
-              <option value="240">{t('tasks.remBefore', { v: '4h' })}</option>
-              <option value="1440">{t('tasks.remBefore', { v: '1d' })}</option>
-              <option value="2880">{t('tasks.remBefore', { v: '2d' })}</option>
-              <option value="10080">{t('tasks.remBefore', { v: '1w' })}</option>
-              <option value="custom">{t('tasks.remCustom')}</option>
-            </select>
-            {remCustom && (
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                placeholder={t('tasks.remCustomPh')}
-                value={remOff}
-                onChange={(e) => {
-                  // Reminder offsets are integer minutes; strip
-                  // anything that is not a digit so users can't end
-                  // up with "0,50" (Italian decimal) or similar.
-                  const digits = e.target.value.replace(/\D+/g, '')
-                  setRemOff(digits)
-                }}
-              />
-            )}
-            <span className="hint">{t('tasks.remChannels')}</span>
-            {['email', 'telegram', 'webpush'].map((c) => (
-              <label key={c} className="chip">
-                <input
-                  type="checkbox"
-                  checked={remChannels.includes(c)}
-                  onChange={(e) =>
-                    setRemChannels((xs) =>
-                      e.target.checked ? [...xs, c] : xs.filter((x) => x !== c),
-                    )
-                  }
-                />{' '}
-                {c}
-              </label>
-            ))}
-            <button
-              type="button"
-              className="btn--sm"
-              onClick={() => void addReminder()}
-            >
-              {t('tasks.remAdd')}
-            </button>
-          </div>
-        </div>
-        {(() => {
-          const isPreset =
-            estimate.trim() !== '' &&
-            !estCustom &&
-            presets.some((p) => Number(p) === Number(estimate))
-          const selVal = isPreset ? String(Number(estimate)) : 'custom'
-          return (
-            <label>
-              {t('tasks.estimate')}
-              <span className="row">
-                <select
-                  className="est__sel"
-                  value={selVal}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    if (v === 'custom') {
-                      setEstCustom(true)
-                    } else {
-                      setEstimate(v)
-                      setEstCustom(false)
-                      commitEstimate(v)
-                    }
+              <fieldset className="taskdetail__assignee">
+                <legend>{t('assigneePicker.label')}</legend>
+                <AssigneePicker
+                  value={task.assignee_handle ?? null}
+                  onChange={(next) => void autosave({ assignee_handle: next ?? '' })}
+                />
+              </fieldset>
+              <div className="taskdetail__structural">
+                <TagPicker
+                  selected={task?.tags ?? []}
+                  all={tags}
+                  error={tagErr}
+                  structural={{
+                    mode: 'task',
+                    projects,
+                    // The named pair on TaskPatchIn, not attach/detach on
+                    // /tasks/{id}/tags: "this task is now on that
+                    // project" is ONE intent, it rides the same
+                    // expected_version envelope as every other field, and
+                    // the response is the canonical TaskOut. A task never
+                    // drops its pair (TAG_STRUCTURAL_REQUIRED), so null
+                    // cannot reach here from mode="task".
+                    onSetClient: (cid) => {
+                      if (cid) void autosave({ client_tag_id: cid }, setTagErr)
+                    },
+                    onSetProject: (pid) => {
+                      if (pid) void autosave({ project_tag_id: pid }, setTagErr)
+                    },
                   }}
-                >
-                  {presets.map((p) => (
-                    <option key={p} value={String(Number(p))}>
-                      {formatHours(Number(p))}
-                    </option>
-                  ))}
-                  <option value="custom">{t('tasks.estCustom')}</option>
-                </select>
-                {!isPreset && (
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.25"
-                    placeholder={t('tasks.estPlaceholder')}
-                    value={estimate}
-                    onChange={(e) => setEstimate(e.target.value)}
-                    onBlur={(e) => commitEstimate(e.target.value)}
+                  onAdd={(tid) => void addTag(tid)}
+                  onRemove={(tid) => void removeTag(tid)}
+                />
+              </div>
+              <div className="row">
+                <label>
+                  {t('tasks.importance')}
+                  <ScaleSelect
+                    value={importance}
+                    onChange={onImp}
+                    labelsKey="tasks.impLabels"
                   />
+                </label>
+                <label>
+                  {t('tasks.urgency')}
+                  <ScaleSelect
+                    value={urgency}
+                    onChange={onUrg}
+                    labelsKey="tasks.urgLabels"
+                  />
+                </label>
+                {/* priority comes from the server (importance x urgency); the
+                    SPA never derives it in JS. Both axes are mandatory since
+                    migration 0102, so the score is always surfaced in the
+                    tooltip. */}
+                <PriorityChip
+                  priority={task.priority}
+                  score={task.importance * task.urgency}
+                />
+              </div>
+              <div className="row">
+                <label>
+                  {t('tasks.due')}
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => onDueDate(e.target.value)}
+                  />
+                </label>
+                <label>
+                  {t('tasks.dueTime')}
+                  <input
+                    type="time"
+                    value={dueTime}
+                    onChange={(e) => onDueTime(e.target.value)}
+                    disabled={!dueDate}
+                  />
+                </label>
+              </div>
+              <PropsGroup
+                title={t('tasks.propsScheduleBilling')}
+                initiallyOpen={Boolean(
+                  estimate.trim() || bill || apptStartAt || apptDuration || reminders.length > 0,
                 )}
-              </span>
-            </label>
-          )
-        })()}
-              <h2 className="taskdetail__asideh">{t('tasks.tagsTitle')}</h2>
-              <TagPicker
-                selected={task?.tags ?? []}
-                all={tags}
-                error={tagErr}
-                structural={{
-                  mode: 'task',
-                  projects,
-                  // The named pair on TaskPatchIn, not attach/detach on
-                  // /tasks/{id}/tags: "this task is now on that
-                  // project" is ONE intent, it rides the same
-                  // expected_version envelope as every other field, and
-                  // the response is the canonical TaskOut. A task never
-                  // drops its pair (TAG_STRUCTURAL_REQUIRED), so null
-                  // cannot reach here from mode="task".
-                  onSetClient: (cid) => {
-                    if (cid) void autosave({ client_tag_id: cid }, setTagErr)
-                  },
-                  onSetProject: (pid) => {
-                    if (pid) void autosave({ project_tag_id: pid }, setTagErr)
-                  },
-                }}
-                onAdd={(tid) => void addTag(tid)}
-                onRemove={(tid) => void removeTag(tid)}
-              />
+              >
+                  {(() => {
+                    const isPreset =
+                      estimate.trim() !== '' &&
+                      !estCustom &&
+                      presets.some((p) => Number(p) === Number(estimate))
+                    const selVal = isPreset ? String(Number(estimate)) : 'custom'
+                    return (
+                      <label>
+                        {t('tasks.estimate')}
+                        <span className="row">
+                          <select
+                            className="est__sel"
+                            value={selVal}
+                            onChange={(e) => {
+                              const v = e.target.value
+                              if (v === 'custom') {
+                                setEstCustom(true)
+                              } else {
+                                setEstimate(v)
+                                setEstCustom(false)
+                                commitEstimate(v)
+                              }
+                            }}
+                          >
+                            {presets.map((p) => (
+                              <option key={p} value={String(Number(p))}>
+                                {formatHours(Number(p))}
+                              </option>
+                            ))}
+                            <option value="custom">{t('tasks.estCustom')}</option>
+                          </select>
+                          {!isPreset && (
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.25"
+                              placeholder={t('tasks.estPlaceholder')}
+                              value={estimate}
+                              onChange={(e) => setEstimate(e.target.value)}
+                              onBlur={(e) => commitEstimate(e.target.value)}
+                            />
+                          )}
+                        </span>
+                      </label>
+                    )
+                  })()}
+                  <label>
+                    {t('tasks.billable')}
+                    <select
+                      value={bill}
+                      onChange={(e) => onBill(e.target.value as '' | 'yes' | 'no')}
+                    >
+                      <option value="">{t('tasks.billInherit')}</option>
+                      <option value="yes">{t('tasks.billYes')}</option>
+                      <option value="no">{t('tasks.billNo')}</option>
+                    </select>
+                  </label>
+                  <fieldset className="taskdetail__appointment">
+                    <legend>{t('tasks.appointment')}</legend>
+                    <p className="hint">{t('tasks.appointmentHint')}</p>
+                    <div className="row">
+                      <label>
+                        {t('tasks.appointmentStart')}
+                        <input
+                          type="datetime-local"
+                          value={apptStartAt}
+                          onChange={(e) => onApptStart(e.target.value)}
+                        />
+                      </label>
+                      <label>
+                        {t('tasks.appointmentDuration')}
+                        <input
+                          type="number"
+                          min={1}
+                          step={5}
+                          value={apptDuration}
+                          onChange={(e) => onApptDuration(e.target.value)}
+                          placeholder="min"
+                        />
+                      </label>
+                      {(apptStartAt || apptDuration) && (
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => clearAppointment()}
+                          title={t('tasks.appointmentClear')}
+                        >
+                          {t('tasks.appointmentClear')}
+                        </button>
+                      )}
+                    </div>
+                  </fieldset>
+                  <div>
+                    <strong>{t('tasks.reminders')}</strong>{' '}
+                    <span className="hint">{t('tasks.remHint')}</span>
+                    <div className="row" style={{ flexWrap: 'wrap' }}>
+                      {reminders.map((r) => {
+                        const ch = (r as { channels?: string[] | null }).channels
+                        return (
+                          <span key={r.id} className="chip">
+                            {fmtOffset(r.offset_minutes)}
+                            {ch && ch.length ? ` · ${ch.join('/')}` : ''}
+                            <button
+                              type="button"
+                              className="btn--ghost btn--sm"
+                              onClick={() => void removeReminder(r.id)}
+                            >
+                              ✕
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                    <div className="row">
+                      <select
+                        value={remCustom ? 'custom' : remOff}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          if (v === 'custom') {
+                            setRemCustom(true)
+                          } else {
+                            setRemCustom(false)
+                            setRemOff(v)
+                          }
+                        }}
+                      >
+                        <option value="0">{t('tasks.remAtDue')}</option>
+                        <option value="5">{t('tasks.remBefore', { v: '5m' })}</option>
+                        <option value="10">{t('tasks.remBefore', { v: '10m' })}</option>
+                        <option value="30">{t('tasks.remBefore', { v: '30m' })}</option>
+                        <option value="60">{t('tasks.remBefore', { v: '1h' })}</option>
+                        <option value="240">{t('tasks.remBefore', { v: '4h' })}</option>
+                        <option value="1440">{t('tasks.remBefore', { v: '1d' })}</option>
+                        <option value="2880">{t('tasks.remBefore', { v: '2d' })}</option>
+                        <option value="10080">{t('tasks.remBefore', { v: '1w' })}</option>
+                        <option value="custom">{t('tasks.remCustom')}</option>
+                      </select>
+                      {remCustom && (
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          placeholder={t('tasks.remCustomPh')}
+                          value={remOff}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D+/g, '')
+                            setRemOff(digits)
+                          }}
+                        />
+                      )}
+                      <span className="hint">{t('tasks.remChannels')}</span>
+                      {['email', 'telegram', 'webpush'].map((c) => (
+                        <label key={c} className="chip">
+                          <input
+                            type="checkbox"
+                            checked={remChannels.includes(c)}
+                            onChange={(e) =>
+                              setRemChannels((xs) =>
+                                e.target.checked ? [...xs, c] : xs.filter((x) => x !== c),
+                              )
+                            }
+                          />{' '}
+                          {c}
+                        </label>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn--sm"
+                        onClick={() => void addReminder()}
+                      >
+                        {t('tasks.remAdd')}
+                      </button>
+                    </div>
+                  </div>
+              </PropsGroup>
+              <PropsGroup
+                title={t('tasks.propsGovernance')}
+                initiallyOpen={Boolean(task.verifier_handle || task.owner_id)}
+              >
+                  <fieldset className="taskdetail__verifier">
+                    <legend>{t('verifierPicker.label')}</legend>
+                    <p className="hint">{t('verifierPicker.hint')}</p>
+                    <AssigneePicker
+                      value={task.verifier_handle ?? null}
+                      onChange={(next) => void saveVerifier(next)}
+                      labels={{
+                        none: t('verifierPicker.none'),
+                        clear: t('verifierPicker.clear'),
+                      }}
+                    />
+                  </fieldset>
+                  <fieldset className="taskdetail__owner">
+                    <legend>{t('tasks.ownerLabel')}</legend>
+                    <p className="hint">{t('tasks.ownerHint')}</p>
+                    <OwnerPicker
+                      value={task.owner_id ?? null}
+                      onChange={(nextOwnerId) =>
+                        void autosave({ owner_id: nextOwnerId })
+                      }
+                    />
+                  </fieldset>
+              </PropsGroup>
             </div>
           )}
         </aside>

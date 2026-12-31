@@ -110,4 +110,20 @@ describe('AnnotationsPanel rights and refusals', () => {
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1)
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
   })
+
+  it('keeps optional anchor and assign fields collapsed behind composer pills', async () => {
+    await render([])
+    expect(host.querySelector('input[placeholder*="Anchor"]')).toBeNull()
+    expect(host.querySelector('.anno-pop__assign')).toBeNull()
+
+    await act(async () => {
+      buttons('Anchor passage')[0].click()
+    })
+    expect(host.querySelector('input[placeholder*="Anchor"]')).not.toBeNull()
+
+    await act(async () => {
+      buttons('Assign')[0].click()
+    })
+    expect(host.querySelector('.anno-pop__assign')).not.toBeNull()
+  })
 })
