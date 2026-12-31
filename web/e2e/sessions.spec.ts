@@ -259,6 +259,9 @@ test('a session whose machine runs no relay offers nothing to write in', async (
 test('the row shows what the last turn asked and answered, and a close from the page ends the session', async ({
   page,
 }) => {
+  // Waits for three consecutive 15s polling windows (turn update, failed close,
+  // final close), which can exceed the 45s default test timeout on CI.
+  test.setTimeout(90_000)
   const project = `e2e-turn-${Date.now()}`
   const host = await hostSession(project, true)
   try {
