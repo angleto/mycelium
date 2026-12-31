@@ -45,7 +45,7 @@ test('the verification link confirms the address and opens the session', async (
   const token = tokenOf(mailed.verify)
   expect(token.length).toBeGreaterThan(20)
   await page.goto(mailed.verify)
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL(/\/today$/)
   expect(seen).toContain('/verify-email')
   expect(seen.filter((r) => r.includes(token))).toEqual([])
 })
@@ -65,7 +65,7 @@ test('the reset link sets the new password', async ({ page }) => {
   await page.getByLabel('Email').fill(mailed.email)
   await page.getByLabel('Password').fill('Second-password-2')
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
-  await expect(page).toHaveURL(/\/$/)
+  await expect(page).toHaveURL(/\/today$/)
 })
 
 test('a link sent before, with the token in the query, says to ask for a new one', async ({
