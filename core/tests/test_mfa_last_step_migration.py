@@ -22,12 +22,17 @@ BEFORE = "0139"
 _HAND_OVER = """
 DO $$
 DECLARE t regclass;
+        f regprocedure;
 BEGIN
     CREATE ROLE mfa_step_owner LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'mfa-step-owner';
     GRANT USAGE, CREATE ON SCHEMA public TO mfa_step_owner;
     FOR t IN SELECT oid FROM pg_class
               WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') LOOP
         EXECUTE format('ALTER TABLE %s OWNER TO mfa_step_owner', t);
+    END LOOP;
+    FOR f IN SELECT p.oid::regprocedure FROM pg_proc p
+              WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f' LOOP
+        EXECUTE format('ALTER FUNCTION %s OWNER TO mfa_step_owner', f);
     END LOOP;
 END
 $$

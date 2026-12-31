@@ -161,6 +161,8 @@ def test_meta_is_callable_under_any_scope_including_none_granted() -> None:
         # act in several workspaces cannot name one in a header before
         # it knows which ones it may name.
         assert scope_permits("GET", "/agent/workspaces", granted), granted
+        # Server build identity and host bootstrap instructions; zero tenant data.
+        assert scope_permits("GET", "/methods/agent-setup", granted), granted
 
     # And it is still authenticated and still narrow: it is not a way to
     # reach the account row, which stays fenced off.
@@ -181,7 +183,11 @@ def test_meta_is_two_routes_and_stays_two() -> None:
     row, and a confined credential still gets exactly the one it was
     minted for."""
     meta_routes = {route for route, required in ROUTE_SCOPES.items() if required is META}
-    assert meta_routes == {("GET", "/agent/self"), ("GET", "/agent/workspaces")}
+    assert meta_routes == {
+        ("GET", "/agent/self"),
+        ("GET", "/agent/workspaces"),
+        ("GET", "/methods/agent-setup"),
+    }
 
 
 # --------------------------------------------------------------------------

@@ -176,7 +176,7 @@ def _run_event_scripts(
         script_path = os.path.realpath(os.path.join(release_path, rel))
         if not script_path.startswith(root_real + os.sep) or not os.path.isfile(script_path):
             continue
-        cmd = [sys.executable, script_path] if script_path.endswith(".py") else [script_path]
+        cmd = [sys.executable, "-P", script_path] if script_path.endswith(".py") else [script_path]
         payload = json.dumps(
             {
                 "event": event.kind.value,

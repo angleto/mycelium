@@ -448,7 +448,7 @@ def _verify_local_rebuild(
             "OUTPUT_PATH": out_path,
         }
         cmd = (
-            [sys.executable, script_path, out_path]
+            [sys.executable, "-P", script_path, out_path]
             if script_path.endswith(".py")
             else [
                 script_path,

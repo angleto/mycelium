@@ -19,6 +19,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.add_column(
         "users",
         sa.Column("methods_startup_ceiling_chars", sa.Integer(), nullable=True),
@@ -44,6 +45,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '10s'")
     op.drop_constraint("ck_users_methods_event_ceiling_min", "users", type_="check")
     op.drop_constraint("ck_users_methods_startup_ceiling_min", "users", type_="check")
     op.drop_column("users", "methods_startup_text_override")

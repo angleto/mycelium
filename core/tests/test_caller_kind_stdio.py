@@ -96,6 +96,8 @@ PERSON_ACTS = frozenset(
         "agent_order_withdraw",
         "agent_machine_stop",
         "agent_stop_all",
+        "methods_activate",
+        "methods_stop",
         "release_dependency_hold",
         "garden_review_approve",
         "garden_review_reject",

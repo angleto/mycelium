@@ -147,11 +147,12 @@ def validate_install_target(path: Path, executable: str) -> None:
             f"refusing to write hooks into instruction file {path}; "
             "pass a host settings/hooks JSON file instead"
         )
-    clone = development_clone_root(executable)
-    if clone is not None:
-        raise CLIError(
-            f"refusing to register hook executable inside git checkout {clone}: {executable}"
-        )
+    if os.sep in executable or (os.altsep and os.altsep in executable):
+        clone = development_clone_root(executable)
+        if clone is not None:
+            raise CLIError(
+                f"refusing to register hook executable inside git checkout {clone}: {executable}"
+            )
 
 
 def hook_command() -> str:

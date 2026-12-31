@@ -783,6 +783,19 @@ class MessageCode(enum.StrEnum):
     ACT_AGENTS_STOP_ALL = "act.agents.stop_all"
     ACT_METHODS_ACTIVATE = "act.methods.activate"
     ACT_METHODS_STOP = "act.methods.stop"
+    ACT_METHODS_BUDGET_SET = "act.methods.budget_set"
+    ACT_METHODS_MACHINE_REVOKE = "act.methods.machine_revoke"
+    ACT_METHODS_STARTUP_TEXT_SET = "act.methods.startup_text_set"
+    ACT_ARG_METHODS_BUDGET_SET_STARTUP_CEILING_CHARS = (
+        "act_arg.methods.budget_set.startup_ceiling_chars"
+    )
+    ACT_ARG_METHODS_BUDGET_SET_EVENT_CEILING_CHARS = (
+        "act_arg.methods.budget_set.event_ceiling_chars"
+    )
+    ACT_ARG_METHODS_STARTUP_TEXT_SET_STARTUP_TEXT = "act_arg.methods.startup_text_set.startup_text"
+    ACT_VALUE_METHODS_STARTUP_TEXT_SET_STARTUP_TEXT_NONE = (
+        "act_value.methods.startup_text_set.startup_text.none"
+    )
     ACT_ARG_RELEASE_ID = "act_arg.release_id"
     ACT_ARG_MANIFEST_SHA256 = "act_arg.manifest_sha256"
     ACT_ARG_REPLACES = "act_arg.replaces"
@@ -2956,6 +2969,17 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Give your sessions and machines a release of your methods"
         ),
         MessageCode.ACT_METHODS_STOP: "Stop your methods",
+        MessageCode.ACT_METHODS_BUDGET_SET: "Set your methods context ceilings",
+        MessageCode.ACT_METHODS_MACHINE_REVOKE: "Revoke a machine credential for your methods",
+        MessageCode.ACT_METHODS_STARTUP_TEXT_SET: "Set your server startup text",
+        MessageCode.ACT_ARG_METHODS_BUDGET_SET_STARTUP_CEILING_CHARS: (
+            "Startup context ceiling (chars)"
+        ),
+        MessageCode.ACT_ARG_METHODS_BUDGET_SET_EVENT_CEILING_CHARS: "Event context ceiling (chars)",
+        MessageCode.ACT_ARG_METHODS_STARTUP_TEXT_SET_STARTUP_TEXT: "Server startup text",
+        MessageCode.ACT_VALUE_METHODS_STARTUP_TEXT_SET_STARTUP_TEXT_NONE: (
+            "none, use the server default"
+        ),
         MessageCode.ACT_ARG_RELEASE_ID: "Release",
         MessageCode.ACT_ARG_MANIFEST_SHA256: "Digest of its manifest",
         MessageCode.ACT_ARG_REPLACES: "Takes the place of",
@@ -3970,6 +3994,21 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Dare alle tue sessioni e macchine una release dei tuoi metodi"
         ),
         MessageCode.ACT_METHODS_STOP: "Fermare i tuoi metodi",
+        MessageCode.ACT_METHODS_BUDGET_SET: "Impostare i tetti di contesto dei tuoi metodi",
+        MessageCode.ACT_METHODS_MACHINE_REVOKE: (
+            "Revocare la credenziale di una macchina per i tuoi metodi"
+        ),
+        MessageCode.ACT_METHODS_STARTUP_TEXT_SET: "Impostare il testo di avvio del server",
+        MessageCode.ACT_ARG_METHODS_BUDGET_SET_STARTUP_CEILING_CHARS: (
+            "Tetto del contesto di avvio (caratteri)"
+        ),
+        MessageCode.ACT_ARG_METHODS_BUDGET_SET_EVENT_CEILING_CHARS: (
+            "Tetto del contesto per evento (caratteri)"
+        ),
+        MessageCode.ACT_ARG_METHODS_STARTUP_TEXT_SET_STARTUP_TEXT: "Testo di avvio del server",
+        MessageCode.ACT_VALUE_METHODS_STARTUP_TEXT_SET_STARTUP_TEXT_NONE: (
+            "nessuno, usa il valore predefinito del server"
+        ),
         MessageCode.ACT_ARG_RELEASE_ID: "Release",
         MessageCode.ACT_ARG_MANIFEST_SHA256: "Impronta del suo manifest",
         MessageCode.ACT_ARG_REPLACES: "Prende il posto di",

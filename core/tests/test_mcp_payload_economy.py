@@ -491,6 +491,10 @@ _NOT_AN_ENTITY_ID = {
     "project_tag_id",
     "relation_id",
     "request_id",
+    # Method releases and activations: resolve_prefix does not reach them.
+    "activation_id",
+    "release_id",
+    "replaces",
     "revision_id",
     "run_id",
     "state_id",

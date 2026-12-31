@@ -200,6 +200,41 @@ class _World:
             close_evidence="person_decision",
         )
 
+    def method_release(self) -> uuid.UUID:
+        return self.add(
+            "method_releases",
+            person_id=self.user,
+            project_id=self.project(),
+            declared_version="1.0.0",
+            declared_commit="abcdef012345" + "0" * 28,
+            manifest=b'{"files":[]}',
+            manifest_sha256=uuid.uuid4().hex * 2,
+            file_count=0,
+            byte_count=0,
+        )
+
+    def method_activation(self) -> uuid.UUID:
+        self.conn.execute(
+            text(
+                "UPDATE method_activations SET ended_at = now(), end_reason = 'stopped' "
+                "WHERE person_id = :u AND ended_at IS NULL"
+            ),
+            {"u": self.user},
+        )
+        aid = self.add(
+            "method_activations",
+            release_id=self.method_release(),
+            person_id=self.user,
+        )
+        self.conn.execute(
+            text(
+                "UPDATE method_activations SET ended_at = now(), end_reason = 'stopped' "
+                "WHERE id = :id"
+            ),
+            {"id": aid},
+        )
+        return aid
+
     def reference(self) -> uuid.UUID:
         source = self.add(
             "body_reference_source", task_id=self.task("Cites a code"), body_sha256="0" * 64
@@ -284,6 +319,8 @@ _MAKERS: dict[str, tuple[Callable[[_World], uuid.UUID], tuple[str, ...]]] = {
         ("Fix the build",),
     ),
     "agent_machines": (lambda w: w.machine(), ("workbench",)),
+    "method_releases": (lambda w: w.method_release(), ("1.0.0", "abcdef012345")),
+    "method_activations": (lambda w: w.method_activation(), ("1.0.0", "abcdef012345")),
     "agent_orders": (
         lambda w: w.add(
             "agent_orders",
@@ -337,6 +374,7 @@ _ARGUMENTS: dict[str, dict[str, Any]] = {
     "workflows.create": {"name": "Review", "states": _STATES, "transitions": _TRANSITIONS},
     "workflows.update": {"name": "Review", "states": _STATES, "transitions": _TRANSITIONS},
     "workflows.set_project": {"expected_version": 1},
+    "methods.activate": {"manifest_sha256": "a" * 64},
 }
 
 
@@ -421,6 +459,7 @@ _ITEMS: dict[str, tuple[Any, Any]] = {
     ),
     "states": (_STATES, [{**_STATES[0], "checks_work": True}, _STATES[1]]),
     "transitions": (_TRANSITIONS, [*_TRANSITIONS, ["over", "queued"]]),
+    "manifest_sha256": ("a" * 64, "b" * 64),
 }
 
 #: What an argument is told apart under: the kind of a link is of a link
@@ -486,6 +525,36 @@ async def test_every_argument_that_changes_the_act_changes_the_row(_embedder: No
             if name in touched or name in act_words.BOOKKEEPING:
                 continue
             if (op.id, name) in act_words.IGNORED:
+                continue
+            if (op.id, name) == ("methods.activate", "manifest_sha256"):
+                with engine.begin() as conn:
+                    w2 = _World(conn, o, seed)
+                    r1, r2 = w2.method_release(), w2.method_release()
+                    s1 = conn.execute(
+                        text("SELECT manifest_sha256 FROM method_releases WHERE id = :r"), {"r": r1}
+                    ).scalar_one()
+                    s2 = conn.execute(
+                        text("SELECT manifest_sha256 FROM method_releases WHERE id = :r"), {"r": r2}
+                    ).scalar_one()
+                engine.dispose()
+                asked.append(
+                    (
+                        op.id,
+                        name,
+                        [
+                            await _propose(
+                                o,
+                                op.id,
+                                {"release_id": str(r1), "manifest_sha256": s1, "replaces": None},
+                            ),
+                            await _propose(
+                                o,
+                                op.id,
+                                {"release_id": str(r2), "manifest_sha256": s2, "replaces": None},
+                            ),
+                        ],
+                    )
+                )
                 continue
             under = dict(_UNDER.get((op.id, name), {}))
             if (op.id, name) in _UNDER or op.id == "garden.link_proposals.accept":
@@ -572,18 +641,60 @@ async def test_two_targets_give_two_rows_for_every_act(_embedder: None) -> None:
                     }
                     twins = [make(world), make(world)]
                 many = "." not in field and "list" in str(op.params.model_fields[field].annotation)
-                first, second = [
-                    await _propose(
-                        o,
-                        op.id,
-                        {
-                            **_ARGUMENTS.get(op.id, {}),
-                            **_given(op, {**fixed, field: [str(i)] if many else str(i)}),
-                            **picks,
-                        },
-                    )
-                    for i in twins
-                ]
+                if op.id == "methods.activate":
+                    # _admit_activation checks the real digest and the single open activation.
+                    rows_out: list[uuid.UUID] = []
+                    for i in twins:
+                        rid = i if field == "release_id" else uuid.UUID(fixed["release_id"])
+                        with engine.begin() as conn:
+                            _World(conn, o, seed)
+                            sha = conn.execute(
+                                text("SELECT manifest_sha256 FROM method_releases WHERE id = :r"),
+                                {"r": rid},
+                            ).scalar_one()
+                            extra_args: dict[str, Any] = {"manifest_sha256": sha}
+                            target_val = i
+                            if field == "replaces":
+                                conn.execute(
+                                    text(
+                                        "UPDATE method_activations SET ended_at = now(), "
+                                        "end_reason = 'stopped' "
+                                        "WHERE person_id = :u AND ended_at IS NULL"
+                                    ),
+                                    {"u": o.user},
+                                )
+                                target_val = _World(conn, o, seed).add(
+                                    "method_activations",
+                                    release_id=_World(conn, o, seed).method_release(),
+                                    person_id=o.user,
+                                )
+                            else:
+                                extra_args["replaces"] = None
+                        rows_out.append(
+                            await _propose(
+                                o,
+                                op.id,
+                                {
+                                    **_given(op, {**fixed, field: str(target_val)}),
+                                    **extra_args,
+                                    **picks,
+                                },
+                            )
+                        )
+                    first, second = rows_out
+                else:
+                    first, second = [
+                        await _propose(
+                            o,
+                            op.id,
+                            {
+                                **_ARGUMENTS.get(op.id, {}),
+                                **_given(op, {**fixed, field: [str(i)] if many else str(i)}),
+                                **picks,
+                            },
+                        )
+                        for i in twins
+                    ]
                 asked.append((f"{op.id}.{field}:{table}", first, second, known_by))
     finally:
         engine.dispose()

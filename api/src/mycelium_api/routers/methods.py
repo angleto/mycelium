@@ -97,8 +97,8 @@ async def export_notes(
 @router.post("/releases", status_code=status.HTTP_201_CREATED)
 async def build_method_release(
     project_id: uuid.UUID,
-    archive_file: Annotated[UploadFile, File(alias="archive")],
     ctx: Annotated[TenantCtx, Depends(methods_build_ctx, scope="function")],
+    archive_file: Annotated[UploadFile, File(alias="archive")],
 ) -> ReleaseOut:
     """Build a release from a tar.gz of the files that come from no note and
     the notes the lock among them names. Bearer, or a single-use

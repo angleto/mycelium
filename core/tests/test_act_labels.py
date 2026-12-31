@@ -78,7 +78,21 @@ def _needed(table: dict[str, str]) -> tuple[set[str], set[str]]:
         "owner.unnamed",
     ):
         need("act_value", "", rest)
-    for rest in ("rate", "counted_time", "was", "was_running", "no_rate"):
+    for rest in (
+        "rate",
+        "counted_time",
+        "was",
+        "was_running",
+        "no_rate",
+        "methods_files",
+        "methods_files_count",
+        "methods_examples",
+        "methods_examples_count",
+        "methods_stop",
+        "methods_stop_said",
+        "methods_withdrawn",
+        "methods_withdrawn_count",
+    ):
         need("act_effect", "", rest)
     for rest in ("gone", "hypha_of", "related", "supersedes", "contradicts"):
         need("act_link", "", rest)

@@ -55,6 +55,8 @@ ABOUT_THE_REQUEST = {
     MessageCode.REPORT_INTAKE_SOURCE_REVOKED,
     # The signature of a delivery.
     MessageCode.PAYMENT_CONNECTOR_SIGNATURE_INVALID,
+    # A machine or methods credential that names no person is not fixed by renewing.
+    MessageCode.METHODS_NO_PERSON,
 }
 
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -920,39 +920,67 @@ async def attachment_read_ctx(
 # itself the scoped resource -- so they need no extra row read.
 
 
-def _methods_ctx(action: str) -> Callable[..., AsyncIterator[TenantCtx]]:
-    """A route on the methods of one project: a bearer, or the single-use
-    capability for ``action`` on it."""
-
-    @opens_workspace_session
-    async def ctx(
-        project_id: Annotated[uuid.UUID, Query()],
-        token: Annotated[str, Depends(_bearer_token)],
-        x_workspace_id: Annotated[str | None, Header()] = None,
-        x_project_id: Annotated[str | None, Header()] = None,
-        x_workspace_role: Annotated[str | None, Header()] = None,
-        x_admin_mode: Annotated[str | None, Header()] = None,
-        x_mycelium_worker: Annotated[str | None, Header()] = None,
-    ) -> AsyncIterator[TenantCtx]:
-        async with _capability_or_bearer(
-            token,
-            expected_actions=(action,),
-            expected_resource_kinds=(capability_tokens.RESOURCE_PROJECT,),
-            resource_id=project_id,
-            single_use=True,
-            x_workspace_id=x_workspace_id,
-            x_project_id=x_project_id,
-            x_workspace_role=x_workspace_role,
-            x_admin_mode=x_admin_mode,
-            x_mycelium_worker=x_mycelium_worker,
-        ) as (found, _princ):
-            yield found
-
-    return ctx
+async def _live_bearer_or_capability(
+    token: Annotated[str, Depends(_bearer_token)],
+) -> str:
+    """Check session liveness before FastAPI validates required query/file
+    parameters, so an ended session always gets 401 rather than 422."""
+    if capability_tokens.is_capability_token(token):
+        return token
+    await _resolve_user(token)
+    return token
 
 
-methods_export_ctx = _methods_ctx(capability_tokens.ACTION_METHODS_EXPORT)
-methods_build_ctx = _methods_ctx(capability_tokens.ACTION_METHODS_BUILD)
+@opens_workspace_session
+async def methods_export_ctx(
+    project_id: Annotated[uuid.UUID, Query()],
+    token: Annotated[str, Depends(_live_bearer_or_capability)],
+    x_workspace_id: Annotated[str | None, Header()] = None,
+    x_project_id: Annotated[str | None, Header()] = None,
+    x_workspace_role: Annotated[str | None, Header()] = None,
+    x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
+) -> AsyncIterator[TenantCtx]:
+    """Methods export: bearer, or single-use methods:export capability."""
+    async with _capability_or_bearer(
+        token,
+        expected_actions=(capability_tokens.ACTION_METHODS_EXPORT,),
+        expected_resource_kinds=(capability_tokens.RESOURCE_PROJECT,),
+        resource_id=project_id,
+        single_use=True,
+        x_workspace_id=x_workspace_id,
+        x_project_id=x_project_id,
+        x_workspace_role=x_workspace_role,
+        x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
+    ) as (found, _princ):
+        yield found
+
+
+@opens_workspace_session
+async def methods_build_ctx(
+    project_id: Annotated[uuid.UUID, Query()],
+    token: Annotated[str, Depends(_live_bearer_or_capability)],
+    x_workspace_id: Annotated[str | None, Header()] = None,
+    x_project_id: Annotated[str | None, Header()] = None,
+    x_workspace_role: Annotated[str | None, Header()] = None,
+    x_admin_mode: Annotated[str | None, Header()] = None,
+    x_mycelium_worker: Annotated[str | None, Header()] = None,
+) -> AsyncIterator[TenantCtx]:
+    """Methods build: bearer, or single-use methods:build capability."""
+    async with _capability_or_bearer(
+        token,
+        expected_actions=(capability_tokens.ACTION_METHODS_BUILD,),
+        expected_resource_kinds=(capability_tokens.RESOURCE_PROJECT,),
+        resource_id=project_id,
+        single_use=True,
+        x_workspace_id=x_workspace_id,
+        x_project_id=x_project_id,
+        x_workspace_role=x_workspace_role,
+        x_admin_mode=x_admin_mode,
+        x_mycelium_worker=x_mycelium_worker,
+    ) as (found, _princ):
+        yield found
 
 
 @dataclass(frozen=True, slots=True)
@@ -962,6 +990,7 @@ class MethodsReader:
     machine: bool
 
 
+@opens_workspace_session
 async def methods_reader(
     token: Annotated[str, Depends(_bearer_token)],
     x_workspace_id: Annotated[str | None, Header()] = None,

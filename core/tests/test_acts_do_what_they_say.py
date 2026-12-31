@@ -117,6 +117,8 @@ _ACTS = {
     "agents.order_withdraw": "Take back an order to start an agent",
     "agents.machine_stop": "Stop every session of one of your machines",
     "agents.stop_all": "Stop every session you opened, on every machine",
+    "methods.activate": "Give your sessions and machines a release of your methods",
+    "methods.stop": "Stop your methods",
 }
 
 #: What each value of a closed argument reads as on the page. A link's kind
@@ -156,6 +158,10 @@ _ELSEWHERE = {
 #: The Italian of every phrase this file compares.
 _IT = {
     "Set a task's budget": "Fissare il budget di un task",
+    "Give your sessions and machines a release of your methods": (
+        "Dare alle tue sessioni e macchine una release dei tuoi metodi"
+    ),
+    "Stop your methods": "Fermare i tuoi metodi",
     "Set how many send-backs bring a task back to a person": (
         "Fissare dopo quanti rinvii un task torna a una persona"
     ),
@@ -1316,6 +1322,59 @@ async def _project(c: _Case, seed: uuid.UUID) -> None:
     row, _ = await c.run(project_tag_id=str(project), expected_version=version, workflow_id=None)
     assert c.one(held, p=project)[0] is None
     c.after(row, c.arg("Its workflow", c.t("the workspace's default one")))
+
+
+def _seed_release(c: _Case, seed: uuid.UUID, body: bytes) -> tuple[uuid.UUID, str]:
+    import hashlib
+
+    with c.engine.begin() as conn:
+        w = _World(conn, c.o, seed)
+        digest = hashlib.sha256(body).hexdigest()
+        rid = w.add(
+            "method_releases",
+            person_id=c.o.user,
+            project_id=w.project(),
+            declared_version="1.0.0",
+            declared_commit="abcdef012345" + "0" * 28,
+            manifest=body,
+            manifest_sha256=digest,
+            file_count=0,
+            byte_count=0,
+        )
+    return rid, digest
+
+
+@_effect("methods.activate")
+async def _activate_methods(c: _Case, seed: uuid.UUID) -> None:
+    r1, d1 = _seed_release(c, seed, b'{"files":[]}')
+    r2, d2 = _seed_release(c, seed, b'{ "files": [] }')
+    row, _ = await c.run(release_id=str(r1), manifest_sha256=d1, replaces=None)
+    a1 = c.one(
+        "SELECT id FROM method_activations WHERE release_id = :r AND ended_at IS NULL",
+        r=r1,
+    )
+    c.after(row, "Give your sessions and machines a release of your methods", "1.0.0")
+    row2, _ = await c.run(release_id=str(r2), manifest_sha256=d2, replaces=str(a1))
+    assert c.one("SELECT end_reason FROM method_activations WHERE id = :a", a=a1) == "replaced"
+    assert (
+        c.one(
+            "SELECT release_id FROM method_activations WHERE person_id = :u AND ended_at IS NULL",
+            u=c.o.user,
+        )
+        == r2
+    )
+    c.after(row2, "Give your sessions and machines a release of your methods", "1.0.0")
+
+
+@_effect("methods.stop")
+async def _stop_methods(c: _Case, seed: uuid.UUID) -> None:
+    r1, _ = _seed_release(c, seed, b'{"files":[]}')
+    with c.engine.begin() as conn:
+        w = _World(conn, c.o, seed)
+        aid = w.add("method_activations", release_id=r1, person_id=c.o.user)
+    row, _ = await c.run(activation_id=str(aid))
+    assert c.one("SELECT end_reason FROM method_activations WHERE id = :a", a=aid) == "stopped"
+    c.after(row, "Stop your methods", "1.0.0")
 
 
 # ----- arguments that contradict each other -----------------------------------
