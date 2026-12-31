@@ -21,6 +21,7 @@ from mycelium_cli.cmds import clients as clients_cmd
 from mycelium_cli.cmds import doctor as doctor_cmd
 from mycelium_cli.cmds import help_cmd
 from mycelium_cli.cmds import invoices as invoices_cmd
+from mycelium_cli.cmds import methods as methods_cmd
 from mycelium_cli.cmds import notes as notes_cmd
 from mycelium_cli.cmds import notifications as notif_cmd
 from mycelium_cli.cmds import open_url as open_cmd
@@ -118,6 +119,7 @@ app.add_typer(attachments_cmd.app, name="attachments")
 app.add_typer(workflows_cmd.app, name="workflow")
 app.add_typer(worker_cmd.app, name="worker")
 app.add_typer(session_cmd.app, name="session")
+app.add_typer(methods_cmd.app, name="methods")
 app.add_typer(search_cmd.app, name="memory")
 
 # Top-level single commands

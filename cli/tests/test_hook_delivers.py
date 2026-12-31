@@ -270,6 +270,7 @@ def test_one_that_does_not_load_is_said_and_the_session_is_observed(
             if name == delivering.MODULE:
                 raise ModuleNotFoundError("No module named 'gone'", name="gone")
 
+    monkeypatch.delitem(sys.modules, delivering.MODULE, raising=False)
     monkeypatch.setattr(sys, "meta_path", [Broken(), *sys.meta_path])
     assert _hook(monkeypatch, book, _batch("Read"), "--deliver") is None
     assert [b[0] for b in book] == ["process"]

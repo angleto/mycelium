@@ -27,6 +27,7 @@ planning draft.
 - [CLI and Neovim integration](cli.md)
 - [The browser extension](extension.md)
 - [The executor contract](executor-contract.md)
+- [The delivery bundle](delivery-bundle.md)
 
 ## How to read
 

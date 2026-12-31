@@ -15,6 +15,7 @@ the second.
 | `agent_harness_adapters.files` | the files a call touched, and what could not be told of them |
 | `agent_harness_adapters.records` | what a reader's own transcript says since it was last read: which texts arrived, by digest, its compactions, the calls that settled |
 | `agent_harness_adapters.kit` | the kit's own command, recognised among the settled calls |
+| `agent_harness_adapters.evaluator` | what a reader is told at an event, from a delivery bundle and what it was told before. It imports nothing else of the package, because the server runs it too ([the bundle](https://github.com/angleto/mycelium/blob/main/docs/delivery-bundle.md)) |
 | `agent_harness_adapters.deliverer` | the shape of whoever decides what to deliver, which a hook looks for on its machine |
 | `agent_harness_adapters.registration` | the entries that make a host's hooks deliver, the same rule for every host |
 | `agent_harness_adapters.discovery` | which adapters there are, and which of their hosts are on this machine |
