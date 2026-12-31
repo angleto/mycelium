@@ -351,3 +351,31 @@ describe('TaskDetailRoute waits', () => {
   })
 })
 
+describe('TaskDetailRoute nav bar and properties panel', () => {
+  it('shows visible labels for state, importance and urgency and toggles the properties panel', async () => {
+    localStorage.removeItem('mycelium.task.propsOpen')
+    await mount()
+    const navLabels = Array.from(host.querySelectorAll('.taskdetail__fieldlabel')).map(
+      (el) => el.textContent,
+    )
+    expect(navLabels).toContain(i18n.t('tasks.state'))
+    expect(navLabels).toContain(i18n.t('tasks.importance'))
+    expect(navLabels).toContain(i18n.t('tasks.urgency'))
+    // None of them should be visually hidden with sr-only.
+    expect(host.querySelector('.taskdetail__prioritybar .sr-only')).toBeNull()
+
+    const aside = host.querySelector('aside.taskdetail__aside') as HTMLElement
+    expect(aside.hidden).toBe(false)
+    const toggle = host.querySelector('button.taskdetail__panelbtn') as HTMLButtonElement
+    expect(toggle.textContent).toBe(i18n.t('tasks.hideProperties'))
+    await act(async () => {
+      toggle.click()
+    })
+    expect(aside.hidden).toBe(true)
+    expect(toggle.textContent).toBe(i18n.t('tasks.showProperties'))
+    expect(
+      host.querySelector('.taskdetail__grid')?.classList.contains('taskdetail__grid--asideclosed'),
+    ).toBe(true)
+  })
+})
+

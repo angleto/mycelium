@@ -2508,11 +2508,15 @@ button.btn--danger:hover {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-6);
+  height: 2rem;
+  font-size: 0.82rem;
+  line-height: 1.2;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-  padding: var(--sp-2) var(--sp-6);
+  padding: 0 var(--sp-8);
   border-radius: var(--radius-4);
+  box-sizing: border-box;
 }
 .entity-dialog__idicon {
   opacity: 0.5;
@@ -6066,10 +6070,56 @@ button.btn--danger:hover {
 .notedetail__headeractions--nav {
   width: 100%;
 }
-.taskdetail__prioritybar {
+.taskdetail__navfield {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-4);
+  height: 2rem;
+  padding: 0 var(--sp-4) 0 var(--sp-8);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+  background: var(--surface);
+  box-sizing: border-box;
+  margin: 0;
+}
+.taskdetail__navfield:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.taskdetail__fieldlabel {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--muted);
+  white-space: nowrap;
+  user-select: none;
+}
+.taskdetail__navfield select {
+  height: 100%;
+  border: none;
+  background: transparent;
+  padding: 0 var(--sp-4);
+  font-size: 0.82rem;
+  line-height: 1.2;
+  font-weight: 500;
+  color: var(--text-h);
+  box-shadow: none;
+  cursor: pointer;
+}
+.taskdetail__navfield select:focus {
+  outline: none;
+  box-shadow: none;
+}
+.taskdetail__navfield .statemove {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+}
+.taskdetail__prioritybar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
   flex-wrap: wrap;
 }
 .taskdetail__priorityctrl {
@@ -6077,15 +6127,18 @@ button.btn--danger:hover {
   align-items: center;
   margin: 0;
 }
-.taskdetail__prioritybar select {
-  padding: var(--sp-2) var(--sp-6);
-  font-size: 0.85rem;
+.taskdetail__panelbtn,
+.notedetail__panelbtn {
+  white-space: nowrap;
 }
 .props-group {
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
   padding: var(--sp-6) var(--sp-8);
   background: var(--surface);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .props-group__summary {
   cursor: pointer;
@@ -6099,6 +6152,8 @@ button.btn--danger:hover {
   flex-direction: column;
   gap: var(--sp-8);
   margin-top: var(--sp-8);
+  min-width: 0;
+  max-width: 100%;
 }
 .taskdetail__back {
   margin: 0;
@@ -6223,15 +6278,34 @@ button.btn--danger:hover {
     padding: var(--sp-12);
   }
 }
-/* One height for every control in the header, icons included: a pin
-   18px tall next to a 34px select read as a smaller, lesser control. */
-.taskdetail__headeractions :is(.btn--sm, .chip--copy) {
-  min-height: 1.9rem;
-  min-width: 1.9rem;
+/* One height and typography for every control in the detail nav bar,
+   selects, priority chip and icon buttons included. */
+.taskdetail__headeractions :is(.btn--sm, .chip--copy, .chip.prio, .taskdetail__navfield),
+.notedetail__headeractions :is(.btn--sm, .chip--copy, .chip.prio) {
+  height: 2rem;
+  min-height: 2rem;
+  font-size: 0.82rem;
+  line-height: 1.2;
+  border-radius: var(--radius-4);
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+}
+.taskdetail__headeractions :is(.btn--sm, .chip--copy),
+.notedetail__headeractions :is(.btn--sm, .chip--copy) {
+  min-width: 2rem;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.taskdetail__headeractions .chip.prio {
+  padding: 0 var(--sp-8);
+  margin: 0;
 }
 @media (pointer: coarse) {
-  .taskdetail__headeractions .chip--copy {
+  .taskdetail__headeractions :is(.chip--copy, .btn--sm, .taskdetail__navfield),
+  .notedetail__headeractions :is(.chip--copy, .btn--sm) {
     min-height: 2.25rem;
+    height: auto;
   }
 }
 .taskdetail__badges {
@@ -6268,7 +6342,11 @@ button.btn--danger:hover {
   background: var(--surface);
   padding: var(--sp-8) var(--sp-12);
   max-height: calc(100svh - var(--header-h) - 1.5rem);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
+  box-sizing: border-box;
 }
 .taskdetail__asideh {
   margin: var(--sp-2) 0 var(--sp-6);
@@ -6278,6 +6356,35 @@ button.btn--danger:hover {
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
+  min-width: 0;
+  max-width: 100%;
+}
+.taskdetail__grid--asideclosed {
+  grid-template-columns: minmax(0, 1fr);
+}
+.taskdetail__aside :is(fieldset, .row, label, select, input),
+.notedetail__aside :is(fieldset, .row, label, select, input) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.taskdetail__aside fieldset,
+.notedetail__aside fieldset {
+  min-inline-size: 0;
+}
+.taskdetail__aside .row,
+.notedetail__aside .row {
+  flex-wrap: wrap;
+}
+.taskdetail__aside :is(select, input[type='date'], input[type='time'], input[type='datetime-local']),
+.notedetail__aside :is(select, input[type='date'], input[type='time'], input[type='datetime-local']) {
+  width: 100%;
+}
+@media (min-width: 821px) {
+  .taskdetail__aside--collapsed,
+  .notedetail__aside--collapsed {
+    display: none;
+  }
 }
 /* Unified relationships group reuses the body tab styling. */
 .taskdetail__connh {
@@ -6447,7 +6554,11 @@ button.btn--danger:hover {
   background: var(--surface);
   padding: var(--sp-8) var(--sp-12);
   max-height: calc(100svh - var(--header-h) - 1.5rem);
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
+  box-sizing: border-box;
 }
 .notedetail__asideh {
   margin: var(--sp-2) 0 var(--sp-6);
@@ -6457,6 +6568,8 @@ button.btn--danger:hover {
   display: flex;
   flex-direction: column;
   gap: var(--sp-8);
+  min-width: 0;
+  max-width: 100%;
 }
 .notedetail__propstoggle {
   display: flex;
@@ -6478,12 +6591,8 @@ button.btn--danger:hover {
   font-size: 0.85em;
   line-height: 1;
 }
-/* Collapsed (desktop): the rail shrinks to a slim auto-width column
-   holding just the caret toggle, and the body's ``1fr`` reclaims the
-   freed space. The toggle keeps its full a11y name via title/aria; only
-   the visible text label is dropped. */
 .notedetail__grid--asideclosed {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
 }
 .notedetail__aside--collapsed {
   width: auto;

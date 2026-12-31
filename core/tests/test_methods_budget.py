@@ -440,3 +440,122 @@ async def test_schema_above_4_is_refused() -> None:
                 uploaded=held,
             )
     assert exc_info.value.code is MessageCode.METHODS_FILE_INVALID
+
+
+def test_wrapped_prose_na_and_distinct_stack_groups_do_not_false_positive() -> None:
+    # Hard-wrapped paragraphs join cleanly before splitting; n/a disclaimers
+    # and generic lead-in labels are skipped.
+    wrapped = "This is a single\nlong sentence wrapped\nacross three lines.\n\nn/a: not used here."
+    assert budget_svc.extract_sentences(wrapped) == [
+        "this is a single long sentence wrapped across three lines"
+    ]
+    assert budget_svc.extract_sentences("The binding for the rule. Concrete action follows.") == [
+        "concrete action follows"
+    ]
+
+    # Distinct stack:* groups sharing a framing sentence are allowed.
+    tags = [
+        {"id": "register:sw", "kind": "register", "name": "sw", "label": "SW", "needs_one_of": []},
+        {
+            "id": "stack:py",
+            "kind": "stack",
+            "name": "py",
+            "label": "Python",
+            "needs_one_of": ["register:sw"],
+        },
+        {
+            "id": "stack:rs",
+            "kind": "stack",
+            "name": "rs",
+            "label": "Rust",
+            "needs_one_of": ["register:sw"],
+        },
+    ]
+    data = _schema4_bundle(units=[], tags=tags)
+    data["groups"] = [
+        {
+            "id": "stack:py",
+            "name": "Python",
+            "family": "bindings",
+            "heads": {"first": "h_first", "more": "h_more", "again": "h_again"},
+            "separator": "\n\n",
+            "units": [
+                _unit(
+                    "py/T-1",
+                    "The gate is a pytest fixture module and does not carry across. Use pytest.",
+                    when=[["register:sw", "stack:py"]],
+                    on=["calls_settled"],
+                )
+            ],
+        },
+        {
+            "id": "stack:rs",
+            "name": "Rust",
+            "family": "bindings",
+            "heads": {"first": "h_first", "more": "h_more", "again": "h_again"},
+            "separator": "\n\n",
+            "units": [
+                _unit(
+                    "rs/T-1",
+                    "The gate is a pytest fixture module and does not carry across. Use cargo.",
+                    when=[["register:sw", "stack:rs"]],
+                    on=["calls_settled"],
+                )
+            ],
+        },
+    ]
+    measured = budget_svc.validate_bundle_budget(
+        json.dumps(data).encode(),
+        server_startup_text="",
+        startup_ceiling_chars=5000,
+        event_ceiling_chars=5000,
+        max_combinations=1024,
+    )
+    assert measured.duplicates == []
+
+
+def test_three_registers_with_many_facets_and_stacks_stay_bounded() -> None:
+    tags = [
+        {
+            "id": f"register:r{i}",
+            "kind": "register",
+            "name": f"r{i}",
+            "label": f"R{i}",
+            "needs_one_of": [],
+        }
+        for i in range(3)
+    ]
+    tags += [
+        {
+            "id": f"facet:f{i}",
+            "kind": "facet",
+            "name": f"f{i}",
+            "label": f"F{i}",
+            "needs_one_of": ["register:r0"],
+        }
+        for i in range(19)
+    ]
+    tags += [
+        {
+            "id": f"stack:s{i}",
+            "kind": "stack",
+            "name": f"s{i}",
+            "label": f"S{i}",
+            "needs_one_of": ["register:r0"],
+        }
+        for i in range(6)
+    ]
+    data = _schema4_bundle(
+        units=[
+            _unit(
+                "U-01",
+                "Keep modules cohesive and easy to reason about.",
+                when=[["register:r0"]],
+            )
+        ],
+        tags=tags,
+    )
+    data["groups"][0]["id"] = "register:r0"
+    measured = budget_svc.measure_bundle(json.dumps(data).encode(), max_combinations=1024)
+    assert measured.combinations_checked < 1024
+    assert measured.startup_methods_chars > 0

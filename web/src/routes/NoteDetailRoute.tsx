@@ -709,6 +709,15 @@ export function NoteDetailRoute({
                 {t('notes.restoreSource')}
               </button>
             )}
+            <button
+              type="button"
+              className="btn--ghost btn--sm notedetail__panelbtn"
+              aria-expanded={detailsOpen}
+              onClick={() => setDetailsOpen((v) => !v)}
+              title={detailsOpen ? t('notes.hideDetails') : t('notes.showDetails')}
+            >
+              {detailsOpen ? t('notes.hideDetails') : t('notes.showDetails')}
+            </button>
             <div className="notedetail__headeractions-danger">
               <button
                 type="button"

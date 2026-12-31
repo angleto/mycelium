@@ -698,3 +698,13 @@ async def test_a_personal_workspace_makes_no_release_and_is_not_made_of_an_activ
     await mark(True)
     assert await _code(_activate(who, release)) is MessageCode.METHODS_PERSONAL_WORKSPACE
     assert await _code(_made(who, "2.0.0")) is MessageCode.METHODS_PERSONAL_WORKSPACE
+
+
+async def test_lock_format_3_is_accepted() -> None:
+    who = await signup()
+    project = await make_project(who, "Format3Proj")
+    note = await make_note(who, project, "# Rules\n", "Body.\n")
+    lock = await lock_of(who, {"R.md": note}, "Format3Proj")
+    lock["format"] = 3
+    release = await _build(who, project, upload_of(lock, "1.0.0"))
+    assert release.declared_version == "1.0.0"

@@ -123,7 +123,7 @@ class Lock(_Data):
     """Which part of which note, at which version, makes each file. Its order
     of the parts is the file's, whatever the note's is by now."""
 
-    format: Literal[2]
+    format: Literal[2, 3]
     project: str
     files: dict[str, LockedFile]
 

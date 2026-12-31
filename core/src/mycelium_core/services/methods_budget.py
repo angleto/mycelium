@@ -48,16 +48,54 @@ def normalize_sentence(text: str) -> str:
     return cleaned
 
 
+def _prose_blocks(text: str) -> list[str]:
+    """Unwrap hard-wrapped prose paragraphs while keeping structural breaks apart."""
+    blocks: list[str] = []
+    para: list[str] = []
+    in_fence = False
+
+    def flush() -> None:
+        if para:
+            blocks.append(" ".join(para))
+            para.clear()
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            flush()
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if not stripped:
+            flush()
+            continue
+        if stripped.startswith("#") or _MD_BULLET_RE.match(stripped):
+            flush()
+            blocks.append(stripped)
+            continue
+        para.append(stripped)
+    flush()
+    return blocks
+
+
+#: Short generic lead-in labels that carry no normative content on their own.
+_NON_NORMATIVE_SENTENCES: Final[frozenset[str]] = frozenset(
+    {
+        "the binding for the rule",
+    }
+)
+
+
 def extract_sentences(text: str) -> list[str]:
     """Extract deduplicated non-trivial normalized sentences from prose text."""
     seen: list[str] = []
     seen_set: set[str] = set()
-    for line in text.splitlines():
-        raw = line.strip()
-        if not raw:
-            continue
-        for piece in _SENTENCE_SPLIT_RE.split(raw):
+    for block in _prose_blocks(text):
+        for piece in _SENTENCE_SPLIT_RE.split(block):
             norm = normalize_sentence(piece)
+            if norm.startswith(("n/a", "not applicable")) or norm in _NON_NORMATIVE_SENTENCES:
+                continue
             if (
                 len(norm) >= _MIN_SENTENCE_CHARS
                 and len(norm.split()) >= _MIN_SENTENCE_WORDS
@@ -137,17 +175,14 @@ def are_codeliverable(
     return False
 
 
-def reachable_tag_sets(
+def _register_bases(
     bundle: Bundle,
     exclusive: frozenset[frozenset[str]],
     *,
     max_combinations: int,
 ) -> list[frozenset[str]]:
-    """Enumerate reachable valid tag subsets up to ``max_combinations``."""
+    """Enumerate consistent register subsets up to ``max_combinations``."""
     registers = [tid for tid, t in bundle.tags.items() if t["kind"] == "register"]
-    extras = [tid for tid, t in bundle.tags.items() if t["kind"] != "register"]
-
-    # Base sets: non-empty subsets of registers (or just empty if bundle has no registers).
     bases: list[frozenset[str]] = [frozenset()]
     for reg in registers:
         added: list[frozenset[str]] = []
@@ -162,9 +197,37 @@ def reachable_tag_sets(
                 count=len(bases),
                 limit=max_combinations,
             )
+    non_empty = [s for s in bases if s]
+    return non_empty or [frozenset()]
 
-    current: list[frozenset[str]] = bases
-    for tid in extras:
+
+def reachable_tag_sets(
+    bundle: Bundle,
+    exclusive: frozenset[frozenset[str]],
+    *,
+    max_combinations: int,
+) -> list[frozenset[str]]:
+    """Enumerate realistic reachable tag sets without 2^N blowup on free extras.
+
+    Register subsets and mutually-exclusive extras branch up to
+    ``max_combinations``; non-exclusive facets and stacks are evaluated per
+    single extra and per consistent ``(stack, facet)`` trigger pair (the most
+    a single file touch can activate at once).
+    """
+    bases = _register_bases(bundle, exclusive, max_combinations=max_combinations)
+    exclusive_tags = {tid for pair in exclusive for tid in pair}
+    extras = [tid for tid, t in bundle.tags.items() if t["kind"] != "register"]
+    excl_extras = [tid for tid in extras if tid in exclusive_tags]
+    free_stacks = [
+        tid for tid in extras if tid not in exclusive_tags and bundle.tags[tid]["kind"] == "stack"
+    ]
+    free_facets = [
+        tid for tid in extras if tid not in exclusive_tags and bundle.tags[tid]["kind"] != "stack"
+    ]
+
+    # Branch only on mutually-exclusive extras (rare, enforces max_combinations).
+    current: list[frozenset[str]] = list(bases)
+    for tid in excl_extras:
         tag = bundle.tags[tid]
         next_sets: list[frozenset[str]] = []
         for existing in current:
@@ -180,8 +243,27 @@ def reachable_tag_sets(
                     limit=max_combinations,
                 )
         current = next_sets
-    # Prefer non-empty subsets when the bundle defines tags.
-    non_empty = [s for s in current if s]
+
+    seen: set[frozenset[str]] = set(current)
+    out: list[frozenset[str]] = list(current)
+
+    def _add(cand: frozenset[str]) -> None:
+        if cand and cand not in seen and _is_consistent(cand, exclusive):
+            seen.add(cand)
+            out.append(cand)
+
+    for base in current:
+        admitted_stacks = [s for s in free_stacks if _needs_satisfied(bundle.tags[s], base)]
+        admitted_facets = [f for f in free_facets if _needs_satisfied(bundle.tags[f], base)]
+        for s in admitted_stacks:
+            _add(base | frozenset((s,)))
+        for f in admitted_facets:
+            _add(base | frozenset((f,)))
+        for s in admitted_stacks:
+            for f in admitted_facets:
+                _add(base | frozenset((s, f)))
+
+    non_empty = [s for s in out if s]
     return non_empty or [frozenset()]
 
 
@@ -268,14 +350,27 @@ def find_duplicates(
                             )
                         )
 
+    unit_group_kind: dict[str, tuple[str, str]] = {}
+    for group in bundle.groups:
+        gid = str(group.get("id") or "")
+        kind = "stack" if gid.startswith("stack:") else "other"
+        for u in group.get("units") or []:
+            unit_group_kind[str(u["id"])] = (kind, gid)
+
     for idx, u_a in enumerate(unit_list):
         id_a = str(u_a["id"])
         on_a = set(u_a.get("on") or [])
         sents_a = set(unit_sentences[id_a])
         if not sents_a:
             continue
+        kind_a, gid_a = unit_group_kind.get(id_a, ("other", ""))
         for u_b in unit_list[idx + 1 :]:
             id_b = str(u_b["id"])
+            kind_b, gid_b = unit_group_kind.get(id_b, ("other", ""))
+            # Distinct language stack notes naturally share framing sentences
+            # (e.g. explaining how a rule carries over from a reference tool).
+            if kind_a == "stack" and kind_b == "stack" and gid_a != gid_b:
+                continue
             shared_events = sorted(on_a & set(u_b.get("on") or []))
             if not shared_events:
                 continue
@@ -309,6 +404,122 @@ def _event_facts(bundle: Bundle, event_name: str) -> tuple[str, ...]:
 
 def _default_given(bundle: Bundle) -> dict[str, str]:
     return {name: _GIVEN_PLACEHOLDER for name in bundle.given}
+
+
+def _started_bases(
+    bundle: Bundle,
+    exclusive: frozenset[frozenset[str]],
+    *,
+    max_combinations: int,
+) -> list[frozenset[str]]:
+    """Consistent register-only subsets for measuring session startup."""
+    return _register_bases(bundle, exclusive, max_combinations=max_combinations)
+
+
+def _eval_event(
+    bundle: Bundle,
+    event_name: str,
+    bases: Sequence[frozenset[str]],
+    tag_sets: Sequence[frozenset[str]],
+    given: Mapping[str, str],
+) -> EventMeasureOut:
+    best_chars = -1
+    best_tags: list[str] = []
+    best_units: list[str] = []
+    facts = _event_facts(bundle, event_name)
+    if event_name == "started":
+        for tag_set in bases:
+            try:
+                said = step(
+                    bundle,
+                    Record(),
+                    event=event_name,
+                    add=tag_set,
+                    facts=facts,
+                    given=given,
+                    room=None,
+                    strings=1,
+                )
+            except Refused:
+                continue
+            chars = sum(len(s.text) for s in said)
+            units = sorted({uid for s in said for uid in s.units})
+            if chars > best_chars:
+                best_chars = chars
+                best_tags = sorted(tag_set)
+                best_units = units
+    else:
+        has_started = "started" in bundle.events
+        started_facts = _event_facts(bundle, "started") if has_started else ()
+        # `calls_settled` always follows a session start; measuring it from an
+        # empty Record would double-count the startup band on top of the touch.
+        if not (has_started and event_name == "calls_settled"):
+            for tag_set in tag_sets:
+                # Measure directly from fresh Record (e.g. `asked` or events without prior start).
+                try:
+                    said = step(
+                        bundle,
+                        Record(),
+                        event=event_name,
+                        add=tag_set,
+                        facts=facts,
+                        given=given,
+                        room=None,
+                        strings=1,
+                    )
+                except Refused:
+                    said = []
+                chars = sum(len(s.text) for s in said)
+                units = sorted({uid for s in said for uid in s.units})
+                if chars > best_chars:
+                    best_chars = chars
+                    best_tags = sorted(tag_set)
+                    best_units = units
+
+        if has_started:
+            for base in bases:
+                for tag_set in tag_sets:
+                    if not base.issubset(tag_set):
+                        continue
+                    extra = tag_set - base
+                    if not extra:
+                        continue
+                    rec = Record()
+                    try:
+                        step(
+                            bundle,
+                            rec,
+                            event="started",
+                            add=base,
+                            facts=started_facts,
+                            given=given,
+                            room=None,
+                            strings=1,
+                        )
+                        said = step(
+                            bundle,
+                            rec,
+                            event=event_name,
+                            add=extra,
+                            facts=facts,
+                            given=given,
+                            room=None,
+                            strings=1,
+                        )
+                    except Refused:
+                        continue
+                    chars = sum(len(s.text) for s in said)
+                    units = sorted({uid for s in said for uid in s.units})
+                    if chars > best_chars:
+                        best_chars = chars
+                        best_tags = sorted(tag_set)
+                        best_units = units
+    return EventMeasureOut(
+        event=event_name,
+        max_chars=max(0, best_chars),
+        tags=best_tags,
+        unit_ids=best_units,
+    )
 
 
 def measure_bundle(
@@ -350,42 +561,14 @@ def measure_bundle(
         ) from exc
 
     exclusive = _exclusive_pairs(raw_data)
+    bases = _started_bases(bundle, exclusive, max_combinations=limit)
     tag_sets = reachable_tag_sets(bundle, exclusive, max_combinations=limit)
     given = _default_given(bundle)
 
     per_event: list[EventMeasureOut] = []
     startup_measure = EventMeasureOut(event="started", max_chars=0, tags=[], unit_ids=[])
     for event_name in sorted(bundle.events):
-        best_chars = -1
-        best_tags: list[str] = []
-        best_units: list[str] = []
-        facts = _event_facts(bundle, event_name)
-        for tag_set in tag_sets:
-            try:
-                said = step(
-                    bundle,
-                    Record(),
-                    event=event_name,
-                    add=tag_set,
-                    facts=facts,
-                    given=given,
-                    room=None,
-                    strings=1,
-                )
-            except Refused:
-                continue
-            chars = sum(len(s.text) for s in said)
-            units = sorted({uid for s in said for uid in s.units})
-            if chars > best_chars:
-                best_chars = chars
-                best_tags = sorted(tag_set)
-                best_units = units
-        measure = EventMeasureOut(
-            event=event_name,
-            max_chars=max(0, best_chars),
-            tags=best_tags,
-            unit_ids=best_units,
-        )
+        measure = _eval_event(bundle, event_name, bases, tag_sets, given)
         per_event.append(measure)
         if event_name == "started":
             startup_measure = measure

@@ -218,9 +218,33 @@ export function TaskDetailRoute({
   }, [tabKey, activeTab])
   // Responsive: below the layout breakpoint the properties rail can't
   // sit beside the content, so it becomes a collapsible panel (closed
-  // by default) above the body. Desktop renders it as a sticky rail.
+  // by default) above the body. On desktop it is a sticky rail with a
+  // Show/Hide toggle in the nav bar, remembered across tasks.
   const isMobile = useMediaQuery(MOBILE_QUERY)
-  const [propsOpen, setPropsOpen] = useState(false)
+  const [propsOpen, setPropsOpen] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('mycelium.task.propsOpen')
+      if (v === 'open') return true
+      if (v === 'closed') return false
+    } catch {
+      /* private mode / quota */
+    }
+    try {
+      return !window.matchMedia(MOBILE_QUERY).matches
+    } catch {
+      return true
+    }
+  })
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'mycelium.task.propsOpen',
+        propsOpen ? 'open' : 'closed',
+      )
+    } catch {
+      /* ignore */
+    }
+  }, [propsOpen])
   // Feed the Cmd+K palette's "Recent" section. Write-only side effect:
   // it touches localStorage, never the render, so it cannot regress the
   // task view. Records the id once the task has loaded; the title is
@@ -962,18 +986,23 @@ export function TaskDetailRoute({
             }
           >
             <div className="taskdetail__work">
-              {task && <TaskStateControl task={task} graph={graph} moves={moves} />}
+              {task && (
+                <div className="taskdetail__navfield">
+                  <span className="taskdetail__fieldlabel">{t('tasks.state')}</span>
+                  <TaskStateControl task={task} graph={graph} moves={moves} />
+                </div>
+              )}
               <div className="taskdetail__prioritybar">
-                <label className="taskdetail__priorityctrl">
-                  <span className="sr-only">{t('tasks.importance')}</span>
+                <label className="taskdetail__navfield taskdetail__priorityctrl">
+                  <span className="taskdetail__fieldlabel">{t('tasks.importance')}</span>
                   <ScaleSelect
                     value={importance}
                     onChange={onImp}
                     labelsKey="tasks.impLabels"
                   />
                 </label>
-                <label className="taskdetail__priorityctrl">
-                  <span className="sr-only">{t('tasks.urgency')}</span>
+                <label className="taskdetail__navfield taskdetail__priorityctrl">
+                  <span className="taskdetail__fieldlabel">{t('tasks.urgency')}</span>
                   <ScaleSelect
                     value={urgency}
                     onChange={onUrg}
@@ -1007,6 +1036,15 @@ export function TaskDetailRoute({
                 title={t('tasks.newChildHint')}
               >
                 {t('tasks.newChild')}
+              </button>
+              <button
+                type="button"
+                className="btn--ghost btn--sm taskdetail__panelbtn"
+                aria-expanded={propsOpen}
+                onClick={() => setPropsOpen((v) => !v)}
+                title={propsOpen ? t('tasks.hideProperties') : t('tasks.showProperties')}
+              >
+                {propsOpen ? t('tasks.hideProperties') : t('tasks.showProperties')}
               </button>
               <MoreMenu
                 items={[
@@ -1088,7 +1126,12 @@ export function TaskDetailRoute({
           />
         </label>
       </form>
-      <div className="taskdetail__grid">
+      <div
+        className={
+          'taskdetail__grid' +
+          (propsOpen ? '' : ' taskdetail__grid--asideclosed')
+        }
+      >
         <main className="taskdetail__main">
         <div className="field taskdetail__body">
           {/* Two tabs side by side: markdown body and structured checklist.
@@ -1171,8 +1214,9 @@ export function TaskDetailRoute({
         <aside
           className={
             'taskdetail__aside' +
-            (isMobile && !propsOpen ? ' taskdetail__aside--collapsed' : '')
+            (!propsOpen ? ' taskdetail__aside--collapsed' : '')
           }
+          hidden={!isMobile && !propsOpen}
         >
           {isMobile ? (
             <button
@@ -1187,7 +1231,7 @@ export function TaskDetailRoute({
           ) : (
             <h2 className="taskdetail__asideh">{t('tasks.properties')}</h2>
           )}
-          {(!isMobile || propsOpen) && (
+          {propsOpen && (
             <div className="taskdetail__asidebody">
               {!headSlot && (
                 <div className="row">
