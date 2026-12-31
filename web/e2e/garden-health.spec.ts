@@ -58,7 +58,7 @@ test('clicking a sensor opens the per-metric drill-down', async ({ page }) => {
   // history" state, never an error or a faked line.
   await expect(drill.locator('.ghealth__drill-empty')).toBeVisible()
 
-  await drill.locator('.ghealth__drill-close').click()
+  await drill.getByRole('button', { name: /^(Close|Chiudi)$/ }).click()
   await expect(drill).toBeHidden()
 })
 
