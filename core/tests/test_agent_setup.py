@@ -110,12 +110,37 @@ async def test_tagged_release_matches_buildinfo_and_never_touches_global_instruc
     assert out.kit_artifact.adapters_sha256 == adapters_digest
     assert out.kit_artifact.digest_status == "verified"
 
+    assert out.cli_install.linux_uv_install == (
+        "uv tool install --upgrade --python 3.12 "
+        "--with https://github.com/angleto/homebrew-mycelium/releases/download/2.8.0/"
+        "agent_harness_adapters-2.8.0.tar.gz "
+        "https://github.com/angleto/homebrew-mycelium/releases/download/2.8.0/"
+        "mycelium_cli-2.8.0.tar.gz"
+    )
+    assert out.cli_install.linux_pip_install == (
+        "python3 -m venv ~/.local/share/mycelium-cli && "
+        "~/.local/share/mycelium-cli/bin/pip install --upgrade "
+        "https://github.com/angleto/homebrew-mycelium/releases/download/2.8.0/"
+        "agent_harness_adapters-2.8.0.tar.gz "
+        "https://github.com/angleto/homebrew-mycelium/releases/download/2.8.0/"
+        "mycelium_cli-2.8.0.tar.gz"
+    )
+    assert out.cli_install.macos_brew_install == "brew install angleto/mycelium/mycelium-cli"
+    assert (
+        out.cli_install.macos_brew_upgrade
+        == "brew update && brew upgrade angleto/mycelium/mycelium-cli"
+    )
+
     assert out.writes_global_instructions is False
     rendered = " ".join(
         [
             *out.install_commands,
             *out.uninstall_commands,
             out.doctor_command,
+            out.cli_install.linux_uv_install,
+            out.cli_install.linux_pip_install,
+            out.cli_install.macos_brew_install,
+            out.cli_install.macos_brew_upgrade,
             out.review_notice or "",
         ]
     )
@@ -149,6 +174,13 @@ def test_dev_or_untagged_build_reports_unavailable(
     assert out.kit_artifact.url is None
     assert out.kit_artifact.adapters_url is None
     assert out.kit_artifact.digest_status == "unavailable_dev_build"
+    assert out.cli_install.linux_uv_install is None
+    assert out.cli_install.linux_pip_install is None
+    assert out.cli_install.macos_brew_install == "brew install angleto/mycelium/mycelium-cli"
+    assert (
+        out.cli_install.macos_brew_upgrade
+        == "brew update && brew upgrade angleto/mycelium/mycelium-cli"
+    )
 
 
 def test_deterministic_and_manual_review_flags(clean_setup_env: None) -> None:

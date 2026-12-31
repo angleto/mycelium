@@ -12027,6 +12027,7 @@ export interface components {
             settings_path: string;
             server: components["schemas"]["ServerIdentityOut"];
             kit_artifact: components["schemas"]["KitArtifactOut"];
+            cli_install: components["schemas"]["CliInstallCommandsOut"];
             /** Install Commands */
             install_commands: string[];
             /** Uninstall Commands */
@@ -13277,6 +13278,17 @@ export interface components {
             mode: components["schemas"]["PermissionMode"];
             /** Worktree */
             worktree: boolean;
+        };
+        /** CliInstallCommandsOut */
+        CliInstallCommandsOut: {
+            /** Linux Uv Install */
+            linux_uv_install: string | null;
+            /** Linux Pip Install */
+            linux_pip_install: string | null;
+            /** Macos Brew Install */
+            macos_brew_install: string;
+            /** Macos Brew Upgrade */
+            macos_brew_upgrade: string;
         };
         /** ClientCreateIn */
         ClientCreateIn: {

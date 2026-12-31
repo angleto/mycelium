@@ -129,12 +129,20 @@ class TrustBoundaryOut(BaseModel):
     residual_os_limitation: str
 
 
+class CliInstallCommandsOut(BaseModel):
+    linux_uv_install: str | None
+    linux_pip_install: str | None
+    macos_brew_install: str
+    macos_brew_upgrade: str
+
+
 class AgentSetupOut(BaseModel):
     host: HostId
     display_name: str
     settings_path: str
     server: ServerIdentityOut
     kit_artifact: KitArtifactOut
+    cli_install: CliInstallCommandsOut
     install_commands: list[str]
     uninstall_commands: list[str]
     doctor_command: str
@@ -212,6 +220,18 @@ def build_agent_setup(host: str) -> AgentSetupOut:
     else:
         digest_status = "unconfigured"
 
+    if url is not None and adapters_url is not None:
+        linux_uv_install: str | None = (
+            f"uv tool install --upgrade --python 3.12 --with {adapters_url} {url}"
+        )
+        linux_pip_install: str | None = (
+            "python3 -m venv ~/.local/share/mycelium-cli && "
+            f"~/.local/share/mycelium-cli/bin/pip install --upgrade {adapters_url} {url}"
+        )
+    else:
+        linux_uv_install = None
+        linux_pip_install = None
+
     return AgentSetupOut(
         host=host_id,
         display_name=meta.display_name,
@@ -231,6 +251,12 @@ def build_agent_setup(host: str) -> AgentSetupOut:
             adapters_url=adapters_url,
             adapters_sha256=adapters_sha256,
             digest_status=digest_status,
+        ),
+        cli_install=CliInstallCommandsOut(
+            linux_uv_install=linux_uv_install,
+            linux_pip_install=linux_pip_install,
+            macos_brew_install="brew install angleto/mycelium/mycelium-cli",
+            macos_brew_upgrade="brew update && brew upgrade angleto/mycelium/mycelium-cli",
         ),
         install_commands=[f"mycelium session install-hooks --host {host_id.value} --apply"],
         uninstall_commands=[f"mycelium session uninstall-hooks --host {host_id.value} --apply"],
@@ -254,6 +280,7 @@ __all__ = [
     "RESIDUAL_OS_LIMITATION",
     "TRUSTED_KIT_COMPONENTS",
     "AgentSetupOut",
+    "CliInstallCommandsOut",
     "DigestStatus",
     "HostSetupMeta",
     "KitArtifactOut",
