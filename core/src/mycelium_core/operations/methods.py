@@ -274,11 +274,11 @@ async def diff(ctx: OpCtx, p: DiffIn) -> DiffOut:
     from a note the parts that differ, and first the files declared to hold an
     invented example of a secret that the active release does not declare. The
     server does not read what a rule in it says."""
+    after = paging.keyset("methods.diff", p.cursor, str) if p.cursor else None
     release = await svc.get(ctx.session, release_id=p.release_id)
     bundle = await svc.bundle_for(ctx.session)
     against = bundle.release
     found = await svc.diff(ctx.session, release, against)
-    after = paging.keyset("methods.diff", p.cursor, str) if p.cursor else None
     findings = await _findings(ctx, release, found) if after is None else []
     rows = [f for f in found.files if after is None or f.path > after[0]]
     items, cursor, truncated = text_window.page(

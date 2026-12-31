@@ -273,6 +273,12 @@ OF_NO_TASK: dict[str, tuple[str, ...]] = {
         "suggest_note_links",
     ),
     "what a person reported about the product": ("my_reports",),
+    "the releases of a person's methods, no task's": (
+        "methods_active",
+        "methods_diff",
+        "methods_releases_list",
+        "notes_export_capability",
+    ),
 }
 
 #: The tools that write, answer a list and name no read for it, by what

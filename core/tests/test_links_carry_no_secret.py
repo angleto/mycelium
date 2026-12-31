@@ -39,7 +39,7 @@ _NOT_SECRET = frozenset(
     INGEST_RESOURCE_PATH annotation_id base_sha256 calendar_id collection
     connector.id connector.provider entity_id expected_version file_path host
     kind m.id name netloc.lower() note_id org_id outcome page parent_kind part_id
-    parts.netloc path pid port report.id request_id seg suffix_clean task_id
+    parts.netloc path pid port project_id report.id request_id seg suffix_clean task_id
     """.split()
 ) | {
     # Which request the consent page answers. Whoever reads it and is signed in

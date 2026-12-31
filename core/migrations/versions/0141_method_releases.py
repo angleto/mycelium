@@ -611,6 +611,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.execute("DROP TRIGGER trg_organizations_personal_no_methods ON organizations")
+    for table, name, _rest in POLICIES:
+        op.execute(f"DROP POLICY IF EXISTS {name} ON {table}")
     for table in (
         "method_credentials",
         "method_activations",
@@ -622,7 +624,7 @@ def downgrade() -> None:
     for signature in (
         *CALLED,
         "method_content_is_written_once()",
-        "method_releases_only_withdrawn()",
+        "method_releases_only_emptied()",
         "method_activations_by_the_person()",
         "method_activations_not_personal()",
         "organizations_personal_no_methods()",
