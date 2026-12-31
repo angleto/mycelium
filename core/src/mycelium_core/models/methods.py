@@ -1,5 +1,5 @@
 """The releases of a person's methods, which one their sessions receive, and
-the credential of a machine of theirs (migration 0199).
+the credential of a machine of theirs (migration 0141).
 
 Everything here is a person's, not their workspace's: the policies are keyed
 by the person, and another member of the workspace reads no row, its owner

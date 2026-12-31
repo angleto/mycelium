@@ -8701,8 +8701,9 @@ export interface paths {
          * @description Give a release of your methods to your sessions and machines, in every
          *     workspace. It names the release by the digest of its manifest and the
          *     activation it takes the place of, so that neither can change between the
-         *     reading and the answer. Yours to decide: over MCP it is a proposal you
-         *     confirm.
+         *     reading and the answer. Permanently human-only and never delegable (an
+         *     explicit security exception to task 8a35f199): over MCP it is a proposal
+         *     you confirm.
          */
         post: operations["activate_method_release_methods_activate_post"];
         delete?: never;

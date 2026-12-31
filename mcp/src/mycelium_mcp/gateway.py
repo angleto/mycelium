@@ -626,7 +626,7 @@ _DOMAIN_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # Machines that start agents, orders and stops (docs/adr/0121):
     # registry-bound, domain from the declaration.
     ("agents", ()),
-    # The releases of a person's methods (docs/adr/0199): registry-bound, domain
+    # The releases of a person's methods (docs/adr/0138): registry-bound, domain
     # from the declaration.
     ("methods", ()),
     # Navigation/relations must come next: link/relation/resolve tools

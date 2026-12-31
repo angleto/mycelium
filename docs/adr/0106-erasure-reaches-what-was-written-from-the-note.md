@@ -51,7 +51,7 @@ the tool proposes the erasure and the person confirms it in their own session.
 - a memory all of whose citations point to what goes, when a model derived it
   (`memory_blobs.origin_model_id`);
 - the text of every release of methods made from it
-  ([ADR-0199](0199-a-persons-methods-are-a-release-they-approve.md)), whoever
+  ([ADR-0138](0138-a-persons-methods-are-a-release-they-approve.md)), whoever
   the release is of. It holds the note's bytes as they were, so it is a copy
   and not something written from it. The release is withdrawn, active or not:
   its row stays with its digest and dates, and the person who confirms the

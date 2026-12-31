@@ -1,4 +1,4 @@
-# ADR-0199: A person's methods are a release they approve
+# ADR-0138: A person's methods are a release they approve
 
 Status: Proposed (2026-12-25, task b2b4f38b; the design was reviewed twice by a
 reader who had not written it). Two points were Angelo's and are decided: that
@@ -61,9 +61,11 @@ for no person is refused. When there is none it says why.
 
 **5. Activating and stopping are the person's.** An agent proposes; the request
 carries the digest and the activation it would replace, is worth 30 minutes, and
-is refused when either changed. The database holds the act to the person's own
-session, so there is one check to widen the day a class of acts can be
-delegated (task 8a35f199).
+is refused when either changed. Activating (`methods.activate`) is permanently
+human-only and never delegable — an explicit security exception to task 8a35f199
+enforced in the server authorization layer with no bypass through rollback,
+reactivation, replacement, or delegation APIs. Stopping (`methods.stop`) is
+human-only by default.
 
 **6. A machine reads its person's active release and nothing else.** Its
 credential comes from the device ceremony that exists, for one machine and 90

@@ -34,8 +34,8 @@ A build, an activation, an erasure and a sweep of one workspace take the same
 advisory lock, after the notes they hold: a sweep that judged a release unused
 would otherwise take the activation opened meanwhile with it.
 
-Revision ID: 0199
-Revises: 0138
+Revision ID: 0141
+Revises: 0140
 Create Date: 2026-12-25
 """
 
@@ -49,8 +49,8 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from mycelium_core.migration_rls import create_owner_session_policy
 
-revision: str = "0199"
-down_revision: str | None = "0138"
+revision: str = "0141"
+down_revision: str | None = "0140"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

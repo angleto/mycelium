@@ -480,7 +480,7 @@ async def set_workspace_personal(
         if any(m.user_id != user_id for m in members):
             raise DomainError(MessageCode.WORKSPACE_PERSONAL_NOT_SOLE)
         # The owner is the only member, so an active release here is theirs. The
-        # database refuses it too (migration 0199); this says which one.
+        # database refuses it too (migration 0141); this says which one.
         async with as_tenant(session, org_id=org_id, user_id=user_id):
             active = await methods.active_release(session)
         if active is not None and active.org_id == org_id:

@@ -17,7 +17,7 @@ import uuid
 from typing import Annotated
 
 from pydantic import BaseModel, Field, StringConstraints
-from sqlalchemy import select, tuple_
+from sqlalchemy import and_, or_, select
 
 from mycelium_core import text_window
 from mycelium_core.config import get_settings
@@ -102,7 +102,12 @@ async def releases(ctx: OpCtx, p: ReleasesIn) -> ReleasesOut:
     )
     after = paging.moment_and_id("methods.releases", p.cursor)
     if after is not None:
-        stmt = stmt.where(tuple_(MethodRelease.created_at, MethodRelease.id) < tuple_(*after))
+        stmt = stmt.where(
+            or_(
+                MethodRelease.created_at < after[0],
+                and_(MethodRelease.created_at == after[0], MethodRelease.id < after[1]),
+            )
+        )
     rows = (
         (
             await ctx.session.execute(
@@ -336,8 +341,9 @@ async def activate(ctx: OpCtx, p: ActivateIn) -> ActiveOut:
     """Give a release of your methods to your sessions and machines, in every
     workspace. It names the release by the digest of its manifest and the
     activation it takes the place of, so that neither can change between the
-    reading and the answer. Yours to decide: over MCP it is a proposal you
-    confirm."""
+    reading and the answer. Permanently human-only and never delegable (an
+    explicit security exception to task 8a35f199): over MCP it is a proposal
+    you confirm."""
     await svc.activate(
         ctx.session,
         org_id=ctx.org_id,
@@ -346,7 +352,8 @@ async def activate(ctx: OpCtx, p: ActivateIn) -> ActiveOut:
         manifest_sha256=p.manifest_sha256,
         replaces=p.replaces,
     )
-    return await active(ctx, ActiveIn())
+    current: ActiveOut = await active(ctx, ActiveIn())
+    return current
 
 
 class StopIn(BaseModel):
@@ -369,7 +376,8 @@ async def stop(ctx: OpCtx, p: StopIn) -> ActiveOut:
     await svc.stop(
         ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id, activation_id=p.activation_id
     )
-    return await active(ctx, ActiveIn())
+    current: ActiveOut = await active(ctx, ActiveIn())
+    return current
 
 
 # --- the machines ---------------------------------------------------------------
@@ -441,7 +449,8 @@ async def machine_revoke(ctx: OpCtx, p: MachineRefIn) -> MachinesOut:
     """Take back the credential of a machine: it reads nothing from here on. A
     machine that is off does not know until it asks."""
     await machines_svc.revoke(ctx.session, machine_id=p.machine_id)
-    return await machines(ctx, MachinesIn())
+    current: MachinesOut = await machines(ctx, MachinesIn())
+    return current
 
 
 # --- the bytes, for a caller that cannot send them ---------------------------------

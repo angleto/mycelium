@@ -103,8 +103,8 @@ def refuse_paths(paths: Collection[str]) -> None:
         above = path
         while "/" in above:
             above = above.rpartition("/")[0]
-            if (other := seen.get(_folded(above))) is not None:
-                raise UnprocessableError(MessageCode.ARCHIVE_PATH_CLASH, path=path, other=other)
+            if (clash := seen.get(_folded(above))) is not None:
+                raise UnprocessableError(MessageCode.ARCHIVE_PATH_CLASH, path=path, other=clash)
 
 
 def _folded(path: str) -> str:
@@ -122,7 +122,7 @@ def unpack(raw: bytes, limits: Limits) -> dict[str, Content]:
     # Unbuffered on purpose: the bound is on what the tar reader asks for.
     bounded = _Bounded(source, limits.bytes + (limits.files + 1) * _FRAMING)
     try:
-        with tarfile.open(fileobj=bounded, mode="r|") as tar:  # type: ignore[call-overload]
+        with tarfile.open(fileobj=bounded, mode="r|") as tar:
             for member in tar:
                 if member.isdir():
                     continue

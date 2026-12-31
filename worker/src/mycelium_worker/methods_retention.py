@@ -4,7 +4,7 @@ A release nobody activated and one another took the place of go after the days
 ``method_release_unused_days`` and ``method_release_retention_days`` say; the
 active one never does. The deletion is one function of the database, which has
 a floor of its own under both and reaches the releases of every person of the
-workspace it runs in (migration 0199). One workspace that fails leaves the
+workspace it runs in (migration 0141). One workspace that fails leaves the
 others done.
 """
 

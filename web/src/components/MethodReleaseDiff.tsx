@@ -109,7 +109,7 @@ export function MethodReleaseDiff({
             {f.executable && <strong>{t('methods.diff.executable')}</strong>}
             {f.note_id && (
               <Link to={`/notes/${f.note_id}`}>
-                {t('methods.diff.fromNote', { count: f.parts.length })}
+                {t('methods.diff.fromNote', { count: (f.parts ?? []).length })}
               </Link>
             )}
           </li>

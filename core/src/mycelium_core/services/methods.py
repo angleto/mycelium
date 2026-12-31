@@ -10,7 +10,7 @@ manifest, and from then on their sessions and their machines receive that.
 answers a person, never a workspace. A session receives the active release of
 the person it acts for, if there is one, in whatever workspace it is. Who else
 is in the workspace does not matter, its owner included.* The person is found
-by the database (``method_person``, migration 0199): from the user the session
+by the database (``method_person``, migration 0141): from the user the session
 was opened for or, for a machine, from the digest of its credential, on every
 read, so a revoked or expired one reads nothing whatever this module forgets.
 
@@ -195,7 +195,7 @@ async def _hold_notes(
     a note of ``project_id``, not in the bin and not waiting for review."""
     project = await session.get(Tag, project_id)
     if project is None or project.org_id != org_id or project.kind is not TagKind.project:
-        raise NotFoundError(MessageCode.PROJECT_NOT_FOUND)
+        raise NotFoundError(MessageCode.TAG_NOT_FOUND)
     if project.name != lock.project:
         raise UnprocessableError(
             MessageCode.METHODS_LOCK_PROJECT, given=lock.project, project=project.name
@@ -413,7 +413,7 @@ async def _examples(
 
 async def _serial(session: AsyncSession, org_id: uuid.UUID) -> None:
     """One writer of this workspace's releases at a time, after the notes it
-    holds: the lock the functions of migration 0199 take."""
+    holds: the lock the functions of migration 0141 take."""
     await session.execute(
         text("SELECT pg_advisory_xact_lock(hashtextextended('methods:' || :org, 0))"),
         {"org": str(org_id)},
@@ -958,8 +958,8 @@ async def holding(session: AsyncSession, note_ids: Iterable[uuid.UUID]) -> Holdi
 async def withdraw_erased(session: AsyncSession) -> int:
     """Withdraw every release of the workspace that holds a note this
     transaction declared for its erasure and has deleted, whoever the release
-    is of (``method_releases_withdraw``, migration 0199)."""
-    return (await session.execute(text("SELECT method_releases_withdraw()"))).scalar_one()
+    is of (``method_releases_withdraw``, migration 0141)."""
+    return int((await session.execute(text("SELECT method_releases_withdraw()"))).scalar_one())
 
 
 async def expire(session: AsyncSession) -> int:
@@ -967,12 +967,14 @@ async def expire(session: AsyncSession) -> int:
     nobody activated them, and all but the row and its activations when
     somebody did (``method_releases_expire``)."""
     settings = get_settings()
-    return (
-        await session.execute(
-            text("SELECT method_releases_expire(:unused, :ended)"),
-            {
-                "unused": settings.method_release_unused_days,
-                "ended": settings.method_release_retention_days,
-            },
-        )
-    ).scalar_one()
+    return int(
+        (
+            await session.execute(
+                text("SELECT method_releases_expire(:unused, :ended)"),
+                {
+                    "unused": settings.method_release_unused_days,
+                    "ended": settings.method_release_retention_days,
+                },
+            )
+        ).scalar_one()
+    )

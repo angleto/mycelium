@@ -1119,7 +1119,7 @@ async def admin_session(*, actor_kind: ActorKind = "system") -> AsyncIterator[As
 @asynccontextmanager
 async def method_machine_session(token_sha256: bytes) -> AsyncIterator[AsyncSession]:
     """A session for a machine that asks for its person's methods with the
-    credential of this digest (migration 0199). It names no workspace and no
+    credential of this digest (migration 0141). It names no workspace and no
     user: the policies of the method tables find the person from the digest,
     on every read, and no other table opens to it."""
     async with _session_on_one_connection() as (session, conn):

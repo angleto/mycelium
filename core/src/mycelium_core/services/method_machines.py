@@ -5,7 +5,7 @@ reads that and nothing else: not a note, not a task, not a workspace's name.
 It is the person's and names no workspace, and it is given to a machine by the
 person through the device ceremony (``device_authorization``).
 
-Whether one is good is decided by the database on every read (migration 0199,
+Whether one is good is decided by the database on every read (migration 0141,
 ``method_person``): :func:`person_of` only turns "no person" into a refusal.
 No interface returns a digest of one, and the raw value leaves once.
 """
