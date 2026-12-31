@@ -27,12 +27,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-import os
-import shlex
 import shutil
-import sys
 import time
-from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
@@ -44,11 +40,8 @@ from rich.table import Table
 from rich.text import Text
 
 from agent_harness_adapters import discovery
-from agent_harness_adapters.adapter import AgentHostAdapter, DeliveringHost
-from agent_harness_adapters.delivery import ToolKind
-from agent_harness_adapters.registration import Delivering
 from agent_harness_adapters.vocabulary import HostCapability, HostId, LiveSession
-from mycelium_cli import agent_host, delivering, hook_entry
+from mycelium_cli import agent_host, plugin_state
 from mycelium_cli import session_sync as sync
 from mycelium_cli.cmds._common import client, get_json
 from mycelium_cli.http import CLIError
@@ -507,55 +500,16 @@ def hook(
 # ---------------------------------------------------------------------------
 
 
-#: On ``SessionStart`` only: start the relay that writes messages from the
-#: sessions page into the session (docs/adr/0079).
-def hook_command() -> str:
-    """This CLI's own ``mycelium-hook``: a path, not yet quoted for a shell."""
-    found = shutil.which(hook_entry.MARK)
-    if found:
-        return os.path.abspath(found)  # PATH may name a directory relative to this one
-    beside = Path(sys.argv[0]).resolve().parent / hook_entry.MARK
-    return str(beside) if beside.exists() else hook_entry.MARK
-
-
-def refusable() -> Collection[ToolKind] | None:
-    """The kinds of tool a call may be refused for on this machine, None when
-    its hooks only observe (docs/adr/0134): it has no deliverer, or that has
-    nothing to do with this machine."""
-    try:
-        deliverer = delivering.find()
-        delivers = deliverer is not None and deliverer.delivers()
-        return deliverer.refusable if deliverer is not None and delivers else None
-    except discovery.ADAPTER_FAULTS as exc:
-        said = f"{type(exc).__name__}: {exc}"
-        raise CLIError(f"this machine's deliverer ({delivering.MODULE}) fails: {said}") from exc
-
-
-def wanted_hooks(
-    adapter: AgentHostAdapter, executable: str, *, relay: bool = False
-) -> dict[str, Any]:
-    """The hooks a host is to have, by event, from the one table its adapter
-    holds. An adapter puts options after what it is given, so it is given the
-    executable quoted, and each option in the one spelling
-    :mod:`~mycelium_cli.hook_entry` reads back."""
-    return _hooks(adapter, executable, relay=relay, kinds=refusable())
-
-
-def _hooks(
-    adapter: AgentHostAdapter,
-    executable: str,
-    *,
-    relay: bool,
-    kinds: Collection[ToolKind] | None,
-) -> dict[str, Any]:
-    """Those of a machine that delivers, or with ``kinds`` None of one that
-    observes. A host that can be handed nothing is observed on either."""
-    command = shlex.quote(executable)
-    flag = hook_entry.RELAY_FLAG if relay else None
-    if kinds is None or not isinstance(adapter, DeliveringHost):
-        return adapter.hooks_config(command, relay=flag, boundary=hook_entry.Mode.BOUNDARY)
-    asked = Delivering(hook_entry.Mode.DELIVER, hook_entry.EVENT_OPTION, kinds)
-    return adapter.delivering_hooks(command, asked, relay=flag, boundary=hook_entry.Mode.BOUNDARY)
+#: Single shared definitions live in :mod:`mycelium_cli.plugin_state`.
+hook_command = plugin_state.hook_command
+refusable = plugin_state.refusable
+wanted_hooks = plugin_state.wanted_hooks
+our_hooks = plugin_state.our_hooks
+read_hooks = plugin_state.read_hooks
+merge_host_hooks = plugin_state.reconcile_hooks
+host_settings_path = plugin_state.host_settings_path
+read_settings = plugin_state.read_settings
+_settings_bytes = plugin_state.settings_bytes
 
 
 def hooks_block(executable: str, *, relay: bool = False) -> dict[str, list[dict[str, Any]]]:
@@ -564,232 +518,12 @@ def hooks_block(executable: str, *, relay: bool = False) -> dict[str, list[dict[
     return wanted_hooks(claude, executable, relay=relay)
 
 
-def our_hooks(entries: Any) -> Iterator[dict[str, Any]]:
-    """The hook entries under one event that name ``mycelium-hook``, whatever
-    the host nests them in: Claude Code, Codex and Gemini CLI group them
-    under ``hooks``, ``agy`` lists some of them bare. What one of them runs is
-    for :func:`_read` to say, and it may not be able to."""
-    if isinstance(entries, list):
-        for e in entries:
-            yield from our_hooks(e)
-    elif isinstance(entries, dict):
-        if hook_entry.names(entries):
-            yield entries
-        yield from our_hooks(entries.get("hooks"))
-
-
-def _read(entries: Any, executable: str) -> list[hook_entry.HookCommand | None]:
-    """What each of :func:`our_hooks` runs, None for one that does not say."""
-    return [hook_entry.read(h, executable) for h in our_hooks(entries)]
-
-
-def read_hooks(
-    document: dict[str, Any], adapter: AgentHostAdapter, executable: str
-) -> dict[str, list[hook_entry.HookCommand | None]]:
-    """What the entries of a host's settings that name ``mycelium-hook`` run,
-    by event; None for one whose form this CLI does not write, which does
-    not say what it runs."""
-    events = document.get(adapter.hooks_key)
-    found = {
-        event: _read(entries, executable)
-        for event, entries in (events.items() if isinstance(events, dict) else ())
-    }
-    return {event: hooks for event, hooks in found.items() if hooks}
-
-
-def _repoint(entries: Any, executable: str) -> bool:
-    """Make the entries of ours that run a deleted executable run this one.
-    An upgrade that moves the CLI (another installer, a removed virtualenv)
-    leaves them so, and every event of every session then fails without a
-    line in the log, which only a hook that starts can write. An entry that
-    runs an executable that exists is left as it is, another installation
-    included: which one to use is the person's choice."""
-    if shutil.which(executable) is None:
-        return False
-    changed = False
-    for h in our_hooks(entries):
-        ours = hook_entry.read(h, executable)
-        if ours is not None and ours.found is None:
-            h["command"] = hook_entry.HookCommand(executable, ours.options).spelled()
-            changed = True
-    return changed
-
-
-def _switch_relay(entries: Any, executable: str, *, on: bool) -> bool:
-    changed = False
-    for h in our_hooks(entries):
-        ours = hook_entry.read(h, executable)
-        if ours is None or not ours.opens or ours.relay == on:
-            continue
-        others = tuple(o for o in ours.options if o != hook_entry.RELAY_FLAG)
-        options = (*others, hook_entry.RELAY_FLAG) if on else others
-        h["command"] = hook_entry.HookCommand(ours.executable, options).spelled()
-        changed = True
-    return changed
-
-
-#: What tells one entry of ours from another on one event: what it does, which
-#: of the processes of a start it is, and for which tools it runs.
-_Job = tuple[hook_entry.Mode, int | None, str | None]
-
-
-def _jobs(
-    entries: Any, executable: str, matcher: str | None = None
-) -> Iterator[tuple[_Job, dict[str, Any]]]:
-    """Our entries under one event that say what they run, each with its job.
-    Which tools an entry that delivers runs for is ours to say; one that
-    observes may have been given a matcher by the person, and keeps it."""
-    if isinstance(entries, list):
-        for e in entries:
-            yield from _jobs(e, executable, matcher)
-    elif isinstance(entries, dict):
-        if hook_entry.names(entries) and (ours := hook_entry.read(entries, executable)):
-            delivers = ours.mode is hook_entry.Mode.DELIVER
-            yield (ours.mode, ours.asked.copy, matcher if delivers else None), entries
-        yield from _jobs(entries.get("hooks"), executable, entries.get("matcher"))
-
-
-def _without(entries: list[Any], gone: list[dict[str, Any]]) -> list[Any]:
-    """The entries under one event but for those in ``gone``, and for a group
-    that held nothing else."""
-    out: list[Any] = []
-    for e in entries:
-        if any(e is g for g in gone):
-            continue
-        inner = e.get("hooks") if isinstance(e, dict) else None
-        if isinstance(inner, list) and inner != (left := _without(inner, gone)):
-            if not left:
-                continue
-            e = {**e, "hooks": left}
-        out.append(e)
-    return out
-
-
-def _reform(
-    current: list[Any], wanted: list[Any], executable: str, *, delivers: bool
-) -> list[Any] | None:
-    """The entries of one event once ours do what is ``wanted`` there; None
-    when they do, or when one does not say what it runs.
-
-    An entry that delivers reports its event too, so where one is wanted the
-    entry that only observes goes, or every event would be reported twice; and
-    a delivering one goes where none is wanted, or the session would wait for
-    a process with nothing to hand over."""
-    if None in _read(current, executable):
-        return None
-    here = list(_jobs(current, executable))
-    does, want = {job for job, _ in here}, {job for job, _ in _jobs(wanted, executable)}
-    replaced = {hook_entry.Mode.DELIVER, *([hook_entry.Mode.ATTENTION] if delivers else [])}
-    gone = [entry for job, entry in here if job not in want and job[0] in replaced]
-    added = [w for w in wanted if not does & {job for job, _ in _jobs(w, executable)}]
-    if not gone and not added:
-        return None
-    was = [ours for g in gone if (ours := hook_entry.read(g, executable)) is not None]
-    for entry in our_hooks(added) if was else ():
-        ours = hook_entry.read(entry, executable)
-        if ours is None:
-            continue
-        # The person's two choices: which installation runs, and the relay.
-        options = ours.options
-        if ours.opens and not ours.relay and any(w.relay for w in was):
-            options = (*options, hook_entry.RELAY_FLAG)
-        entry["command"] = hook_entry.HookCommand(was[0].executable, options).spelled()
-    return [*_without(current, gone), *added]
-
-
-def merge_host_hooks(
-    document: dict[str, Any],
-    adapter: AgentHostAdapter,
-    executable: str,
-    *,
-    relay: bool | None = None,
-) -> list[str]:
-    """What ``install-hooks --apply`` does to a host's settings, in memory:
-    add to every event the hooks it does not run yet, make the ones
-    whose executable is gone run ``executable``, put hooks that deliver in the
-    place of those that observe or the reverse, as this machine is to have
-    them, and with ``relay`` True or False turn the relay on or off where it
-    runs already; return the events changed. None leaves the relay as it is, so
-    running the command again never turns it off unasked. Every other entry is
-    left exactly as it is:
-    another tool's, and one that names our executable in a form this CLI does
-    not write, which :func:`read_hooks` tells. Such a one may run any of
-    ours, so none is added on its event: two would open every session twice.
-
-    The one rule for whether a host's hooks are current: ``mycelium doctor``
-    runs it on a copy."""
-    hooks = document.setdefault(adapter.hooks_key, {})
-    if not isinstance(hooks, dict):
-        raise CLIError(f"{adapter.hooks_key!r} is not a JSON object")
-    changed = [event for event, entries in hooks.items() if _repoint(entries, executable)]
-    kinds = refusable()
-    wanted = _hooks(adapter, executable, relay=bool(relay), kinds=kinds)
-    # Those of a machine of the other kind, which may have been this one.
-    other = _hooks(adapter, executable, relay=False, kinds=() if kinds is None else None)
-    for event in dict.fromkeys((*wanted, *other)):
-        current = hooks.get(event, [])
-        if not isinstance(current, list):
-            raise CLIError(f"{event!r} under {adapter.hooks_key!r} is not a JSON array")
-        formed = _reform(current, wanted.get(event, []), executable, delivers=kinds is not None)
-        if formed is not None:
-            current = formed
-            if formed:
-                hooks[event] = formed
-            else:
-                del hooks[event]
-        switched = (
-            relay is not None
-            and event == "SessionStart"
-            and adapter.capabilities.wake
-            and _switch_relay(current, executable, on=relay)
-        )
-        if (formed is not None or switched) and event not in changed:
-            changed.append(event)
-    return changed
-
-
 def merge_hooks(
     settings: dict[str, Any], executable: str, *, relay: bool | None = None
 ) -> list[str]:
     """:func:`merge_host_hooks` for Claude Code."""
     claude = discovery.get_host(HostId.CLAUDE_CODE.value)
     return merge_host_hooks(settings, claude, executable, relay=relay)
-
-
-def host_settings_path(adapter: AgentHostAdapter) -> Path:
-    """The file the host reads its hooks from."""
-    paths = {
-        HostId.CLAUDE_CODE.value: "~/.claude/settings.json",
-        HostId.CODEX.value: "~/.codex/hooks.json",
-        HostId.GEMINI_CLI.value: "~/.gemini/settings.json",
-        HostId.AGY.value: "~/.gemini/config/hooks.json",
-    }
-    return Path(paths.get(adapter.host_id, "~/.claude/settings.json")).expanduser()
-
-
-def read_settings(path: Path) -> dict[str, Any]:
-    """A host's settings file, empty when there is none."""
-    try:
-        document = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    except OSError as exc:
-        raise CLIError(f"{path} could not be read ({exc.strerror})") from exc
-    except json.JSONDecodeError as exc:
-        raise CLIError(f"{path} is not JSON from line {exc.lineno}, column {exc.colno}") from exc
-    except ValueError as exc:
-        raise CLIError(f"{path} is not UTF-8 text") from exc
-    if not isinstance(document, dict):
-        raise CLIError(f"{path} does not hold a JSON object")
-    return document
-
-
-def _settings_bytes(document: dict[str, Any]) -> bytes:
-    """A settings file as the hosts write it, two spaces and characters as
-    themselves, so that what is not ours comes out as it went in. Encoded
-    whole before the file is opened: a failure then leaves the file alone."""
-    try:
-        return (json.dumps(document, indent=2, ensure_ascii=False) + "\n").encode()
-    except UnicodeEncodeError:  # half of a surrogate pair, which only an escape can carry
-        return (json.dumps(document, indent=2) + "\n").encode()
 
 
 _TMUX_BINDING = 'bind-key S display-popup -E -w 90% -h 60% "mycelium sessions --pick"'
@@ -847,12 +581,16 @@ def install_hooks(
         raise CLIError(str(exc)) from exc
     command = hook_command()
     path = settings_path.expanduser() if settings_path else host_settings_path(adapter)
+    plugin_state.validate_install_target(path, command)
+    spec = plugin_state.spec_for(adapter)
     if not apply:
         block = wanted_hooks(adapter, command, relay=bool(relay))
         out().print(
             plain(f"Add to {path} for {adapter.display_name} (or run again with --apply):\n")
         )
         out().print_json(json.dumps({adapter.hooks_key: block}))
+        if spec.requires_review:
+            out().print(plain(f"\nNote: {spec.review_note}"))
         out().print(
             f"\nAnd to ~/.tmux.conf, for a popup with every session:\n\n  {_TMUX_BINDING}\n"
         )
@@ -870,19 +608,22 @@ def install_hooks(
             backup = path.with_name(f"{path.name}.bak-{stamp}")
             shutil.copy2(path, backup)
             out().print(plain(f"Previous settings kept in {backup}"))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(_settings_bytes(document))
+        plugin_state.write_settings_atomic(path, document)
         out().print(
             plain(
                 f"Wrote the Mycelium hook for {adapter.display_name} on {', '.join(changed)} "
                 f"in {path}."
             )
         )
+        if spec.requires_review:
+            out().print(plain(spec.review_note))
         if adapter.capabilities.live_registry:
             out().print(
                 "Sessions started from now on report themselves; running ones show up the first "
                 "time you run `mycelium sessions`."
             )
+    if reason := plugin_state.is_disabled_or_unreviewed(adapter, document):
+        out().print(plain(f"Note: {reason}"))
     if unread := [e for e, h in read_hooks(document, adapter, command).items() if None in h]:
         out().print(
             plain(
@@ -893,6 +634,78 @@ def install_hooks(
             )
         )
     out().print(f"\nFor a popup with every session, add to ~/.tmux.conf:\n\n  {_TMUX_BINDING}\n")
+
+
+@app.command("uninstall-hooks")
+def uninstall_hooks_cmd(
+    apply: Annotated[
+        bool,
+        typer.Option(
+            "--apply",
+            help="Remove kit-owned hooks from the settings file, keeping a backup copy.",
+        ),
+    ] = False,
+    host: Annotated[
+        str,
+        typer.Option(
+            "--host",
+            help="Agent host to remove hooks from (claude_code, codex, gemini_cli, agy).",
+        ),
+    ] = HostId.CLAUDE_CODE.value,
+    settings_path: Annotated[
+        Path | None,
+        typer.Option(
+            "--settings",
+            help="Settings file to clean (default: the host's standard config file).",
+        ),
+    ] = None,
+) -> None:
+    """Remove all and only Mycelium-owned hooks from a host's settings file,
+    preserving unrelated user hooks, settings, and custom wrappers."""
+    try:
+        adapter = discovery.get_host(host)
+    except discovery.UnknownHostError as exc:
+        raise CLIError(str(exc)) from exc
+    command = hook_command()
+    path = settings_path.expanduser() if settings_path else host_settings_path(adapter)
+    if plugin_state.is_forbidden_instruction_file(path):
+        raise CLIError(
+            f"refusing to modify instruction file {path}; "
+            "pass a host settings/hooks JSON file instead"
+        )
+    if not path.exists():
+        out().print(plain(f"No settings file at {path}; nothing to remove."))
+        return
+    document = read_settings(path)
+    result = plugin_state.uninstall_hooks(document, adapter, command)
+    if not result.changed:
+        out().print(plain(f"No Mycelium-owned hooks found in {path}; nothing changed."))
+    elif not apply:
+        out().print(
+            plain(
+                f"Would remove Mycelium hooks for {adapter.display_name} from "
+                f"{', '.join(result.removed_events)} in {path} (run again with --apply)."
+            )
+        )
+    else:
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup = path.with_name(f"{path.name}.bak-{stamp}")
+        shutil.copy2(path, backup)
+        out().print(plain(f"Previous settings kept in {backup}"))
+        plugin_state.write_settings_atomic(path, document)
+        out().print(
+            plain(
+                f"Removed Mycelium hooks for {adapter.display_name} from "
+                f"{', '.join(result.removed_events)} in {path}."
+            )
+        )
+    if result.unread_events:
+        out().print(
+            plain(
+                f"Left as they are: custom hooks on {', '.join(result.unread_events)} "
+                "that name mycelium-hook in a form this command does not write."
+            )
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -54,7 +54,7 @@ from rich.text import Text
 from agent_harness_adapters import discovery
 from agent_harness_adapters.adapter import AgentHostAdapter, HostRegistryError
 from agent_harness_adapters.vocabulary import HostId, LiveSession
-from mycelium_cli import __version__, agent_host, session_relay
+from mycelium_cli import __version__, agent_host, plugin_state, session_relay
 from mycelium_cli.cmds import session as session_cmd
 from mycelium_cli.config import Profile, config_path, load_config
 from mycelium_cli.credentials import Credential, credentials_path, load_credential
@@ -221,8 +221,7 @@ def check_credential(c: httpx.Client, cred: Credential, now: dt.datetime) -> Che
 
 
 def _hooks_disabled(adapter: AgentHostAdapter, document: dict[str, Any]) -> bool:
-    claude = adapter.host_id == HostId.CLAUDE_CODE.value
-    return claude and document.get("disableAllHooks") is True
+    return plugin_state.is_disabled_or_unreviewed(adapter, document) is not None
 
 
 def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
@@ -240,22 +239,22 @@ def check_hooks(adapter: AgentHostAdapter, executable: str) -> Check:
         else f"this CLI has no mycelium-hook: reinstall mycelium-cli, then run: {install}"
     )
     try:
-        document = session_cmd.read_settings(path)
-        hooks = session_cmd.read_hooks(document, adapter, executable)
-        changed = session_cmd.merge_host_hooks(copy.deepcopy(document), adapter, executable)
+        document = plugin_state.read_settings(path)
+        hooks = plugin_state.read_hooks(document, adapter, executable)
+        changed = plugin_state.reconcile_hooks(copy.deepcopy(document), adapter, executable)
     except CLIError as exc:
         return Check(name, Status.FAIL, str(exc), f"repair the file, then run: {install}")
     if not hooks:
         return Check(
             name, Status.WARN, f"none in {path}: its sessions do not show in Mycelium", run
         )
-    if _hooks_disabled(adapter, document):
+    if disabled_reason := plugin_state.is_disabled_or_unreviewed(adapter, document):
         return Check(
             name,
             Status.WARN,
-            f"{path} tells {adapter.display_name} to run no hook (disableAllHooks): "
+            f"{path} tells {adapter.display_name} to run no hook ({disabled_reason}): "
             "its sessions do not show in Mycelium",
-            f'take "disableAllHooks" out of {path}, unless you want no hook to run',
+            f"enable or review the hooks in {path} (take out disableAllHooks or set enabled: true)",
         )
     read = [h for entries in hooks.values() for h in entries if h is not None]
     gone = sorted({r.executable for r in read if r.found is None})
