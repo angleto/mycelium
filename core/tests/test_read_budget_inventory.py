@@ -274,6 +274,7 @@ OF_NO_TASK: dict[str, tuple[str, ...]] = {
     ),
     "what a person reported about the product": ("my_reports",),
     "the releases of a person's methods, no task's": (
+        "agent_setup",
         "methods_active",
         "methods_diff",
         "methods_releases_list",

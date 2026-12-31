@@ -73,3 +73,21 @@ runtime via `importlib.metadata`), so a tag bump is the only edit
 required for a release. `Formula/mycelium-cli.rb` installs the CLI in an
 isolated `libexec` venv (keeps system Python tidy and pins deps
 without colliding with other formulae).
+
+## Bootstrapping and managing host hooks (`agent_setup`)
+
+Call the server's `agent_setup(host)` tool (or `GET /methods/agent-setup?host=<host>`)
+for one of the closed set of supported hosts (`claude_code`, `codex`,
+`gemini_cli`, `agy`). It returns the server build identity (matching
+`/api/buildinfo`), the public kit archive URL and SHA-256 for a tagged release,
+manual review notices (`codex`, `agy`), the trusted kit bootstrap boundary, and
+these idempotent commands:
+
+- `mycelium session install-hooks --host <host> --apply` — updates kit-owned
+  hook entries in place, deduplicates repeated entries, writes atomically
+  preserving symlinks, and never touches global instruction files
+  (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`).
+- `mycelium session uninstall-hooks --host <host> --apply` — removes all and
+  only kit-owned hook entries (dry-run without `--apply`).
+- `mycelium doctor` — verifies installed hook state against the same shared
+  `mycelium_cli.plugin_state` model.

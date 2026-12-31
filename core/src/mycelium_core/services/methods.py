@@ -76,6 +76,7 @@ from mycelium_core.models.tag import Tag, TagKind
 from mycelium_core.redact import Finding, findings
 from mycelium_core.services import audit, note_lineage, personal_workspace
 from mycelium_core.services import caller as caller_svc
+from mycelium_core.services.agent_setup import refuse_reserved_bootstrap_paths
 from mycelium_core.services.rbac import require_role
 
 ENTITY = "method_release"
@@ -174,6 +175,7 @@ def _read[M: BaseModel](model: type[M], raw: bytes, name: str) -> M:
 def read_lock(raw: bytes, name: str = "lock") -> Lock:
     lock = _read(Lock, raw, name)
     archive.refuse_paths(lock.files)
+    refuse_reserved_bootstrap_paths(lock.files)
     return lock
 
 
@@ -440,6 +442,8 @@ async def build(
     is the same release."""
     await require_role(session, org_id, actor_id, Role.member)
     await refuse_personal(session, org_id)
+    archive.refuse_paths(uploaded)
+    refuse_reserved_bootstrap_paths(uploaded)
     if RELEASE_FILE not in uploaded:
         raise UnprocessableError(MessageCode.METHODS_FILE_MISSING, path=RELEASE_FILE)
     declared = _read(Declared, uploaded[RELEASE_FILE].data, RELEASE_FILE)
@@ -454,6 +458,7 @@ async def build(
     composed = await compose(session, org_id=org_id, project_id=project_id, lock=lock)
     files = {**uploaded, **{path: c.content for path, c in composed.items()}}
     archive.refuse_paths(files)
+    refuse_reserved_bootstrap_paths(files)
     size = sum(len(c.data) for c in files.values())
     if len(files) > LIMITS.files:
         raise UnprocessableError(MessageCode.ARCHIVE_TOO_MANY_FILES, limit=LIMITS.files)

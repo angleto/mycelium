@@ -203,9 +203,11 @@ def test_comment_family_is_one_key() -> None:
 def test_meta_tools_are_exactly_the_bootstrap_trio() -> None:
     """META = callable with any scope. Keep this set tiny and auditable: it is
     the standing hole in the gate, so it may only hold self-identity /
-    liveness / docs tools that expose no tenant data."""
+    liveness / docs / kit-bootstrap tools that expose no tenant data
+    (``agent_setup`` reads only build identity, public release metadata, and
+    static host setup instructions)."""
     meta = {n for n, s in TOOL_SCOPES.items() if s is None}
-    assert meta == {"whoami", "help", "ping"}
+    assert meta == {"whoami", "help", "ping", "agent_setup"}
 
 
 # --------------------------------------------------------------------------

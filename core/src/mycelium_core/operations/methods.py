@@ -28,8 +28,9 @@ from mycelium_core.models.methods import (
     MethodCredential,
     MethodRelease,
 )
-from mycelium_core.operations import Kind, NullMeans, OpCtx, Target, null, operation, paging
+from mycelium_core.operations import META, Kind, NullMeans, OpCtx, Target, null, operation, paging
 from mycelium_core.redact import SecretKind
+from mycelium_core.services import agent_setup as agent_setup_svc
 from mycelium_core.services import capability_tokens as capabilities
 from mycelium_core.services import method_machines as machines_svc
 from mycelium_core.services import methods as svc
@@ -552,4 +553,37 @@ async def build_grant(ctx: OpCtx, p: BuildGrantIn) -> GrantOut:
     )
 
 
-__all__ = ["METHODS", "ActiveOut", "ReleaseOut", "active", "machine_out", "release_out"]
+class AgentSetupIn(BaseModel):
+    host: str = Field(
+        description=(
+            "Target agent host identifier (closed set: claude_code, codex, gemini_cli, agy)."
+        )
+    )
+
+
+@operation(
+    "methods.agent_setup",
+    domain=METHODS,
+    kind=Kind.READ,
+    access=META,
+    params=AgentSetupIn,
+    result=agent_setup_svc.AgentSetupOut,
+)
+async def agent_setup(ctx: OpCtx, p: AgentSetupIn) -> agent_setup_svc.AgentSetupOut:
+    """Server build identity, matching public kit archive reference and sha256,
+    idempotent host plugin install commands, manual review notices, and the
+    trusted bootstrap boundary for the requested host. Never writes to global
+    user instruction files and refuses unknown hosts without fallback."""
+    return agent_setup_svc.build_agent_setup(p.host)
+
+
+__all__ = [
+    "METHODS",
+    "ActiveOut",
+    "AgentSetupIn",
+    "ReleaseOut",
+    "active",
+    "agent_setup",
+    "machine_out",
+    "release_out",
+]

@@ -118,6 +118,37 @@ not made of one that has a release in use. The database refuses both.
   withdraw everybody else's.
 - **Declaring an example of a secret by its path.** A real one added later to
   the same file would pass.
+
+## Trusted kit bootstrap boundary (task 974510c4)
+
+`agent_setup(host)` (`GET /methods/agent-setup`, MCP `agent_setup`) returns the
+server build identity (from `mycelium_core.build_identity`, the same source as
+`/api/buildinfo`), the matching public kit archive reference and SHA-256 (when
+configured for a release tag), idempotent plugin install/uninstall commands for
+the requested host, and whether the host requires manual plugin review before
+hooks run (`codex`, `agy`).
+
+The boundary separates:
+
+- **Trusted public kit bootstrap:** `mycelium_cli` and `agent_harness_adapters`
+  installed from the matching release tag, host hook reconciliation
+  (`mycelium_cli.plugin_state`), `mycelium doctor`, and the server's build
+  identity and approval checks.
+- **Personal methods release:** the rule bundle, test cases, lock file, and
+  note-composed or optional non-bootstrap files approved by manifest digest.
+
+To enforce that boundary at build time, `services.methods` refuses any upload
+or lock path under `.claude/`, `.codex/`, `.gemini/`, `.config/mycelium/`,
+`.local/state/mycelium/`, `mycelium_cli/`, or `agent_harness_adapters/`
+(case-insensitively, `methods.bootstrap_path_reserved`). `agent_setup` never
+falls back silently from an unknown host to another host and never instructs
+editing global user instruction files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`).
+
+**Residual OS limitation:** the kit verifier and any personal methods release
+execute under the same OS user account and therefore share filesystem
+authority. Path reservations stop a methods archive from directly overwriting
+kit bootstrap or host configuration paths, but cannot isolate a compromised
+executable running as the same OS user.
 - **Deleting the row of an expired release.** It weighs 237 bytes, and 101 for
   each activation. Without it a person who had stopped the methods 91 days
   before read that none had ever been approved.

@@ -39,6 +39,7 @@ from mycelium_core.services import methods as svc
 router = APIRouter(route_class=StepKeyRoute, prefix="/methods", tags=["methods"])
 
 _ROUTES: tuple[tuple[str, str, str, str], ...] = (
+    ("GET", "/agent-setup", "methods.agent_setup", "get_agent_setup"),
     ("GET", "/active", "methods.active", "get_active_methods"),
     ("GET", "/releases", "methods.releases", "list_method_releases"),
     ("GET", "/releases/{release_id}/diff", "methods.diff", "diff_method_release"),

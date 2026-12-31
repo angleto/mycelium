@@ -311,6 +311,12 @@ class Settings(BaseSettings):
     method_release_unused_days: int = 30
     method_release_daily_bytes: int = 64 * 1024 * 1024
     method_machine_ttl_days: int = 90
+    # Public kit bootstrap metadata returned by ``agent_setup(host)`` (task 974510c4).
+    kit_release_repo: str = "angleto/homebrew-mycelium"
+    kit_artifact_url: str | None = None
+    kit_artifact_sha256: str | None = None
+    kit_adapters_artifact_url: str | None = None
+    kit_adapters_artifact_sha256: str | None = None
 
     # Inbound payment connectors: provider events -> FatturaPA (ADR-0051).
     # Fail-closed like the outbound side: OFF by default, so an unconfigured

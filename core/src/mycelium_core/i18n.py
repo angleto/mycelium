@@ -567,6 +567,8 @@ class MessageCode(enum.StrEnum):
     METHODS_ACTIVE_CHANGED = "methods.active_changed"
     METHODS_ALREADY_ACTIVE = "methods.already_active"
     METHODS_MACHINE_NOT_FOUND = "methods.machine_not_found"
+    METHODS_HOST_UNSUPPORTED = "methods.host_unsupported"
+    METHODS_BOOTSTRAP_PATH_RESERVED = "methods.bootstrap_path_reserved"
     WORKSPACE_PERSONAL_METHODS_ACTIVE = "workspace.personal_methods_active"
     SESSION_MESSAGE_FAILURE_WORDS = "session.message_failure_words"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
@@ -2488,6 +2490,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.METHODS_ALREADY_ACTIVE: "This release is already active",
         MessageCode.METHODS_MACHINE_NOT_FOUND: "There is no such machine of yours",
+        MessageCode.METHODS_HOST_UNSUPPORTED: (
+            "Unsupported agent host '{host}'. Supported hosts: {supported}"
+        ),
+        MessageCode.METHODS_BOOTSTRAP_PATH_RESERVED: (
+            "{path} targets a reserved public kit bootstrap path and cannot be part of a "
+            "personal methods release"
+        ),
         MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
             "A release of methods made in this workspace is active ({version}): stop it or "
             "activate one of another workspace first"
@@ -4258,6 +4267,13 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.METHODS_ALREADY_ACTIVE: "Questa release è già attiva",
         MessageCode.METHODS_MACHINE_NOT_FOUND: "Non c'è una tua macchina con questo id",
+        MessageCode.METHODS_HOST_UNSUPPORTED: (
+            "Host agente non supportato '{host}'. Host supportati: {supported}"
+        ),
+        MessageCode.METHODS_BOOTSTRAP_PATH_RESERVED: (
+            "{path} punta a un percorso riservato del bootstrap del kit pubblico e non può "
+            "far parte di una release personale dei metodi"
+        ),
         MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
             "Una release dei metodi fatta in questo spazio è attiva ({version}): va fermata, o "
             "sostituita con una di un altro spazio, prima di renderlo personale"

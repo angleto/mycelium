@@ -8615,6 +8615,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/methods/agent-setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Setup
+         * @description Server build identity, matching public kit archive reference and sha256,
+         *     idempotent host plugin install commands, manual review notices, and the
+         *     trusted bootstrap boundary for the requested host. Never writes to global
+         *     user instruction files and refuses unknown hosts without fallback.
+         */
+        get: operations["get_agent_setup_methods_agent_setup_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/methods/active": {
         parameters: {
             query?: never;
@@ -11948,6 +11971,33 @@ export interface components {
              * @description What it can do, complete: one not named is missing.
              */
             capabilities?: components["schemas"]["HostCapability"][];
+        };
+        /** AgentSetupOut */
+        AgentSetupOut: {
+            host: components["schemas"]["HostId"];
+            /** Display Name */
+            display_name: string;
+            /** Settings Path */
+            settings_path: string;
+            server: components["schemas"]["ServerIdentityOut"];
+            kit_artifact: components["schemas"]["KitArtifactOut"];
+            /** Install Commands */
+            install_commands: string[];
+            /** Uninstall Commands */
+            uninstall_commands: string[];
+            /** Doctor Command */
+            doctor_command: string;
+            /** Requires Review */
+            requires_review: boolean;
+            /** Review Notice */
+            review_notice: string | null;
+            /**
+             * Writes Global Instructions
+             * @description Always false: kit setup never modifies CLAUDE.md, AGENTS.md, or GEMINI.md.
+             * @default false
+             */
+            writes_global_instructions?: boolean;
+            trust_boundary: components["schemas"]["TrustBoundaryOut"];
         };
         /**
          * AgentTokenCreateIn
@@ -16819,6 +16869,12 @@ export interface components {
          */
         HostCapability: "live_registry" | "lifecycle_events" | "context_injection" | "wake" | "usage_export" | "hub_session_id" | "resume" | "permission_prompts" | "messages_in_turn";
         /**
+         * HostId
+         * @description Closed set of built-in agent host identifiers.
+         * @enum {string}
+         */
+        HostId: "claude_code" | "codex" | "gemini_cli" | "agy";
+        /**
          * IdentityKind
          * @enum {string}
          */
@@ -18117,6 +18173,26 @@ export interface components {
              * @default false
              */
             truncated?: boolean;
+        };
+        /** KitArtifactOut */
+        KitArtifactOut: {
+            /** Release Tag */
+            release_tag: string | null;
+            /** Repository */
+            repository: string;
+            /** Url */
+            url: string | null;
+            /** Sha256 */
+            sha256: string | null;
+            /** Adapters Url */
+            adapters_url: string | null;
+            /** Adapters Sha256 */
+            adapters_sha256: string | null;
+            /**
+             * Digest Status
+             * @enum {string}
+             */
+            digest_status: "verified" | "unconfigured" | "unavailable_dev_build";
         };
         /** LLMConfigurationOut */
         LLMConfigurationOut: {
@@ -23078,6 +23154,19 @@ export interface components {
             /** Sent Id */
             sent_id: string;
         };
+        /** ServerIdentityOut */
+        ServerIdentityOut: {
+            /** Version */
+            version: string;
+            /** Git Sha */
+            git_sha: string;
+            /** Git Sha Short */
+            git_sha_short: string;
+            /** Built At */
+            built_at: string;
+            /** Is Release Tag */
+            is_release_tag: boolean;
+        };
         /**
          * SessionAlertLevel
          * @description Which waiting sessions are told to their person: every one, only
@@ -25931,6 +26020,17 @@ export interface components {
              * @default 0
              */
             note_parts?: number;
+        };
+        /** TrustBoundaryOut */
+        TrustBoundaryOut: {
+            /** Trusted Kit Components */
+            trusted_kit_components: string[];
+            /** Personal Release Components */
+            personal_release_components: string[];
+            /** Reserved Bootstrap Prefixes */
+            reserved_bootstrap_prefixes: string[];
+            /** Residual Os Limitation */
+            residual_os_limitation: string;
         };
         /** TurnOut */
         TurnOut: {
@@ -45437,6 +45537,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoppedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_agent_setup_methods_agent_setup_get: {
+        parameters: {
+            query: {
+                /** @description Target agent host identifier (closed set: claude_code, codex, gemini_cli, agy). */
+                host: string;
+            };
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentSetupOut"];
                 };
             };
             /** @description Validation Error */
