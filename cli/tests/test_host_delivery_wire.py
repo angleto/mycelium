@@ -34,7 +34,15 @@ from agent_harness_adapters.delivery import (
 )
 from agent_harness_adapters.files import Basis, Kept, TouchedFile
 from agent_harness_adapters.kit import Named, asked
-from agent_harness_adapters.records import Arrived, Compacted, News, Seen, Stepped, digest
+from agent_harness_adapters.records import (
+    Arrived,
+    Cancelled,
+    Compacted,
+    News,
+    Seen,
+    Stepped,
+    digest,
+)
 
 RECORDED = Path(__file__).parent / "recorded"
 START, STEP = OutputKind.START_CONTEXT, OutputKind.STEP_CONTEXT
@@ -597,6 +605,74 @@ def test_only_what_was_added_is_read(tmp_path: Path) -> None:
     ]
     first = next(f for f in facts if isinstance(f, Seen))
     assert first.call.arguments == {"file_path": "/work/project/a.py"}
+
+
+def test_what_a_record_says_is_told_in_the_order_it_stands_in_and_not_by_its_times(
+    tmp_path: Path,
+) -> None:
+    """Whoever reads it tells by the place alone which texts a compaction took:
+    those of the start after it stand after it, some with an earlier time."""
+
+    def text(name: str, at: str, event: str = "PostToolBatch") -> dict[str, Any]:
+        said = {
+            "type": "hook_additional_context",
+            "hookEvent": event,
+            "content": [name, name + "2"],
+        }
+        return {"type": "attachment", "timestamp": at, "attachment": said}
+
+    def answer(name: str) -> dict[str, Any]:
+        block = {"type": "tool_use", "id": f"c-{name}", "name": "Read", "input": {}}
+        return {"type": "assistant", "message": {"id": name, "content": [block]}}
+
+    result = {"type": "tool_result", "tool_use_id": "c-m1", "content": "x"}
+    entries = [
+        text("before", "2026-12-26T04:00:05Z"),
+        answer("m1"),
+        {"type": "user", "message": {"content": [result]}},
+        {"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-26T04:00:09Z"},
+        text("after", "2026-12-26T04:00:07Z", "SessionStart"),
+        {"type": "attachment", "attachment": _cancelled("UserPromptSubmit", "a-hook --deliver")},
+        answer("m2"),
+    ]
+    path = tmp_path / "t.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    told = [
+        (type(f).__name__, f.sha256 if isinstance(f, Arrived) else None)
+        for f in _read("claude_code", path, 0).facts
+    ]
+    assert told == [
+        ("Arrived", digest("before")),
+        ("Arrived", digest("before2")),
+        ("Stepped", None),
+        ("Seen", None),
+        ("Compacted", None),
+        ("Arrived", digest("after")),
+        ("Arrived", digest("after2")),
+        ("Cancelled", None),
+        ("Stepped", None),
+    ]
+
+
+def _cancelled(event: str, command: str | None) -> dict[str, Any]:
+    """As 2.1.358 wrote it of a hook stopped at its limit; it names no
+    command where it was stopped for another reason."""
+    said: dict[str, Any] = {"type": "hook_cancelled", "hookEvent": event, "hookName": event}
+    if command is not None:
+        said |= {"command": command, "durationMs": 10634, "timedOut": True, "timeoutMs": 10000}
+    return said
+
+
+def test_a_hook_the_host_stopped_is_told_with_its_command_or_not_at_all(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    rows = [_cancelled("SessionStart", "/x/a-hook --deliver"), _cancelled("PostToolUse", None)]
+    path.write_text(
+        "".join(json.dumps({"type": "attachment", "attachment": r}) + "\n" for r in rows),
+        encoding="utf-8",
+    )
+    assert _read("claude_code", path, 0).facts == (
+        Cancelled("SessionStart", "/x/a-hook --deliver"),
+    )
 
 
 def test_a_line_still_being_written_waits_and_another_file_is_not_news(tmp_path: Path) -> None:

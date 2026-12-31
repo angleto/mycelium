@@ -49,15 +49,12 @@ class Deliverer(Protocol):
         they are installed and checked, never at an event: an installed hook
         says by its option that it delivers."""
 
-    def ready(self) -> bool:
-        """There may be something to say: methods, or a text somebody left in
-        the queue. Asked at every event of a hook that delivers, so it costs a
-        look at a file."""
-
     def run(self, events: tuple[Event, ...], host: DeliveringHost, *, copy: int | None) -> Run:
         """What this process says. ``events`` are of one reader and one
         moment; ``copy`` is the number of one of the processes that empty the
-        queue at a start, None at any other event."""
+        queue at a start, None at any other event. Asked at every event of a
+        hook that delivers, whether or not there is a method or a text in the
+        queue: only the deliverer knows both, and the events cost 0.1 ms."""
 
     def opening(self, event: Event) -> Run:
         """The process of a start that opens the session, which says what the
@@ -71,7 +68,7 @@ class Deliverer(Protocol):
 
     def refresh_due(self) -> bool:
         """It is time to ask the hub what is active. Asked last, once the text
-        is out, and whether or not :meth:`ready`."""
+        is out."""
 
     def refresh(self) -> None:
         """Ask it, in a process nobody waits for."""

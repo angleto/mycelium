@@ -15,8 +15,15 @@ joined, because it joined that row.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
-from collections.abc import Iterable
+import errno
+import fcntl
+import os
+import time
+import zlib
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +33,7 @@ from mycelium_cli import agent_host, hook_state
 from mycelium_cli.cmds._common import active_profile, client, get_json
 from mycelium_cli.config import load_config
 from mycelium_cli.http import CLIError
+from mycelium_cli.paths import state_file
 
 #: A hook runs while the person works; a server that does not answer in this
 #: long is not one to wait for. The report is dropped, the next transition
@@ -131,6 +139,61 @@ def open_session(
     return session, key, out.get("resume")
 
 
+def opened(
+    host_ref: str,
+    cwd: str,
+    *,
+    agent: str | None = None,
+    model: str | None = None,
+    title: str | None = None,
+) -> agent_host.HookState:
+    """The session as this machine has it on file, after opening it if none of
+    its hooks has. For every hook but the one of a start.
+
+    Once, however many processes find it unopened together: an opening that
+    does not present the key voids the one before, and an agent may have been
+    told that. Seen on the real Claude Code with a start that was stopped: the
+    observers of the next two events opened the session 0.9 s apart."""
+    with contextlib.suppress(agent_host.HookStateError):
+        if (state := agent_host.load_state(host_ref)) is not None:
+            return state
+    with _alone(host_ref):
+        with contextlib.suppress(agent_host.HookStateError):
+            if (state := agent_host.load_state(host_ref)) is not None:
+                return state  # by the one that was waited for
+        open_session(host_ref, cwd, agent=agent, model=model, title=title)
+        state = agent_host.load_state(host_ref)
+    if state is None:
+        raise CLIError(f"the session state for {host_ref} could not be written")
+    return state
+
+
+@contextmanager
+def _alone(host_ref: str) -> Iterator[None]:
+    """One process of a session at a time, for as long as another may take to
+    open it. After that it goes on: one that was suspended keeps its lock, and
+    a session that is never opened is the worse of the two.
+
+    A session is one byte of a file they share, so that no session leaves a
+    file of its own behind. Two of the same byte wait for each other, once."""
+    path = state_file("opening.lock")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "ab") as shared:
+        until = time.monotonic() + 2 * HOOK_TIMEOUT_S
+        while True:
+            try:
+                fcntl.lockf(shared, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, zlib.crc32(host_ref.encode()))
+                break
+            except OSError as exc:
+                # Which of the two means "taken" is the system's choice; any
+                # other is a file system that has no locks.
+                if exc.errno not in (errno.EACCES, errno.EAGAIN) or time.monotonic() > until:
+                    hook_state.log(f"open: session {host_ref} without its lock: {exc.strerror}")
+                    break
+                time.sleep(0.05)
+        yield
+
+
 def _declaration(host: str) -> dict[str, Any]:
     """The name and the capabilities the host's adapter declares: the server
     keeps no list of hosts, and shows what it is told. Nothing for a host
@@ -179,13 +242,8 @@ def report(
     closed it. ``prompt`` and ``reply`` are the turn's exchange, already
     redacted by the hook (the server redacts them again); ``turn`` names the
     turn they belong to."""
-    state = agent_host.load_state(host_ref)
-    resolved_agent = agent or (state.agent if state else HostId.CLAUDE_CODE.value)
-    if state is None:
-        open_session(host_ref, cwd, agent=resolved_agent, model=model, title=title)
-        state = agent_host.load_state(host_ref)
-        if state is None:
-            raise CLIError(f"the session state for {host_ref} could not be written")
+    state = opened(host_ref, cwd, agent=agent, model=model, title=title)
+    resolved_agent = agent or state.agent
     body: dict[str, Any] = {
         "session_id": state.session_id,
         "attention": attention,

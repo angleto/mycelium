@@ -6,7 +6,11 @@ Held on 2.1.335 to 2.1.358, and run on the last: a hook's text is an entry of
 type ``attachment`` whose attachment is ``hook_additional_context``, with the
 text whole, or the preview the host put in its place; a compaction is a
 ``system`` entry with subtype ``compact_boundary``, which lists by uuid the
-entries it kept."""
+entries it kept; a hook stopped at its time limit is an ``attachment`` whose
+attachment is ``hook_cancelled`` and names the command. Counted on one
+machine, 2.1.332 to 2.1.358: 19,230 of those name it, all those of the events
+a hook delivers at among them. 64,740 name none, and are not told: whose hook
+it was is not known."""
 
 from __future__ import annotations
 
@@ -16,6 +20,7 @@ from typing import Any, NamedTuple
 from agent_harness_adapters.delivery import Event, HostDelivery, Outcome, OutputKind
 from agent_harness_adapters.records import (
     Arrived,
+    Cancelled,
     Compacted,
     Fact,
     News,
@@ -27,9 +32,11 @@ from agent_harness_adapters.records import (
 )
 
 _CONTEXT = "hook_additional_context"
+_CANCELLED = "hook_cancelled"
 #: What a line has to hold to be parsed at all.
 _MARKS = (
     b'"hook_additional_context"',
+    b'"hook_cancelled"',
     b'"compact_boundary"',
     b'"assistant"',
     b'"tool_result"',
@@ -78,7 +85,7 @@ class _Reading:
             return  # a subagent's own, wherever it is kept
         kind = entry.get("type")
         if kind == "attachment":
-            self.facts += texts_of(entry, self._output_of)
+            self.facts += texts_of(entry, self._output_of) or _stopped(entry)
         elif kind == "system" and entry.get("subtype") == "compact_boundary":
             self.facts.append(Compacted(self._kept(entry)))
         elif kind == "assistant":
@@ -149,6 +156,16 @@ def texts_of(entry: dict[str, Any], output_of: Mapping[str, OutputKind]) -> list
     texts = given if isinstance(given, list) else [given]
     output = output_of.get(str(said.get("hookEvent") or ""))
     return [arrived(output, t) for t in texts if isinstance(t, str)]
+
+
+def _stopped(entry: dict[str, Any]) -> list[Cancelled]:
+    said = entry.get("attachment")
+    if not isinstance(said, dict) or said.get("type") != _CANCELLED:
+        return []
+    command = said.get("command")
+    if not isinstance(command, str) or not command:
+        return []
+    return [Cancelled(str(said.get("hookEvent") or ""), command)]
 
 
 def _message(entry: dict[str, Any]) -> dict[str, Any]:

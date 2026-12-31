@@ -1,6 +1,6 @@
 """What a reader's own record says since it was last read (docs/adr/0134,
 decision 6): the texts that reached its context, the answers of its model, its
-compactions, and the calls that settled.
+compactions, the calls that settled, and the hooks the host stopped.
 
 The record is the host's and may hold anything the person or a program said.
 Only the bytes added are read, and what leaves here of a text is its digest
@@ -50,12 +50,27 @@ class Seen(NamedTuple):
     call: Call
 
 
-Fact = Arrived | Stepped | Compacted | Seen
+class Cancelled(NamedTuple):
+    """The host stopped a hook and dropped what it had printed. The only trace
+    of one that was stopped before it could leave any of its own."""
+
+    #: The host's own name of the event.
+    event: str
+    #: The hook's command as it stands in the settings, whoever's it is: which
+    #: are the caller's, only the caller can tell. It may hold a path of the
+    #: person's, and is not to be written down.
+    command: str
+
+
+Fact = Arrived | Stepped | Compacted | Seen | Cancelled
 
 
 class News(NamedTuple):
     #: How far the record was read: what the next reading starts from.
     read_to: int
+    #: In the order of the record, which is not that of its times: of 3,472
+    #: texts given at a compaction 1,408 have an earlier one than the entry of
+    #: the compaction, and all stand after it.
     facts: tuple[Fact, ...] = ()
 
 

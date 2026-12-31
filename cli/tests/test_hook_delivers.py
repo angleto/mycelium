@@ -59,16 +59,12 @@ class Small:
         self.book = book
         self.says: list[Output] = []
         self.unopened = False
-        self.is_ready = True
         self.is_due = False
         self.instead: Callable[[], None] = lambda: None
         self.events: tuple[Event, ...] = ()
 
     def delivers(self) -> bool:
         return True
-
-    def ready(self) -> bool:
-        return self.is_ready
 
     def run(self, events: tuple[Event, ...], host: DeliveringHost, *, copy: int | None) -> Asked:
         self.book.append(("run", events[0].host_event, copy))
@@ -192,26 +188,23 @@ def test_an_event_with_nothing_to_say_and_nothing_to_report_starts_no_process(
     assert book == [("run", "PostToolBatch", None), "written"]
 
 
-@pytest.mark.parametrize("state", ["none", "not ready"])
 def test_without_a_deliverer_the_hook_observes(
-    state: str, book: list[Any], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    book: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    if state == "not ready":
-        request.getfixturevalue("small").is_ready = False
     payload = {"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "Go on"}
     assert _hook(monkeypatch, book, payload, "--deliver") is None
     assert book == [("process", (session_hook.OBSERVE,), payload)]
     assert _said() == ""
 
 
-def test_whether_to_ask_the_hub_is_asked_of_one_that_has_nothing_yet(
+def test_whether_to_ask_the_hub_is_asked_of_one_that_has_nothing_to_say(
     small: Small, book: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Or a machine connected before its first release never hears of it."""
     _working()
-    small.is_ready, small.is_due = False, True
+    small.is_due = True
     _hook(monkeypatch, book, _batch("Read"), "--deliver")
-    assert book == [("process", (session_hook.REFRESH,), None)]
+    assert book[-1] == ("process", (session_hook.REFRESH,), None)
     _hook(monkeypatch, book, {}, session_hook.REFRESH)
     assert book[-1] == "refresh"
 
@@ -354,21 +347,13 @@ def server(book: list[Any], monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return book
 
 
-@pytest.mark.parametrize("ready", [True, False])
 @pytest.mark.parametrize("copy", ["1", "2", "12"])
 def test_a_numbered_copy_of_a_start_hands_over_and_does_nothing_else(
-    copy: str,
-    ready: bool,
-    small: Small,
-    server: list[Any],
-    monkeypatch: pytest.MonkeyPatch,
+    copy: str, small: Small, server: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    small.is_ready, small.is_due, small.unopened = ready, True, True
+    small.is_due = small.unopened = True
     small.says = [Output(START, "owed")]
     answer = _hook(monkeypatch, server, BEGIN, "--deliver", copy)
-    if not ready:
-        assert (answer, server) == (None, [])
-        return
     assert answer is not None
     assert answer["hookSpecificOutput"]["additionalContext"] == "owed"
     assert server == [("run", "SessionStart", int(copy)), "text out", "written"]
@@ -587,7 +572,6 @@ class Run:
     def __init__(self, outputs): self.outputs = outputs
     def written(self): pass
 class Small:
-    def ready(self): return True
     def refresh_due(self): return False
     def run(self, events, host, *, copy):
         from agent_harness_adapters.delivery import Output, OutputKind
@@ -596,6 +580,46 @@ module = types.ModuleType({delivering.MODULE!r})
 module.{delivering.NAME} = Small()
 sys.modules[module.__name__] = module
 """
+
+
+@contextlib.contextmanager
+def _hub(home: Path, answer: Callable[[str, Any], dict[str, Any]]) -> Iterator[dict[str, str]]:
+    """A hub on loopback that answers what ``answer`` says of a path and a
+    body, and the environment of a process that is logged in to it."""
+
+    class Hub(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            data = json.dumps(answer(self.path, body)).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_a: Any) -> None:
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    config = home / "config"
+    config.mkdir()
+    (config / "config.toml").write_text(
+        f'[profiles.default]\nbase_url = "http://127.0.0.1:{srv.server_port}/api"\n'
+        'workspace_id = "w"\n'
+    )
+    (config / "credentials.toml").write_text('[credentials.default]\ntoken = "recorder"\n')
+    (config / "credentials.toml").chmod(0o600)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MYCELIUM_", "CLAUDE"))}
+    try:
+        yield env | {
+            "HOME": str(home),
+            "MYCELIUM_STATE_DIR": str(home / "state"),
+            "MYCELIUM_CONFIG_DIR": str(config),
+        }
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_the_host_has_the_text_and_the_end_of_the_process_while_the_report_waits(
@@ -607,73 +631,46 @@ def test_the_host_has_the_text_and_the_end_of_the_process_while_the_report_waits
     got: list[Any] = []
     arrived, ended = threading.Event(), threading.Event()
 
-    class Slow(http.server.BaseHTTPRequestHandler):
-        def do_POST(self) -> None:
-            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-            arrived.set()
-            got.append((self.path, body, ended.wait(90)))
-            data = b'{"ok": true}'
-            self.send_response(200)
-            self.send_header("content-type", "application/json")
-            self.send_header("content-length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+    def slow(path: str, body: Any) -> dict[str, Any]:
+        arrived.set()
+        got.append((path, body, ended.wait(90)))
+        return {"ok": True}
 
-        def log_message(self, *_a: Any) -> None:
-            pass
-
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    config = tmp_path / "config"
-    config.mkdir()
-    (config / "config.toml").write_text(
-        f'[profiles.default]\nbase_url = "http://127.0.0.1:{srv.server_port}/api"\n'
-        'workspace_id = "w"\n'
-    )
-    (config / "credentials.toml").write_text('[credentials.default]\ntoken = "recorder"\n')
-    (config / "credentials.toml").chmod(0o600)
     plant = tmp_path / "plant"
     plant.mkdir()
     (plant / "sitecustomize.py").write_text(_PLANT)
     hook_state.save_state(hook_state.HookState("s", "sid", "your_turn:", profile="default"))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("MYCELIUM_", "CLAUDE"))}
-    env |= {
-        "HOME": str(tmp_path),
-        "PYTHONPATH": os.pathsep.join(p for p in (str(plant), os.environ.get("PYTHONPATH")) if p),
-        "MYCELIUM_STATE_DIR": str(tmp_path / "state"),
-        "MYCELIUM_CONFIG_DIR": str(config),
-    }
     payload = _batch("Read", cwd=str(tmp_path), padding="x" * 300_000)
-    try:
+    with _hub(tmp_path, slow) as env:
+        path = os.pathsep.join(p for p in (str(plant), os.environ.get("PYTHONPATH")) if p)
         hook = subprocess.Popen(
             [sys.executable, "-P", "-m", "mycelium_cli.session_hook", "--deliver"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            env=env,
+            env=env | {"PYTHONPATH": path},
             start_new_session=True,
         )
-        said, erred = hook.communicate(json.dumps(payload), timeout=80)
-        assert got == []  # the report is still waiting, or has not begun
-        assert (hook.returncode, erred) == (0, "")
-        # A host may end what is left of a hook with it.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(hook.pid, signal.SIGKILL)
-        answer = json.loads(said)
-        assert answer["hookSpecificOutput"]["additionalContext"] == "a method"
-        assert arrived.wait(80), _said()
-        ended.set()
-        until = time.monotonic() + 80
-        while time.monotonic() < until:
-            state = hook_state.load_state("s")
-            if state is not None and state.sent == "working:":
-                break
-            time.sleep(0.05)
-    finally:
-        ended.set()
-        srv.shutdown()
-        srv.server_close()
+        try:
+            said, erred = hook.communicate(json.dumps(payload), timeout=80)
+            assert got == []  # the report is still waiting, or has not begun
+            assert (hook.returncode, erred) == (0, "")
+            # A host may end what is left of a hook with it.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(hook.pid, signal.SIGKILL)
+            answer = json.loads(said)
+            assert answer["hookSpecificOutput"]["additionalContext"] == "a method"
+            assert arrived.wait(80), _said()
+            ended.set()
+            until = time.monotonic() + 80
+            while time.monotonic() < until:
+                state = hook_state.load_state("s")
+                if state is not None and state.sent == "working:":
+                    break
+                time.sleep(0.05)
+        finally:
+            ended.set()
     assert [(path, body["attention"], waited) for path, body, waited in got] == [
         ("/api/sessions/report", "working", True)
     ]
@@ -682,3 +679,105 @@ def test_the_host_has_the_text_and_the_end_of_the_process_while_the_report_waits
     assert _said() == ""
     # What the payload was handed over in has no name left.
     assert sorted(p.name for p in (tmp_path / "state").iterdir()) == ["sessions"]
+
+
+#: A process of a session nothing has opened, up to where it asks for it.
+_OPENS = """
+import sys
+from mycelium_cli import session_sync
+print("here", flush=True)
+sys.stdin.readline()
+print(session_sync.opened("s", "/w/x").join_key, flush=True)
+"""
+
+
+def test_processes_that_find_a_session_unopened_together_open_it_once(tmp_path: Path) -> None:
+    """Each opening that does not present the key voids the one before it, and
+    the agent may have been told that one. The server answers the first when
+    a second has come, or has had two seconds to."""
+    keys: list[str] = []
+    another = threading.Event()
+
+    def answer(_path: str, body: Any) -> dict[str, Any]:
+        keys.append(body["join_key"] or f"key-{len(keys)}")
+        another.set() if len(keys) > 1 else another.wait(2)
+        session = {"id": "sid", "attention": "your_turn", "blocked_on": None}
+        return {"session": session, "join_key": keys[-1]}
+
+    with _hub(tmp_path, answer) as env:
+        both = [
+            subprocess.Popen(  # noqa: S603  # this interpreter, on a text written here
+                [sys.executable, "-P", "-c", _OPENS],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+                env=env,
+            )
+            for _ in range(2)
+        ]
+        for p in both:
+            assert p.stdout is not None
+            assert p.stdout.readline() == "here\n"
+        for p in both:
+            assert p.stdin is not None
+            p.stdin.write("\n")
+            p.stdin.flush()
+        assert [p.communicate(timeout=80)[0] for p in both] == ["key-0\n", "key-0\n"]
+    assert keys == ["key-0"]
+    assert _said() == ""
+
+
+def test_a_process_that_was_suspended_does_not_keep_a_session_unopened(
+    tmp_path: Path, server: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sync, "HOOK_TIMEOUT_S", 0.1)
+    hold = (
+        "import sys; from mycelium_cli import session_sync as s\n"
+        "with s._alone('s'): print('held', flush=True); sys.stdin.read()"
+    )
+    env = os.environ | {"MYCELIUM_STATE_DIR": str(tmp_path / "state")}
+    other = subprocess.Popen(  # noqa: S603  # this interpreter, on a text written here
+        [sys.executable, "-P", "-c", hold],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert other.stdout is not None
+        assert other.stdout.readline() == "held\n"
+        assert sync.opened("s", "/w/x").join_key == "the-key"
+        assert server == ["open"]
+        assert "session s without its lock" in _said()
+    finally:
+        other.communicate("")
+
+
+# ---------------------------------------------------------------------------
+# What is worth a process
+# ---------------------------------------------------------------------------
+
+
+def test_a_model_that_changed_is_told_and_one_that_did_not_is_not(
+    small: Small, book: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _working(agent="codex", model="m1")
+    payload = {"hook_event_name": "PostToolUse", "session_id": "s", "tool_name": "Read"}
+    _hook(monkeypatch, book, {**payload, "model": "m1"}, "--deliver", host="codex")
+    assert [b for b in book if b[0] == "process"] == []
+    _hook(monkeypatch, book, {**payload, "model": "m2"}, "--deliver", host="codex")
+    assert [b[1] for b in book if b[0] == "process"] == [(session_hook.OBSERVE,)]
+
+
+def test_a_turn_that_ends_asks_which_sessions_live_once_a_minute(
+    small: Small, book: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook_state.save_state(hook_state.HookState("s", "sid", "your_turn:"))
+    stop = {"hook_event_name": "Stop", "session_id": "s"}
+    stamp = Path(hook_state.reconcile_stamp("claude_code"))
+    _hook(monkeypatch, book, stop, "--deliver")
+    assert [b[1] for b in book if b[0] == "process"] == [(session_hook.OBSERVE,)]
+    stamp.touch()
+    book.clear()
+    _hook(monkeypatch, book, stop, "--deliver")
+    assert [b for b in book if b[0] == "process"] == []

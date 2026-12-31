@@ -137,10 +137,10 @@ def find() -> Deliverer | None:
 def _asked(
     payload: dict[str, Any], adapter: AgentHostAdapter
 ) -> tuple[Deliverer | None, DeliveringHost | None, tuple[Event, ...]]:
-    """Who delivers and to what; no events when there is nothing to deliver
-    from, or to."""
+    """Who delivers and to what; no events when nobody does, or to a host that
+    can be handed nothing."""
     deliverer = find()
-    if deliverer is None or not isinstance(adapter, DeliveringHost) or not deliverer.ready():
+    if deliverer is None or not isinstance(adapter, DeliveringHost):
         return None, None, ()
     keep = Kept(state_file("calls"))
     return deliverer, adapter, adapter.events(payload, keep=keep)

@@ -310,8 +310,12 @@ anything to say.
      mislead: it is written as soon as the server has answered the opening, and
      the request for the text comes after that, before the key is written for
      the shell or printed. Today that key never reaches the agent. An opening
-     that failed is made good the same way. The text then tells the agent to
-     give the key to its shell itself: only the hook of a start can.
+     that failed is made good the same way. One process opens it, however many
+     find it unopened: in a run of the real Claude Code the processes of two
+     events opened it 0.9 s apart, neither with a key, and the second opening
+     voids the key the text of the first has just been given. The text then
+     tells the agent to give the key to its shell itself: only the hook of a
+     start can.
 
 6. **Delivered means the reader's side shows it.** For each reader and each text
    there are three states. *Owed*: the reader should have it. *Sent*: a hook is
@@ -321,6 +325,9 @@ anything to say.
    own transcript, after the last compaction or among the messages it kept. Only
    the third is "delivered", in the record and in anything the kit reports.
 
+   - The same record says which hooks the host stopped at their time limit, by
+     event and command: the only trace of one stopped before it left its entry.
+     The adapter tells them with the rest, in the order they stand in the file.
    - A reader's record may not exist yet when its start is handed over: Claude
      Code's began 1.2 s after the hook of a session's start had run, and 0.95 s
      after a subagent's. Such a record was read to its beginning, not to its end,

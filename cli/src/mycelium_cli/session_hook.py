@@ -561,8 +561,6 @@ def handle(
             **({"prompt_hash": event.prompt_hash} if event.prompt_hash else {}),
             **({"person_prompt_at": event.person_prompt_at} if event.person_prompt_at else {}),
         }
-        if seen.unread is not None:
-            sync.open_session(event.host_ref, event.cwd, agent=resolved.host_id, model=event.model)
         sync.report(
             event.host_ref,
             event.cwd,
@@ -661,18 +659,14 @@ def _reopen(seen: Seen) -> None:
     if not sync.logged_in():
         return
     event, adapter = seen.event, seen.adapter
-    state = hook_state.load_state(event.host_ref)
-    if state is not None and state.join_key:
-        project = agent_host.project_name(event.cwd) if event.cwd else None
-        session, key = {"id": state.session_id, "project": project}, state.join_key
-    else:
-        session, key, _ = sync.open_session(
-            event.host_ref, event.cwd, agent=adapter.host_id, model=event.model
-        )
+    state = sync.opened(event.host_ref, event.cwd, agent=adapter.host_id, model=event.model)
+    if not state.join_key:
+        raise hook_state.HookStateError(f"the state of session {event.host_ref} holds no key")
+    project = agent_host.project_name(event.cwd) if event.cwd else None
     text = context_for_agent(
-        session,
-        key,
-        _composed(str(session["id"])),
+        {"id": state.session_id, "project": project},
+        state.join_key,
+        _composed(state.session_id),
         host_display=adapter.display_name,
         in_shell=False,
     )
