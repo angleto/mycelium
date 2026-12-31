@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from tests_helpers import open_agent_worker
 
@@ -230,10 +230,31 @@ async def test_the_comment_a_suggestion_was_accepted_on_becomes_a_record() -> No
         )
 
 
-# How long a test holds a transaction open so another one runs inside it.
-# The other side starts on an event, not on a timer; this only has to exceed
-# the time it takes to reach its row lock (a few milliseconds measured).
-_HELD = 1.0
+_WAIT_LIMIT = 15.0
+
+
+async def _wait_blocked_by(pid: int, stopped: asyncio.Event) -> None:
+    """Hold the first transaction open until PostgreSQL reports the second
+    waiting behind its backend pid (or the second exits early), instead of
+    sleeping a fixed duration."""
+    end = asyncio.get_running_loop().time() + _WAIT_LIMIT
+    while asyncio.get_running_loop().time() < end:
+        if stopped.is_set():
+            return
+        async with admin_session() as probe:
+            n = (
+                await probe.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE :pid = ANY(pg_blocking_pids(pid))"
+                    ),
+                    {"pid": pid},
+                )
+            ).scalar_one()
+        if int(n) > 0:
+            return
+        await asyncio.sleep(0.02)
+    raise TimeoutError(f"no transaction blocked on backend pid {pid} within {_WAIT_LIMIT}s")
 
 
 async def _record(w: _World, comment_id: uuid.UUID) -> tuple[str, bool]:
@@ -256,6 +277,7 @@ async def test_an_edit_read_before_the_decision_was_recorded_does_not_apply() ->
     task_id, sug = await _task_with_suggestion(w)
     dec = await _comment(w, task_id, f"accept {sug.id}")
     recorded = asyncio.Event()
+    edit_done = asyncio.Event()
 
     async def carry_out() -> None:
         async with w.through_agent() as s:
@@ -269,20 +291,24 @@ async def test_an_edit_read_before_the_decision_was_recorded_does_not_apply() ->
                 executed_by_identity_id=w.agent,
                 granted_scopes=["comments:write", "tasks:write"],
             )
+            pid = int((await s.execute(text("SELECT pg_backend_pid()"))).scalar_one())
             recorded.set()
-            await asyncio.sleep(_HELD)
+            await _wait_blocked_by(pid, edit_done)
 
     async def edit() -> None:
         await recorded.wait()
-        async with w.person() as s:
-            await anno.edit(
-                s,
-                org_id=w.org,
-                actor_id=w.user,
-                annotation_id=dec.id,
-                body="actually do NOT accept",
-                expected_version=dec.version,
-            )
+        try:
+            async with w.person() as s:
+                await anno.edit(
+                    s,
+                    org_id=w.org,
+                    actor_id=w.user,
+                    annotation_id=dec.id,
+                    body="actually do NOT accept",
+                    expected_version=dec.version,
+                )
+        finally:
+            edit_done.set()
 
     carried, edited = await asyncio.gather(carry_out(), edit(), return_exceptions=True)
     assert carried is None, carried
@@ -305,6 +331,7 @@ async def test_a_decision_whose_comment_changed_after_its_check_is_not_carried_o
     task_id, sug = await _task_with_suggestion(w)
     dec = await _comment(w, task_id, f"accept {sug.id}")
     edited = asyncio.Event()
+    carry_done = asyncio.Event()
     changed = f"accept {sug.id}\nbut only after the review"
 
     async def edit() -> None:
@@ -317,12 +344,16 @@ async def test_a_decision_whose_comment_changed_after_its_check_is_not_carried_o
                 body=changed,
                 expected_version=dec.version,
             )
+            pid = int((await s.execute(text("SELECT pg_backend_pid()"))).scalar_one())
             edited.set()
-            await asyncio.sleep(_HELD)
+            await _wait_blocked_by(pid, carry_done)
 
     async def carry_out() -> None:
         await edited.wait()
-        await _execute(w, sug, dec.id)
+        try:
+            await _execute(w, sug, dec.id)
+        finally:
+            carry_done.set()
 
     done_edit, carried = await asyncio.gather(edit(), carry_out(), return_exceptions=True)
     assert done_edit is None, done_edit
