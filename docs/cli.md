@@ -92,6 +92,23 @@ mycelium session install-hooks --host <host> --apply
 mycelium doctor
 ```
 
+### Connecting this machine to your approved methods release
+
+Once a methods release is active on the server, connect the machine with a
+read-only credential (approved in Settings → Methods):
+
+```sh
+mycelium methods connect
+mycelium methods sync
+mycelium methods status
+```
+
+To remove the local credential later (and revoke server-side in Settings → Methods):
+
+```sh
+mycelium methods disconnect
+```
+
 ## Packaging
 
 CLI and plugin share **the monorepo's release tag**. When a release tag is

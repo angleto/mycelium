@@ -8,6 +8,7 @@ from typing import Annotated
 import typer
 
 from mycelium_cli import methods_ledger, methods_pack, methods_store
+from mycelium_cli.config import load_config
 from mycelium_cli.ui import emit_json, json_mode, out
 
 app = typer.Typer(
@@ -159,3 +160,170 @@ def pack(
         f"Packed {res.unit_count} unit(s) into {output} "
         f"(bundle {res.bundle_sha256[:12]}, {len(res.archive_bytes)} bytes)"
     )
+
+
+def _web_origin(base_url: str) -> str:
+    stripped = base_url.rstrip("/")
+    if stripped.endswith("/api"):
+        return stripped[:-4]
+    return stripped
+
+
+@app.command("connect")
+def connect(
+    base_url: Annotated[
+        str | None,
+        typer.Option(
+            "--base-url",
+            "-u",
+            help="Mycelium API base URL (defaults to active profile).",
+        ),
+    ] = None,
+    machine: Annotated[
+        str | None,
+        typer.Option(
+            "--machine",
+            "-m",
+            help="Machine name shown in Settings -> Methods (defaults to hostname).",
+        ),
+    ] = None,
+    no_browser: Annotated[
+        bool,
+        typer.Option(
+            "--no-browser",
+            help="Print the approval URL instead of opening a browser.",
+        ),
+    ] = False,
+    timeout: Annotated[
+        int,
+        typer.Option(
+            "--timeout",
+            min=10,
+            max=1800,
+            help="Maximum seconds to wait for approval.",
+        ),
+    ] = 600,
+) -> None:
+    """Connect this machine to your approved methods release via device auth."""
+    import socket
+    import time
+    import webbrowser
+
+    import httpx
+
+    cfg = load_config()
+    active_profile = cfg.profiles.get(cfg.current_profile)
+    resolved_base = (
+        base_url
+        or (active_profile.base_url if active_profile else None)
+        or "https://mycelium.xeno.garden/api"
+    ).rstrip("/")
+    resolved_machine = (machine or socket.gethostname() or "machine").strip()
+
+    with httpx.Client(base_url=resolved_base, timeout=15.0) as client:
+        auth_resp = client.post("/auth/device/authorize", json={"client": "methods_kit"})
+        if auth_resp.status_code != 200:
+            typer.echo(
+                f"error: failed to start device authorization (HTTP {auth_resp.status_code})",
+                err=True,
+            )
+            raise typer.Exit(1)
+        opened = auth_resp.json()
+        device_code = str(opened["device_code"])
+        user_code = str(opened["user_code"])
+        verification_path = str(opened.get("verification_path") or "/settings/methods")
+        interval = max(1, int(opened.get("interval") or 2))
+        verify_url = f"{_web_origin(resolved_base)}{verification_path}?code={user_code}"
+
+        if not json_mode():
+            out().print(f"Open: {verify_url}")
+            out().print(f"Code: {user_code}")
+            out().print(f"Waiting up to {timeout}s for approval as '{resolved_machine}'...")
+        if not no_browser and not json_mode():
+            try:
+                webbrowser.open(verify_url)
+            except Exception as exc:
+                typer.echo(f"note: could not open browser ({exc})", err=True)
+
+        deadline = time.monotonic() + timeout
+        while True:
+            poll = client.post(
+                "/methods/machines",
+                json={"device_code": device_code, "machine": resolved_machine},
+            )
+            if poll.status_code == 201:
+                data = poll.json()
+                methods_store.write_credential(
+                    secret=str(data["secret"]),
+                    base_url=resolved_base,
+                    machine_id=str(data["machine_id"]),
+                    machine=resolved_machine,
+                    expires_at=str(data["expires_at"]),
+                )
+                synced = methods_store.sync_from_hub()
+                payload = {
+                    "machine": resolved_machine,
+                    "machine_id": str(data["machine_id"]),
+                    "expires_at": str(data["expires_at"]),
+                    "base_url": resolved_base,
+                    "sync": {
+                        "outcome": synced.outcome.value,
+                        "release_sha256": synced.release_sha256,
+                        "detail": synced.detail,
+                    },
+                }
+                if json_mode():
+                    emit_json(payload)
+                else:
+                    out().print(
+                        f"Connected '{resolved_machine}' ({data['machine_id']}), "
+                        f"expires {data['expires_at']}."
+                    )
+                    suffix = f" ({synced.detail})" if synced.detail else ""
+                    out().print(
+                        f"Sync: {synced.outcome.value}: {synced.release_sha256 or 'none'}{suffix}"
+                    )
+                return
+
+            code = ""
+            detail = ""
+            try:
+                err_body = poll.json()
+                if isinstance(err_body, dict):
+                    code = str(err_body.get("code") or "")
+                    detail = str(err_body.get("detail") or "")
+            except ValueError:
+                pass
+
+            if poll.status_code == 400 and code == "auth.device_pending":
+                if time.monotonic() >= deadline:
+                    typer.echo("error: timed out waiting for approval", err=True)
+                    raise typer.Exit(1)
+                time.sleep(interval)
+                continue
+
+            msg = detail or code or f"HTTP {poll.status_code}"
+            typer.echo(f"error: {msg}", err=True)
+            raise typer.Exit(1)
+
+
+@app.command("disconnect")
+def disconnect() -> None:
+    """Remove this machine's local methods credential and clear cached state."""
+    import os
+
+    cred_path = methods_store.credential_path()
+    removed = False
+    if os.path.isfile(cred_path):
+        os.unlink(cred_path)
+        removed = True
+    methods_store.discard_active("none")
+    payload = {"removed_credential": removed, "credential_path": cred_path}
+    if json_mode():
+        emit_json(payload)
+        return
+    if removed:
+        out().print(f"Removed {cred_path} and cleared cached methods release.")
+    else:
+        out().print("No local methods credential found; cleared cached methods release.")
+    out().print("To revoke it server-side, open Settings -> Methods in Mycelium.")
