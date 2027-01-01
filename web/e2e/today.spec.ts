@@ -347,11 +347,10 @@ test('the badge counts a blocked session and not one that finished without a que
   try {
     await login(page)
     const initialToday = page.waitForResponse(
-      (r) => new URL(r.url()).pathname === '/today' && r.ok(),
+      (r) => new URL(r.url()).pathname === '/api/today' && r.ok(),
     )
     await page.goto('/notes')
-    await initialToday
-    const before = await badgeCount(page)
+    const { asks_you: before } = (await (await initialToday).json()) as { asks_you: number }
 
     await host.report({ attention: 'blocked', blocked_on: 'permission' })
     await page.reload()

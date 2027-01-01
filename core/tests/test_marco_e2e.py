@@ -299,7 +299,8 @@ async def test_marco_clean_account_end_to_end(
         assert synced.outcome is methods_store.SyncOutcome.UPDATED
         assert doctor.check_methods_cache().status is doctor.Status.PASS
 
-        # 4. Delivery on matching .sql call vs non-matching README.md call!
+        # 4. Delivery: plain Level-0 note (zero config/markers) is always-on at SessionStart
+        #    and is not re-delivered on subsequent tool calls.
         start_run = eng.run(
             (
                 Event(
@@ -315,7 +316,8 @@ async def test_marco_clean_account_end_to_end(
             host,
             copy=0,
         )
-        assert start_run.outputs == ()
+        assert start_run.outputs
+        assert rule_text in start_run.outputs[0].text
         start_run.written()
 
         non_sql_run = eng.run(
@@ -351,9 +353,7 @@ async def test_marco_clean_account_end_to_end(
             host,
             copy=None,
         )
-        assert sql_run.outputs
-        assert rule_text in sql_run.outputs[0].text
-        assert "sql-index-fk" in sql_run.outputs[0].text
+        assert sql_run.outputs == ()
         sql_run.written()
 
         # 5. Marco stops his methods -> sync deletes local cache -> returns to base empty behavior.
