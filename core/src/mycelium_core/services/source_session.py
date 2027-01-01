@@ -37,6 +37,7 @@ from mycelium_core.outbound_http import (
     PublicOnlyTransport,
     Resolve,
     read_capped,
+    sendable,
     system_resolve,
 )
 from mycelium_core.sources import SourceError
@@ -92,7 +93,7 @@ class _Session:
     async def fetch(self, url: str, *, max_bytes: int) -> bytes:
         try:
             async with self._fetcher.stream(
-                "GET", url, headers={"accept-encoding": "identity"}
+                "GET", sendable(url), headers={"accept-encoding": "identity"}
             ) as resp:
                 if resp.status_code != 200:
                     # Never the URL: a presigned URL is a credential.
@@ -108,7 +109,7 @@ class _Session:
         """The body of ``url`` as chunks, for a file too large to hold."""
         try:
             async with self._fetcher.stream(
-                "GET", url, headers={"accept-encoding": "identity"}
+                "GET", sendable(url), headers={"accept-encoding": "identity"}
             ) as resp:
                 if resp.status_code != 200:
                     raise SourceError(f"a file link answered HTTP {resp.status_code}")

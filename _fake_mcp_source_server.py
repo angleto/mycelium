@@ -63,6 +63,10 @@ class FakeRecording:
     inline: bool = True
     #: Where the data links point (the storage host, or another one).
     link_host: str = S3_HOST
+    #: The address answered for the data links or the audio, whatever it is,
+    #: in place of the presigned one.
+    data_link: str | None = None
+    audio_link: str | None = None
 
 
 class FakeMcpSourceServer(FakeMcpAuthServer):
@@ -228,7 +232,8 @@ class FakeMcpSourceServer(FakeMcpAuthServer):
         return {
             "data_type": kind,
             "data_content": raw if rec.inline else "",
-            "data_link": self._presign(rec.link_host, f"/{rec.id}/{kind}{ext}", content),
+            "data_link": rec.data_link
+            or self._presign(rec.link_host, f"/{rec.id}/{kind}{ext}", content),
             "availability": "available",
             "processing_state": state,
         }
@@ -294,7 +299,9 @@ class FakeMcpSourceServer(FakeMcpAuthServer):
             "note_list": notes,
         }
         if rec.audio is not None:
-            body["presigned_url"] = self._presign(S3_HOST, f"/{rec.id}/audio.ogg", rec.audio)
+            body["presigned_url"] = rec.audio_link or self._presign(
+                S3_HOST, f"/{rec.id}/audio.ogg", rec.audio
+            )
         return body
 
     def _storage(self, request: httpx.Request) -> httpx.Response:

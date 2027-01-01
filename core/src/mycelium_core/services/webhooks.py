@@ -61,6 +61,7 @@ from mycelium_core.outbound_http import (
     PublicOnlyTransport,
     Resolve,
     resolve_public,
+    sendable,
     system_resolve,
 )
 from mycelium_core.services import audit
@@ -184,8 +185,9 @@ async def seal_legacy_urls(session: AsyncSession) -> int:
 
 
 async def assert_safe_destination(url: str, *, resolve: Resolve = system_resolve) -> None:
-    """Fail-closed URL guard at create and update: HTTPS only, a real host,
-    and EVERY resolved address public (``outbound_http.is_global_address``, the
+    """Fail-closed URL guard at create and update: an address a request can be
+    sent to (``outbound_http.sendable``), HTTPS only, and EVERY resolved
+    address public (``outbound_http.is_global_address``, the
     one classifier). It answers the person early; it is not what protects a
     send, because a name can resolve differently later. The send is protected
     by :class:`DefaultSender`'s transport, which connects to what it checked.
@@ -194,14 +196,21 @@ async def assert_safe_destination(url: str, *, resolve: Resolve = system_resolve
     friends, which let through 100.64.0.0/10 (shared address space, where
     Kubernetes clusters commonly put pods) and fec0::/10 (measured 2026-12-05,
     task cb9174a9)."""
-    parts = urlsplit(url)
-    if parts.scheme != "https":
-        raise UnprocessableError(MessageCode.WEBHOOK_URL_INVALID, detail="must be https")
-    host = parts.hostname
-    if not host:
-        raise UnprocessableError(MessageCode.WEBHOOK_URL_INVALID, detail="missing host")
     try:
-        await resolve_public(host, parts.port or 443, resolve=resolve)
+        destination = sendable(url)
+    except OutboundRefused as exc:
+        _log.info("webhook destination refused at create: %s", exc.reason)
+        raise UnprocessableError(
+            MessageCode.WEBHOOK_URL_INVALID, detail="not an address a request can be sent to"
+        ) from exc
+    if destination.scheme != "https":
+        raise UnprocessableError(MessageCode.WEBHOOK_URL_INVALID, detail="must be https")
+    try:
+        # ``host``, the decoded name, and not ``raw_host``, the one written in
+        # the request: it is what ``PublicOnlyTransport`` looks up, and the two
+        # differ for a name such as ``xn--strae-oqa``. A check of another name
+        # than the send's would check nothing; the two change together.
+        await resolve_public(destination.host, destination.port or 443, resolve=resolve)
     except OutboundRefused as exc:
         # The reason may name an address: logged, and the person is told only
         # that the destination is not a public one.
@@ -253,7 +262,7 @@ class DefaultSender:
             async with httpx.AsyncClient(
                 transport=transport, timeout=timeout_s, follow_redirects=False
             ) as client:
-                resp = await client.post(url, content=body, headers=headers)
+                resp = await client.post(sendable(url), content=body, headers=headers)
             excerpt = resp.text[:512] if resp.text else None
             return SendResult(
                 ok=200 <= resp.status_code < 300,
@@ -261,7 +270,7 @@ class DefaultSender:
                 excerpt=excerpt,
             )
         except OutboundRefused as exc:
-            # The reason names the addresses: logged, not stored in last_error,
+            # The reason may name the addresses: logged, not stored in last_error,
             # which the app shows.
             _log.warning("webhook destination refused: %s", exc.reason)
             return SendResult(ok=False, error="unsafe destination: not a public https address")

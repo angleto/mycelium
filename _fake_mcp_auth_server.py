@@ -108,6 +108,8 @@ class FakeMcpAuthServer:
         refresh_delay: float = 0.0,
         resource_override: str | None = None,
         authorization_server_override: str | None = None,
+        resource_metadata_override: str | None = None,
+        metadata_overrides: dict[str, str] | None = None,
         token_status: int | None = None,
         revoke_status: int = 200,
     ) -> None:
@@ -126,6 +128,11 @@ class FakeMcpAuthServer:
         self.refresh_delay = refresh_delay
         self.resource_override = resource_override
         self.authorization_server_override = authorization_server_override
+        #: What the 401 challenge names instead of the document's own address.
+        self.resource_metadata_override = resource_metadata_override
+        #: Members of the authorization server's metadata, by name, as the
+        #: remote would write them: nothing checks that they are addresses.
+        self.metadata_overrides = metadata_overrides or {}
         #: When set, /token answers this status with no body (an outage).
         self.token_status = token_status
         self.revoke_status = revoke_status
@@ -177,6 +184,16 @@ class FakeMcpAuthServer:
     # --- the servers ----------------------------------------------------------
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
+        port = request.url.port
+        if port == 0:
+            raise httpx.ConnectError("nothing listens on port 0", request=request)
+        if port is not None and not 0 < port < 65536:
+            # httpx writes a request for a port no socket has, and its own
+            # transport then raises what is not an ``HTTPError``, before a
+            # byte leaves. A fake that answered would hide it, so the real
+            # one is asked.
+            async with httpx.AsyncHTTPTransport(trust_env=False) as real:
+                return await real.handle_async_request(request)
         answer = await self._route(request)
         # Served as a stream, as a real transport does: a response built with
         # ``content=`` arrives already read, and the service reads the body as
@@ -200,8 +217,11 @@ class FakeMcpAuthServer:
         if request.method == "POST" and path == "/mcp":
             challenge = 'Bearer error="invalid_token"'
             if self.www_authenticate_metadata:
-                challenge += f', resource_metadata="{prm_url}"'
-            return httpx.Response(401, headers={"WWW-Authenticate": challenge})
+                named = self.resource_metadata_override or prm_url
+                challenge += f', resource_metadata="{named}"'
+            # Bytes, as a server sends them: a header's text outside ASCII is
+            # the reader's problem, and httpx refuses to write one from a str.
+            return httpx.Response(401, headers={b"WWW-Authenticate": challenge.encode()})
         served = {
             "path": "/.well-known/oauth-protected-resource/mcp",
             "root": "/.well-known/oauth-protected-resource",
@@ -221,7 +241,8 @@ class FakeMcpAuthServer:
 
     async def _auth(self, request: httpx.Request, path: str) -> httpx.Response:
         base = f"https://{AUTH_HOST}"
-        if request.method == "GET" and path == "/.well-known/oauth-authorization-server":
+        # An issuer with a path has its document under that path (RFC 8414).
+        if request.method == "GET" and path.startswith("/.well-known/oauth-authorization-server"):
             meta: dict[str, Any] = {
                 "issuer": base,
                 "authorization_endpoint": f"{base}/authorize",
@@ -236,7 +257,7 @@ class FakeMcpAuthServer:
                 meta["registration_endpoint"] = f"{base}/register"
             if self.revocation:
                 meta["revocation_endpoint"] = f"{base}/revoke"
-            return _json(200, meta)
+            return _json(200, {**meta, **self.metadata_overrides})
         if request.method == "POST" and path == "/register":
             return self._register(request)
         if request.method == "POST" and path == "/token":

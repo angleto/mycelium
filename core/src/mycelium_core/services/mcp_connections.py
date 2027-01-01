@@ -108,7 +108,12 @@ from mycelium_core.i18n import MessageCode
 from mycelium_core.models.ingest_connector import IngestConnector
 from mycelium_core.models.mcp_connection import McpConnection, McpConnectionStatus
 from mycelium_core.models.membership import Role
-from mycelium_core.outbound_http import PublicOnlyTransport, read_capped
+from mycelium_core.outbound_http import (
+    OutboundRefused,
+    PublicOnlyTransport,
+    read_capped,
+    sendable,
+)
 from mycelium_core.services import audit
 from mycelium_core.services.rbac import require_role
 
@@ -133,7 +138,8 @@ REFRESH_MARGIN = datetime.timedelta(seconds=60)
 #: new consent: register again instead.
 SECRET_REUSE_MARGIN = datetime.timedelta(days=1)
 CLIENT_NAME = "Mycelium"
-MAX_SERVER_URL_LENGTH = 2048
+#: The columns that hold an address of the server, the person's or the remote's.
+MAX_ADDRESS_LENGTH = 2048
 CALLBACK_PATH = "/api/oauth/mcp/callback"
 
 #: The OAuth errors a token endpoint answers when the grant itself is dead,
@@ -193,7 +199,7 @@ def validate_server_url(raw: str) -> str:
     url = raw.strip()
     if (
         not url
-        or len(url) > MAX_SERVER_URL_LENGTH
+        or len(url) > MAX_ADDRESS_LENGTH
         or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in url)
         or "\\" in url
     ):
@@ -242,14 +248,16 @@ async def _call(
 ) -> tuple[httpx.Response, bytes]:
     """One request with the module's bounds. A transport failure (including a
     refusal by the public-address guard) is ``MCP_SERVER_UNREACHABLE``, and so
-    is an address ``httpx`` cannot write a request for: it encodes a name
-    outside ASCII itself, before the guard sees it."""
+    is an address no request can be made of, whoever wrote it: the person, or
+    the remote in its metadata."""
     hdrs = {"Accept-Encoding": "identity", **(headers or {})}
     try:
-        async with http.stream(method, url, headers=hdrs, data=data, json=json_body) as resp:
+        async with http.stream(
+            method, sendable(url), headers=hdrs, data=data, json=json_body
+        ) as resp:
             body = await read_capped(resp, MAX_RESPONSE_BYTES) if read_body else b""
             return resp, body
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+    except httpx.HTTPError as exc:
         raise _unreachable(f"{method} {url}: {exc!r}") from None
 
 
@@ -352,12 +360,43 @@ async def discover(http: httpx.AsyncClient, server_url: str) -> Discovery:
         _https(value, what)
     if asm.revocation_endpoint is not None:
         _https(asm.revocation_endpoint, "revocation endpoint")
+    _check_kept_addresses(resource, issuer, asm)
     return Discovery(
         resource=resource,
         issuer=issuer,
         metadata=asm,
         scope=get_client_metadata_scopes(www_scope, prm, asm),
     )
+
+
+def _check_kept_addresses(resource: str, issuer: str, asm: OAuthMetadata) -> None:
+    """Refuse what the row cannot hold and what could never be called, before a
+    client is registered at the remote and the person is sent to consent.
+
+    The token and revocation endpoints are called only later, at the callback
+    and at the disconnect: a broken one would be learnt with a consent spent,
+    or with tokens alive at the remote and no way to revoke them. The
+    registration endpoint is not kept, and is called next. The authorization
+    endpoint is opened by the person's browser and never from here, and a
+    browser opens names httpx does not (``xn--ls8h``), so only its length
+    counts."""
+    called = {"token endpoint": str(asm.token_endpoint)}
+    if asm.revocation_endpoint is not None:
+        called["revocation endpoint"] = str(asm.revocation_endpoint)
+    kept = {
+        "resource": resource,
+        "issuer": issuer,
+        "authorization endpoint": str(asm.authorization_endpoint),
+        **called,
+    }
+    for what, address in kept.items():
+        if len(address) > MAX_ADDRESS_LENGTH:
+            raise _unreachable(f"the {what} is {len(address)} characters long")
+    for what, address in called.items():
+        try:
+            sendable(address)
+        except OutboundRefused as exc:
+            raise _unreachable(f"the {what} {address}: {exc.reason}") from None
 
 
 def _auth_method(asm: OAuthMetadata) -> str:

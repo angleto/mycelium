@@ -218,7 +218,11 @@ class PlaudAdapter:
         audio = None
         url = body.get("presigned_url")
         if isinstance(url, str) and url:
-            ext = urlsplit(url).path.rsplit(".", 1)[-1].lower()
+            try:
+                ext = urlsplit(url).path.rsplit(".", 1)[-1].lower()
+            except ValueError:
+                # No cause: the error quotes the link, which is a credential.
+                raise SourceError("the audio link is not an address") from None
             audio = AudioFile(
                 url=url,
                 mime_type=_AUDIO_TYPES.get(ext, "application/octet-stream"),

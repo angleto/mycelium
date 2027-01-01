@@ -547,3 +547,80 @@ async def test_the_transport_refuses_plain_http_and_private_names() -> None:
         with pytest.raises(OutboundRefused):
             await http.get(f"https://{EVIL_HOST}/")
     assert fake.requests == []
+
+
+# --- a stored address no request can be made of -------------------------------------
+#
+# Discovery refuses one now; a row saved before it did still holds it. Seen
+# failing on d87ee7608: ``idna.core.InvalidCodepoint`` out of each of the three
+# for the name, an ``ExceptionGroup`` for the port with the real transport.
+
+_UNSENDABLE = ["https://xn--ls8h.example/x", "https://auth.example.com:99999/x"]
+
+
+async def _store(
+    org: uuid.UUID, user: uuid.UUID, cid: uuid.UUID, **values: str | datetime.datetime
+) -> None:
+    async with tenant_session(str(org), str(user)) as s:
+        await s.execute(update(McpConnection).where(McpConnection.id == cid).values(**values))
+
+
+@pytest.mark.parametrize("address", _UNSENDABLE)
+async def test_the_callback_fails_in_its_own_words(address: str) -> None:
+    fake = FakeMcpAuthServer()
+    org, user = await _person()
+    start = await _start(fake, org, user)
+    await _store(org, user, start.connection.id, token_endpoint=address)
+    assert await _complete(fake, start) is Outcome.failed
+    row = await _row(org, user, start.connection.id)
+    assert (row.status, row.last_error) == (
+        McpConnectionStatus.reconsent_required,
+        "exchange_failed",
+    )
+
+
+@pytest.mark.parametrize("address", _UNSENDABLE)
+async def test_a_disconnect_still_forgets_every_secret(address: str) -> None:
+    fake = FakeMcpAuthServer(auth_methods=["client_secret_basic"])
+    org, user, cid = await _connected(fake)
+    await _store(org, user, cid, revocation_endpoint=address)
+    async with tenant_session(str(org), str(user)) as s, _http(fake) as http:
+        await svc.disconnect(s, http, org_id=org, actor_id=user, connection_id=cid)
+    row = await _row(org, user, cid)
+    assert (row.status, row.last_error) == (McpConnectionStatus.revoked, "revocation_failed")
+    assert row.access_token_encrypted is None and row.refresh_token_encrypted is None
+    assert row.client_secret_encrypted is None
+
+
+@pytest.mark.parametrize("address", _UNSENDABLE)
+async def test_a_refresh_is_unreachable_and_changes_nothing(address: str) -> None:
+    fake = FakeMcpAuthServer()
+    org, user, cid = await _connected(fake)
+    await _store(org, user, cid, token_endpoint=address)
+    await _expire_access_token(org, user, cid)
+    before = await _row(org, user, cid)
+    with pytest.raises(DomainError) as refused:
+        await _token(fake, org, user, cid)
+    assert refused.value.code is MessageCode.MCP_SERVER_UNREACHABLE
+    after = await _row(org, user, cid)
+    assert (after.status, after.version, after.refresh_token_encrypted) == (
+        before.status,
+        before.version,
+        before.refresh_token_encrypted,
+    )
+    assert after.status is McpConnectionStatus.active
+
+
+def test_the_length_discovery_accepts_is_the_length_the_row_holds() -> None:
+    columns = McpConnection.__table__.c
+    assert {
+        columns[name].type.length
+        for name in (
+            "server_url",
+            "resource",
+            "issuer",
+            "authorization_endpoint",
+            "token_endpoint",
+            "revocation_endpoint",
+        )
+    } == {svc.MAX_ADDRESS_LENGTH}

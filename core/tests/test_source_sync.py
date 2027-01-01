@@ -616,6 +616,39 @@ async def test_a_data_link_to_a_private_address_is_refused() -> None:
     assert not [r for r in w.fake.requests if r[1] == EVIL_HOST]
 
 
+@pytest.mark.parametrize("link", ["audio_link", "data_link"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        "https://[::g]/a.ogg",
+        "https://[::1/a.ogg",
+        f"https://{S3_HOST}:abc/a.ogg",
+        f"https://{S3_HOST}:99999/a.ogg",
+        "https://xn--ls8h.example/a.ogg",
+    ],
+)
+async def test_a_link_that_is_no_address_is_refused_as_a_link(
+    store: FakeAttachmentStore, link: str, address: str
+) -> None:
+    # Seen failing on d87ee7608: the connector told the person "internal
+    # error" with the name of an exception (ValueError, InvalidURL,
+    # InvalidCodepoint, ExceptionGroup).
+    w = await _world()
+    w.fake.add(
+        FakeRecording(
+            "r1", "Linked", T0, 1000, transcript=_talk(1), inline=False, **{link: address}
+        )
+    )
+    report = await w.sync()
+    assert report.failed == 1
+    told = report.error or ""
+    assert "internal error" not in told
+    assert "link was refused" in told or "link is not an address" in told
+    # A presigned address is a credential.
+    assert address not in told and "xn--" not in told and S3_HOST not in told
+    assert "/a.ogg" not in w.fake.downloads
+
+
 async def test_the_servers_bearer_never_travels_to_the_storage_host(
     store: FakeAttachmentStore,
 ) -> None:

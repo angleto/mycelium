@@ -17,6 +17,8 @@ each of them is a URL the server would otherwise fetch on the remote's word.
 For each request it
 
 - refuses anything but ``https``;
+- refuses an address with no host or with a port no socket has
+  (:func:`check_sendable_url`);
 - resolves the name once, on a thread pool of its own, and refuses the request
   if ANY address is not global (which address a connection would pick is not
   ours to predict);
@@ -28,6 +30,11 @@ The IMAP and SMTP connections of a person's mail account ask
 :func:`resolve_public` too and pin the address to their own socket
 (``mail_transport``). They alone may pass ``allow_loopback``, on a deploy that
 declares itself local (``Settings.local_deploy``).
+
+An address written wrong is refused by :func:`sendable`, which a caller asks
+with the text it was given. The transport cannot do that part: httpx decodes
+the name while it builds the request, so a wrong one raises before any
+transport is called, and what it raises is not an ``httpx.HTTPError``.
 
 Redirects are the client's business; the clients built here never follow
 them (a redirect is a second, unchecked URL). The environment's proxy settings
@@ -47,6 +54,7 @@ import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -55,7 +63,7 @@ Resolve = Callable[[str, int], Awaitable[list[str]]]
 
 class OutboundRefused(httpx.TransportError):
     """The request was not sent: its destination is not on the public
-    internet, or not https. A transport error, so a caller that already
+    internet, is not https, or is no address at all. A transport error, so a caller that already
     handles "the remote could not be reached" handles this the same way;
     ``reason`` is for the log, never for the person (it may name an address).
     """
@@ -63,6 +71,43 @@ class OutboundRefused(httpx.TransportError):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__(reason)
+
+
+def check_sendable_url(url: httpx.URL) -> httpx.URL:
+    """``url`` itself, or :class:`OutboundRefused` when it names no host or a
+    port no socket has.
+
+    ``httpx.URL`` keeps ``99999`` and ``-1`` as they are written, and httpx's
+    own transport then raises an ``ExceptionGroup``, which no caller that
+    handles ``httpx.HTTPError`` handles (measured on httpx 0.28.1)."""
+    if not url.raw_host:
+        raise OutboundRefused("no host")
+    if url.port is not None and not 1 <= url.port <= 65535:
+        raise OutboundRefused("the port is not between 1 and 65535")
+    return url
+
+
+def sendable(address: str) -> httpx.URL:
+    """``address`` as the client that sends to it reads it, or
+    :class:`OutboundRefused` when no request can be made of it.
+
+    It says nothing of the scheme, nor of where the address leads: the
+    transport judges both. The reason never repeats the address, nor does the
+    exception carry its cause, whose text quotes it: a presigned URL is a
+    credential."""
+    try:
+        # Read for its error. httpx alone takes ``99999``, and reads ``+80``
+        # and digits of other scripts as a port nobody wrote.
+        _ = urlsplit(address).port
+        url = httpx.URL(address)
+        # Read for their errors. httpx decodes an ``xn--`` name and encodes
+        # the host only when asked, which would be while building the request.
+        _ = url.host, url.raw_host
+    except (ValueError, httpx.InvalidURL) as exc:
+        raise OutboundRefused(
+            f"not an address a request can be sent to ({type(exc).__name__})"
+        ) from None
+    return check_sendable_url(url)
 
 
 _NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
@@ -194,6 +239,9 @@ class PublicOnlyTransport(httpx.AsyncBaseTransport):
         url = request.url
         if url.scheme != "https":
             raise OutboundRefused(f"scheme {url.scheme!r} is not https")
+        # Here too, and not only in ``sendable``: the model providers, the web
+        # push and the MCP SDK's session send without asking it.
+        check_sendable_url(url)
         host = url.host
         addresses = await resolve_public(host, url.port or 443, resolve=self._resolve)
         # Connect to the address just checked. ``Host`` was set from the URL
@@ -223,8 +271,10 @@ __all__ = [
     "OutboundRefused",
     "PublicOnlyTransport",
     "Resolve",
+    "check_sendable_url",
     "is_global_address",
     "read_capped",
     "resolve_public",
+    "sendable",
     "system_resolve",
 ]
