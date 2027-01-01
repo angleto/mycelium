@@ -206,6 +206,7 @@ class MessageCode(enum.StrEnum):
     ATTACHMENT_STREAM_UNSUPPORTED = "attachment.stream_unsupported"
     ATTACHMENT_ONE_PARENT = "attachment.one_parent"
     BODY_LIMIT_EXCEEDED = "body.limit_exceeded"
+    REQUEST_URL_UNREADABLE = "request.url_unreadable"
     INTENT_UNRECOGNIZED = "intent.unrecognized"
     INVOICE_NOT_FOUND = "invoice.not_found"
     INVOICE_NOT_DRAFT = "invoice.not_draft"
@@ -1459,6 +1460,10 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         ),
         MessageCode.ATTACHMENT_ONE_PARENT: (
             "An attachment belongs to one note or one task: name one of the two, not both"
+        ),
+        MessageCode.REQUEST_URL_UNREADABLE: (
+            "The Host header or the request target cannot be read as a URL: a square "
+            "bracket is unbalanced or holds no IP address"
         ),
         MessageCode.BODY_LIMIT_EXCEEDED: (
             "Append would exceed the maximum body size ({max_bytes} bytes)"

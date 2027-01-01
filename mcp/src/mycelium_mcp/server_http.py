@@ -64,7 +64,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mycelium_core import public_origin
 from mycelium_core.errors import AuthError
-from mycelium_core.i18n import MessageCode
+from mycelium_core.i18n import MessageCode, render
 from mycelium_core.services import agent_tokens as agent_tokens_svc
 from mycelium_core.storable_text import TextFault, read_json
 from mycelium_mcp.arg_shape import refusal_text
@@ -127,6 +127,15 @@ class _BearerAuthMiddleware:
             await self.app(scope, receive, send)
             return
         request = Request(scope)
+        try:
+            # The read ``_unauthorized`` makes for the 401, made once, before
+            # the token is looked at.
+            _ = request.url.netloc
+        except ValueError:
+            await JSONResponse(
+                {"error": render(MessageCode.REQUEST_URL_UNREADABLE)}, status_code=400
+            )(scope, receive, send)
+            return
         header = request.headers.get("authorization", "")
         refusal: str | None = None
         principal = None

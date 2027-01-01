@@ -8,6 +8,7 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, cast
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -101,7 +102,7 @@ from mycelium_core.errors import (
     UnprocessableError,
     jsonable_params,
 )
-from mycelium_core.i18n import DEFAULT_LOCALE, render
+from mycelium_core.i18n import DEFAULT_LOCALE, MessageCode, render
 from mycelium_core.notification_channel import set_sender_override
 from mycelium_core.oauth.production import startup_problems
 from mycelium_core.readiness import not_ready_because
@@ -185,9 +186,45 @@ async def _unhandled(request: Request, exc: Exception) -> Response:
         exc,
         correlation_id=correlation_id,
         log=logging.getLogger(__name__),
-        where=f"method={request.method} path={request.url.path}",
+        # Not ``request.url``, which raises when it cannot be parsed: here that
+        # leaves the caller with no envelope and the log without the fault.
+        # Quoted, because the path arrives decoded and ``%0A`` in it would
+        # write a line of the log.
+        where=f"method={request.method} path={_logged_path(request)}",
     )
     return JSONResponse(status_code=500, content=body, headers={correlation.HEADER: correlation_id})
+
+
+def _logged_path(request: Request) -> str:
+    """The request's path for a line of the log, whatever the scope holds."""
+    return quote(str(request.scope.get("path", "")), errors="backslashreplace")
+
+
+class _ReadableUrl:
+    """Refuse with 400 a request whose URL cannot be read, before a route or
+    the MCP mount reads ``request.url``.
+
+    Starlette makes that URL of the ``Host`` header and the request target and
+    parses it when first read. The parse raises for a square bracket that is
+    unbalanced or holds no IP literal, in the header (``[::g]``, ``[::1``) or in
+    a target with no leading slash (``*]``), and the HTTP servers pass both on.
+    The check is the read itself, so it refuses what would raise and nothing
+    else. Raw ASGI, as the others here."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            request = Request(scope)
+            try:
+                _ = request.url.netloc
+            except ValueError:
+                refusal = DomainError(MessageCode.REQUEST_URL_UNREADABLE)
+                answer = await _make_handler(400)(request, refusal)
+                await answer(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class _McpExactPath:
@@ -375,6 +412,7 @@ def create_app() -> FastAPI:
     app.add_exception_handler(Exception, _unhandled)
 
     app.add_middleware(_McpExactPath)
+    app.add_middleware(_ReadableUrl)
     # Outermost of the user middleware, so the identifier exists before
     # anything else can fail and every response carries it back. Raw
     # ASGI: a BaseHTTPMiddleware would buffer the streaming endpoints.
