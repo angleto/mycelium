@@ -177,3 +177,32 @@ override (`PUT /methods/startup-text`).
   undoes it.
 - **A trigger that closes the activation when a member is removed.** The foreign
   key does it with no code.
+
+## Amendment: zero-git handbooks and single shared compiler (2027-01-01)
+
+Following three adversarial reviews, Mycelium `2.9.0` moves all handbooks
+(both simple multi-line notes and structured rule/stack/config projects) onto
+one shared stdlib-only compiler (`agent_harness_adapters.compiler`):
+
+- **Decision 3 reversed for public source grammar:** Mycelium owns the public
+  structured markdown grammar and its one compiler (used by both the server and
+  CLI); private rule content, rationale prose, and house-style limits remain
+  private user data.
+- **Explicit source binding and note roles (migration `0144`):**
+  `method_sources` binds a person's source project (refusing personal
+  workspaces); `method_source_notes` records explicit membership
+  `role IN ('rules', 'stack', 'config')`. Notes without a row are never
+  compiled or delivered. Drift compares part digests, order, and membership
+  against the active release manifest (never `note.version`).
+- **Note-only server build; pure-data releases:** `POST /methods/build`
+  compiles and secret-scans source notes in a bounded process pool with no DB
+  transaction held open (2 MiB source cap, 15s timeout, 1 in-flight build per
+  person), then re-checks exact part versions under `hold_lineage`.
+  `POST /methods/releases` tarball upload, mandatory 40-hex commits, and
+  executable release scripts are removed; already-stored releases remain
+  readable, servable, diffable, and reactivatable.
+- **Compiled-unit diff & offline rationale:** `methods.diff` returns compiled
+  schema-4 unit text diffs (`units`) so humans approve the exact text agents
+  will receive. Each compiled unit records its byte slice `{file, start, end,
+  sha256}` in the source archive for offline `mycelium methods why <ID>`.
+- **90-day retention unchanged:** Decision 9 remains as chosen on 2026-12-25.

@@ -222,3 +222,65 @@ class MethodCredential(UUIDPKMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     last_served_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class MethodNoteRole(enum.StrEnum):
+    """Explicit delivery role of a note inside a person's methods source."""
+
+    rules = "rules"
+    stack = "stack"
+    config = "config"
+
+
+class MethodSource(UUIDPKMixin, Base):
+    """The project whose explicitly classified notes build a person's methods."""
+
+    __tablename__ = "method_sources"
+    __table_args__ = (
+        UniqueConstraint("org_id", "person_id", name="uq_method_sources_org_person"),
+        UniqueConstraint("id", "org_id", "person_id", name="uq_method_sources_person"),
+        _person("method_sources"),
+    )
+
+    org_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    person_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("tags.id", ondelete="CASCADE", name="fk_method_sources_project_id_tags"),
+        nullable=False,
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+class MethodSourceNote(Base):
+    """Explicit membership of one note in a source project with a closed role."""
+
+    __tablename__ = "method_source_notes"
+    __table_args__ = (
+        CheckConstraint("role IN ('rules', 'stack', 'config')", name="role"),
+        ForeignKeyConstraint(
+            ["source_id", "org_id", "person_id"],
+            ["method_sources.id", "method_sources.org_id", "method_sources.person_id"],
+            ondelete="CASCADE",
+            name="fk_method_source_notes_source_method_sources",
+        ),
+        Index("ix_method_source_notes_note_id", "note_id"),
+    )
+
+    source_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), primary_key=True)
+    note_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey("notes.id", ondelete="CASCADE", name="fk_method_source_notes_note_id_notes"),
+        primary_key=True,
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    person_id: Mapped[uuid.UUID] = mapped_column(PG_UUID(as_uuid=True), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )

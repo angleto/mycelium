@@ -4,7 +4,7 @@ sessions or stop it. The rules are in ``services/methods.py``.
 
 The files of a release travel apart, over HTTP and never through a model's
 conversation: over MCP the two operations that need bytes answer with a
-single-use command to run (``methods.export_grant``, ``methods.build_grant``),
+single-use command to run (``methods.export_grant``),
 over REST the caller sends the bytes itself.
 """
 
@@ -26,6 +26,7 @@ from mycelium_core.models.methods import (
     Emptied,
     MethodBlob,
     MethodCredential,
+    MethodNoteRole,
     MethodRelease,
 )
 from mycelium_core.operations import META, Kind, NullMeans, OpCtx, Target, null, operation, paging
@@ -35,6 +36,7 @@ from mycelium_core.services import capability_tokens as capabilities
 from mycelium_core.services import method_machines as machines_svc
 from mycelium_core.services import methods as svc
 from mycelium_core.services import methods_budget as budget_svc
+from mycelium_core.services import methods_source as source_svc
 
 METHODS = "methods"
 
@@ -199,6 +201,17 @@ class SecretExampleOut(BaseModel):
     text: str | None = Field(description="What is around it, with the value taken out.")
 
 
+class UnitChangeOut(BaseModel):
+    """Compiled unit text difference between candidate and active releases."""
+
+    id: str
+    group: str
+    name: str
+    change: svc.Change
+    before_text: str | None = None
+    after_text: str | None = None
+
+
 class DiffIn(BaseModel):
     release_id: uuid.UUID
     limit: int = Field(default=200, ge=1, le=500)
@@ -222,6 +235,10 @@ class DiffOut(BaseModel):
     secret_examples_new: int
     findings: list[SecretExampleOut] = Field(description="Of those files, on the first page only.")
     files: list[FileChangeOut]
+    units: list[UnitChangeOut] = Field(
+        default_factory=list,
+        description="Compiled schema-4 unit text diffs, returned on the first page only.",
+    )
     next_cursor: str | None
     truncated: bool
     context_budget: budget_svc.ContextBudgetDiffOut | None = None
@@ -284,6 +301,19 @@ async def diff(ctx: OpCtx, p: DiffIn) -> DiffOut:
     against = bundle.release
     found = await svc.diff(ctx.session, release, against)
     findings = await _findings(ctx, release, found) if after is None else []
+    unit_changes: list[UnitChangeOut] = []
+    if after is None:
+        unit_changes = [
+            UnitChangeOut(
+                id=u.id,
+                group=u.group,
+                name=u.name,
+                change=u.change,
+                before_text=u.before_text,
+                after_text=u.after_text,
+            )
+            for u in await source_svc.unit_diff(ctx.session, release, against)
+        ]
     context_budget: budget_svc.ContextBudgetDiffOut | None = None
     if after is None:
         person_budget = await budget_svc.effective_budget(ctx.session, ctx.actor_id)
@@ -329,6 +359,7 @@ async def diff(ctx: OpCtx, p: DiffIn) -> DiffOut:
         secret_examples_new=len(found.new_examples),
         findings=findings,
         files=[_file_out(f) for f in items],
+        units=unit_changes,
         next_cursor=cursor,
         truncated=truncated,
         context_budget=context_budget,
@@ -546,43 +577,6 @@ async def export_grant(ctx: OpCtx, p: ExportGrantIn) -> GrantOut:
     )
 
 
-class BuildGrantIn(BaseModel):
-    project_id: uuid.UUID
-
-
-@operation(
-    "methods.build_grant",
-    domain=METHODS,
-    kind=Kind.WRITE,
-    access="methods:write",
-    params=BuildGrantIn,
-    result=GrantOut,
-    only="mcp",
-    why=_BYTES,
-)
-async def build_grant(ctx: OpCtx, p: BuildGrantIn) -> GrantOut:
-    """Build a release of the person's methods: a command that sends a tar.gz
-    of the files that come from no note, release.json and the lock among them,
-    and answers with the release. The files the lock names are made here from
-    the notes of this project. A file with what looks like a secret is
-    refused, unless ``secret_examples`` of release.json has it, by path and
-    digest, as an invented one. Nobody receives a release until
-    the person activates it: read it with methods_diff, propose it with
-    methods_activate."""
-    await svc.refuse_personal(ctx.session, ctx.org_id)
-    grant = await _grant(ctx, p.project_id, capabilities.ACTION_METHODS_BUILD)
-    return GrantOut(
-        curl=(
-            f"curl -fsS -X POST {shlex.quote(_url('releases', p.project_id))} \\\n"
-            f"  -H 'Authorization: Bearer {grant.raw}' \\\n"
-            "  -F 'archive=@RELEASE.tar.gz;type=application/gzip'"
-        ),
-        max_bytes=svc.UPLOAD_MAX,
-        expires_at=grant.expires_at,
-        answers="The release: its id, and the digest of its manifest.",
-    )
-
-
 class AgentSetupIn(BaseModel):
     host: str = Field(
         description=(
@@ -711,17 +705,136 @@ async def startup_text_set(ctx: OpCtx, p: StartupTextSetIn) -> MethodsBudgetOut:
     return current
 
 
+class SourceNoteOut(BaseModel):
+    note_id: uuid.UUID
+    title: str
+    role: MethodNoteRole | None = None
+    part_count: int
+    changed: bool
+
+
+class SourceViewOut(BaseModel):
+    project_id: uuid.UUID | None = None
+    project_name: str | None = None
+    notes_changed: int
+    personal_workspace: bool = False
+    notes: list[SourceNoteOut]
+
+
+def _source_view_out(view: source_svc.SourceView) -> SourceViewOut:
+    return SourceViewOut(
+        project_id=view.source.project_id if view.source is not None else None,
+        project_name=view.project_name,
+        notes_changed=view.notes_changed,
+        personal_workspace=view.personal_workspace,
+        notes=[
+            SourceNoteOut(
+                note_id=n.note_id,
+                title=n.title,
+                role=n.role,
+                part_count=n.part_count,
+                changed=n.changed,
+            )
+            for n in view.notes
+        ],
+    )
+
+
+class SourceGetIn(BaseModel):
+    pass
+
+
+@operation(
+    "methods.source_get",
+    domain=METHODS,
+    kind=Kind.READ,
+    access="methods:read",
+    params=SourceGetIn,
+    result=SourceViewOut,
+)
+async def source_get(ctx: OpCtx, p: SourceGetIn) -> SourceViewOut:
+    """Your configured methods source project, each note's explicit delivery
+    role (rules, stack, config, or omitted), and how many notes changed since
+    the active release (measured by part digest, never note version)."""
+    return _source_view_out(
+        await source_svc.get_source_view(ctx.session, org_id=ctx.org_id, actor_id=ctx.actor_id)
+    )
+
+
+class SourceSetIn(BaseModel):
+    project_id: uuid.UUID
+
+
+@operation(
+    "methods.source_set",
+    domain=METHODS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=SourceSetIn,
+    result=SourceViewOut,
+    only="rest",
+    why="binding the methods source project is a human-only setting",
+)
+async def source_set(ctx: OpCtx, p: SourceSetIn) -> SourceViewOut:
+    """Bind your methods source project (human-only; refuses personal workspaces)."""
+    return _source_view_out(
+        await source_svc.set_source(
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.actor_id,
+            project_id=p.project_id,
+        )
+    )
+
+
+class SourceNoteRoleSetIn(BaseModel):
+    note_id: uuid.UUID
+    role: MethodNoteRole | None = Field(
+        default=None,
+        json_schema_extra=null(NullMeans.clears),
+        description="Explicit role (rules, stack, config) or null to exclude from delivery.",
+    )
+
+
+@operation(
+    "methods.source_note_role_set",
+    domain=METHODS,
+    kind=Kind.WRITE,
+    access=HUMAN_ONLY,
+    params=SourceNoteRoleSetIn,
+    result=SourceViewOut,
+    only="rest",
+    why="deciding which notes enter a methods release is a human-only choice",
+)
+async def source_note_role_set(ctx: OpCtx, p: SourceNoteRoleSetIn) -> SourceViewOut:
+    """Set or clear one note's explicit delivery role in your source project (human-only)."""
+    return _source_view_out(
+        await source_svc.set_source_note_role(
+            ctx.session,
+            org_id=ctx.org_id,
+            actor_id=ctx.actor_id,
+            note_id=p.note_id,
+            role=p.role,
+        )
+    )
+
+
 __all__ = [
     "METHODS",
     "ActiveOut",
     "AgentSetupIn",
     "MethodsBudgetOut",
     "ReleaseOut",
+    "SourceNoteOut",
+    "SourceViewOut",
     "active",
     "agent_setup",
     "budget_get",
     "budget_set",
     "machine_out",
     "release_out",
+    "source_get",
+    "source_note_role_set",
+    "source_set",
     "startup_text_set",
 ]

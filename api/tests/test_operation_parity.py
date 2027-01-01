@@ -590,7 +590,7 @@ UNBOUND_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/methods/manifest"),
         ("POST", "/methods/export"),
         ("POST", "/methods/machines"),
-        ("POST", "/methods/releases"),
+        ("POST", "/methods/build"),
         # Managing an inbound connector mints a credential: the same carve-out
         # as issuer keys and agent tokens, a person in the app only.
         ("GET", "/ingest-connectors"),

@@ -18,10 +18,10 @@ TOOLS: dict[str, Any] = {
     for name, op_id in (
         ("agent_setup", "methods.agent_setup"),
         ("methods_budget_get", "methods.budget_get"),
+        ("methods_source_get", "methods.source_get"),
         ("methods_active", "methods.active"),
         ("methods_releases_list", "methods.releases"),
         ("methods_diff", "methods.diff"),
-        ("methods_release_build", "methods.build_grant"),
         ("notes_export_capability", "methods.export_grant"),
     )
 }

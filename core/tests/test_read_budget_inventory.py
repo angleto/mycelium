@@ -279,6 +279,7 @@ OF_NO_TASK: dict[str, tuple[str, ...]] = {
         "methods_budget_get",
         "methods_diff",
         "methods_releases_list",
+        "methods_source_get",
         "notes_export_capability",
     ),
 }

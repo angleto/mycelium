@@ -872,13 +872,11 @@ async def activate(
     listed = {f.path: f.sha256 for f in _Digests.model_validate_json(manifest).files}
     if listed != {path: c.sha256 for path, c in held.items()}:
         raise ConflictError(MessageCode.METHODS_DIGEST_DIFFERS)
-    if RELEASE_FILE in held:
-        declared = _read(Declared, held[RELEASE_FILE].data, RELEASE_FILE)
-        v4_bundle = _v4_bundle_bytes(declared, held)
-        if v4_bundle is not None:
-            await methods_budget.validate_release_bytes(
-                session, person_id=actor_id, bundle_bytes=v4_bundle
-            )
+    v4_bundle = _v4_bundle_from_files(held)
+    if v4_bundle is not None:
+        await methods_budget.validate_release_bytes(
+            session, person_id=actor_id, bundle_bytes=v4_bundle
+        )
     if replaces is not None:
         await _end(session, replaces, ActivationEnd.replaced)
     activation = MethodActivation(
@@ -931,6 +929,41 @@ def _v4_bundle_bytes(declared: Declared, files: Mapping[str, Content]) -> bytes 
     return bundle_content.data
 
 
+def _v4_bundle_from_files(files: Mapping[str, Content]) -> bytes | None:
+    """Return schema-4 ``bundle.json`` bytes from either legacy or source-built releases."""
+    if RELEASE_FILE in files:
+        declared = _read(Declared, files[RELEASE_FILE].data, RELEASE_FILE)
+        return _v4_bundle_bytes(declared, files)
+    bundle_content = files.get("bundle.json")
+    if bundle_content is None:
+        return None
+    import json
+
+    try:
+        parsed = json.loads(bundle_content.data)
+    except ValueError:
+        return None
+    schema_num = parsed.get("schema") if isinstance(parsed, Mapping) else None
+    if isinstance(schema_num, int) and schema_num > 4:
+        raise UnprocessableError(
+            MessageCode.METHODS_FILE_INVALID,
+            path="bundle.json",
+            field="schema",
+            reason=f"unsupported bundle schema {schema_num} (max supported: 4)",
+        )
+    if schema_num != 4:
+        return None
+    return bundle_content.data
+
+
+async def bundle_bytes_for_release(session: AsyncSession, release: MethodRelease) -> bytes | None:
+    """Return schema-4 ``bundle.json`` bytes for ``release``, or None if emptied/legacy."""
+    if release.emptied_at is not None:
+        return None
+    held = await contents(session, release)
+    return _v4_bundle_from_files(held)
+
+
 async def measure_if_v4(
     session: AsyncSession,
     release: MethodRelease,
@@ -938,11 +971,7 @@ async def measure_if_v4(
     budget: methods_budget.PersonBudget,
 ) -> methods_budget.BundleMeasurementOut | None:
     """Measure a stored schema-4 release using the shared evaluator; None for legacy <4."""
-    held = await contents(session, release)
-    if RELEASE_FILE not in held:
-        return None
-    declared = _read(Declared, held[RELEASE_FILE].data, RELEASE_FILE)
-    v4_bundle = _v4_bundle_bytes(declared, held)
+    v4_bundle = await bundle_bytes_for_release(session, release)
     if v4_bundle is None:
         return None
     return methods_budget.measure_bundle(
@@ -956,11 +985,7 @@ async def active_v4_bundle_bytes(session: AsyncSession) -> bytes | None:
     active_bundle = await bundle_for(session)
     if active_bundle.release is None:
         return None
-    held = await contents(session, active_bundle.release)
-    if RELEASE_FILE not in held:
-        return None
-    declared = _read(Declared, held[RELEASE_FILE].data, RELEASE_FILE)
-    return _v4_bundle_bytes(declared, held)
+    return await bundle_bytes_for_release(session, active_bundle.release)
 
 
 async def _end(session: AsyncSession, activation_id: uuid.UUID, why: ActivationEnd) -> None:

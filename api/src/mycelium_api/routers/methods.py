@@ -9,32 +9,31 @@ argument that could name another.
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Header, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, Header, Request, Response, status
 from pydantic import BaseModel, Field
 
 from mycelium_api.deps import (
     MethodsReader,
     TenantCtx,
-    methods_build_ctx,
     methods_export_ctx,
     methods_reader,
+    tenant_ctx,
 )
 from mycelium_api.op_routes import bind_route
 from mycelium_api.routers.device import KIT, client_of
 from mycelium_api.step_keys import StepKeyRoute
-from mycelium_core import archive
-from mycelium_core.db import admin_session
+from mycelium_core.db import admin_session, tenant_session
 from mycelium_core.errors import NotFoundError, PayloadTooLargeError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.models.methods import MethodRelease
 from mycelium_core.operations.methods import ReleaseOut, release_out
 from mycelium_core.services import device_authorization, method_machines
 from mycelium_core.services import methods as svc
+from mycelium_core.services import methods_source as source_svc
 
 router = APIRouter(route_class=StepKeyRoute, prefix="/methods", tags=["methods"])
 
@@ -43,6 +42,9 @@ _ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/budget", "methods.budget_get", "get_methods_budget"),
     ("PUT", "/budget", "methods.budget_set", "set_methods_budget"),
     ("PUT", "/startup-text", "methods.startup_text_set", "set_methods_startup_text"),
+    ("GET", "/source", "methods.source_get", "get_methods_source"),
+    ("PUT", "/source", "methods.source_set", "set_methods_source"),
+    ("PUT", "/source/note-role", "methods.source_note_role_set", "set_source_note_role"),
     ("GET", "/active", "methods.active", "get_active_methods"),
     ("GET", "/releases", "methods.releases", "list_method_releases"),
     ("GET", "/releases/{release_id}/diff", "methods.diff", "diff_method_release"),
@@ -94,27 +96,36 @@ async def export_notes(
     return Response(packed, media_type=_GZIP)
 
 
-@router.post("/releases", status_code=status.HTTP_201_CREATED)
-async def build_method_release(
-    project_id: uuid.UUID,
-    ctx: Annotated[TenantCtx, Depends(methods_build_ctx, scope="function")],
-    archive_file: Annotated[UploadFile, File(alias="archive")],
+@router.post("/build", status_code=status.HTTP_201_CREATED)
+async def build_methods_from_source(
+    ctx: Annotated[TenantCtx, Depends(tenant_ctx, scope="function")],
 ) -> ReleaseOut:
-    """Build a release from a tar.gz of the files that come from no note and
-    the notes the lock among them names. Bearer, or a single-use
-    ``methods:build`` capability (``methods_release_build``). Nobody receives
-    it until the person activates it."""
-    raw = await archive_file.read(svc.UPLOAD_MAX + 1)
-    if len(raw) > svc.UPLOAD_MAX:
-        raise PayloadTooLargeError(MessageCode.ARCHIVE_TOO_BIG, limit=svc.UPLOAD_MAX)
-    release = await svc.build(
-        ctx.session,
-        org_id=ctx.org_id,
-        actor_id=ctx.user_id,
-        project_id=project_id,
-        uploaded=await asyncio.to_thread(archive.unpack, raw, svc.LIMITS),
-    )
-    return release_out(release)
+    """Compile a candidate release from the explicitly marked notes of your
+    configured source project (human-only).
+
+    Runs compilation and secret scanning in a bounded process pool with NO
+    database transaction held open; a second transaction locks the notes and
+    verifies no part changed before storing the immutable release."""
+    source_svc.enter_build(ctx.user_id)
+    try:
+        # TX 1: read-only snapshot using caller's tenant session, then commit/release.
+        snapshot = await source_svc.snapshot_source(
+            ctx.session, org_id=ctx.org_id, actor_id=ctx.user_id
+        )
+        await ctx.session.commit()
+
+        # Process pool compile + secret scan (no DB transaction held open).
+        payload = await source_svc.run_compile_isolated(snapshot)
+
+        # TX 2: lock notes, verify exact part versions, check budget, persist.
+        async with tenant_session(
+            org_id=str(ctx.org_id), user_id=str(ctx.user_id)
+        ) as write_session:
+            release = await source_svc.persist_compiled_release(write_session, snapshot, payload)
+            await write_session.commit()
+            return release_out(release)
+    finally:
+        source_svc.leave_build(ctx.user_id)
 
 
 async def _active(reader: MethodsReader) -> MethodRelease:

@@ -5,7 +5,6 @@ machine reads what was approved with a credential of its own (task b2b4f38b).
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import io
 import re
@@ -15,7 +14,6 @@ import uuid
 from collections.abc import Mapping
 from typing import Any
 
-import pytest
 from fastapi.routing import APIRoute
 from httpx import AsyncClient, Response
 from test_person_confirmations import (  # type: ignore[import-not-found]
@@ -76,16 +74,24 @@ async def _run(c: AsyncClient, granted: dict[str, Any], **sent: Any) -> Response
 
 
 async def _release(p: _Person, version: str = "1.0.0") -> dict[str, Any]:
-    """A release of one note, built by an agent."""
+    """A release of one note, built through the source-based service."""
+    from mycelium_core.db import tenant_session
+    from mycelium_core.services import methods as methods_svc
+
     who = _who(p)
     project = await make_project(who, f"Methods {version}")
     note = await make_note(who, project, f"Rules of {version}.\n")
     sent = upload_of(await lock_of(who, {"R.md": note}, f"Methods {version}"), version)
-    granted = await _tool(p, "methods_release_build", project_id=str(project))
-    built = await _run(p.c, granted, files={"archive": ("r.tar.gz", _sent(sent))})
-    assert built.status_code == 201, built.text
-    out: dict[str, Any] = built.json()
-    return out
+    async with tenant_session(org_id=str(who.org), user_id=str(who.person)) as s:
+        rel = await methods_svc.build(
+            s, org_id=who.org, actor_id=who.person, project_id=project, uploaded=sent
+        )
+        await s.commit()
+    return {
+        "id": str(rel.id),
+        "manifest_sha256": rel.manifest_sha256,
+        "version": rel.declared_version,
+    }
 
 
 async def _propose(p: _Person, release: dict[str, Any]) -> dict[str, Any]:
@@ -135,10 +141,19 @@ async def test_from_the_notes_to_a_machine_byte_for_byte() -> None:
         again = await _run(c, granted, content=sent["lock.json"].data)
         assert again.status_code == 401, again.text
 
-        granted = await _tool(p, "methods_release_build", project_id=str(project))
-        built = await _run(c, granted, files={"archive": ("r.tar.gz", _sent(sent))})
-        assert built.status_code == 201, built.text
-        release = built.json()
+        from mycelium_core.db import tenant_session
+        from mycelium_core.services import methods as methods_svc
+
+        async with tenant_session(org_id=str(p.org), user_id=str(p.user)) as s:
+            rel = await methods_svc.build(
+                s, org_id=p.org, actor_id=p.user, project_id=project, uploaded=sent
+            )
+            await s.commit()
+        release = {
+            "id": str(rel.id),
+            "manifest_sha256": rel.manifest_sha256,
+            "version": rel.declared_version,
+        }
 
         # What it changes, read before it is proposed.
         shown = await _tool(p, "methods_diff", release_id=release["id"])
@@ -297,22 +312,40 @@ async def test_a_declined_proposal_gives_nothing() -> None:
         assert (await c.get("/methods/active", headers=p.h())).json()["release"] is None
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [b"", b"no archive", base64.b64decode("H4sIAAAAAAAAAwMAAAAAAAAAAAA=")],
-    ids=["nothing", "text", "an empty gzip"],
-)
-async def test_what_is_no_archive_is_refused_with_a_code(raw: bytes) -> None:
+async def test_source_build_and_unit_diff_end_to_end() -> None:
     async with _client() as c:
         p = await _signup(c)
-        project = await make_project(_who(p))
-        r = await c.post(
-            f"/methods/releases?project_id={project}",
+        who = _who(p)
+        project = await make_project(who, "ZeroGit")
+        note = await make_note(who, project, "Keep changes small and verified.\n")
+
+        # Bind source project and mark the note explicitly for delivery.
+        bound = await c.put("/methods/source", headers=p.h(), json={"project_id": str(project)})
+        assert bound.status_code == 200, bound.text
+        assert bound.json()["project_id"] == str(project)
+
+        marked = await c.put(
+            "/methods/source/note-role",
             headers=p.h(),
-            files={"archive": ("r.tar.gz", raw)},
+            json={"note_id": str(note), "role": "rules"},
         )
-        assert r.status_code == 422, r.text
-        assert r.json()["code"] in ("archive.unreadable", "methods.file_missing"), r.text
+        assert marked.status_code == 200, marked.text
+        assert marked.json()["notes_changed"] == 1
+
+        # Compile candidate release directly from source notes (zero tarball upload).
+        built = await c.post("/methods/build", headers=p.h())
+        assert built.status_code == 201, built.text
+        release = built.json()
+
+        # Diff returns compiled schema-4 unit text diffs alongside file diffs.
+        shown = await _tool(p, "methods_diff", release_id=release["id"])
+        assert len(shown["units"]) == 1
+        assert shown["units"][0]["change"] == "added"
+        assert "Keep changes small" in shown["units"][0]["after_text"]
+
+        # Tarball upload endpoint is retired.
+        old = await c.post(f"/methods/releases?project_id={project}", headers=p.h())
+        assert old.status_code in (404, 405), old.text
 
 
 async def test_a_wrong_lock_is_refused_by_the_export() -> None:

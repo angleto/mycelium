@@ -10,8 +10,7 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Client, MockTransport, Request, Response
-from tests_methods import Who, lock_of, make_note, make_project
-from typer.testing import CliRunner
+from tests_methods import Who, make_note, make_project
 
 from agent_harness_adapters.delivery import (
     Call,
@@ -25,10 +24,9 @@ from agent_harness_adapters.delivery import (
 from agent_harness_adapters.evaluator import Bundle
 from agent_harness_adapters.files import Touched, TouchedFile
 from agent_harness_adapters.hosts.claude_code import ClaudeCodeHost
-from mycelium_cli import methods_pack, methods_store, plugin_state
+from mycelium_cli import methods_store, plugin_state
 from mycelium_cli.cmds import doctor
 from mycelium_cli.deliverer import MethodsDeliverer
-from mycelium_cli.main import app
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _RULE_ID_RE = re.compile(r"@[0-9a-f]{8}\b")
@@ -141,84 +139,7 @@ def test_public_spec_corpus_valid_and_leak_detector_catches_planted() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Assertion 2: Generic packager rejects invalid inputs cleanly
-# ---------------------------------------------------------------------------
-
-
-def test_generic_packager_rejects_bad_inputs(tmp_path: Path) -> None:
-    lock = json.dumps({"format": 2, "project": "Studio", "files": {}}).encode()
-    commit = "a" * 40
-
-    # Invalid event name.
-    bad_ev = tmp_path / "bad_ev"
-    bad_ev.mkdir()
-    (bad_ev / "r1.md").write_text(
-        "---\nid: R-1\nname: Bad\nregister: studio\non: [not_an_event]\n---\nBody text here.\n"
-    )
-    with pytest.raises(methods_pack.PackError, match="unknown event"):
-        methods_pack.pack_directory(bad_ev, lock_bytes=lock, version="1.0.0", commit=commit)
-
-    # Malformed frontmatter.
-    bad_fm = tmp_path / "bad_fm"
-    bad_fm.mkdir()
-    (bad_fm / "r1.md").write_text("no frontmatter at all\n")
-    with pytest.raises(methods_pack.PackError, match="frontmatter"):
-        methods_pack.pack_directory(bad_fm, lock_bytes=lock, version="1.0.0", commit=commit)
-
-    # Symlink refused.
-    bad_sym = tmp_path / "bad_sym"
-    bad_sym.mkdir()
-    target = tmp_path / "outside.md"
-    target.write_text("---\nid: R-1\nname: Sym\nregister: studio\non: [started]\n---\nBody.\n")
-    (bad_sym / "r1.md").symlink_to(target)
-    with pytest.raises(methods_pack.PackError, match="symlink"):
-        methods_pack.pack_directory(bad_sym, lock_bytes=lock, version="1.0.0", commit=commit)
-
-    # Reserved bootstrap path refused.
-    bad_res = tmp_path / "bad_res"
-    (bad_res / "mycelium_cli").mkdir(parents=True)
-    (bad_res / "mycelium_cli" / "x.md").write_text(
-        "---\nid: R-1\nname: Res\nregister: studio\non: [started]\n---\nBody.\n"
-    )
-    with pytest.raises(methods_pack.PackError, match="reserved"):
-        methods_pack.pack_directory(bad_res, lock_bytes=lock, version="1.0.0", commit=commit)
-
-    # CLI pack command succeeds on valid rule.
-    good = tmp_path / "good"
-    good.mkdir()
-    (good / "sql.md").write_text(
-        "---\nid: sql-index-fk\nname: Index FKs\nregister: studio\nfacet: sql\n"
-        "on: [calls_settled]\nglob: ['**/*.sql']\n---\n"
-        "Add an explicit index for every new foreign key column.\n"
-    )
-    lock_file = tmp_path / "lock.json"
-    lock_file.write_bytes(lock)
-    out_tar = tmp_path / "release.tar.gz"
-    res = CliRunner().invoke(
-        app,
-        [
-            "--json",
-            "methods",
-            "pack",
-            str(good),
-            "--lock",
-            str(lock_file),
-            "--version",
-            "1.0.0",
-            "--commit",
-            commit,
-            "--out",
-            str(out_tar),
-        ],
-    )
-    assert res.exit_code == 0, res.output
-    assert out_tar.is_file()
-    info = json.loads(res.output)
-    assert info["units"] == 1
-
-
-# ---------------------------------------------------------------------------
-# Assertion 3: Clean-account Marco E2E (zero handbook checkout/hooks/cache)
+# Assertion 2: Clean-account Marco E2E (zero handbook checkout/hooks/cache)
 # ---------------------------------------------------------------------------
 
 
@@ -282,60 +203,43 @@ async def test_marco_clean_account_end_to_end(
         assert zero_run.outputs == ()
         zero_run.written()
 
-        # 3. Marco creates Studio project and authors a conditional SQL rule note.
+        # 3. Marco creates Studio project and authors a plain Level-0 rule note (zero git).
         project = await make_project(marco, "Studio")
         rule_text = "Add an explicit index for every new foreign key column."
         note_id = await make_note(marco, project, rule_text)
-        lock = await lock_of(marco, {"notes/sql-rule.txt": note_id}, "Studio")
-        lock_bytes = json.dumps(lock).encode("utf-8")
 
-        # Export notes via REST.
-        exported = await c.post(
-            "/methods/export",
-            params={"project_id": str(project)},
-            headers={**_headers(marco_jwt, marco.org), "Content-Type": "application/json"},
-            content=lock_bytes,
-        )
-        assert exported.status_code == 200, exported.text
-
-        # Pack generic schema-4 release archive with conditional SQL facet.
-        rules_dir = tmp_path / "marco-rules"
-        rules_dir.mkdir()
-        (rules_dir / "sql.md").write_text(
-            "---\n"
-            "id: sql-index-fk\n"
-            "name: Indexed foreign keys\n"
-            "register: studio\n"
-            "facet: sql\n"
-            "on: [calls_settled]\n"
-            "glob: ['**/*.sql']\n"
-            "---\n"
-            f"{rule_text}\n"
-        )
-        packed = methods_pack.pack_directory(
-            rules_dir,
-            lock_bytes=lock_bytes,
-            version="1.0.0",
-            commit="b" * 40,
-        )
-
-        # Upload release via POST /methods/releases.
-        built = await c.post(
-            "/methods/releases",
-            params={"project_id": str(project)},
+        bound = await c.put(
+            "/methods/source",
             headers=_headers(marco_jwt, marco.org),
-            files={"archive": ("marco.tar.gz", packed.archive_bytes, "application/gzip")},
+            json={"project_id": str(project)},
+        )
+        assert bound.status_code == 200, bound.text
+
+        marked = await c.put(
+            "/methods/source/note-role",
+            headers=_headers(marco_jwt, marco.org),
+            json={"note_id": str(note_id), "role": "rules"},
+        )
+        assert marked.status_code == 200, marked.text
+
+        # Build candidate directly from Mycelium notes (zero git, zero tarball).
+        built = await c.post(
+            "/methods/build",
+            headers=_headers(marco_jwt, marco.org),
         )
         assert built.status_code == 201, built.text
         rel = built.json()
 
-        # Review diff including server-computed context_budget!
+        # Review diff including server-computed context_budget and compiled units!
         diff_resp = await c.get(
             f"/methods/releases/{rel['id']}/diff",
             headers=_headers(marco_jwt, marco.org),
         )
         assert diff_resp.status_code == 200, diff_resp.text
-        assert diff_resp.json()["context_budget"] is not None
+        diff_body = diff_resp.json()
+        assert diff_body["context_budget"] is not None
+        assert len(diff_body["units"]) == 1
+        assert rule_text in diff_body["units"][0]["after_text"]
 
         # Activate as human.
         act_resp = await c.post(

@@ -572,6 +572,11 @@ class MessageCode(enum.StrEnum):
     METHODS_CONTEXT_CEILING_EXCEEDED = "methods.context_ceiling_exceeded"
     METHODS_DUPLICATE_SENTENCE = "methods.duplicate_sentence"
     METHODS_COMBINATIONS_UNBOUNDED = "methods.combinations_unbounded"
+    METHODS_SOURCE_NOT_SET = "methods.source_not_set"
+    METHODS_BUILD_IN_PROGRESS = "methods.build_in_progress"
+    METHODS_COMPILE_ERROR = "methods.compile_error"
+    METHODS_SOURCE_CHANGED = "methods.source_changed"
+    METHODS_NOTE_NOT_IN_SOURCE = "methods.note_not_in_source"
     WORKSPACE_PERSONAL_METHODS_ACTIVE = "workspace.personal_methods_active"
     SESSION_MESSAGE_FAILURE_WORDS = "session.message_failure_words"
     SESSION_MESSAGE_NOT_FOUND = "session.message_not_found"
@@ -786,6 +791,22 @@ class MessageCode(enum.StrEnum):
     ACT_METHODS_BUDGET_SET = "act.methods.budget_set"
     ACT_METHODS_MACHINE_REVOKE = "act.methods.machine_revoke"
     ACT_METHODS_STARTUP_TEXT_SET = "act.methods.startup_text_set"
+    ACT_METHODS_SOURCE_SET = "act.methods.source_set"
+    ACT_METHODS_SOURCE_NOTE_ROLE_SET = "act.methods.source_note_role_set"
+    ACT_ARG_METHODS_SOURCE_SET_PROJECT_ID = "act_arg.methods.source_set.project_id"
+    ACT_ARG_METHODS_SOURCE_NOTE_ROLE_SET_ROLE = "act_arg.methods.source_note_role_set.role"
+    ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_NONE = (
+        "act_value.methods.source_note_role_set.role.none"
+    )
+    ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_RULES = (
+        "act_value.methods.source_note_role_set.role.rules"
+    )
+    ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_STACK = (
+        "act_value.methods.source_note_role_set.role.stack"
+    )
+    ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_CONFIG = (
+        "act_value.methods.source_note_role_set.role.config"
+    )
     ACT_ARG_METHODS_BUDGET_SET_STARTUP_CEILING_CHARS = (
         "act_arg.methods.budget_set.startup_ceiling_chars"
     )
@@ -2524,6 +2545,19 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.METHODS_COMBINATIONS_UNBOUNDED: (
             "Reachable tag selector combinations ({count}) exceed limit of {limit}"
         ),
+        MessageCode.METHODS_SOURCE_NOT_SET: (
+            "No source project is configured for your methods yet"
+        ),
+        MessageCode.METHODS_BUILD_IN_PROGRESS: (
+            "A methods build is already running for your account; wait for it to finish"
+        ),
+        MessageCode.METHODS_COMPILE_ERROR: ("Methods compilation failed: {reason}"),
+        MessageCode.METHODS_SOURCE_CHANGED: (
+            "A note in your source project changed while compiling; try again"
+        ),
+        MessageCode.METHODS_NOTE_NOT_IN_SOURCE: (
+            "That note does not belong to your configured methods source project"
+        ),
         MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
             "A release of methods made in this workspace is active ({version}): stop it or "
             "activate one of another workspace first"
@@ -2972,6 +3006,14 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.ACT_METHODS_BUDGET_SET: "Set your methods context ceilings",
         MessageCode.ACT_METHODS_MACHINE_REVOKE: "Revoke a machine credential for your methods",
         MessageCode.ACT_METHODS_STARTUP_TEXT_SET: "Set your server startup text",
+        MessageCode.ACT_METHODS_SOURCE_SET: "Choose your methods source project",
+        MessageCode.ACT_METHODS_SOURCE_NOTE_ROLE_SET: "Set a note's delivery role for your methods",
+        MessageCode.ACT_ARG_METHODS_SOURCE_SET_PROJECT_ID: "Source project",
+        MessageCode.ACT_ARG_METHODS_SOURCE_NOTE_ROLE_SET_ROLE: "Delivery role",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_NONE: "not delivered",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_RULES: "rules",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_STACK: "stack bindings",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_CONFIG: "configuration",
         MessageCode.ACT_ARG_METHODS_BUDGET_SET_STARTUP_CEILING_CHARS: (
             "Startup context ceiling (chars)"
         ),
@@ -3999,6 +4041,16 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
             "Revocare la credenziale di una macchina per i tuoi metodi"
         ),
         MessageCode.ACT_METHODS_STARTUP_TEXT_SET: "Impostare il testo di avvio del server",
+        MessageCode.ACT_METHODS_SOURCE_SET: "Scegliere il progetto sorgente dei tuoi metodi",
+        MessageCode.ACT_METHODS_SOURCE_NOTE_ROLE_SET: (
+            "Impostare il ruolo di consegna di una nota nei tuoi metodi"
+        ),
+        MessageCode.ACT_ARG_METHODS_SOURCE_SET_PROJECT_ID: "Progetto sorgente",
+        MessageCode.ACT_ARG_METHODS_SOURCE_NOTE_ROLE_SET_ROLE: "Ruolo di consegna",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_NONE: "non consegnata",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_RULES: "regole",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_STACK: "binding stack",
+        MessageCode.ACT_VALUE_METHODS_SOURCE_NOTE_ROLE_SET_ROLE_CONFIG: "configurazione",
         MessageCode.ACT_ARG_METHODS_BUDGET_SET_STARTUP_CEILING_CHARS: (
             "Tetto del contesto di avvio (caratteri)"
         ),
@@ -4338,6 +4390,19 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.METHODS_COMBINATIONS_UNBOUNDED: (
             "Le combinazioni raggiungibili dei selettori di tag ({count}) superano il limite "
             "di {limit}"
+        ),
+        MessageCode.METHODS_SOURCE_NOT_SET: (
+            "Nessun progetto sorgente è ancora configurato per i tuoi metodi"
+        ),
+        MessageCode.METHODS_BUILD_IN_PROGRESS: (
+            "È già in corso una compilazione dei tuoi metodi; attendi che finisca"
+        ),
+        MessageCode.METHODS_COMPILE_ERROR: ("Compilazione dei metodi fallita: {reason}"),
+        MessageCode.METHODS_SOURCE_CHANGED: (
+            "Una nota nel progetto sorgente è cambiata durante la compilazione; riprova"
+        ),
+        MessageCode.METHODS_NOTE_NOT_IN_SOURCE: (
+            "Questa nota non appartiene al progetto sorgente configurato per i tuoi metodi"
         ),
         MessageCode.WORKSPACE_PERSONAL_METHODS_ACTIVE: (
             "Una release dei metodi fatta in questo spazio è attiva ({version}): va fermata, o "

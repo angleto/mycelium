@@ -144,8 +144,11 @@ from mycelium_core.models.methods import (
     MethodActivation,
     MethodBlob,
     MethodCredential,
+    MethodNoteRole,
     MethodRelease,
     MethodReleaseFile,
+    MethodSource,
+    MethodSourceNote,
 )
 from mycelium_core.models.note import (
     Note,
@@ -376,8 +379,11 @@ __all__ = [
     "MethodActivation",
     "MethodBlob",
     "MethodCredential",
+    "MethodNoteRole",
     "MethodRelease",
     "MethodReleaseFile",
+    "MethodSource",
+    "MethodSourceNote",
     "Necessity",
     "Note",
     "NoteCoactivity",
