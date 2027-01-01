@@ -98,6 +98,11 @@ def _internal(result: types.CallToolResult, caplog: pytest.LogCaptureFixture) ->
 # --- a real tool, driven to a refusal of the database by its arguments alone ---
 
 
+#: More hours than the column has digits for. It was a zero character in the
+#: title until task e4d25d5d, which refuses that before the tool runs.
+_REFUSED = {"title": _VALUE, "estimate_effort_h": 1e12}
+
+
 async def _over_http(raw: str, origin: str) -> types.CallToolResult:
     async with (
         httpx.AsyncClient(headers={"Authorization": f"Bearer {raw}"}, timeout=300) as h,
@@ -106,7 +111,7 @@ async def _over_http(raw: str, origin: str) -> types.CallToolResult:
     ):
         await session.initialize()
         return await session.call_tool(
-            "execute_tool", {"name": "create_task", "arguments": {"title": f"{_VALUE}\x00"}}
+            "execute_tool", {"name": "create_task", "arguments": _REFUSED}
         )
 
 
@@ -116,7 +121,7 @@ async def _over_stdio(raw: str, origin: str) -> types.CallToolResult:
         ClientSession(read, write) as session,
     ):
         await session.initialize()
-        return await session.call_tool("create_task", {"title": f"{_VALUE}\x00"})
+        return await session.call_tool("create_task", _REFUSED)
 
 
 @pytest.mark.parametrize("door", [_over_http, _over_stdio])
@@ -129,7 +134,7 @@ async def test_a_client_is_not_told_what_the_database_refused(
     line = _internal(result, caplog)
     # The log has what whoever runs the service needs, and no value either.
     assert _VALUE not in line
-    assert "SQLSTATE 22021" in line and "INSERT INTO" in line
+    assert "SQLSTATE 22003" in line and "INSERT INTO" in line
 
 
 async def test_the_identifier_is_the_one_of_the_request(caplog: pytest.LogCaptureFixture) -> None:
@@ -146,7 +151,7 @@ async def test_the_identifier_is_the_one_of_the_request(caplog: pytest.LogCaptur
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": {"name": "create_task", "arguments": {"title": f"{_VALUE}\x00"}},
+                "params": {"name": "create_task", "arguments": _REFUSED},
             },
         )
     result = types.CallToolResult.model_validate(response.json()["result"])

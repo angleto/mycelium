@@ -31,7 +31,6 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 
 from mycelium_api.deps import TenantCtx, tenant_ctx
-from mycelium_api.invalid_request import whole_json
 from mycelium_api.schemas import (
     TelegramLinkRequestOut,
     TelegramLinkStatusOut,
@@ -43,6 +42,7 @@ from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services import telegram_link as svc
 from mycelium_core.services.notifications_telegram import disable_pref_on_unlink
+from mycelium_core.storable_text import read_json
 from mycelium_core.telegram_client import get_telegram_api
 
 logger = logging.getLogger("mycelium.telegram")
@@ -119,11 +119,18 @@ async def webhook(
         raise HTTPException(status_code=403, detail="forbidden")
 
     try:
-        payload: dict[str, Any] = whole_json(await request.body())
+        payload: dict[str, Any]
+        payload, fault = read_json(await request.body())
     except Exception:
         # Malformed JSON: Telegram never sends this; treat as 400 so
         # any downstream proxy sees the error rather than retry.
         raise HTTPException(status_code=400, detail="invalid payload") from None
+    if fault is not None:
+        # An authentic update with a text no column holds. Refused, Telegram
+        # would deliver it again and again, and it can never be stored: dropped,
+        # and said only in the log. Not verified: that Telegram can send one.
+        logger.warning("telegram update dropped: %s", fault.value)
+        return TelegramWebhookOut(ok=True)
 
     outcome = await svc.handle_webhook_update(payload)
     if outcome.reply_text and isinstance(payload.get("message"), dict):

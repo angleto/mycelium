@@ -891,6 +891,7 @@ async def refresh_session(*, raw_refresh: str) -> TokenPair:
 
     - unknown / malformed token
     - expired
+    - the account is disabled
     - revoked (family was revoked by logout or by an earlier reuse)
     - **reuse**: the row already has ``used_at`` set. This is the
       theft signal: revoke every active sibling in the family so the
@@ -930,7 +931,10 @@ async def _rotate(session: AsyncSession, *, raw_refresh: str) -> TokenPair | Non
         await _revoke_families(session, [row.family_id])
         return None
     user = (await session.execute(select(User).where(User.id == row.user_id))).scalar_one_or_none()
-    if user is None:
+    # A disabled account was given a pair that every route then refused. The
+    # token is neither spent nor revoked: disabling is reversible, and what it
+    # leaves open must not depend on whether a page tried to renew meanwhile.
+    if user is None or not user.is_active:
         raise AuthError(MessageCode.AUTH_TOKEN_INVALID)
     # Refuse to keep a session alive for an unverified account (mirrors the
     # login path's precondition). Failed logins on the address do not touch a

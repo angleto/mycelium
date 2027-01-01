@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from mycelium_core.errors import UnprocessableError
 from mycelium_core.i18n import MessageCode
+from mycelium_core.storable_text import text_fault
 from mycelium_core.timewindow import resolve_tz, split_due
 
 
@@ -85,10 +86,8 @@ def _whole(raw: Any) -> int:
 
 
 def _word(raw: Any) -> str:
-    # The database holds no NUL and no half of a surrogate pair.
-    if not isinstance(raw, str) or "\x00" in raw:
+    if not isinstance(raw, str) or text_fault(raw) is not None:
         raise TypeError("not a word")
-    raw.encode()
     return raw
 
 

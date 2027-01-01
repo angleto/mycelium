@@ -164,10 +164,14 @@ async def test_webhook_rejects_bad_header_secret(_fake_tg: FakeTelegramApi) -> N
         assert wh.status_code == 403
 
 
-async def test_webhook_refuses_an_update_with_half_a_surrogate_pair(
-    _fake_tg: FakeTelegramApi,
+@pytest.mark.parametrize("no_text", [b"\\ud800", b"\\u0000"], ids=["half a pair", "a zero"])
+async def test_webhook_drops_an_update_with_a_string_that_is_no_text(
+    _fake_tg: FakeTelegramApi, no_text: bytes, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """As it refuses one that is not JSON: no column can hold the text."""
+    """No column can hold the text, and Telegram delivers again what is not
+    answered 2xx: a refusal would come back for ever. Seen failing on 80610c399:
+    400 for half a pair, which task b77eb11c had asked for here, and 500 for a
+    zero."""
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         wh = await c.post(
             "/telegram/webhook",
@@ -175,7 +179,24 @@ async def test_webhook_refuses_an_update_with_half_a_surrogate_pair(
                 "X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234",
                 "content-type": "application/json",
             },
-            content=b'{"update_id": 7, "message": {"chat": {"id": 1}, "text": "/start \\ud800"}}',
+            content=b'{"update_id": 7, "message": {"chat": {"id": 1}, "text": "/start %s"}}'
+            % no_text,
+        )
+    assert (wh.status_code, wh.json()) == (200, {"ok": True}), wh.text
+    assert _fake_tg.sent == []
+    assert [r.levelname for r in caplog.records if "update dropped" in r.message] == ["WARNING"]
+
+
+@pytest.mark.parametrize(
+    "body", [b"{", b"\xff\xfe\xfd", b"[" * 20_000], ids=["cut", "no text", "deep"]
+)
+async def test_webhook_refuses_what_is_not_json(_fake_tg: FakeTelegramApi, body: bytes) -> None:
+    """Telegram never sends it."""
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        wh = await c.post(
+            "/telegram/webhook",
+            headers={"X-Telegram-Bot-Api-Secret-Token": "wh-secret-1234"},
+            content=body,
         )
     assert wh.status_code == 400, wh.text
 

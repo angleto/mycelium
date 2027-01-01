@@ -61,6 +61,7 @@ from mcp.server.fastmcp.utilities.func_metadata import FuncMetadata
 from mcp.types import Tool as MCPTool
 from pydantic import ValidationError
 
+from mycelium_core.storable_text import text_fault
 from mycelium_mcp.unexpected import shielded
 
 #: The code every argument-shape refusal carries, on both levels and both
@@ -240,7 +241,13 @@ class _Metadata(FuncMetadata):
         return out
 
 
-def read_values(tool: Tool, given: Mapping[str, Any], *, types_only: bool = False) -> Values:
+def read_values(
+    tool: Tool,
+    given: Mapping[str, Any],
+    *,
+    types_only: bool = False,
+    for_another: str | None = None,
+) -> Values:
     """The values of a call to ``tool``, and which of them it does not take.
 
     Read with the model FastMCP built from the tool's signature, the one its
@@ -248,10 +255,24 @@ def read_values(tool: Tool, given: Mapping[str, Any], *, types_only: bool = Fals
     disagree. A key the model does not have is not reported here.
 
     ``types_only`` is for a tool whose function parses its own arguments: a
-    value of the right type outside a bound or a format is left to it."""
+    value of the right type outside a bound or a format is left to it. A string
+    the database cannot hold is not: the tool would take it and fail inside.
+
+    ``for_another`` names the parameter that holds another tool's arguments: the
+    strings in it are left to the check of that tool, which knows its keys."""
     schema = tool.parameters or {}
     properties = schema.get("properties", {})
     written = tool.fn_metadata.pre_parse_json(dict(given))
+    no_text = {
+        key: WrongValue(
+            expected=_type_words(properties.get(key, {}), schema),
+            given=_json_type(value),
+            optional=key not in schema.get("required", ()),
+            why=fault.value,
+        )
+        for key, value in written.items()
+        if key != for_another and (fault := text_fault(value)) is not None
+    }
     try:
         model = tool.fn_metadata.arg_model.model_validate(written)
     except ValidationError as exc:
@@ -280,7 +301,9 @@ def read_values(tool: Tool, given: Mapping[str, Any], *, types_only: bool = Fals
                 at=".".join(loc) if right_type and len(loc) > 1 else None,
                 about=published.get("description"),
             )
-        return Values(written, written, wrong, missing, frozenset(refused))
+        return Values(written, written, wrong | no_text, missing, frozenset(refused | set(no_text)))
+    if no_text:
+        return Values(written, written, no_text, (), frozenset(no_text))
     read = model.model_dump_one_level()
     return Values(written, {k: read.get(k, v) for k, v in written.items()}, {}, (), frozenset())
 
@@ -586,6 +609,7 @@ class ClosedArgsFastMCP(FastMCP):
         if tool is None:
             return None  # FastMCP's own unknown-tool error says it better
         published = [p for p in tool.parameters.get("properties", {}) if p not in injected]
+        nested = self._nested_arguments.get(name)
         return argument_error(
             arguments,
             Shape(
@@ -593,9 +617,9 @@ class ClosedArgsFastMCP(FastMCP):
                 accepted=published,
                 required=tool.parameters.get("required", ()),
                 injected=injected,
-                read=partial(read_values, tool),
+                read=partial(read_values, tool, for_another=nested.parameter if nested else None),
             ),
-            nested=self._nested_arguments.get(name),
+            nested=nested,
         )
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:

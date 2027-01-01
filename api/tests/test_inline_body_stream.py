@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from tests_helpers import seed_ai_assistant_identity
 
@@ -107,13 +108,15 @@ async def test_note_part_stream_oversize_rejected() -> None:
         assert r.json()["code"] == "body.limit_exceeded"
 
 
-async def test_note_part_stream_invalid_utf8_rejected() -> None:
+@pytest.mark.parametrize("sent", [b"\xff\xfe\x00bad", b"a\x00b"], ids=["not utf-8", "a zero"])
+async def test_note_part_stream_invalid_utf8_rejected(sent: bytes) -> None:
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://t") as c:
         h = await _signup(c)
         nid = (await c.post("/notes", headers=h, json={"kind": "text", "text": "x"})).json()["id"]
-        # raw bytes that are not valid UTF-8 (a lone 0xff / 0xfe BOM-ish pair)
-        r = await c.post(f"/notes/{nid}/parts/stream", headers=h, content=b"\xff\xfe\x00bad")
+        # A lone 0xff / 0xfe BOM-ish pair is not UTF-8; a zero is, and was
+        # answered 500 on d87ee7608, where the database refused it.
+        r = await c.post(f"/notes/{nid}/parts/stream", headers=h, content=sent)
         assert r.status_code == 400, r.text
         assert r.json()["code"] == "body.invalid_encoding"
 

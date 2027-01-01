@@ -55,17 +55,18 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.lowlevel import Server
 from mcp.server.models import InitializationOptions
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.types import Tool
+from mcp.types import PARSE_ERROR, ErrorData, JSONRPCError, Tool
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from mycelium_core import public_origin
 from mycelium_core.errors import AuthError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services import agent_tokens as agent_tokens_svc
+from mycelium_core.storable_text import TextFault, read_json
 from mycelium_mcp.arg_shape import refusal_text
 from mycelium_mcp.gateway import gateway
 from mycelium_mcp.server import (
@@ -178,6 +179,64 @@ class _NoStandaloneStream:
             )(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+class _ReadableMessage:
+    """Answer 400 to a ``POST`` whose body cannot be read as JSON, or holds half
+    of a surrogate pair anywhere, before the SDK reads it.
+
+    The SDK (mcp 1.27.1) catches ``JSONDecodeError`` and no other error of the
+    parser. Measured on 80610c399, at both doors: bytes that are not UTF-8 were
+    answered 500 with the codec's own words, and so were a message nested too
+    deep and a number of 5,000 digits, each with the parser's. Half a pair in the
+    message's ``id`` or in the name of the tool, which the SDK writes back and
+    nothing can encode, was answered 500 by the registry and by the gateway 200
+    with an empty stream.
+
+    A zero (``"\\u0000"``) goes through: JSON carries it both ways, and the tool
+    that is given one says which argument holds it (``arg_shape.read_values``),
+    which an agent can correct and a 400 would not tell it.
+
+    Inside the bearer middleware, so a caller nobody knows gets the 401 and has
+    nothing parsed. The answer has the SDK's shape for a message it cannot read,
+    the ``id`` included: there is none to repeat."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] != "POST":
+            await self.app(scope, receive, send)
+            return
+        body = await Request(scope, receive).body()
+        why: str | None = None
+        try:
+            _, fault = read_json(body)
+        except ValueError:
+            why = "the body cannot be read as JSON"
+        else:
+            if fault is TextFault.surrogate:
+                why = fault.value
+        if why is not None:
+            error = JSONRPCError(
+                jsonrpc="2.0",
+                id="server-error",
+                error=ErrorData(code=PARSE_ERROR, message=f"Parse error: {why}"),
+            )
+            await JSONResponse(error.model_dump(exclude_none=True), status_code=400)(
+                scope, receive, send
+            )
+            return
+        given = False
+
+        async def again() -> Message:
+            nonlocal given
+            if given:
+                return await receive()
+            given = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, again, send)
 
 
 class RegistryView(Server):
@@ -339,6 +398,7 @@ def make_mcp_app() -> Starlette:
 
     app.router.lifespan_context = lifespan
     # Starlette wraps the last one added outermost: bearer auth runs first.
+    app.add_middleware(_ReadableMessage)
     app.add_middleware(_NoStandaloneStream)
     app.add_middleware(_BearerAuthMiddleware)
     return app

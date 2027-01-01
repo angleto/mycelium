@@ -1463,7 +1463,7 @@ _CATALOG: dict[str, dict[MessageCode, str]] = {
         MessageCode.BODY_LIMIT_EXCEEDED: (
             "Append would exceed the maximum body size ({max_bytes} bytes)"
         ),
-        MessageCode.BODY_INVALID_ENCODING: "Request body is not valid UTF-8 text",
+        MessageCode.BODY_INVALID_ENCODING: "The body is not UTF-8 text, or has a zero character",
         MessageCode.PATCH_STALE: (
             "The document changed since you downloaded it; "
             "re-download body/raw and rebuild the diff."

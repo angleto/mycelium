@@ -19,6 +19,7 @@ from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
 from mycelium_core.services import text_patch
+from mycelium_core.storable_text import text_fault
 
 if TYPE_CHECKING:
     from mycelium_api.deps import TenantCtx
@@ -74,7 +75,8 @@ async def read_capped_text(request: Request, *, max_bytes: int) -> str:
     The body is consumed chunk by chunk and the running total is checked
     after each chunk, so an oversize payload is rejected without ever
     fully buffering it (bounded by ``max_bytes`` + one chunk). A body
-    that is not valid UTF-8 is a clean ``body.invalid_encoding`` domain
+    that is not valid UTF-8, or that holds the character zero, which no column
+    takes (500 on d87ee7608), is a clean ``body.invalid_encoding`` domain
     error rather than a 500. Mirrors ``attachments.read_capped`` for the
     inline-body path."""
     buf = bytearray()
@@ -83,6 +85,9 @@ async def read_capped_text(request: Request, *, max_bytes: int) -> str:
         if len(buf) > max_bytes:
             raise DomainError(MessageCode.BODY_LIMIT_EXCEEDED, max_bytes=str(max_bytes))
     try:
-        return buf.decode("utf-8")
+        text = buf.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise DomainError(MessageCode.BODY_INVALID_ENCODING) from exc
+    if text_fault(text) is not None:
+        raise DomainError(MessageCode.BODY_INVALID_ENCODING)
+    return text

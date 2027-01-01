@@ -49,6 +49,7 @@ import time
 import uuid
 from collections.abc import Iterator
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, update
 
@@ -633,13 +634,17 @@ async def test_authentic_body_that_is_not_json_is_400_payload_invalid() -> None:
         assert await _events(org, user, cid) == []
 
 
-async def test_an_authentic_event_with_half_a_surrogate_pair_is_400_payload_invalid() -> None:
-    """It parses, and no column can hold it. Observed 500 before task b77eb11c,
-    with no delivery row: the integrator saw a server fault and no trace."""
+@pytest.mark.parametrize("no_text", [b"\\ud800", b"\\u0000"], ids=["half a pair", "a zero"])
+async def test_an_authentic_event_with_a_string_that_is_no_text_is_400_payload_invalid(
+    no_text: bytes,
+) -> None:
+    """It parses, and no column can hold it. Observed 500 before tasks b77eb11c
+    and e4d25d5d, with no delivery row: the integrator saw a server fault and no
+    trace."""
     async with _client() as c:
         h, issuer, org, user = await _setup(c)
         cid, secret, _key = await _connector(c, h, issuer)
-        body = _event().replace(b'"evt_1"', b'"evt_1", "note": "\\ud800"', 1)
+        body = _event().replace(b'"evt_1"', b'"evt_1", "note": "%s"' % no_text, 1)
 
         with _ingress_on():
             r = await c.post(_url("stripe", cid), content=body, headers=_signed(secret, body))
