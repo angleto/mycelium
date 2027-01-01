@@ -982,6 +982,7 @@ async def get_preview(
         effective_iban=p.effective_iban,
         iban_source=p.iban_source,
         purpose=inv.purpose,
+        causali=p.causali,
         notes=inv.notes,
         is_forfettario=p.is_forfettario,
         state=inv.state,

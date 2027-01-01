@@ -9612,7 +9612,8 @@ async def set_issuer_profile(
     an existing profile, Europe/Rome on a new one of an Italian issuer
     and UTC on any other. Documents already issued keep their date.
 
-    ``tax_regime`` (e.g. "RF01", "RF19"), ``legal_reference``
+    ``tax_regime`` (a FatturaPA code, e.g. "RF01", "RF19"; any other value
+    is refused), ``legal_reference``
     (DatiRiepilogo/RiferimentoNormativo, max 100 chars), ``statutory_causali``
     (ordered <Causale> entries, each max 200 FatturaPA Latin-1 chars), and
     ``stamp_duty_wording`` (courtesy PDF virtual stamp-duty note) are left
@@ -9636,7 +9637,7 @@ async def set_issuer_profile(
                 city=city,
                 sdi_code=sdi_code,
                 timezone=timezone,
-                tax_regime=tax_regime or "RF01",
+                tax_regime="RF01" if tax_regime is None else tax_regime,
                 legal_reference=legal_reference,
                 statutory_causali=statutory_causali,
                 stamp_duty_wording=stamp_duty_wording,

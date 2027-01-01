@@ -1,6 +1,8 @@
 # ADR-0054: What may become a Causale, and where the tracciato's charset is enforced
 
-Status: Accepted (2026-08-24)
+Status: Accepted (2026-08-24), amended 2027-01-01: decision 2 rewritten and
+decision 6 added (an issuer configures its statutory wordings, a draft holds no
+copy of them, an issued document keeps its own)
 Revises: ADR-0051 (inbound payment connectors), which already argued that
 `purpose` and `notes` become `Causale` and must not be contaminated by
 labelling — and then let the Stripe mapper fill `purpose` from the provider's
@@ -8,6 +10,8 @@ customer-facing free text, which is the same contamination arriving by the
 other door.
 Relates to: ADR-0009 (invoice immutability), ADR-0053 (transmitter, not
 emitter), `core/tests/test_invoice_causale_charset.py`,
+`core/tests/test_invoice_wordings_over_time.py`,
+`core/tests/test_invoice_draft_purpose_migration.py`,
 `core/tests/test_payment_connector_mappers.py`,
 `core/tests/test_payment_connectors_service.py`.
 
@@ -57,15 +61,36 @@ statutory wording from both the XML and the PDF, silently.
 somebody chose knowing it would be the causale. The provider's own text keeps
 describing the supply where a description belongs, in the line `<Descrizione>`.
 
-**2. The statutory forfettario dicitura is additive, in the serializer.**
-`Causale` is `maxOccurs="unbounded"`, so a document carries the operator's
-causale *and* the dicitura. The create-time default stays, so every existing
-draft still serialises to exactly one element; the serializer appends only when
-the dicitura is not already present. One predicate, `is_forfettario_causale`,
-answers "is this the dicitura" for both the XML and the PDF, comparing
-normalised-and-stripped text — the two call sites disagreeing on that is how a
-document ends up carrying it twice. The courtesy PDF mirrors the serializer, so
-the legal and the courtesy document say the same thing.
+**2. The statutory wordings belong to the issuer and are added where the
+document is built.** `Causale` is `maxOccurs="unbounded"`, so a document carries
+the operator's causale *and* every statutory one. Three wordings are data on the
+issuer profile, editable from the web, REST and MCP, because a law that changes
+or a typo must not wait for a release:
+
+| Field | Where it goes | Bound | Empty means |
+|---|---|---|---|
+| `statutory_causali` | one `<Causale>` each, in order | 10 entries of 200 Latin-1 characters | the built-in wording for RF19 (D.Lgs. 117/2026), none for any other regime |
+| `legal_reference` | `DatiRiepilogo/RiferimentoNormativo` | 100 Latin-1 characters | the built-in reference for RF19, none for any other regime |
+| `stamp_duty_wording` | the courtesy PDF only | 300 characters | the built-in wording of the decree of 17 June 2014 |
+
+They are checked where they are written, after the substitutions of decision 3,
+since `€` becomes three characters.
+
+The serializer appends each statutory causale unless the document already states
+it, comparing normalised-and-stripped text, so one typed in the Causale field is
+not sent twice. `purpose` holds **only what somebody typed**, or what a
+connector's `default_purpose` says. It used to be given the statutory wording
+when a draft was created, and that copy was the defect: once the wording in
+force changed, the copy no longer matched it, read as the operator's own causale,
+and the draft stated both. Drafts of 2026 would have cited the repealed
+L. 190/2014 beside D.Lgs. 117/2026. Migration `0145` empties `purpose` on the
+drafts where it is exactly one of the two built-in wordings a release wrote
+there. A copy of a *configured* wording cannot be told from the same words typed
+by a person, so it is left: if that wording has changed since, the draft states
+both until somebody empties its Causale field.
+
+The foreign-language gloss on the courtesy PDF translates the built-in wording,
+so it is printed only beside that wording, and never beside one the issuer wrote.
 
 **3. The Latin-1 facet is enforced by normalisation at one point: `_sub`.**
 Every text node of every document passes through that helper, so a field added
@@ -91,6 +116,15 @@ and 1.2.2.3 `<CAP>` is `<1.1>` in the tracciato. Refused at the write boundary
 so the person editing the profile gets the error on that field, instead of every
 future invoice sticking in draft with a schema message pointing at nothing.
 
+**6. An issued document keeps the wordings it was issued with.** Its XML is
+frozen (ADR-0009), and the courtesy PDF and the on-screen preview read its
+causali from there, not from the profile (`document_causali`). The stamp-duty
+wording has no element in the XML, so it is recorded beside it, in
+`invoices.emitted_stamp_duty_wording`, in the same write that freezes the XML and
+at every issue, with or without stamp duty. A document that returns to draft (a
+scarto reopened, a dispatch that provably never left) loses both and follows the
+profile again; the database refuses a recorded wording with no frozen XML.
+
 ## Consequences
 
 - Transliteration widens what the system is willing to file. `Škoda Auto a.s.`
@@ -114,6 +148,18 @@ future invoice sticking in draft with a schema message pointing at nothing.
   PEC — never by reading a field the provider defined for something else.
 - Documents already transmitted are untouched: `Invoice.xml` is frozen
   (ADR-0009).
+- The courtesy PDF of an issued document prints its causali as they were filed,
+  in the tracciato's charset, and not as they were typed: a draft reads
+  "– saldo 100 €" and the same document, issued, "- saldo 100 EUR". The PDF then
+  says what SdI holds, which is what a copy is for. The notes are still printed
+  as typed.
+- A document issued under an earlier built-in wording keeps that wording and
+  loses its foreign-language gloss when its PDF is rendered again, because the
+  glosses translate the wording in force. No gloss is better than one that cites
+  another law.
+- A document issued before migration `0145` has no recorded stamp-duty wording,
+  and its PDF goes on reading the profile's. It is not filled in by the
+  migration: what it was printed with was never recorded.
 
 ## Alternatives rejected
 
@@ -136,3 +182,12 @@ One rule, one implementation site, at the boundary that owns the rule.
 overwrite `purpose`.** That trades one silent failure for another: the operator
 would type a causale and never see it. Both belong on the document, and the
 tracciato already allows both.
+
+**Keep copying the wording into `purpose` and recognise old copies when
+serialising.** The serializer would need the list of every wording an issuer has
+ever had, and would still drop a causale a person typed in the same words. With
+no copy there is nothing to recognise.
+
+**Print an issued document's causali from `purpose` and the profile.** That shows
+the text as typed, and lets the courtesy copy contradict the document filed as
+soon as the profile changes.

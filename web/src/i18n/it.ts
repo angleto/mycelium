@@ -3395,7 +3395,6 @@ export const it: Catalog = {
     regimeRF19: 'RF19 — forfettario',
     regimeRF19Hint:
       'Forfettario: le fatture sono emesse con IVA 0% + Natura N2.2 e la dicitura obbligatoria D.Lgs. 117/2026 (personalizzabile qui sotto), più il bollo virtuale da €2 oltre €77,47. Obbligatorio per una partita IVA forfettaria.',
-    statutoryWordings: 'Diciture normative in fattura',
     statutoryCausali: 'Causali normative obbligatorie (una per riga, max 200 caratteri)',
     statutoryCausaliHint:
       'Una dicitura per riga (es. riga 1 franchigia IVA, riga 2 esclusione ritenuta d’acconto): ogni riga viene emessa come elemento <Causale> separato. Lascia vuoto per il default di regime.',

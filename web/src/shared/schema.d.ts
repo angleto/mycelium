@@ -17827,6 +17827,8 @@ export interface components {
             iban_source: string | null;
             /** Purpose */
             purpose: string | null;
+            /** Causali */
+            causali: string[];
             /** Notes */
             notes: string | null;
             /** Is Forfettario */

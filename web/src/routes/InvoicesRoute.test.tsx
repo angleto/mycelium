@@ -6,6 +6,10 @@
 // that did not touch the due date sent the one the server had filled in. A
 // chosen date is said to be stated without the net days (point 8): the tests
 // on the days were seen failing on 64627585, which said nothing about them.
+//
+// And the causali the document states (docs/adr/0054, task 2f46331f): the
+// server's list, whatever the regime. Seen failing on 80610c399, where the
+// window showed the purpose alone, and only for a forfettario issuer.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
@@ -78,6 +82,8 @@ function draft(over: Record<string, unknown>) {
     stated_payment_method_code: 'MP19',
     issuer: null,
     client: null,
+    purpose: null,
+    causali: [],
     lines: [],
     totals: { taxable: '0', vat: '0', stamp_duty: '0', total: '0' },
     state: 'draft',
@@ -307,5 +313,22 @@ describe('the due date of a draft', () => {
       }),
     )
     expect(document.body.textContent).toContain(i18n.t('invoices.markedUnpaid'))
+  })
+})
+
+describe('the causali of the document', () => {
+  const shown = () =>
+    Array.from(document.querySelectorAll('.docpanel__causale'), (p) => p.textContent)
+
+  it.each([true, false])('are all shown, forfettario or not (%s)', async (is_forfettario) => {
+    const causali = ['Consulenza gennaio', 'Dicitura IVA', 'Dicitura ritenuta']
+    await open({ purpose: causali[0] }, { is_forfettario, purpose: causali[0], causali })
+    expect(shown()).toEqual(causali)
+  })
+
+  it('include the statutory wording of a draft with no purpose', async () => {
+    await open({ purpose: null }, { is_forfettario: true, causali: ['Dicitura IVA'] })
+    expect(shown()).toEqual(['Dicitura IVA'])
+    expect(labelled<HTMLInputElement>(i18n.t('invoices.causale'), 'input').value).toBe('')
   })
 })

@@ -3711,6 +3711,9 @@ class InvoicePreviewOut(BaseModel):
     # "invoice" | "client" | "issuer" | None.
     iban_source: str | None
     purpose: str | None
+    # Every causale the document states: the purpose, if it has one, and the
+    # issuer's statutory wordings. Not the notes, which are beside.
+    causali: list[str]
     notes: str | None
     is_forfettario: bool
     state: InvoiceState

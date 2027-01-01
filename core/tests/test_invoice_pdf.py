@@ -9,6 +9,8 @@ import datetime as dt
 import uuid
 from decimal import Decimal
 
+import pytest
+from _pdf_text import pdf_text
 from reportlab import rl_config
 from reportlab.lib.styles import ParagraphStyle
 
@@ -25,16 +27,17 @@ from mycelium_core.services.invoice_format import (
     FORFETTARIO_CAUSALE,
     Totals,
     _build_xml,
+    document_causali,
     is_default_bollo_dicitura,
     is_forfettario_causale,
 )
 from mycelium_core.services.invoice_pdf import (
+    _BOLLO_GLOSS,
     _FORFETTARIO_GLOSS,
     _addr,
     _altri_dati_table,
     _it_money,
     _it_unit_price,
-    _resolve_pdf_causali,
     build_pdf,
 )
 
@@ -360,20 +363,20 @@ def test_forfettario_glosses_reference_dlgs_117_2026() -> None:
         assert "190/2014" not in gloss, loc
 
 
-def test_resolve_pdf_causali_draft_uses_issuer_configured_wordings() -> None:
+def test_document_causali_draft_uses_issuer_configured_wordings() -> None:
     inv, _, _, _ = _doc()
     inv.purpose = "Consulenza"
     custom_a = "Dicitura IVA personalizzata"
     custom_b = "Dicitura ritenuta personalizzata"
     issuer = _issuer(statutory_causali=[custom_a, custom_b])
-    assert _resolve_pdf_causali(inv, issuer) == ["Consulenza", custom_a, custom_b]
+    assert document_causali(inv, issuer) == ["Consulenza", custom_a, custom_b]
     # Custom wording never triggers the built-in D.Lgs. 117/2026 gloss.
     assert not is_forfettario_causale(custom_a)
     assert not is_default_bollo_dicitura("Bollo personalizzato")
     assert is_default_bollo_dicitura(BOLLO_DICITURA)
 
 
-def test_resolve_pdf_causali_emitted_invoice_keeps_frozen_xml_wording() -> None:
+def test_document_causali_emitted_invoice_keeps_frozen_xml_wording() -> None:
     inv, client, lines, _ = _doc()
     inv.purpose = "Acconto 2026"
     inv.notes = "Nota cortesia"
@@ -390,25 +393,116 @@ def test_resolve_pdf_causali_emitted_invoice_keeps_frozen_xml_wording() -> None:
     # After emission, the issuer updates to 2027 D.Lgs. 117/2026 wordings.
     updated_issuer = _issuer(statutory_causali=[FORFETTARIO_CAUSALE])
     # Notes are stripped because build_pdf renders invoice.notes separately.
-    assert _resolve_pdf_causali(inv, updated_issuer) == ["Acconto 2026", old_wording]
+    assert document_causali(inv, updated_issuer) == ["Acconto 2026", old_wording]
 
 
-def test_build_pdf_escapes_custom_wordings_and_stamp_duty_note() -> None:
+# --- what the page says, read back from the PDF ---
+
+
+def _page(
+    issuer: IssuerProfile, *, locale: str = "it", purpose: str | None = None, emitted: bool = False
+) -> str:
+    """The text of the courtesy PDF of a document with virtual stamp duty."""
     inv, client, lines, totals = _doc()
-    client.invoice_language = "en"
-    issuer = _issuer(
-        statutory_causali=["Dicitura <custom> & test"],
-        stamp_duty_wording="Bollo <custom> & nota",
+    client.invoice_language = locale
+    inv.purpose = purpose
+    if emitted:
+        inv.xml = _build_xml(
+            inv, issuer, client, lines, "202700001", document_date=dt.date(2027, 1, 5)
+        )
+    return pdf_text(
+        build_pdf(
+            inv,
+            issuer,
+            client,
+            lines,
+            totals,
+            number="A-1",
+            is_draft=not emitted,
+            logo=None,
+            document_date=dt.date(2027, 1, 5),
+        )
     )
-    pdf = build_pdf(
-        inv,
-        issuer,
-        client,
-        lines,
-        totals,
-        number="A-1",
-        is_draft=False,
-        logo=None,
-        document_date=dt.date(2027, 1, 5),
+
+
+def test_pdf_text_reads_accents_parentheses_and_wrapped_lines() -> None:
+    # The instrument first: a reader that silently dropped these would make
+    # every absence below pass.
+    wording = "Dicitura (a) con \\ barra, qualità e perché " + "parola " * 30 + "fine"
+    page = _page(_issuer(statutory_causali=[wording]))
+    assert wording in page
+    assert "Quantità" in page and "202,00 €" in page
+    with pytest.raises(AssertionError, match="no text"):
+        pdf_text(b"%PDF-1.4 without a content stream")
+
+
+_LOCALES = ("en", "de", "fr", "es")
+
+
+@pytest.mark.parametrize("emitted", [False, True], ids=["draft", "emitted"])
+@pytest.mark.parametrize("locale", _LOCALES)
+def test_a_gloss_follows_the_built_in_wording_it_translates(locale: str, emitted: bool) -> None:
+    page = _page(_issuer(), locale=locale, emitted=emitted)
+    assert page.count(FORFETTARIO_CAUSALE) == 1
+    assert page.count(f"({_FORFETTARIO_GLOSS[locale]})") == 1
+    assert page.count(BOLLO_DICITURA) == 1
+    assert page.count(f"({_BOLLO_GLOSS[locale]})") == 1
+
+
+@pytest.mark.parametrize("emitted", [False, True], ids=["draft", "emitted"])
+@pytest.mark.parametrize("locale", _LOCALES)
+def test_a_custom_causale_has_no_gloss(locale: str, emitted: bool) -> None:
+    # Only the causale is custom, so the stamp-duty gloss must still print:
+    # that is what shows the two are gated one by one.
+    page = _page(
+        _issuer(statutory_causali=["Dicitura propria"]),
+        locale=locale,
+        purpose="Consulenza",
+        emitted=emitted,
     )
-    assert pdf[:4] == b"%PDF" and len(pdf) > 1000
+    assert page.count("Dicitura propria") == 1
+    assert _FORFETTARIO_GLOSS[locale] not in page
+    assert "117/2026" not in page
+    assert page.count(f"({_BOLLO_GLOSS[locale]})") == 1
+
+
+@pytest.mark.parametrize("emitted", [False, True], ids=["draft", "emitted"])
+@pytest.mark.parametrize("locale", _LOCALES)
+def test_a_custom_stamp_duty_wording_is_printed_without_a_gloss(locale: str, emitted: bool) -> None:
+    page = _page(_issuer(stamp_duty_wording="Bollo proprio"), locale=locale, emitted=emitted)
+    assert page.count("Bollo proprio") == 1
+    assert BOLLO_DICITURA not in page
+    assert _BOLLO_GLOSS[locale] not in page
+    assert page.count(f"({_FORFETTARIO_GLOSS[locale]})") == 1
+
+
+@pytest.mark.parametrize("emitted", [False, True], ids=["draft", "emitted"])
+def test_markup_in_a_wording_is_printed_and_not_interpreted(emitted: bool) -> None:
+    # ReportLab reads a paragraph as markup and drops a tag it does not know,
+    # so an unescaped wording loses words without an error.
+    page = _page(
+        _issuer(
+            statutory_causali=["Dicitura <custom> & test"],
+            stamp_duty_wording="Bollo <custom> & nota",
+        ),
+        locale="en",
+        emitted=emitted,
+    )
+    assert "Dicitura <custom> & test" in page
+    assert "Bollo <custom> & nota" in page
+
+
+def test_an_emitted_document_keeps_the_stamp_duty_wording_it_was_issued_with() -> None:
+    inv, client, lines, totals = _doc()
+    issued_by = _issuer(statutory_causali=["Causale A"], stamp_duty_wording="Bollo A")
+    on = dt.date(2027, 1, 5)
+    inv.xml = _build_xml(inv, issued_by, client, lines, "202700001", document_date=on)
+    inv.emitted_stamp_duty_wording = "Bollo A"
+    edited = _issuer(statutory_causali=["Causale B"], stamp_duty_wording="Bollo B")
+    page = pdf_text(build_pdf(inv, edited, client, lines, totals, document_date=on))
+    assert "Causale A" in page and "Bollo A" in page
+    assert "Causale B" not in page and "Bollo B" not in page
+    # Issued before the wording was recorded: the profile's is all there is.
+    inv.emitted_stamp_duty_wording = None
+    older = pdf_text(build_pdf(inv, edited, client, lines, totals, document_date=on))
+    assert "Bollo B" in older

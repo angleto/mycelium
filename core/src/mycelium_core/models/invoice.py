@@ -89,6 +89,32 @@ class BuyerVerdict(enum.StrEnum):
     deemed_accepted = "deemed_accepted"  # DT timeout
 
 
+class TaxRegime(enum.StrEnum):
+    """FatturaPA ``RegimeFiscaleType``, as the schema lists it: there is no
+    RF03. The column stays a varchar, because a new regime arrives with a new
+    schema and a PostgreSQL enum would ask a migration for it as well."""
+
+    RF01 = "RF01"
+    RF02 = "RF02"
+    RF04 = "RF04"
+    RF05 = "RF05"
+    RF06 = "RF06"
+    RF07 = "RF07"
+    RF08 = "RF08"
+    RF09 = "RF09"
+    RF10 = "RF10"
+    RF11 = "RF11"
+    RF12 = "RF12"
+    RF13 = "RF13"
+    RF14 = "RF14"
+    RF15 = "RF15"
+    RF16 = "RF16"
+    RF17 = "RF17"
+    RF18 = "RF18"
+    RF19 = "RF19"
+    RF20 = "RF20"
+
+
 class PaymentStatus(enum.StrEnum):
     unpaid = "unpaid"
     paid = "paid"
@@ -291,6 +317,15 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
             " AND (stated_payment_method_code IS NULL OR document_date IS NOT NULL)",
             name="stated_payment_codes_when_issued",
         ),
+        CheckConstraint(
+            "emitted_stamp_duty_wording IS NULL OR btrim(emitted_stamp_duty_wording) <> ''",
+            name="emitted_stamp_duty_wording_nonblank",
+        ),
+        # Recorded with the frozen XML and dropped with it.
+        CheckConstraint(
+            "emitted_stamp_duty_wording IS NULL OR xml IS NOT NULL",
+            name="emitted_stamp_duty_wording_with_xml",
+        ),
     )
 
     #: The emitted ``<Numero>`` verbatim, when the document's identity comes
@@ -337,6 +372,9 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         server_default="draft",
     )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="EUR")
+    #: The causale somebody chose for this document, and nothing else: the
+    #: issuer's statutory wordings are added where the document is built
+    #: (``invoice_format.document_causali``), never copied here (docs/adr/0054).
     purpose: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Empty on a draft never issued, the document would carry its client's or
@@ -426,6 +464,12 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         server_default="out_of_coverage",
     )
     xml: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The stamp-duty wording in force when ``xml`` was frozen. The XML has no
+    #: element for it, so this is what keeps the courtesy PDF of an issued
+    #: document from following the profile. Recorded at every issue, with or
+    #: without stamp duty, so that NULL beside an XML means one thing: issued
+    #: before migration 0145, when nothing recorded it.
+    emitted_stamp_duty_wording: Mapped[str | None] = mapped_column(String(300), nullable=True)
     issued_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

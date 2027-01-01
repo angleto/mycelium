@@ -10,16 +10,15 @@ the year it was drafted in.
 
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import re
 import uuid
-import zlib
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 
 import httpx
 import pytest
+from _pdf_text import pdf_text
 from sqlalchemy import select
 
 from mycelium_core.db import admin_session, tenant_session
@@ -135,7 +134,7 @@ class Desk:
             _, pdf = await inv.render_pdf(
                 s, org_id=self.org, actor_id=self.user, invoice_id=invoice_id, clock=at(now)
             )
-        return _pdf_text(pdf)
+        return pdf_text(pdf)
 
     async def credit(self, parent: uuid.UUID, now: dt.datetime) -> uuid.UUID:
         async with tenant_session(str(self.org), str(self.user)) as s:
@@ -152,18 +151,6 @@ class Desk:
         async with tenant_session(str(self.org), str(self.user)) as s:
             rows = (await s.execute(select(InvoiceCounter))).scalars().all()
             return {c.year: c.last_number for c in rows}
-
-
-def _pdf_text(pdf: bytes) -> str:
-    """The text drawn on the pages: every content stream, decoded."""
-    out = b""
-    for raw in re.findall(rb"stream\r?\n(.*?)endstream", pdf, re.S):
-        body = raw.strip()
-        if body.endswith(b"~>"):
-            out += zlib.decompress(base64.a85decode(body.removesuffix(b"~>")))
-    text = out.decode("latin-1")
-    assert " Tj" in text  # the decoding found drawn text, so an absence means something
-    return text
 
 
 def data_of(xml: str | None) -> str:

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
 from tests_helpers import stdio_agent
 
 from mycelium_core.db import admin_session, tenant_session
+from mycelium_core.errors import DomainError
 from mycelium_core.services.auth import signup
 from mycelium_core.services.taxonomy import ClientInput, create_client
 from mycelium_mcp.server import (
@@ -155,3 +157,24 @@ async def test_mcp_issuer_statutory_wordings_round_trip() -> None:
     assert cleared["effective_statutory_causali"] == [FORFETTARIO_CAUSALE]
     assert cleared["effective_legal_reference"] == FORFETTARIO_RIFERIMENTO_NORMATIVO
     assert cleared["effective_stamp_duty_wording"] == BOLLO_DICITURA
+
+    # A regime outside the schema's list is refused, on the profile that exists
+    # and on a first one, where an empty string used to become RF01.
+    for regime in ("", "rf19", "RF19 ", "RF99", "garbage"):
+        with pytest.raises(DomainError) as refused:
+            await set_issuer_profile(**base, tax_regime=regime)
+        assert "tax_regime" in str(refused.value)
+    assert (await list_issuer_profiles(token=token, org_id=org))[0]["tax_regime"] == "RF19"
+    async with admin_session() as s:
+        fresh = await signup(
+            s,
+            email=f"{uuid.uuid4().hex[:10]}@example.test",
+            password="pw-strong-123",
+            org_name="MCP-REGIME",
+        )
+    await stdio_agent(fresh.token, str(fresh.org_id))
+    first = {**base, "token": fresh.token, "org_id": str(fresh.org_id)}
+    with pytest.raises(DomainError):
+        await set_issuer_profile(**first, tax_regime="")
+    assert await list_issuer_profiles(token=fresh.token, org_id=str(fresh.org_id)) == []
+    assert (await set_issuer_profile(**first))["tax_regime"] == "RF01"

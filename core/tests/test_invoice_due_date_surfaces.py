@@ -45,14 +45,14 @@ Said = tuple[dt.date | None, dt.date | None, bool, int | None]
 async def said(desk: Desk, invoice_id: uuid.UUID, now: dt.datetime) -> Said:
     xml = await desk.xml(invoice_id, now)
     preview = await desk.preview(invoice_id, now)
-    drawn = re.findall(r"\((.*?)\) Tj", await desk.pdf_text(invoice_id, now))
+    page = await desk.pdf_text(invoice_id, now)
     row = await desk.read(invoice_id)
     assert validate_fatturapa(xml) == []
     due = preview.payment_due_date
     assert due_in(xml) == (due.isoformat() if due else None)
-    assert due is None or due.isoformat() in drawn
+    assert due is None or due.isoformat() in page
     in_xml = re.findall(r"<GiorniTerminiPagamento>(.*?)<", xml)
-    in_pdf = [drawn[drawn.index(PDF_DAYS) + 1]] if PDF_DAYS in drawn else []
+    in_pdf = re.findall(rf"{re.escape(PDF_DAYS)} (\S+)", page)
     assert in_xml == in_pdf
     if "<DatiPagamento>" in xml:
         stated = preview.stated_terms_days

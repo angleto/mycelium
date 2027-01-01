@@ -29,6 +29,7 @@ from mycelium_core.models.invoice import (
     InvoiceLine,
     InvoiceLineAltriDati,
     IssuerProfile,
+    TaxRegime,
 )
 from mycelium_core.sdi_channel import IntermediaryIdentity
 from mycelium_core.services.payment_methods import (
@@ -233,10 +234,45 @@ def extract_emitted_causali(xml: str | None) -> list[str] | None:
     ]
 
 
+def document_causali(invoice: Invoice, issuer: IssuerProfile | None) -> list[str]:
+    """The causali a document states, without its notes: what the courtesy PDF
+    and the on-screen preview show.
+
+    An issued document answers from its frozen XML, so what is shown is what was
+    filed: in the FatturaPA charset (``fatturapa_text``), not as it was typed,
+    and whatever the profile says since. The notes are taken out because the
+    serializer sends them as further ``<Causale>`` elements and a reader shows
+    them on their own. A draft answers what ``_build_xml`` would emit, in the
+    words as typed.
+    """
+    emitted = extract_emitted_causali(invoice.xml)
+    if emitted is not None:
+        if invoice.notes:
+            norm_notes = fatturapa_text(invoice.notes)
+            note_chunks = [norm_notes[i : i + 200] for i in range(0, len(norm_notes), 200)]
+            if note_chunks:
+                n = len(note_chunks)
+                offset = (
+                    1
+                    if emitted
+                    and invoice.purpose
+                    and emitted[0] == fatturapa_text(invoice.purpose)[:200]
+                    else 0
+                )
+                if emitted[offset : offset + n] == note_chunks:
+                    return emitted[:offset] + emitted[offset + n :]
+        return emitted
+    causali = [invoice.purpose] if invoice.purpose else []
+    for statutory in effective_statutory_causali(issuer):
+        if not has_causale(causali, statutory):
+            causali.append(statutory)
+    return causali
+
+
 def _is_forfettario(issuer: IssuerProfile | None) -> bool:
-    """Forfettario is regime RF19. Drives the line/purpose/stamp_duty
-    defaults; every effect is overridable by an explicit caller value."""
-    return issuer is not None and issuer.tax_regime == "RF19"
+    """Forfettario is regime RF19. Drives the line and stamp_duty defaults
+    and the statutory wordings; a caller's or the issuer's own value wins."""
+    return issuer is not None and issuer.tax_regime == TaxRegime.RF19
 
 
 def _bollo_for(issuer: IssuerProfile | None, taxable: Decimal) -> Decimal:
@@ -844,6 +880,7 @@ __all__ = [
     "_resolve_line_tax",
     "_riepilogo_groups",
     "_sub",
+    "document_causali",
     "effective_legal_reference",
     "effective_stamp_duty_wording",
     "effective_statutory_causali",

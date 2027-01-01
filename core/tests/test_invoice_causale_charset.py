@@ -174,10 +174,9 @@ def test_normalisation_is_idempotent() -> None:
 
 
 def test_forfettario_invoice_carrying_the_dicitura_emits_exactly_one_causale() -> None:
-    """NON-REGRESSION. This is the shape of every forfettario document already
-    transmitted: create_draft put the dicitura in ``purpose``, and the emitted
-    XML must stay byte-identical to what it was before the causale became
-    additive."""
+    """NON-REGRESSION. An operator may type the dicitura in the Causale field,
+    and until migration 0145 creating a draft put it there: either way the
+    document states it once."""
     xml = _xml(regime="RF19", purpose=FORFETTARIO_CAUSALE)
     assert _causali(xml) == [FORFETTARIO_CAUSALE]
     assert validate_fatturapa(xml) == []

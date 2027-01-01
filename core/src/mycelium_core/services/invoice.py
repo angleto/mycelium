@@ -55,6 +55,7 @@ from mycelium_core.models.invoice import (
     PaymentStatus,
     SdiStatus,
     SdiTransmissionCounter,
+    TaxRegime,
 )
 from mycelium_core.models.membership import Role
 from mycelium_core.models.sdi_notification import InvoiceNotification
@@ -80,7 +81,8 @@ from mycelium_core.services.invoice_format import (
     _effective_iban,
     _is_forfettario,
     _resolve_line_tax,
-    effective_statutory_causali,
+    document_causali,
+    effective_stamp_duty_wording,
     emitted_numero,
     fatturapa_text,
     is_basic_latin,
@@ -245,7 +247,7 @@ async def create_issuer_profile(
     legal_name: str | None = None,
     vat_number: str | None = None,
     tax_code: str | None = None,
-    tax_regime: str = "RF01",
+    tax_regime: str = TaxRegime.RF01,
     country_code: str = "IT",
     address: str = "",
     civic_number: str | None = None,
@@ -308,6 +310,7 @@ async def create_issuer_profile(
     default_payment_conditions_code = validate_condizioni(default_payment_conditions_code)
     default_payment_method_code = validate_modalita(default_payment_method_code)
     default_payment_terms_days = validate_terms_days(default_payment_terms_days)
+    tax_regime = validate_tax_regime(tax_regime)
     postal_code = validate_issuer_cap(postal_code) or ""
     legal_reference = validate_legal_reference(legal_reference)
     validated_statutory_causali = validate_statutory_causali(statutory_causali)
@@ -392,6 +395,10 @@ async def update_issuer_profile(
     if "default_payment_terms_days" in values:
         values["default_payment_terms_days"] = validate_terms_days(
             values["default_payment_terms_days"]  # type: ignore[arg-type]
+        )
+    if "tax_regime" in values:
+        values["tax_regime"] = validate_tax_regime(
+            values["tax_regime"]  # type: ignore[arg-type]
         )
     if "postal_code" in values:
         values["postal_code"] = validate_issuer_cap(
@@ -1077,19 +1084,15 @@ async def create_draft(
             if cp is not None
             else "A"
         )
-    # Default purpose from the issuer's active statutory causali when the
-    # caller gave none (defaults to D.Lgs. 117/2026 for RF19; an explicit
-    # purpose is always honoured and coexists additively with statutory entries).
+    # Left empty when the caller gave none. The issuer's statutory causali are
+    # not copied here: a copy outlives the wording it was taken from, and the
+    # document then carries the old one beside the new (docs/adr/0054).
     purpose = validate_purpose(purpose)
     # Validated before anything is written, so a provider number SdI
     # would refuse never reaches a row: the alternative is discovering it
     # at the gate, after the counterpart has been resolved and the client
     # created.
     number_label = validate_number_label(number_label)
-    if purpose is None:
-        statutory = effective_statutory_causali(issuer)
-        if statutory:
-            purpose = statutory[0]
     inv = Invoice(
         org_id=org_id,
         client_tag_id=client_tag_id,
@@ -1590,6 +1593,23 @@ def validate_statutory_causali(values: Sequence[str] | None) -> list[str] | None
                 ),
             )
     return cleaned
+
+
+def validate_tax_regime(value: str | None) -> str:
+    """``RegimeFiscale`` against the schema's own list, where it is written.
+
+    Refused, never corrected: a regime decides the VAT, the stamp duty and the
+    statutory wordings of every document of the issuer, so "rf19" stored as
+    given was an issuer that silently had none of them, and one guessed from a
+    malformed code would be a fiscal statement nobody made.
+    """
+    try:
+        return TaxRegime(value or "").value
+    except ValueError:
+        raise DomainError(
+            MessageCode.INVOICE_INVALID,
+            detail=f"tax_regime '{str(value or '')[:24]}': one of {', '.join(TaxRegime)}",
+        ) from None
 
 
 def validate_legal_reference(value: str | None) -> str | None:
@@ -2503,6 +2523,7 @@ async def _record_dispatch_failure(
     if _dispatch_definitely_not_filed(exc) and not retrying:
         inv.state = InvoiceState.draft
         inv.xml = None
+        inv.emitted_stamp_duty_wording = None
         inv.sdi_dispatch_started_at = None
         action = "transmit_failed"
     else:
@@ -2705,6 +2726,8 @@ async def transmit(
         if xsd_errors:
             raise DomainError(MessageCode.INVOICE_INVALID, detail="; ".join(xsd_errors[:5]))
         inv.xml = xml
+        # The one statutory wording the XML does not carry, recorded with it.
+        inv.emitted_stamp_duty_wording = effective_stamp_duty_wording(fiscal)
     number = inv.number
     inv.state = InvoiceState.transmitted
     inv.sdi_dispatch_started_at = dt.datetime.now(tz=dt.UTC)
@@ -2828,6 +2851,7 @@ async def reopen_rejected(
     )
     inv.state = InvoiceState.draft
     inv.xml = None
+    inv.emitted_stamp_duty_wording = None
     inv.identificativo_sdi = None
     inv.sdi_status = SdiStatus.none
     # Not under AdE conservation until it actually transits SdI on the re-send.
@@ -3591,6 +3615,8 @@ class InvoicePreview:
     effective_iban: str | None
     iban_source: str | None
     is_forfettario: bool
+    # The causali it states, statutory ones included, without its notes.
+    causali: list[str]
     number: str
     # The date the document carries, or would carry if it were issued now.
     document_date: dt.date
@@ -3683,6 +3709,7 @@ async def _gather_preview(
         effective_iban=iban,
         iban_source=src,
         is_forfettario=_is_forfettario(issuer),
+        causali=document_causali(inv, issuer),
         # ``<sezionale>-<counter>`` (e.g. ``EXAMPLE-2``). The hyphen
         # separator is mirrored verbatim into FatturaPA ``<Numero>`` and
         # the PDF header so a human reader can tell where the per-

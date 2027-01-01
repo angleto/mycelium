@@ -54,11 +54,8 @@ from mycelium_core.services.invoice_format import (
     _line_total,
     _q2,
     _q4,
+    document_causali,
     effective_stamp_duty_wording,
-    effective_statutory_causali,
-    extract_emitted_causali,
-    fatturapa_text,
-    has_causale,
     is_default_bollo_dicitura,
     is_forfettario_causale,
 )
@@ -288,41 +285,6 @@ _BOLLO_GLOSS: dict[str, str] = {
         "Decreto MEF de 17 junio 2014, art. 6"
     ),
 }
-
-
-def _resolve_pdf_causali(invoice: Invoice, issuer: IssuerProfile | None) -> list[str]:
-    """Causale lines to print on the courtesy PDF.
-
-    For an already-emitted invoice carrying frozen ``invoice.xml``, read the
-    emitted ``<Causale>`` elements verbatim (stripping the ``invoice.notes``
-    chunks that the XML serializer appends and ``build_pdf`` renders in their
-    own block below), so updating the issuer profile never rewrites the wording
-    of a document issued earlier. For drafts (no XML yet), mirror
-    ``invoice_format._build_xml`` by appending every effective statutory
-    causale that is not already present.
-    """
-    emitted = extract_emitted_causali(invoice.xml)
-    if emitted is not None:
-        if invoice.notes:
-            norm_notes = fatturapa_text(invoice.notes)
-            note_chunks = [norm_notes[i : i + 200] for i in range(0, len(norm_notes), 200)]
-            if note_chunks:
-                n = len(note_chunks)
-                offset = (
-                    1
-                    if emitted
-                    and invoice.purpose
-                    and emitted[0] == fatturapa_text(invoice.purpose)[:200]
-                    else 0
-                )
-                if emitted[offset : offset + n] == note_chunks:
-                    return emitted[:offset] + emitted[offset + n :]
-        return emitted
-    causali = [invoice.purpose] if invoice.purpose else []
-    for statutory in effective_statutory_causali(issuer):
-        if not has_causale(causali, statutory):
-            causali.append(statutory)
-    return causali
 
 
 def _locale(client: ClientProfile | None) -> str:
@@ -953,17 +915,18 @@ def build_pdf(
     # legally. When locale == "it" no gloss is printed. A gloss is only
     # attached when the wording matches the built-in default verbatim, so a
     # custom wording configured by the issuer never gets a contradictory gloss.
-    # For emitted invoices, _resolve_pdf_causali reads the frozen XML so later
-    # profile edits never alter an already-emitted document's PDF wording.
-    causali = _resolve_pdf_causali(invoice, issuer)
-    for causale in causali:
+    # An issued document prints the wordings it was issued with: its causali
+    # from the frozen XML, its stamp-duty wording from the column recorded with
+    # it. The profile is read for a draft, and for the stamp-duty wording of a
+    # document issued before that column existed.
+    for causale in document_causali(invoice, issuer):
         flow.append(Paragraph(escape(causale), small))
         if loc != "it" and is_forfettario_causale(causale):
             gloss = _FORFETTARIO_GLOSS.get(loc)
             if gloss:
                 flow.append(Paragraph(f"<i>({escape(gloss)})</i>", small))
     if totals.stamp_duty and totals.stamp_duty > 0:
-        bollo_text = effective_stamp_duty_wording(issuer)
+        bollo_text = invoice.emitted_stamp_duty_wording or effective_stamp_duty_wording(issuer)
         flow.append(Spacer(1, 1 * mm))
         flow.append(Paragraph(escape(bollo_text), small))
         if loc != "it" and is_default_bollo_dicitura(bollo_text):

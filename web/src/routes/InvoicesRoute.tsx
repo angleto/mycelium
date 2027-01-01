@@ -1732,9 +1732,11 @@ export function InvoicesRoute() {
                   </div>
                 </div>
               </div>
-              {preview.is_forfettario && preview.purpose && (
-                <p className="hint docpanel__causale">{preview.purpose}</p>
-              )}
+              {preview.causali.map((causale, idx) => (
+                <p className="hint docpanel__causale" key={idx}>
+                  {causale}
+                </p>
+              ))}
               {notifs.length > 0 && (
                 <div className="sdi-timeline">
                   <div className="muted">{t('invoices.sdi.timeline')}</div>

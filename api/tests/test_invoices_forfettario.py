@@ -2,8 +2,8 @@
 
 Mirrors the two real reference invoices the product owner provided
 (IT01112223334_UQ6IZ.xml pre-send / _X3RtZ.xml signed): a forfettario
-issuer emits 0%-IVA + Natura N2.2 lines, the mandatory L.190/2014
-purpose, virtual stamp duty (DatiBollo / BolloVirtuale SI) of EUR 2.00
+issuer emits 0%-IVA + Natura N2.2 lines, the mandatory statutory
+causale, virtual stamp duty (DatiBollo / BolloVirtuale SI) of EUR 2.00
 when the taxable reaches the legal threshold, and
 ImportoTotaleDocumento = taxable + stamp_duty. Also covers IBAN precedence
 (invoice > client > issuer), the live XML/PDF/JSON previews of a draft
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import uuid
 
+from _pdf_text import pdf_text
 from httpx import ASGITransport, AsyncClient
 
 from mycelium_api.main import app
@@ -93,7 +94,8 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
             )
         ).json()
 
-        # No purpose passed -> defaulted to the L.190/2014 string.
+        # No purpose passed -> none stored: the statutory wording is added
+        # where the document is built, so a draft never holds a copy of it.
         inv = (
             await c.post(
                 "/invoices",
@@ -103,7 +105,7 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
                 json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
-        assert inv["purpose"] == _FORFETTARIO_CAUSALE
+        assert inv["purpose"] is None
         assert inv["issuer_profile_id"] == prof["id"]
         # IBAN precedence: only issuer.default_iban set -> invoice gets it.
         assert inv["payment_iban"] == "IT60X0542811101000000123456"
@@ -156,10 +158,13 @@ async def test_forfettario_draft_lines_causale_bollo_and_xml_preview() -> None:
         assert pdf.status_code == 200
         assert pdf.headers["content-type"] == "application/pdf"
         assert pdf.content[:4] == b"%PDF"
+        assert pdf_text(pdf.content).count(_FORFETTARIO_CAUSALE) == 1
 
         # JSON preview exposes the SdI address + effective IBAN + regime.
         prev = (await c.get(f"/invoices/{inv['id']}/preview", headers=h)).json()
         assert prev["is_forfettario"] is True
+        assert prev["purpose"] is None
+        assert prev["causali"] == [_FORFETTARIO_CAUSALE]
         assert prev["client"]["sdi_code"] == "WXYZ123"
         assert prev["client"]["pec"] is None
         assert prev["effective_iban"] == "IT60X0542811101000000123456"
@@ -479,7 +484,7 @@ async def test_issuer_statutory_wordings_configurable_and_immutable_after_emit()
                 json={"client_tag_id": client["id"], "series": "A"},
             )
         ).json()
-        assert inv["purpose"] == wording_iva
+        assert inv["purpose"] is None
         await c.post(
             f"/invoices/{inv['id']}/lines",
             headers=h,
@@ -503,21 +508,28 @@ async def test_issuer_statutory_wordings_configurable_and_immutable_after_emit()
             json={"expected_version": ver},
         )
         assert tx.status_code == 200
+        sent_xml = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
+        sent_page = pdf_text((await c.get(f"/invoices/{inv['id']}/pdf", headers=h)).content)
+        for wording in (wording_iva, wording_ritenuta, custom_bollo):
+            assert sent_page.count(wording) == 1
 
-        # Updating the profile later must NOT alter the transmitted invoice's XML or PDF response.
+        # Updating all three wordings later alters neither the XML nor the page.
         updated_wording = "Nuova dicitura normativa successiva"
         upd = await c.patch(
             f"/issuer-profiles/{prof['id']}",
             headers=h,
-            json={"statutory_causali": [updated_wording]},
+            json={
+                "statutory_causali": [updated_wording],
+                "legal_reference": "Riferimento successivo",
+                "stamp_duty_wording": "Bollo successivo",
+            },
         )
         assert upd.status_code == 200
         frozen_xml = (await c.get(f"/invoices/{inv['id']}/xml", headers=h)).json()["xml"]
-        assert wording_iva in frozen_xml
-        assert wording_ritenuta in frozen_xml
-        assert updated_wording not in frozen_xml
+        assert frozen_xml == sent_xml
         pdf_resp = await c.get(f"/invoices/{inv['id']}/pdf", headers=h)
-        assert pdf_resp.status_code == 200 and pdf_resp.content[:4] == b"%PDF"
+        assert pdf_resp.status_code == 200
+        assert pdf_text(pdf_resp.content) == sent_page
 
         # Validation rejects entries exceeding FatturaPA Latin-1 length after EUR expansion.
         bad = await c.patch(
@@ -538,6 +550,21 @@ async def test_issuer_statutory_wordings_configurable_and_immutable_after_emit()
             json={"legal_reference": "a" * 101},
         )
         assert bad_ref.status_code == 422
+
+        # A regime outside the schema's list is refused on both verbs, and the
+        # refusal leaves the profile as it was.
+        for regime in ("", "rf19", "RF99", "garbage"):
+            on_update = await c.patch(
+                f"/issuer-profiles/{prof['id']}", headers=h, json={"tax_regime": regime}
+            )
+            on_create = await c.post(
+                "/issuer-profiles",
+                headers=h,
+                json={"label": "X", "legal_name": "X", "tax_regime": regime},
+            )
+            assert {on_update.status_code, on_create.status_code} <= {400, 422}, regime
+        listed = (await c.get("/issuer-profiles", headers=h)).json()
+        assert [p["tax_regime"] for p in listed] == ["RF19"]
 
         # Clearing overrides restores built-in D.Lgs. 117/2026 defaults.
         cleared = (
