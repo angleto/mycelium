@@ -78,16 +78,29 @@ since `€` becomes three characters.
 
 The serializer appends each statutory causale unless the document already states
 it, comparing normalised-and-stripped text, so one typed in the Causale field is
-not sent twice. `purpose` holds **only what somebody typed**, or what a
-connector's `default_purpose` says. It used to be given the statutory wording
-when a draft was created, and that copy was the defect: once the wording in
-force changed, the copy no longer matched it, read as the operator's own causale,
-and the draft stated both. Drafts of 2026 would have cited the repealed
-L. 190/2014 beside D.Lgs. 117/2026. Migration `0145` empties `purpose` on the
-drafts where it is exactly one of the two built-in wordings a release wrote
-there. A copy of a *configured* wording cannot be told from the same words typed
-by a person, so it is left: if that wording has changed since, the draft states
-both until somebody empties its Causale field.
+not sent twice. What is written in `purpose` is what somebody typed, or what a
+connector's `default_purpose` says. Releases up to 2.9.0 also copied the first
+statutory wording there when a draft was created, and that copy was the defect:
+once the wording in force changed, the copy no longer matched it, read as the
+operator's own causale, and the draft stated both. Drafts of 2026 would have
+cited the repealed L. 190/2014 beside D.Lgs. 117/2026.
+
+A copy is recognised when `purpose` is, byte for byte, one of the two built-in
+wordings (L. 190/2014, D.Lgs. 117/2026) or the first one its issuer has
+configured. It is removed from drafts, and only from drafts:
+
+- migration `0145` empties it on the documents that are drafts when it runs;
+- a document issued with a copy loses it when it returns to draft, a scarto
+  reopened or a dispatch that provably never left, in the same write that drops
+  its XML (`_return_to_draft`). Until then it keeps the copy, a rejected document
+  included, because `purpose` is what tells the causali of a frozen XML from its
+  notes: without it the notes would be printed twice.
+
+A person may have typed the configured wording themselves. Removing it loses
+nothing then either: the document states that wording with or without the copy,
+and an edit of the profile is meant to replace it. What is not recognised is a
+copy of a configured wording the issuer has replaced since. It reads as typed
+text, and the draft states both until somebody empties its Causale field.
 
 The foreign-language gloss on the courtesy PDF translates the built-in wording,
 so it is printed only beside that wording, and never beside one the issuer wrote.
@@ -125,6 +138,17 @@ at every issue, with or without stamp duty. A document that returns to draft (a
 scarto reopened, a dispatch that provably never left) loses both and follows the
 profile again; the database refuses a recorded wording with no frozen XML.
 
+Documents issued before the column existed have it from migration `0145`, which
+records on every one that has an XML the wording its PDF printed at that moment:
+the one of its issuer's profile, or the built-in one. It is the last moment at
+which it is known, since each later edit of a profile would erase it.
+
+The database does not refuse the opposite, an XML with no recorded wording. The
+release before may serve on this schema during a rollout or after a rollback
+(ADR-0058), it does not know the column, and a check in that direction would stop
+it from issuing anything. A document it issues then is the only one whose PDF
+still reads the profile for this wording.
+
 ## Consequences
 
 - Transliteration widens what the system is willing to file. `Škoda Auto a.s.`
@@ -157,9 +181,12 @@ profile again; the database refuses a recorded wording with no frozen XML.
   loses its foreign-language gloss when its PDF is rendered again, because the
   glosses translate the wording in force. No gloss is better than one that cites
   another law.
-- A document issued before migration `0145` has no recorded stamp-duty wording,
-  and its PDF goes on reading the profile's. It is not filled in by the
-  migration: what it was printed with was never recorded.
+- The stamp-duty wording migration `0145` records on an older document is the
+  one of the day it runs, which may not be the one of the issue. Until 2.8.2 the
+  wording was the built-in one for everybody, and from 2.8.2 each profile can
+  have its own: an issuer that has edited it before the migration gets the edited
+  one on the documents it had already issued. Nothing recorded the earlier one,
+  and their PDF has printed the edited one since the edit.
 
 ## Alternatives rejected
 
@@ -187,6 +214,9 @@ tracciato already allows both.
 serialising.** The serializer would need the list of every wording an issuer has
 ever had, and would still drop a causale a person typed in the same words. With
 no copy there is nothing to recognise.
+
+**Empty the copy on rejected documents in the migration too.** They still have
+their XML, and the notes in it would be printed twice (decision 2).
 
 **Print an issued document's causali from `purpose` and the profile.** That shows
 the text as typed, and lets the courtesy copy contradict the document filed as

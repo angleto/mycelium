@@ -87,6 +87,7 @@ from mycelium_core.services.invoice_format import (
     fatturapa_text,
     is_basic_latin,
     is_latin1,
+    is_release_written_causale,
 )
 from mycelium_core.services.invoice_xsd import validate_fatturapa
 from mycelium_core.services.issuer_calendar import (
@@ -2475,6 +2476,24 @@ def _dispatch_definitely_not_filed(exc: BaseException) -> bool:
     return isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
 
 
+async def _return_to_draft(
+    session: AsyncSession, *, grant: EconomicGrant, org_id: uuid.UUID, inv: Invoice
+) -> None:
+    """Make an issued document a draft again, without what its issue froze.
+
+    The frozen XML and the stamp-duty wording recorded beside it go together.
+    So does a statutory wording that a release copied into ``purpose``: the
+    draft takes the wordings in force, and would state the copy beside them.
+    It goes here and not before, because while the XML is there ``purpose`` is
+    what tells its causali from its notes (``document_causali``)."""
+    issuer = await _resolve_issuer(session, grant=grant, org_id=org_id, inv=inv)
+    inv.state = InvoiceState.draft
+    inv.xml = None
+    inv.emitted_stamp_duty_wording = None
+    if is_release_written_causale(inv.purpose, issuer):
+        inv.purpose = None
+
+
 async def _record_dispatch_failure(
     session: AsyncSession,
     *,
@@ -2521,9 +2540,7 @@ async def _record_dispatch_failure(
             await tenant_checkpoint(session)
         return
     if _dispatch_definitely_not_filed(exc) and not retrying:
-        inv.state = InvoiceState.draft
-        inv.xml = None
-        inv.emitted_stamp_duty_wording = None
+        await _return_to_draft(session, grant=grant, org_id=org_id, inv=inv)
         inv.sdi_dispatch_started_at = None
         action = "transmit_failed"
     else:
@@ -2849,9 +2866,7 @@ async def reopen_rejected(
         expected_version=expected_version,
         state_check=_require_rejected,
     )
-    inv.state = InvoiceState.draft
-    inv.xml = None
-    inv.emitted_stamp_duty_wording = None
+    await _return_to_draft(session, grant=grant, org_id=org_id, inv=inv)
     inv.identificativo_sdi = None
     inv.sdi_status = SdiStatus.none
     # Not under AdE conservation until it actually transits SdI on the re-send.

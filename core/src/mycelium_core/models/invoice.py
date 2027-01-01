@@ -321,7 +321,9 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
             "emitted_stamp_duty_wording IS NULL OR btrim(emitted_stamp_duty_wording) <> ''",
             name="emitted_stamp_duty_wording_nonblank",
         ),
-        # Recorded with the frozen XML and dropped with it.
+        # Recorded with the frozen XML and dropped with it. Not required beside
+        # every XML: the release before may run on this schema during a rollout
+        # or after a rollback (docs/adr/0058), and could then issue nothing.
         CheckConstraint(
             "emitted_stamp_duty_wording IS NULL OR xml IS NOT NULL",
             name="emitted_stamp_duty_wording_with_xml",
@@ -372,9 +374,11 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
         server_default="draft",
     )
     currency: Mapped[str] = mapped_column(String(3), nullable=False, server_default="EUR")
-    #: The causale somebody chose for this document, and nothing else: the
-    #: issuer's statutory wordings are added where the document is built
-    #: (``invoice_format.document_causali``), never copied here (docs/adr/0054).
+    #: The causale somebody chose for this document: the issuer's statutory
+    #: wordings are added where the document is built
+    #: (``invoice_format.document_causali``), not copied here. A document issued
+    #: by a release that did copy them keeps the copy while it has its XML
+    #: (docs/adr/0054 point 2).
     purpose: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: Empty on a draft never issued, the document would carry its client's or
@@ -467,8 +471,7 @@ class Invoice(UUIDPKMixin, OrgScopedMixin, TimestampMixin, VersionMixin, Base):
     #: The stamp-duty wording in force when ``xml`` was frozen. The XML has no
     #: element for it, so this is what keeps the courtesy PDF of an issued
     #: document from following the profile. Recorded at every issue, with or
-    #: without stamp duty, so that NULL beside an XML means one thing: issued
-    #: before migration 0145, when nothing recorded it.
+    #: without stamp duty, and by migration 0145 on the documents issued before.
     emitted_stamp_duty_wording: Mapped[str | None] = mapped_column(String(300), nullable=True)
     issued_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

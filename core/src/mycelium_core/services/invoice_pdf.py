@@ -917,8 +917,9 @@ def build_pdf(
     # custom wording configured by the issuer never gets a contradictory gloss.
     # An issued document prints the wordings it was issued with: its causali
     # from the frozen XML, its stamp-duty wording from the column recorded with
-    # it. The profile is read for a draft, and for the stamp-duty wording of a
-    # document issued before that column existed.
+    # it. The profile is read for a draft. The one issued document it is also
+    # read for is one the release before issued on this schema, in a rollout or
+    # after a rollback (docs/adr/0054 point 6).
     for causale in document_causali(invoice, issuer):
         flow.append(Paragraph(escape(causale), small))
         if loc != "it" and is_forfettario_causale(causale):

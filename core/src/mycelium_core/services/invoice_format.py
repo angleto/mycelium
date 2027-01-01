@@ -114,6 +114,17 @@ FORFETTARIO_CAUSALE = (
     "del D.Lgs. 19 giugno 2026, n. 117, senza applicazione dell'IVA ai sensi "
     "dell'art. 234, comma 1, lett. a)"
 )
+# The built-in wordings releases up to 2.9.0 copied into ``Invoice.purpose`` when
+# a draft was created, the L. 190/2014 one and the one above. Nothing writes them
+# there any more: they are only recognised (``is_release_written_causale``), so a
+# new default is not added here and the two stay when the default changes.
+_RELEASE_WRITTEN_CAUSALI = (
+    "Operazione effettuata in regime forfettario ai sensi dell'articolo 1, "
+    "commi da 54 a 89, della Legge n. 190/2014 e successive modificazioni",
+    "Operazione effettuata in regime forfetario ai sensi degli artt. 232-243 "
+    "del D.Lgs. 19 giugno 2026, n. 117, senza applicazione dell'IVA ai sensi "
+    "dell'art. 234, comma 1, lett. a)",
+)
 # Free-text dicitura printed on the human-readable PDF when the virtual
 # stamp duty applies (it is not transmitted in the XML, only the
 # structured DatiBollo is). Wording follows DM 17/06/2014 art.6 c.3 (the
@@ -192,6 +203,21 @@ def is_forfettario_causale(value: str | None) -> bool:
     if not value:
         return False
     return fatturapa_text(value).strip() == FORFETTARIO_CAUSALE
+
+
+def is_release_written_causale(purpose: str | None, issuer: IssuerProfile | None) -> bool:
+    """Whether ``purpose`` is a statutory wording a release copied there, and
+    not a causale of the operator's (docs/adr/0054 point 2).
+
+    Byte for byte one of the built-in wordings, or the first one ``issuer`` has
+    configured. Words typed by a person that happen to be the latter answer True
+    too, and lose nothing: the document states that wording either way. A copy
+    of a wording the issuer has replaced since is not recognised.
+    """
+    if purpose in _RELEASE_WRITTEN_CAUSALI:
+        return True
+    configured = (issuer.statutory_causali if issuer is not None else None) or []
+    return purpose in configured[:1]
 
 
 def is_default_bollo_dicitura(value: str | None) -> bool:
@@ -892,4 +918,5 @@ __all__ = [
     "is_default_bollo_dicitura",
     "is_forfettario_causale",
     "is_latin1",
+    "is_release_written_causale",
 ]

@@ -502,7 +502,3 @@ def test_an_emitted_document_keeps_the_stamp_duty_wording_it_was_issued_with() -
     page = pdf_text(build_pdf(inv, edited, client, lines, totals, document_date=on))
     assert "Causale A" in page and "Bollo A" in page
     assert "Causale B" not in page and "Bollo B" not in page
-    # Issued before the wording was recorded: the profile's is all there is.
-    inv.emitted_stamp_duty_wording = None
-    older = pdf_text(build_pdf(inv, edited, client, lines, totals, document_date=on))
-    assert "Bollo B" in older

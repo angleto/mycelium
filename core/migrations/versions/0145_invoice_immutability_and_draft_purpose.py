@@ -1,5 +1,5 @@
-"""An issued invoice keeps its stamp-duty wording, and a draft's purpose is only
-what somebody typed (task 2f46331f, docs/adr/0054 points 2 and 6).
+"""An issued invoice keeps its stamp-duty wording, and a draft holds no copy of
+a statutory one (task 2f46331f, docs/adr/0054 points 2 and 6).
 
 Creating a draft used to copy the issuer's first statutory causale into
 ``purpose``. The serializer adds the wording in force unless the document
@@ -10,29 +10,41 @@ ones already written are corrected here.
 
 Upgrade:
 
-* ``purpose`` is emptied on a draft where it is, byte for byte, one of the two
-  built-in wordings a release has written there: the L. 190/2014 one, and the
-  D.Lgs. 117/2026 one that replaced it. The document loses nothing, because the
-  serializer and the courtesy PDF add the wording in force. Every other draft
-  keeps its purpose, and a document that is not a draft is not read at all.
-  ``version`` and ``updated_at`` are not touched, so no document moves in the
-  integrators' change feed and a connector still recognises its own drafts;
+* ``purpose`` is emptied on a draft where it is, byte for byte, a wording a
+  release has written there: one of the two built-in ones (L. 190/2014, and the
+  D.Lgs. 117/2026 one that replaced it), or the first one its issuer has
+  configured (possible since 0143). The document loses nothing, because the
+  serializer and the courtesy PDF add the wording in force; that holds for the
+  configured one even where a person typed it. Every other draft keeps its
+  purpose;
+* a document that is not a draft keeps its purpose too, a rejected one
+  included: while it has its XML, ``purpose`` tells its causali from its notes.
+  The copy goes when the document returns to draft
+  (``services.invoice._return_to_draft``);
 * ``invoices.emitted_stamp_duty_wording``, the stamp-duty wording of the
-  courtesy PDF, recorded when the XML is frozen. It is NULL on a draft and on
-  the documents issued before this revision, whose PDF goes on reading the
-  issuer's profile: what they were printed with was never recorded;
+  courtesy PDF, recorded when the XML is frozen. Every document that has an XML
+  gets the one its PDF prints today: its issuer's, or the built-in one where the
+  issuer has none. A draft has none;
 * a check that it is not blank, and one that it stands only beside a frozen
   XML, so a document sent back to draft cannot keep the wording of the
   transmission that failed.
 
-What it does not correct: a draft created under a wording the issuer had
-CONFIGURED (possible since 0143) may hold a copy of it. Nothing in the row tells
-that copy from the same words typed by a person, and deleting a person's text is
-the worse error, so it stays. If the configured wording has changed since, that
-draft carries both until somebody empties its Causale field.
+``version`` and ``updated_at`` are not touched, so no document moves in the
+integrators' change feed and a connector still recognises its own drafts.
 
-Downgrade: the column goes, and with it the recorded wording. The purposes are
-not written back: the release before emits the same document without them.
+What it does not correct:
+
+* a draft holding a copy of a configured wording that its issuer has replaced
+  since. Nothing tells it from words a person typed, so it stays;
+* the wording of a document issued since 2.8.2, the release that made it
+  configurable, by an issuer that has edited it in between: what is recorded is
+  today's. Before 2.8.2 it was the built-in one for everybody, so an issuer that
+  configured its own afterwards gets that one on its older documents, as their
+  PDF has printed it since.
+
+Downgrade: the column goes, and with it the recorded wordings; a later upgrade
+records the ones of that moment. The purposes are not written back: the release
+before emits the same document without them.
 
 Revision ID: 0145
 Revises: 0144
@@ -60,17 +72,32 @@ _WRITTEN_BY_A_RELEASE = (
     "del D.Lgs. 19 giugno 2026, n. 117, senza applicazione dell'IVA ai sensi "
     "dell'art. 234, comma 1, lett. a)",
 )
+#: What the PDF prints where the issuer has configured nothing.
+_BUILT_IN_STAMP_DUTY = "Bollo assolto ai sensi del decreto MEF 17 GIUGNO 2014 (ART. 6)"
+#: The issuer of invoice ``i``: the one it names, or its workspace's default.
+_ISSUER = (
+    "FROM issuer_profiles p WHERE p.id = i.issuer_profile_id"
+    " OR (i.issuer_profile_id IS NULL AND p.org_id = i.org_id AND p.is_default)"
+)
 
 
 def upgrade() -> None:
     op.execute("SET LOCAL lock_timeout = '10s'")
     op.get_bind().execute(
         sa.text(
-            "UPDATE invoices SET purpose = NULL WHERE state = 'draft' AND purpose IN :written"
+            "UPDATE invoices i SET purpose = NULL WHERE i.state = 'draft'"
+            f" AND (i.purpose IN :written OR i.purpose = (SELECT p.statutory_causali[1] {_ISSUER}))"
         ).bindparams(sa.bindparam("written", _WRITTEN_BY_A_RELEASE, expanding=True))
     )
     op.add_column(
         "invoices", sa.Column("emitted_stamp_duty_wording", sa.String(300), nullable=True)
+    )
+    op.get_bind().execute(
+        sa.text(
+            "UPDATE invoices i SET emitted_stamp_duty_wording ="
+            f" COALESCE((SELECT p.stamp_duty_wording {_ISSUER}), :built_in)"
+            " WHERE i.xml IS NOT NULL"
+        ).bindparams(built_in=_BUILT_IN_STAMP_DUTY)
     )
     op.create_check_constraint(
         op.f("ck_invoices_emitted_stamp_duty_wording_nonblank"),

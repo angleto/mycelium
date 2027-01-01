@@ -1,11 +1,11 @@
-"""Migration 0145 empties the purposes a release wrote, and nothing else
-(docs/adr/0054, task 2f46331f).
+"""Migration 0145 empties the purposes a release wrote on drafts, and records
+the stamp-duty wording of the documents already issued (docs/adr/0054, task
+2f46331f).
 
 The rows are written on revision 0144, as the releases before left them, and
-the new code then builds their documents. Without the UPDATE the two drafts
-"legacy default" and "current default" keep their purpose and
-``test_only_what_a_release_wrote_is_emptied`` fails, and the first of them
-carries two causali: the defect as it was reported.
+the new code then builds their documents. Seen failing on 8b599d0f2, the first
+version of the migration: the drafts holding their issuer's configured wording
+kept it, and every issued document had no recorded wording.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import pathlib
 import re
 import uuid
 from decimal import Decimal
+from typing import NamedTuple
 
 import pytest
 import sqlalchemy as sa
@@ -38,19 +39,53 @@ CURRENT = (
     "del D.Lgs. 19 giugno 2026, n. 117, senza applicazione dell'IVA ai sensi "
     "dell'art. 234, comma 1, lett. a)"
 )
+#: What the PDF printed where the issuer had configured nothing.
+BOLLO = "Bollo assolto ai sensi del decreto MEF 17 GIUGNO 2014 (ART. 6)"
 
-#: name -> (state, purpose, frozen XML, stamp duty, the purpose afterwards).
-ROWS: dict[str, tuple[str, str | None, str | None, str, str | None]] = {
-    "legacy default": ("draft", LEGACY, None, "2.00", None),
-    "current default": ("draft", CURRENT, None, "2.00", None),
-    "typed": ("draft", "Consulenza gennaio", None, "2.00", "Consulenza gennaio"),
+#: name -> (workspace, its default profile, statutory causali, stamp-duty wording).
+ISSUERS: dict[str, tuple[str, bool, list[str] | None, str | None]] = {
+    "plain": ("one", False, None, None),
+    "configured": ("one", False, ["Dicitura A", "Ritenuta A"], "Bollo A"),
+    "default": ("two", True, ["Dicitura D"], "Bollo D"),
+}
+
+
+class Row(NamedTuple):
+    """An invoice at 0144, and what 0145 leaves in the two columns it writes.
+
+    ``issuer`` None is a document that names no profile, whose issuer is its
+    workspace's default one."""
+
+    state: str
+    purpose: str | None
+    issuer: str | None
+    purpose_after: str | None
+    bollo_after: str | None = None
+    workspace: str = "one"
+
+
+ROWS: dict[str, Row] = {
+    "legacy default": Row("draft", LEGACY, "plain", None),
+    "current default": Row("draft", CURRENT, "plain", None),
+    "legacy, now configured": Row("draft", LEGACY, "configured", None),
+    "configured": Row("draft", "Dicitura A", "configured", None),
+    "configured, default issuer": Row("draft", "Dicitura D", None, None, workspace="two"),
+    "typed": Row("draft", "Consulenza gennaio", "configured", "Consulenza gennaio"),
     # Words added to the wording are a person's.
-    "typed around it": ("draft", f"{LEGACY}.", None, "0.00", f"{LEGACY}."),
-    "configured wording": ("draft", "Dicitura A", None, "0.00", "Dicitura A"),
-    "none": ("draft", None, None, "0.00", None),
-    "issued, legacy": ("transmitted", LEGACY, "<x>filed</x>", "2.00", LEGACY),
-    "issued, current": ("delivered", CURRENT, "<x>filed</x>", "2.00", CURRENT),
-    "rejected": ("rejected", LEGACY, "<x>filed</x>", "2.00", LEGACY),
+    "typed around it": Row("draft", f"{LEGACY}.", "plain", f"{LEGACY}."),
+    # A release copied the first wording, and the one of the draft's own issuer.
+    "second wording": Row("draft", "Ritenuta A", "configured", "Ritenuta A"),
+    "another issuer's": Row("draft", "Dicitura A", "plain", "Dicitura A"),
+    "another workspace's": Row("draft", "Dicitura D", None, "Dicitura D"),
+    "none": Row("draft", None, "configured", None),
+    "issued, legacy": Row("transmitted", LEGACY, "plain", LEGACY, BOLLO),
+    "issued, current": Row("delivered", CURRENT, "plain", CURRENT, BOLLO),
+    "issued, configured": Row("transmitted", "Dicitura A", "configured", "Dicitura A", "Bollo A"),
+    "issued, default issuer": Row("transmitted", None, None, None, "Bollo D", workspace="two"),
+    "issued, no issuer": Row("transmitted", None, None, None, BOLLO),
+    # It still has its XML: ``purpose`` says where the notes start in it.
+    "rejected": Row("rejected", LEGACY, "plain", LEGACY, BOLLO),
+    "rejected, configured": Row("rejected", "Dicitura A", "configured", "Dicitura A", "Bollo A"),
 }
 
 _KEPT = (
@@ -61,31 +96,51 @@ _KEPT = (
 
 def _seed(conn: sa.Connection) -> dict[str, uuid.UUID]:
     conn.execute(sa.text("SET LOCAL session_replication_role = replica"))
-    org = uuid.uuid4()
+    workspaces = {"one": uuid.uuid4(), "two": uuid.uuid4()}
+    issuers: dict[str | None, uuid.UUID | None] = {None: None}
+    for name, (workspace, is_default, causali, bollo) in ISSUERS.items():
+        issuers[name] = uuid.uuid4()
+        conn.execute(
+            sa.text(
+                "INSERT INTO issuer_profiles (id, org_id, label, tax_regime, is_default,"
+                " statutory_causali, stamp_duty_wording)"
+                " VALUES (:id, :org, :label, 'RF19', :is_default, :causali, :bollo)"
+            ),
+            {
+                "id": issuers[name],
+                "org": workspaces[workspace],
+                "label": name,
+                "is_default": is_default,
+                "causali": causali,
+                "bollo": bollo,
+            },
+        )
     ids: dict[str, uuid.UUID] = {}
-    for name, (state, purpose, xml, stamp_duty, _) in ROWS.items():
+    for name, row in ROWS.items():
         ids[name] = uuid.uuid4()
         conn.execute(
             sa.text(
-                "INSERT INTO invoices (id, org_id, client_tag_id, year, state, purpose, xml,"
-                " stamp_duty, version, composed_version, updated_at)"
-                " VALUES (:id, :org, :id, 2027, CAST(:state AS invoice_state), :purpose, :xml,"
-                " :stamp_duty, 7, 7, '2026-12-20 10:00+00')"
+                "INSERT INTO invoices (id, org_id, client_tag_id, issuer_profile_id, year, state,"
+                " purpose, xml, stamp_duty, version, composed_version, updated_at)"
+                " VALUES (:id, :org, :id, :issuer, 2027, CAST(:state AS invoice_state), :purpose,"
+                " :xml, 2, 7, 7, '2026-12-20 10:00+00')"
             ),
             {
                 "id": ids[name],
-                "org": org,
-                "state": state,
-                "purpose": purpose,
-                "xml": xml,
-                "stamp_duty": stamp_duty,
+                "org": workspaces[row.workspace],
+                "issuer": issuers[row.issuer],
+                "state": row.state,
+                "purpose": row.purpose,
+                "xml": None if row.state == "draft" else "<x>filed</x>",
             },
         )
     return ids
 
 
-def _purposes(conn: sa.Connection) -> dict[uuid.UUID, str | None]:
-    return dict(conn.execute(sa.text("SELECT id, purpose FROM invoices")).tuples().all())
+def _column(conn: sa.Connection, column: str) -> dict[uuid.UUID, str | None]:
+    invoices = sa.table("invoices", sa.column("id"), sa.column(column))
+    rows = conn.execute(sa.select(invoices.c.id, invoices.c[column])).all()
+    return {r[0]: r[1] for r in rows}
 
 
 def _causali(purpose: str | None) -> list[str]:
@@ -95,7 +150,9 @@ def _causali(purpose: str | None) -> list[str]:
     return re.findall(r"<Causale>(.*?)</Causale>", xml)
 
 
-def test_only_what_a_release_wrote_is_emptied(own_migrated_database: str) -> None:
+def test_what_a_release_wrote_is_emptied_on_drafts_and_recorded_on_issued_documents(
+    own_migrated_database: str,
+) -> None:
     cfg = Config(CFG)
     command.downgrade(cfg, BEFORE)
     engine = sa.create_engine(own_migrated_database)
@@ -103,36 +160,58 @@ def test_only_what_a_release_wrote_is_emptied(own_migrated_database: str) -> Non
         with engine.begin() as conn:
             ids = _seed(conn)
             before = conn.execute(sa.text(_KEPT)).all()
-            stored = _purposes(conn)
+            stored = _column(conn, "purpose")
         # The defect, on the row as the release before left it.
         assert _causali(stored[ids["legacy default"]]) == [LEGACY, FORFETTARIO_CAUSALE]
 
+        purposes = {ids[name]: row.purpose_after for name, row in ROWS.items()}
+        recorded = {ids[name]: row.bollo_after for name, row in ROWS.items()}
         command.upgrade(cfg, AFTER)
-        with engine.connect() as conn:
+        with engine.begin() as conn:
             assert conn.execute(sa.text(_KEPT)).all() == before
-            after = _purposes(conn)
-            recorded = conn.execute(
-                sa.text("SELECT DISTINCT emitted_stamp_duty_wording FROM invoices")
-            ).all()
-        assert {name: after[ids[name]] for name in ROWS} == {n: r[4] for n, r in ROWS.items()}
-        # Nobody recorded what the documents already issued were printed with.
-        assert [r[0] for r in recorded] == [None]
-        assert _causali(after[ids["legacy default"]]) == [FORFETTARIO_CAUSALE]
-        assert _causali(after[ids["current default"]]) == [FORFETTARIO_CAUSALE]
+            assert _column(conn, "purpose") == purposes
+            assert _column(conn, "emitted_stamp_duty_wording") == recorded
+            # What is recorded does not follow the profile.
+            conn.execute(
+                sa.text("UPDATE issuer_profiles SET stamp_duty_wording = 'Bollo B' WHERE true")
+            )
+            assert _column(conn, "emitted_stamp_duty_wording") == recorded
+        assert _causali(purposes[ids["legacy default"]]) == [FORFETTARIO_CAUSALE]
+        assert _causali(purposes[ids["current default"]]) == [FORFETTARIO_CAUSALE]
 
         # Back and up again: the column goes and returns, the documents stay.
         command.downgrade(cfg, BEFORE)
         with engine.connect() as conn:
             assert conn.execute(sa.text(_KEPT)).all() == before
-            assert _purposes(conn) == after
+            assert _column(conn, "purpose") == purposes
             columns = {c["name"] for c in sa.inspect(conn).get_columns("invoices")}
             assert "emitted_stamp_duty_wording" not in columns
         command.upgrade(cfg, "head")
         with engine.connect() as conn:
             assert conn.execute(sa.text(_KEPT)).all() == before
-            assert _purposes(conn) == after
+            assert _column(conn, "purpose") == purposes
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("configured", [["Dicitura A"], ["Dicitura A", "Ritenuta A"]])
+def test_a_copy_of_the_configured_wording_adds_nothing_to_a_draft(configured: list[str]) -> None:
+    """Why emptying it loses nothing: the XML is the same byte for byte, and
+    once the wording changes only the copy tells the two drafts apart. On a
+    draft with notes the causali are the same and the wording follows the notes."""
+    documents = {}
+    for purpose in ("Dicitura A", None):
+        for wordings in (configured, ["Dicitura B"]):
+            inv, client, lines, _ = _doc()
+            inv.purpose = purpose
+            issuer = _issuer(statutory_causali=wordings)
+            documents[purpose, wordings[0]] = _build_xml(
+                inv, issuer, client, lines, "202700001", document_date=dt.date(2027, 1, 5)
+            )
+    assert documents["Dicitura A", "Dicitura A"] == documents[None, "Dicitura A"]
+    causali = {k: re.findall(r"<Causale>(.*?)</Causale>", xml) for k, xml in documents.items()}
+    assert causali["Dicitura A", "Dicitura B"] == ["Dicitura A", "Dicitura B"]
+    assert causali[None, "Dicitura B"] == ["Dicitura B"]
 
 
 def test_the_recorded_wording_is_not_blank_and_stands_beside_an_xml(
