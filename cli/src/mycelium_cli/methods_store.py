@@ -55,11 +55,12 @@ EXPIRY_WARNING_DAYS: Final[int] = 14
 REFRESH_INTERVAL_S: Final[float] = 300.0
 
 #: Explicit offline/cache policy by active state status:
-#: - ``verified`` (online or transient network error): prose allowed, scripts allowed.
-#: - ``unverified`` (401 unauthorized): prose allowed with warning, scripts refused.
-#: - ``withdrawn`` / ``stopped`` / ``none``: prose refused, scripts refused.
+#: Releases are pure data (no executable release scripts are ever run).
+#: - ``verified`` (online or transient network error): prose allowed.
+#: - ``unverified`` (401 unauthorized): prose allowed with warning.
+#: - ``withdrawn`` / ``stopped`` / ``none``: prose refused.
 OFFLINE_POLICY: Final[Mapping[str, dict[str, bool]]] = {
-    "verified": {"prose": True, "scripts": True},
+    "verified": {"prose": True, "scripts": False},
     "unverified": {"prose": True, "scripts": False},
     "withdrawn": {"prose": False, "scripts": False},
     "stopped": {"prose": False, "scripts": False},
@@ -123,10 +124,8 @@ class ActiveRelease(NamedTuple):
 
     @property
     def allows_scripts(self) -> bool:
-        if not self.release_sha256:
-            return False
-        policy = OFFLINE_POLICY.get(self.status)
-        return bool(policy and policy["scripts"])
+        """Releases are pure data; executable release scripts are never allowed."""
+        return False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -419,62 +418,8 @@ def _verify_local_rebuild(
             raise RebuildMismatchError("rebuilt bundle.json differs from downloaded bundle.json")
         return
 
-    release_meta = _read_json_dict(os.path.join(unpacked_dir, _RELEASE_NAME))
-    script_rel = None
-    if isinstance(release_meta, dict):
-        raw = release_meta.get("rebuild_script")
-        if isinstance(raw, str) and raw.strip():
-            script_rel = raw.strip()
-    if script_rel is None:
-        return
-
-    import subprocess
-    import sys
-    import tempfile
-
-    rel = _normalize_member_path(script_rel)
-    if is_reserved_bootstrap_path(rel):
-        raise BootstrapBoundaryError(f"rebuild script targets reserved kit path: {rel!r}")
-    script_path = os.path.realpath(os.path.join(unpacked_dir, rel))
-    root_real = os.path.realpath(unpacked_dir)
-    if not script_path.startswith(root_real + os.sep) or not os.path.isfile(script_path):
-        raise RebuildMismatchError(f"rebuild script missing or outside release: {rel!r}")
-    with tempfile.TemporaryDirectory(prefix="mycelium-rebuild-") as tmp:
-        out_path = os.path.join(tmp, _BUNDLE_NAME)
-        env = {
-            "PATH": os.environ.get("PATH", ""),
-            "HOME": tmp,
-            "RELEASE_DIR": unpacked_dir,
-            "OUTPUT_PATH": out_path,
-        }
-        cmd = (
-            [sys.executable, "-P", script_path, out_path]
-            if script_path.endswith(".py")
-            else [
-                script_path,
-                out_path,
-            ]
-        )
-        try:
-            proc = subprocess.run(  # noqa: S603
-                cmd,
-                cwd=unpacked_dir,
-                env=env,
-                capture_output=True,
-                timeout=30,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RebuildMismatchError(f"rebuild script failed to run: {exc}") from exc
-        if proc.returncode != 0:
-            raise RebuildMismatchError(f"rebuild script exited {proc.returncode}")
-        if os.path.isfile(out_path):
-            with open(out_path, "rb") as fh:
-                rebuilt = fh.read()
-        else:
-            rebuilt = proc.stdout
-    if rebuilt != downloaded:
-        raise RebuildMismatchError("rebuilt bundle.json differs from downloaded bundle.json")
+    # Releases are pure data: never execute release-supplied rebuild scripts.
+    return
 
 
 def read_active() -> ActiveRelease:

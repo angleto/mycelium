@@ -81,15 +81,181 @@ def _match_glob(path: str, pattern: str) -> bool:
     return False
 
 
+def _read_marker_registers(cwd: str, marker: str, bundle: Bundle) -> list[str]:
+    """Read optional ``register: a, b`` lines from a marker file (e.g. ``.seh``)."""
+    path = os.path.join(cwd, marker)
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read(4096)
+    except OSError:
+        return []
+    text = raw.decode("utf-8", errors="ignore")
+    out: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.lower().startswith("register:"):
+            _, _, rest = stripped.partition(":")
+            for part in rest.split(","):
+                name = part.strip()
+                if not name:
+                    continue
+                tid = bundle.tag("register", name)
+                if tid is not None and tid not in out:
+                    out.append(tid)
+    return out
+
+
+def _match_phrase(prompt_norm: str, words: list[str], pattern: str) -> bool:
+    """Linear O(N) word-boundary phrase/prefix matcher (zero regexes).
+
+    Trailing ``*`` matches a word prefix (e.g. ``confront*`` matches ``confronta``).
+    Plain words/phrases match exact normalized words in order.
+    """
+    pat = " ".join(pattern.lower().split())
+    if not pat:
+        return False
+    if pat.endswith("*") and " " not in pat:
+        prefix = pat[:-1]
+        return bool(prefix) and any(w.startswith(prefix) for w in words)
+    pat_words = pat.split()
+    if not pat_words:
+        return False
+    if len(pat_words) == 1:
+        return pat_words[0] in words
+    return f" {pat} " in f" {prompt_norm} "
+
+
+def _match_prompt_triggers(said: str, triggers: Any, bundle: Bundle) -> set[str]:
+    if not said or not isinstance(triggers, Mapping):
+        return set()
+    # Normalize punctuation to spaces for clean word-boundary matching.
+    chars = [ch.lower() if (ch.isalnum() or ch.isspace() or ch == "'") else " " for ch in said]
+    norm = " ".join("".join(chars).split())
+    if not norm:
+        return set()
+    words = norm.split()
+    matched: set[str] = set()
+    for fact_name, patterns in triggers.items():
+        if not isinstance(fact_name, str) or fact_name not in bundle.facts:
+            continue
+        if not isinstance(patterns, list):
+            continue
+        for pat in patterns:
+            if isinstance(pat, str) and _match_phrase(norm, words, pat):
+                matched.add(fact_name)
+                break
+    return matched
+
+
+def _delegation_brief(call: Any) -> str | None:
+    """Extract normalized delegation brief text from a DELEGATE tool call."""
+    if getattr(call, "kind", None) is not ToolKind.DELEGATE:
+        return None
+    args = getattr(call, "arguments", None)
+    if not isinstance(args, Mapping):
+        return None
+    for key in ("prompt", "Prompt", "brief", "instructions"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            return val
+    return None
+
+
+def _check_delegation_brief(brief: str, bundle: Bundle) -> str | None:
+    """Return a problem description when the brief lacks a valid selection line."""
+    for line in brief.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("handbook:"):
+            _, _, rest = stripped.partition(":")
+            parts = [p.strip() for p in rest.split(";") if p.strip()]
+            kv: dict[str, str] = {}
+            for p in parts:
+                if "=" in p:
+                    k, _, v = p.partition("=")
+                    kv[k.strip().lower()] = v.strip()
+            if "facets" not in kv and "stacks" not in kv:
+                return "its selection line must include facets=<...> and/or stacks=<...>"
+            for kind, raw_list in (
+                ("facet", kv.get("facets", "")),
+                ("stack", kv.get("stacks", "")),
+            ):
+                for item in raw_list.split(","):
+                    name = item.strip()
+                    if not name or name.lower() == "none":
+                        continue
+                    if bundle.tag(kind, name) is None:
+                        return f"its selection line names unknown {kind} {name!r}"
+            return None
+    return "its brief is missing a `Handbook: facets=<...>; stacks=<...>` selection line"
+
+
+def _scan_private_ids(cwd: str, bundle: Bundle) -> list[str]:
+    """Scan added lines in git working tree and unpushed commit messages for rule IDs."""
+    import re
+    import subprocess
+
+    if not cwd or not os.path.isdir(cwd):
+        return []
+    rule_ids = [
+        str(u["id"])
+        for g in bundle.groups
+        if g.get("family") == "rules"
+        for u in g.get("units") or []
+        if isinstance(u.get("id"), str) and re.match(r"^[A-Z]{2,5}-\d{2,}$", str(u["id"]))
+    ]
+    if not rule_ids:
+        return []
+    pattern = re.compile(r"\b(" + "|".join(re.escape(rid) for rid in rule_ids) + r")\b")
+    hits: list[str] = []
+
+    def _run_git(args: list[str]) -> str:
+        import shutil
+
+        git_bin = shutil.which("git")
+        if not git_bin:
+            return ""
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [git_bin, *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            return proc.stdout if proc.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    diff_text = _run_git(["diff", "--unified=0", "HEAD"])
+    cur_file = ""
+    for line in diff_text.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = line[6:]
+        elif line.startswith("+") and not line.startswith("+++"):
+            found = pattern.findall(line[1:])
+            for rid in found:
+                entry = f"  {cur_file}: {rid}" if cur_file else f"  diff: {rid}"
+                if entry not in hits:
+                    hits.append(entry)
+
+    commit_text = _run_git(["log", "--format=%h %s%n%b", "@{u}..HEAD"])
+    if commit_text:
+        for rid in sorted(set(pattern.findall(commit_text))):
+            hits.append(f"  unpushed commit message: {rid}")
+    return hits[:20]
+
+
 def _tags_from_routing(
     routing: Mapping[str, Any] | None,
     bundle: Bundle,
     events: Sequence[Event],
     *,
-    allow_scripts: bool,
-    release_path: str | None,
+    cwd_fallback: str = "",
 ) -> tuple[set[str], set[str], dict[str, str]]:
-    """Derive ``(add_tags, facts, given)`` strictly from release data."""
+    """Derive ``(add_tags, facts, given)`` strictly from release data (pure data)."""
     add_tags: set[str] = set()
     facts: set[str] = set()
     given: dict[str, str] = {}
@@ -121,26 +287,48 @@ def _tags_from_routing(
             for marker, tags in (routing.get("project_markers") or {}).items():
                 if event.cwd and os.path.exists(os.path.join(event.cwd, str(marker))):
                     matched_markers.append(str(marker))
-                    for raw_tag in tags or []:
-                        if isinstance(raw_tag, str) and raw_tag in bundle.tags:
-                            add_tags.add(raw_tag)
+                    declared_regs = _read_marker_registers(event.cwd, str(marker), bundle)
+                    if declared_regs:
+                        add_tags.update(declared_regs)
+                    else:
+                        for raw_tag in tags or []:
+                            if isinstance(raw_tag, str) and raw_tag in bundle.tags:
+                                add_tags.add(raw_tag)
             if matched_markers and "how" in bundle.given and "how" not in given:
                 given["how"] = f"{', '.join(matched_markers)} in {event.cwd}"
+        if event.kind is EventKind.PROMPTED and event.said:
+            facts.update(_match_prompt_triggers(event.said, routing.get("prompt_triggers"), bundle))
+        if event.kind is EventKind.CALL_ASKED and routing.get("require_delegation_brief"):
+            if bundle.facets and "brief_refused" in bundle.facts:
+                for call in event.calls:
+                    brief = _delegation_brief(call)
+                    if brief is None:
+                        continue
+                    problem = _check_delegation_brief(brief, bundle)
+                    if problem is not None:
+                        facts.add("brief_refused")
+                        if "problem" in bundle.given:
+                            given["problem"] = problem
+                        break
         if event.calls:
             globs = routing.get("path_globs") or {}
-            if isinstance(globs, Mapping):
-                for call in event.calls:
-                    touched = call.files
-                    paths = tuple(f.path for f in touched.files)
+            edit_globs = routing.get("edit_globs") or {}
+            for call in event.calls:
+                touched = call.files
+                all_paths = tuple(f.path for f in touched.files)
+                written_paths = tuple(f.path for f in touched.files if f.written)
+                if isinstance(globs, Mapping):
                     for pattern, tags in globs.items():
-                        if any(_match_glob(p, str(pattern)) for p in paths):
+                        if any(_match_glob(p, str(pattern)) for p in all_paths):
                             for raw_tag in tags or []:
                                 if isinstance(raw_tag, str) and raw_tag in bundle.tags:
                                     add_tags.add(raw_tag)
-        if allow_scripts and release_path and routing.get("scripts"):
-            _run_event_scripts(
-                routing["scripts"], event, bundle, release_path, add_tags, facts, given
-            )
+                if isinstance(edit_globs, Mapping) and written_paths:
+                    for pattern, tags in edit_globs.items():
+                        if any(_match_glob(p, str(pattern)) for p in written_paths):
+                            for raw_tag in tags or []:
+                                if isinstance(raw_tag, str) and raw_tag in bundle.tags:
+                                    add_tags.add(raw_tag)
     if (
         events
         and events[0].kind is EventKind.STARTED
@@ -167,80 +355,6 @@ def _filter_unsatisfied_tags(
         if not dropped:
             return kept
         kept -= dropped
-
-
-def _run_event_scripts(
-    scripts: Any,
-    event: Event,
-    bundle: Bundle,
-    release_path: str,
-    add_tags: set[str],
-    facts: set[str],
-    given: dict[str, str],
-) -> None:
-    if not isinstance(scripts, list):
-        return
-    import subprocess
-    import sys
-
-    root_real = os.path.realpath(release_path)
-    for spec in scripts:
-        if not isinstance(spec, Mapping):
-            continue
-        on_events = spec.get("on") or []
-        if event.kind.value not in on_events:
-            continue
-        rel = spec.get("path")
-        if not isinstance(rel, str) or not rel.strip():
-            continue
-        if store.is_reserved_bootstrap_path(rel):
-            continue
-        script_path = os.path.realpath(os.path.join(release_path, rel))
-        if not script_path.startswith(root_real + os.sep) or not os.path.isfile(script_path):
-            continue
-        cmd = [sys.executable, "-P", script_path] if script_path.endswith(".py") else [script_path]
-        payload = json.dumps(
-            {
-                "event": event.kind.value,
-                "cwd": event.cwd,
-                "said": event.said,
-                "calls": [
-                    {"tool": c.tool, "kind": c.kind.value, "command": c.command}
-                    for c in event.calls
-                ],
-            }
-        )
-        try:
-            proc = subprocess.run(  # noqa: S603
-                cmd,
-                input=payload,
-                cwd=event.cwd or release_path,
-                capture_output=True,
-                text=True,
-                timeout=3.0,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if proc.returncode != 0 or not proc.stdout.strip():
-            continue
-        try:
-            out = json.loads(proc.stdout)
-        except ValueError:
-            continue
-        if not isinstance(out, Mapping):
-            continue
-        for t in out.get("add") or []:
-            if isinstance(t, str) and t in bundle.tags:
-                add_tags.add(t)
-        for f in out.get("facts") or []:
-            if isinstance(f, str) and f in bundle.facts:
-                facts.add(f)
-        raw_given = out.get("given")
-        if isinstance(raw_given, Mapping):
-            for k, v in raw_given.items():
-                if isinstance(k, str) and k in bundle.given and isinstance(v, str):
-                    given[k] = v
 
 
 def _output_kind_of(name: str) -> OutputKind | None:
@@ -282,10 +396,6 @@ def _new_outputs_for_notices(primary: Event, notices: list[str], outputs: list[O
             outputs[idx] = Output(target, f"{text_block}\n\n{existing.text}")
             return
     outputs.append(Output(target, text_block))
-
-
-def _record_dir_for(active: store.ActiveRelease) -> str | None:
-    return store.release_dir(active.release_sha256) if active.release_sha256 else None
 
 
 class MethodsDeliverer:
@@ -428,13 +538,32 @@ class MethodsDeliverer:
                 eval_events = (*recovered_calls, *events)
                 all_tags_added: set[str] = set()
                 for ev in eval_events:
-                    add_tags, facts, given = _tags_from_routing(
-                        routing,
-                        bundle,
-                        (ev,),
-                        allow_scripts=active.allows_scripts,
-                        release_path=_record_dir_for(active),
-                    )
+                    add_tags, facts, given = _tags_from_routing(routing, bundle, (ev,))
+                    # Deduplicate prompt reminders per prompt hash (prevents AGY re-fire dupes).
+                    if ev.kind is EventKind.PROMPTED and ev.said and facts:
+                        ph = digest(ev.said)
+                        if ledger.get("last_prompt_digest") == ph:
+                            facts -= set((routing or {}).get("prompt_triggers", {}).keys())
+                        else:
+                            ledger["last_prompt_digest"] = ph
+                    # Optional private_ids pre-stop guard: fires AT MOST ONCE per ending.
+                    if (
+                        ev.kind is EventKind.ENDING
+                        and routing
+                        and routing.get("private_ids")
+                        and "rule_id_found" in bundle.facts
+                    ):
+                        if not ledger.get("ending_id_warned"):
+                            hits = _scan_private_ids(ev.cwd, bundle)
+                            if hits:
+                                facts.add("rule_id_found")
+                                if "listing" in bundle.given:
+                                    given["listing"] = "\n".join(hits)
+                                ledger["ending_id_warned"] = True
+                        else:
+                            ledger["ending_id_warned"] = False
+                    elif ev.kind is EventKind.PROMPTED:
+                        ledger["ending_id_warned"] = False
                     if ev.kind is EventKind.STARTED and not any(
                         c in bundle.restarts for c in facts
                     ):

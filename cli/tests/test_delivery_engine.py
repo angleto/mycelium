@@ -194,7 +194,7 @@ def test_offline_delivers_last_approved_release_without_network(
     active = store.read_active()
     assert active.status == "verified"
     assert active.allows_prose is True
-    assert active.allows_scripts is True
+    assert active.allows_scripts is False
 
 
 def test_once_per_reader_compaction_clear_and_resume(isolated: Path) -> None:
@@ -270,23 +270,25 @@ def test_claude_code_and_agy_deliver_same_units(isolated: Path) -> None:
 def test_rebuild_mismatch_refuses_activation_and_keeps_previous(isolated: Path) -> None:
     first = _activate_invented(version="1.0.0")
 
-    bad_script = b"import sys\nopen(sys.argv[1], 'wb').write(b'{\"tampered\": true}')\n"
-    release_meta = json.dumps({"rebuild_script": "rebuild.py"}).encode()
-    bad_archive, bad_sha = _pack_release(
-        {
-            "bundle.json": _invented_bytes(),
-            "release.json": release_meta,
-            "rebuild.py": (bad_script, 0o755),
-        },
-        version="2.0.0",
-    )
+    bad_archive, bad_sha = _pack_release({"bundle.json": _invented_bytes()}, version="2.0.0")
     with pytest.raises(store.RebuildMismatchError):
-        store.activate_release(bad_archive, bad_sha)
+        store.activate_release(bad_archive, bad_sha, rebuild_fn=lambda _dir: b'{"tampered": true}')
 
     active = store.read_active()
     assert active.release_sha256 == first.release_sha256
     assert active.status == "verified"
     assert "rebuild_mismatch" in store.read_health()["faults"]
+
+    # Release-supplied rebuild_script is never executed (pure-data releases).
+    marker = isolated / "should_not_exist"
+    evil_script = f"open({str(marker)!r}, 'w').write('ran')\n".encode()
+    meta = json.dumps({"rebuild_script": "evil.py"}).encode()
+    pure_arch, pure_sha = _pack_release(
+        {"bundle.json": _invented_bytes(), "release.json": meta, "evil.py": (evil_script, 0o755)},
+        version="2.0.1",
+    )
+    store.activate_release(pure_arch, pure_sha)
+    assert not marker.exists()
 
 
 def test_interrupted_run_recovery_unrecorded_calls_and_receipts(isolated: Path) -> None:
@@ -609,9 +611,7 @@ def test_project_marker_sets_given_how_and_enables_matching_facets(
     bundle = Bundle(bundle_dict)
     host = _FakeNewsHost(ClaudeCodeHost(), news=None)
     start = _started_event(host, session="marked-1", cwd=str(marked_dir))
-    add_tags, _facts, given = deliverer_mod._tags_from_routing(
-        routing, bundle, (start,), allow_scripts=False, release_path=None
-    )
+    add_tags, _facts, given = deliverer_mod._tags_from_routing(routing, bundle, (start,))
     assert "register:bakery" in add_tags
     assert given["how"] == f".bake in {marked_dir}"
 
@@ -650,3 +650,147 @@ def test_project_marker_sets_given_how_and_enables_matching_facets(
     assert "BKR-03" in r_call.outputs[0].text
     r_call.written()
     assert "evaluator_refused" not in store.read_health()["faults"]
+
+
+def test_edit_globs_require_written_flag(isolated: Path, tmp_path: Path) -> None:
+    from agent_harness_adapters.files import Touched, TouchedFile
+
+    _activate_invented(
+        routing={
+            "default_tags": ["register:bakery"],
+            "edit_globs": {"**/*.oven": ["facet:oven"]},
+        }
+    )
+    oven_file = tmp_path / "bun.oven"
+    oven_file.write_text("warm")
+    eng = MethodsDeliverer()
+    host = _FakeNewsHost(ClaudeCodeHost(), news=None)
+    r_start = eng.run((_started_event(host, session="edit-only", cwd=str(tmp_path)),), host, copy=0)
+    r_start.written()
+
+    # Read (written=False) does NOT trigger edit_globs.
+    read_call = Call(
+        "Read",
+        ToolKind.READ,
+        "c-r",
+        {"file_path": str(oven_file)},
+        find_files=lambda: Touched((TouchedFile(str(oven_file), written=False),)),
+    )
+    ev_r = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolUse",
+        reader=Reader(session="edit-only"),
+        cwd=str(tmp_path),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(read_call,),
+    )
+    r_read = eng.run((ev_r,), host, copy=0)
+    assert not r_read.outputs
+    r_read.written()
+
+    # Write (written=True) DOES trigger edit_globs and delivers BKR-03.
+    write_call = Call(
+        "Write",
+        ToolKind.WRITE,
+        "c-w",
+        {"file_path": str(oven_file)},
+        find_files=lambda: Touched((TouchedFile(str(oven_file), written=True),)),
+    )
+    ev_w = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolUse",
+        reader=Reader(session="edit-only"),
+        cwd=str(tmp_path),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(write_call,),
+    )
+    r_write = eng.run((ev_w,), host, copy=0)
+    assert r_write.outputs and "BKR-03" in r_write.outputs[0].text
+    r_write.written()
+
+
+def test_marker_register_line_prompt_phrases_brief_and_offline_cli(
+    isolated: Path, tmp_path: Path
+) -> None:
+    from agent_harness_adapters.compiler import SourceNote, SourcePart, compile_source
+
+    body_cfg = (
+        "## software\n\n- **surface**: caller-facing\n\n"
+        "marker: .seh register:software\n"
+        "trigger: adversarial confront*, verify\n"
+        "require_delegation_brief: true\n"
+        "private_ids: true\n"
+    )
+    rid = "ZZ" + "-01"
+    body_rules = (
+        f"### {rid}: Check outputs\n\n"
+        "**Rule.** MUST check outputs.\n\n"
+        "**Decided by.** Full rationale text kept offline.\n"
+    )
+    notes = [
+        SourceNote("cfg", "Config", "config", (SourcePart("c1", 1, body_cfg, "0" * 64),)),
+        SourceNote("r1", "Rules", "rules", (SourcePart("r1", 1, body_rules, "0" * 64),)),
+    ]
+    compiled = compile_source(notes)
+    files: dict[str, bytes] = {
+        "bundle.json": json.dumps(compiled.bundle).encode("utf-8"),
+        "routing.json": json.dumps(compiled.routing).encode("utf-8"),
+        **compiled.source_files,
+    }
+    arch, sha = _pack_release(files, version="r1")
+    store.activate_release(arch, sha)
+
+    # Marker file with explicit `register:` line.
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".seh").write_text("register: software\n")
+
+    eng = MethodsDeliverer()
+    host = _FakeNewsHost(ClaudeCodeHost(), news=None)
+    r_start = eng.run((_started_event(host, session="full-1", cwd=str(proj)),), host, copy=0)
+    assert r_start.outputs and ".seh in" in r_start.outputs[0].text
+    r_start.written()
+
+    # Prompt phrase trigger fires once and deduplicates repeated AGY-style re-fires.
+    ev_p = Event(
+        kind=EventKind.PROMPTED,
+        host=host.host_id,
+        host_event="UserPromptSubmit",
+        reader=Reader(session="full-1"),
+        cwd=str(proj),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        said="Confronta le opzioni per favore",
+    )
+    rp1 = eng.run((ev_p,), host, copy=0)
+    assert rp1.outputs and "evidence" in rp1.outputs[0].text.lower()
+    rp1.written()
+    rp2 = eng.run((ev_p,), host, copy=0)
+    assert not rp2.outputs
+    rp2.written()
+
+    # Delegation brief check refuses missing line on CALL_ASKED.
+    bad_del = Call("Agent", ToolKind.DELEGATE, "d-1", {"prompt": "Do this task please"})
+    ev_d = Event(
+        kind=EventKind.CALL_ASKED,
+        host=host.host_id,
+        host_event="PreToolUse",
+        reader=Reader(session="full-1"),
+        cwd=str(proj),
+        carries=frozenset({OutputKind.REFUSE_CALL}),
+        calls=(bad_del,),
+    )
+    rd = eng.run((ev_d,), host, copy=0)
+    assert rd.outputs and rd.outputs[0].kind is OutputKind.REFUSE_CALL
+    rd.written()
+
+    # Offline CLI commands: `methods why` and `methods rules`.
+    runner = CliRunner()
+    res_why = runner.invoke(app, ["methods", "why", rid])
+    assert res_why.exit_code == 0, res_why.output
+    assert "Full rationale text kept offline." in res_why.output
+
+    res_rules = runner.invoke(app, ["methods", "rules", "--register", "software"])
+    assert res_rules.exit_code == 0, res_rules.output
+    assert rid in res_rules.output

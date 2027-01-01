@@ -1160,6 +1160,7 @@ def _build_messages_and_texts(
                 "alone": False,
                 "if": if_clauses,
                 "say": say_clauses,
+                "next": [],
             }
         )
     if use_brief:
@@ -1171,6 +1172,7 @@ def _build_messages_and_texts(
                 "alone": False,
                 "if": [["brief_refused"]],
                 "say": [{"text": "brief.refused"}],
+                "next": [],
             }
         )
     messages.extend(
@@ -1211,6 +1213,7 @@ def _build_messages_and_texts(
                 "alone": False,
                 "if": [["units"]],
                 "say": [{"units": True}],
+                "next": [],
             },
         ]
     )
@@ -1223,6 +1226,7 @@ def _build_messages_and_texts(
                 "alone": False,
                 "if": [["rule_id_found"]],
                 "say": [{"text": "stop.rule-id"}],
+                "next": [],
             }
         )
 

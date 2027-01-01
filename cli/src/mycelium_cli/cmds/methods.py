@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from mycelium_cli import methods_ledger, methods_pack, methods_store
+from mycelium_cli import methods_ledger, methods_store
 from mycelium_cli.config import load_config
 from mycelium_cli.ui import emit_json, json_mode, out
 
@@ -80,7 +79,7 @@ def status() -> None:
     if active.version:
         out().print(f"Version: {active.version}")
     out().print(f"Prose delivery: {'allowed' if active.allows_prose else 'off'}")
-    out().print(f"Release scripts: {'allowed' if active.allows_scripts else 'off'}")
+    out().print("Release scripts: disabled (pure-data releases)")
     if expiry_warning:
         out().print(f"Warning: {expiry_warning}")
     if unverified_msg:
@@ -125,41 +124,107 @@ def compare(
         )
 
 
-@app.command("pack")
-def pack(
-    source_dir: Annotated[Path, typer.Argument(help="Directory of generic *.md method notes.")],
-    lock: Annotated[Path, typer.Option("--lock", help="Path to lock JSON file.")],
-    version: Annotated[str, typer.Option("--version", help="Declared release version.")],
-    commit: Annotated[str, typer.Option("--commit", help="40-char hex commit SHA.")],
-    output: Annotated[Path, typer.Option("--out", help="Destination .tar.gz archive path.")],
+@app.command("why")
+def why(
+    unit_id: Annotated[str, typer.Argument(help="Rule or binding ID (e.g. my-rule).")],
 ) -> None:
-    """Compile generic method notes into a schema-4 release archive for upload."""
+    """Print the full rationale slice for a rule from the cached active release."""
+    import hashlib
+    import os
+
+    active, bundle_data, _routing = methods_store.load_active_bundle()
+    if bundle_data is None or not active.release_sha256:
+        typer.echo("error: no active methods release cached locally", err=True)
+        raise typer.Exit(1)
+    unit = None
+    for group in bundle_data.get("groups") or []:
+        for cand in group.get("units") or []:
+            if cand.get("id") == unit_id:
+                unit = cand
+                break
+        if unit is not None:
+            break
+    if unit is None:
+        typer.echo(f"error: rule {unit_id!r} not found in active release", err=True)
+        raise typer.Exit(1)
+    meta = unit.get("why")
+    if not isinstance(meta, dict):
+        out().print("Rationale slice is not available in this release.")
+        return
+    rel_file = str(meta.get("file") or "")
+    start = int(meta.get("start") or 0)
+    end = int(meta.get("end") or 0)
+    expected_sha = str(meta.get("sha256") or "")
+    root = os.path.realpath(methods_store.release_dir(active.release_sha256))
+    target = os.path.realpath(os.path.join(root, rel_file))
+    if not target.startswith(root + os.sep) or not os.path.isfile(target):
+        typer.echo(f"error: rationale source file missing: {rel_file}", err=True)
+        raise typer.Exit(1)
+    with open(target, "rb") as fh:
+        raw = fh.read()
+    chunk = raw[start:end]
+    if hashlib.sha256(chunk).hexdigest() != expected_sha:
+        typer.echo("error: rationale slice digest mismatch", err=True)
+        raise typer.Exit(1)
+    text = chunk.decode("utf-8", errors="replace")
+    if json_mode():
+        emit_json({"id": unit_id, "file": rel_file, "text": text})
+        return
+    out().print(text)
+
+
+@app.command("rules")
+def rules(
+    registers: Annotated[
+        list[str] | None,
+        typer.Option("--registers", "--register", help="Comma-separated register names."),
+    ] = None,
+    facets: Annotated[
+        list[str] | None,
+        typer.Option("--facets", "--facet", help="Comma-separated facet names."),
+    ] = None,
+    stacks: Annotated[
+        list[str] | None,
+        typer.Option("--stacks", "--stack", help="Comma-separated stack names."),
+    ] = None,
+) -> None:
+    """Evaluate the cached active release offline and print matching rules."""
+    from agent_harness_adapters.evaluator import Bundle, BundleError, Record, Refused, step
+
+    active, bundle_data, _routing = methods_store.load_active_bundle()
+    if bundle_data is None or not active.release_sha256:
+        typer.echo("error: no active methods release cached locally", err=True)
+        raise typer.Exit(1)
     try:
-        res = methods_pack.pack_directory(
-            source_dir,
-            lock_bytes=lock.read_bytes(),
-            version=version,
-            commit=commit,
-        )
-    except (OSError, methods_pack.PackError) as exc:
+        bundle = Bundle(bundle_data)
+    except BundleError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(res.archive_bytes)
-    payload = {
-        "out": str(output),
-        "units": res.unit_count,
-        "bundle_sha256": res.bundle_sha256,
-        "release_sha256": res.release_sha256,
-        "bytes": len(res.archive_bytes),
-    }
+    add_tags: set[str] = set()
+    reg_names = _split_names(registers)
+    if not reg_names:
+        reg_names = [str(t["name"]) for t in bundle.tags.values() if t["kind"] == "register"]
+    for kind, names in (
+        ("register", reg_names),
+        ("facet", _split_names(facets)),
+        ("stack", _split_names(stacks)),
+    ):
+        for name in names:
+            tid = bundle.tag(kind, name)
+            if tid is None:
+                typer.echo(f"error: unknown {kind} {name!r}", err=True)
+                raise typer.Exit(1)
+            add_tags.add(tid)
+    try:
+        said = step(bundle, Record(), event="asked", add=add_tags)
+    except Refused as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    text = "\n\n".join(s.text for s in said if s.text)
     if json_mode():
-        emit_json(payload)
+        emit_json({"tags": sorted(add_tags), "text": text})
         return
-    out().print(
-        f"Packed {res.unit_count} unit(s) into {output} "
-        f"(bundle {res.bundle_sha256[:12]}, {len(res.archive_bytes)} bytes)"
-    )
+    out().print(text)
 
 
 def _web_origin(base_url: str) -> str:
