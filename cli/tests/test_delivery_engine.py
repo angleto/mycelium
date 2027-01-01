@@ -794,3 +794,334 @@ def test_marker_register_line_prompt_phrases_brief_and_offline_cli(
     res_rules = runner.invoke(app, ["methods", "rules", "--register", "software"])
     assert res_rules.exit_code == 0, res_rules.output
     assert rid in res_rules.output
+
+
+def _compile_large_release(
+    *,
+    num_rules: int,
+    rule_size: int,
+    facet_name: str = "auth",
+    glob_pattern: str = "*.py",
+    version: str = "1.0.0",
+) -> tuple[bytes, str]:
+    from agent_harness_adapters.compiler import SourceNote, SourcePart, compile_source
+
+    body_lines = []
+    for idx in range(1, num_rules + 1):
+        rid = f"rule-{idx:02d}"
+        unit_phrase = "follow this concrete invariant. "
+        repeats = max(1, (rule_size // len(unit_phrase)) + 2)
+        prose = f"Requirement {idx:02d}: " + (unit_phrase * repeats)
+        prose = prose[:rule_size].strip()
+        body_lines.append(
+            f"### {rid}: Rule {idx:02d}\n\n**Rule.** {prose}\n\n**Binds.** {facet_name}\n"
+        )
+    notes = (
+        SourceNote(
+            note_id="c1",
+            title="Facets",
+            role="config",
+            path_hint="facets.md",
+            parts=(
+                SourcePart(
+                    id="cp1",
+                    version=1,
+                    body=f"## software\n\n- **{facet_name}**: sample facet\n",
+                    sha256="a",
+                ),
+            ),
+        ),
+        SourceNote(
+            note_id="c2",
+            title="Paths",
+            role="config",
+            path_hint="paths.txt",
+            parts=(
+                SourcePart(
+                    id="cp2",
+                    version=1,
+                    body=f"{glob_pattern} facet:{facet_name}\n",
+                    sha256="b",
+                ),
+            ),
+        ),
+        SourceNote(
+            note_id="c3",
+            title="Options",
+            role="config",
+            parts=(
+                SourcePart(
+                    id="cp3",
+                    version=1,
+                    body="register: software\nmarker: .marker register:software\n",
+                    sha256="c",
+                ),
+            ),
+        ),
+        SourceNote(
+            note_id="r1",
+            title="Rules",
+            role="rules",
+            parts=(
+                SourcePart(
+                    id="rp1",
+                    version=1,
+                    body="\n".join(body_lines),
+                    sha256="d",
+                ),
+            ),
+        ),
+    )
+    compiled = compile_source(notes)
+    files: dict[str, bytes | tuple[bytes, int]] = {
+        "bundle.json": json.dumps(compiled.bundle).encode("utf-8"),
+        "routing.json": json.dumps(compiled.routing).encode("utf-8"),
+        **compiled.source_files,
+    }
+    return _pack_release(files, version=version)
+
+
+def test_notices_plus_full_step_context_never_exceeds_host_limit(
+    isolated: Path, tmp_path: Path
+) -> None:
+    arch, sha = _compile_large_release(num_rules=20, rule_size=500)
+    store.activate_release(arch, sha)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".marker").write_text("register: software\n")
+    py_file = proj / "app.py"
+    py_file.write_text("x = 1\n")
+
+    claude = ClaudeCodeHost()
+    host = _FakeNewsHost(claude, news=None)
+    eng = MethodsDeliverer()
+
+    r_start = eng.run((_started_event(host, session="lim-notice", cwd=str(proj)),), host, copy=0)
+    assert claude.answer(_started_event(host, session="lim-notice", cwd=str(proj)), r_start.outputs)
+    r_start.written()
+
+    reader = Reader(session="lim-notice")
+    with ledger_mod.lock_reader(reader):
+        led = ledger_mod.load_ledger(reader)
+        led["fault_notice"] = "Previous engine run notice. " * 40
+        ledger_mod.save_ledger(reader, led)
+
+    from agent_harness_adapters.files import Touched, TouchedFile
+
+    ev_call = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolBatch",
+        reader=reader,
+        cwd=str(proj),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(
+            Call(
+                "Read",
+                ToolKind.READ,
+                "c-1",
+                {"file_path": str(py_file)},
+                find_files=lambda: Touched((TouchedFile(str(py_file), written=False),)),
+            ),
+        ),
+    )
+    r_call = eng.run((ev_call,), host, copy=None)
+    assert r_call.outputs
+    assert "rule-01" in r_call.outputs[0].text
+    assert len(r_call.outputs[0].text) <= 10_000
+    assert claude.answer(ev_call, r_call.outputs) is not None
+    r_call.written()
+
+
+def test_multiple_events_do_not_merge_past_host_limit_and_preserve_owed_units(
+    isolated: Path, tmp_path: Path
+) -> None:
+    from agent_harness_adapters.files import Touched, TouchedFile
+    from agent_harness_adapters.records import Seen
+
+    arch, sha = _compile_large_release(num_rules=35, rule_size=500)
+    store.activate_release(arch, sha)
+    proj = tmp_path / "proj-multi"
+    proj.mkdir()
+    (proj / ".marker").write_text("register: software\n")
+    py_a = proj / "a.py"
+    py_b = proj / "b.py"
+    py_a.write_text("a = 1\n")
+    py_b.write_text("b = 2\n")
+
+    claude = ClaudeCodeHost()
+    reader = Reader(session="lim-multi")
+    base_host = _FakeNewsHost(claude, news=None)
+    eng = MethodsDeliverer()
+
+    r_start = eng.run(
+        (_started_event(base_host, session="lim-multi", cwd=str(proj)),), base_host, copy=0
+    )
+    r_start.written()
+
+    recovered = Call(
+        "Read",
+        ToolKind.READ,
+        "rec-1",
+        {"file_path": str(py_a)},
+        find_files=lambda: Touched((TouchedFile(str(py_a), written=False),)),
+    )
+    news_host = _FakeNewsHost(claude, news=News(read_to=1, facts=(Seen(call=recovered),)))
+    ev_call = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=news_host.host_id,
+        host_event="PostToolBatch",
+        reader=reader,
+        cwd=str(proj),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(
+            Call(
+                "Read",
+                ToolKind.READ,
+                "cur-1",
+                {"file_path": str(py_b)},
+                find_files=lambda: Touched((TouchedFile(str(py_b), written=False),)),
+            ),
+        ),
+    )
+    r1 = eng.run((ev_call,), news_host, copy=None)
+    assert r1.outputs
+    assert len(r1.outputs[0].text) <= 10_000
+    assert claude.answer(ev_call, r1.outputs) is not None
+    r1.written()
+
+    # Remaining units stay owed and arrive cleanly on the next step.
+    r2 = eng.run((ev_call,), base_host, copy=None)
+    assert r2.outputs
+    assert len(r2.outputs[0].text) <= 10_000
+    assert claude.answer(ev_call, r2.outputs) is not None
+    assert "rule-35" in r2.outputs[0].text or "rule-20" in r2.outputs[0].text
+    r2.written()
+
+
+def test_multicopy_session_start_splits_across_copies_without_overflow(
+    isolated: Path, tmp_path: Path
+) -> None:
+    from agent_harness_adapters.compiler import SourceNote, SourcePart, compile_source
+
+    body_lines = []
+    for idx in range(1, 31):
+        rid = f"base-{idx:02d}"
+        prose = f"Always-on invariant {idx:02d}: " + ("keep state strictly consistent. " * 14)
+        body_lines.append(f"### {rid}: Base {idx:02d}\n\n**Rule.** {prose[:480]}\n")
+    notes = (
+        SourceNote(
+            note_id="c1",
+            title="Options",
+            role="config",
+            parts=(
+                SourcePart(
+                    id="cp1",
+                    version=1,
+                    body="register: software\nmarker: .marker register:software\n",
+                    sha256="a",
+                ),
+            ),
+        ),
+        SourceNote(
+            note_id="r1",
+            title="Rules",
+            role="rules",
+            parts=(SourcePart(id="rp1", version=1, body="\n".join(body_lines), sha256="b"),),
+        ),
+    )
+    compiled = compile_source(notes)
+    arch, sha = _pack_release(
+        {
+            "bundle.json": json.dumps(compiled.bundle).encode("utf-8"),
+            "routing.json": json.dumps(compiled.routing).encode("utf-8"),
+            **compiled.source_files,
+        },
+        version="1.0.0",
+    )
+    store.activate_release(arch, sha)
+
+    proj = tmp_path / "proj-mc"
+    proj.mkdir()
+    (proj / ".marker").write_text("register: software\n")
+
+    claude = ClaudeCodeHost()
+    host = _FakeNewsHost(claude, news=None)
+    eng = MethodsDeliverer()
+    ev_start = _started_event(host, session="mc-1", cwd=str(proj))
+
+    r1 = eng.run((ev_start,), host, copy=1)
+    assert r1.outputs
+    assert len(r1.outputs[0].text) <= 10_000
+    assert claude.answer(ev_start, r1.outputs) is not None
+    r1.written()
+
+    r2 = eng.run((ev_start,), host, copy=2)
+    assert r2.outputs
+    assert len(r2.outputs[0].text) <= 10_000
+    assert claude.answer(ev_start, r2.outputs) is not None
+    r2.written()
+
+    assert "base-01" in r1.outputs[0].text
+    assert "base-30" in r2.outputs[0].text
+    assert "base-01" not in r2.outputs[0].text
+
+    # After a non-start event, a new SessionStart copy=1 starts fresh cleanly.
+    ev_prompt = Event(
+        kind=EventKind.PROMPTED,
+        host=host.host_id,
+        host_event="UserPromptSubmit",
+        reader=Reader(session="mc-1"),
+        cwd=str(proj),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        said="continue",
+    )
+    rp = eng.run((ev_prompt,), host, copy=None)
+    rp.written()
+    with ledger_mod.lock_reader(Reader(session="mc-1")):
+        assert ledger_mod.load_ledger(Reader(session="mc-1")).get("start_batch") is None
+
+
+def test_single_oversized_unit_clamps_instead_of_raising_output_error(
+    isolated: Path, tmp_path: Path
+) -> None:
+    arch, sha = _compile_large_release(num_rules=1, rule_size=12_000)
+    store.activate_release(arch, sha)
+    proj = tmp_path / "proj-big"
+    proj.mkdir()
+    (proj / ".marker").write_text("register: software\n")
+    py_file = proj / "big.py"
+    py_file.write_text("z = 0\n")
+
+    claude = ClaudeCodeHost()
+    host = _FakeNewsHost(claude, news=None)
+    eng = MethodsDeliverer()
+
+    r_start = eng.run((_started_event(host, session="big-1", cwd=str(proj)),), host, copy=0)
+    r_start.written()
+
+    from agent_harness_adapters.files import Touched, TouchedFile
+
+    ev_call = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolBatch",
+        reader=Reader(session="big-1"),
+        cwd=str(proj),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(
+            Call(
+                "Read",
+                ToolKind.READ,
+                "b-1",
+                {"file_path": str(py_file)},
+                find_files=lambda: Touched((TouchedFile(str(py_file), written=False),)),
+            ),
+        ),
+    )
+    r_call = eng.run((ev_call,), host, copy=None)
+    assert r_call.outputs
+    assert len(r_call.outputs[0].text) <= 10_000
+    assert "truncated to host limit" in r_call.outputs[0].text
+    assert claude.answer(ev_call, r_call.outputs) is not None
+    r_call.written()

@@ -20,8 +20,24 @@ from collections.abc import Set as AbstractSet
 from typing import Any
 
 from agent_harness_adapters.adapter import DeliveringHost
-from agent_harness_adapters.delivery import Event, EventKind, Output, OutputKind, Reader, ToolKind
-from agent_harness_adapters.evaluator import Bundle, BundleError, Refused, Said, rebase, step
+from agent_harness_adapters.delivery import (
+    Event,
+    EventKind,
+    Limit,
+    Output,
+    OutputKind,
+    Reader,
+    ToolKind,
+)
+from agent_harness_adapters.evaluator import (
+    Bundle,
+    BundleError,
+    Refused,
+    Said,
+    give_back,
+    rebase,
+    step,
+)
 from agent_harness_adapters.records import Arrived, Compacted, Seen, digest
 from mycelium_cli import methods_ledger as ledger_mod
 from mycelium_cli import methods_store as store
@@ -372,30 +388,41 @@ def _context_output_kind(event: Event) -> OutputKind | None:
     return None
 
 
-def _limit_room(host: DeliveringHost, kind: OutputKind) -> int | None:
+_TRUNCATE_SUFFIX = "\n\n[truncated to host limit; run `mycelium methods rules`]"
+
+
+def _limit_for(host: DeliveringHost, kind: OutputKind) -> Limit | None:
     rule = host.delivery.outputs.get(kind)
-    if rule is None or rule.limit is None:
+    if rule is None:
         return None
-    return rule.limit.amount
+    return rule.limit
+
+
+def _clamp_to_limit(text: str, limit: Limit, suffix: str = _TRUNCATE_SUFFIX) -> str:
+    """Return ``text`` clamped so ``limit.holds(result)`` is guaranteed."""
+    if limit.holds(text):
+        return text
+    if not limit.holds(suffix):
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if limit.holds(text[:mid]):
+                lo = mid
+            else:
+                hi = mid - 1
+        return text[:lo]
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if limit.holds(text[:mid].rstrip() + suffix):
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo].rstrip() + suffix
 
 
 def _make_run_id() -> str:
     return f"{os.getpid()}-{time.monotonic_ns()}"
-
-
-def _new_outputs_for_notices(primary: Event, notices: list[str], outputs: list[Output]) -> None:
-    """Attach notices (fault, queued start text, expiry, unverified) without dropping units."""
-    text_block = "\n\n".join(n for n in notices if n.strip())
-    if not text_block:
-        return
-    target = _context_output_kind(primary)
-    if target is None:
-        return
-    for idx, existing in enumerate(outputs):
-        if existing.kind is target:
-            outputs[idx] = Output(target, f"{text_block}\n\n{existing.text}")
-            return
-    outputs.append(Output(target, text_block))
 
 
 class MethodsDeliverer:
@@ -477,7 +504,8 @@ class MethodsDeliverer:
                 bundle = None
 
         run_id = _make_run_id()
-        outputs: list[Output] = []
+        merged: dict[OutputKind, list[str]] = {}
+        has_bundle_content: set[OutputKind] = set()
         pending_items: list[dict[str, Any]] = []
         notices: list[str] = []
         unopened = False
@@ -529,8 +557,74 @@ class MethodsDeliverer:
                 if unverified_warn:
                     notices.append(unverified_warn)
 
+            # Seed notices BEFORE calling step() so room accounts for them.
+            notice_block = "\n\n".join(n for n in notices if n.strip())
+            notice_target = _context_output_kind(primary)
+            if notice_block and notice_target is not None:
+                notice_limit = _limit_for(host, notice_target)
+                if notice_limit is not None:
+                    cap = (
+                        min(notice_limit.amount, max(200, notice_limit.amount // 4))
+                        if bundle is not None
+                        else notice_limit.amount
+                    )
+                    if notice_limit.size(notice_block) > cap:
+                        cap_limit = Limit(
+                            cap,
+                            notice_limit.unit,
+                            notice_limit.counted_on,
+                            notice_limit.over,
+                        )
+                        notice_block = _clamp_to_limit(notice_block, cap_limit)
+                    if not notice_limit.holds(notice_block):
+                        notice_block = _clamp_to_limit(notice_block, notice_limit)
+                merged[notice_target] = [notice_block]
+
+            # Track multi-copy SessionStart / SubagentStart batches so sibling
+            # processes (--deliver 2..N) emit remaining parts instead of
+            # restarting `anew` and duplicating part 1.
+            skip_bundle_eval = False
+            is_multicopy_start = (
+                primary.kind is EventKind.STARTED and copy is not None and copy >= 1
+            )
+            start_batch_remaining: list[dict[str, Any]] = []
+            if primary.kind is not EventKind.STARTED:
+                ledger["start_batch"] = None
+            elif is_multicopy_start and bundle is not None:
+                batch = ledger.get("start_batch")
+                served = batch.get("served_copies") if isinstance(batch, dict) else None
+                if (
+                    isinstance(batch, dict)
+                    and isinstance(served, list)
+                    and copy not in served
+                    and batch.get("release_sha256") == release_sha
+                ):
+                    served.append(copy)
+                    remaining = batch.get("remaining")
+                    if isinstance(remaining, list) and remaining:
+                        item = remaining.pop(0)
+                        if isinstance(item, dict):
+                            item_kind = _output_kind_of(str(item.get("output") or ""))
+                            item_text = str(item.get("text") or "")
+                            item_pending = item.get("pending")
+                            if item_kind is not None and item_kind in primary.carries and item_text:
+                                item_limit = _limit_for(host, item_kind)
+                                if item_limit is not None:
+                                    cand = "\n\n".join([*merged.get(item_kind, []), item_text])
+                                    if not item_limit.holds(cand):
+                                        if not merged.get(item_kind):
+                                            item_text = _clamp_to_limit(item_text, item_limit)
+                                        else:
+                                            item_text = ""
+                                if item_text:
+                                    merged.setdefault(item_kind, []).append(item_text)
+                                    has_bundle_content.add(item_kind)
+                                    if isinstance(item_pending, dict):
+                                        pending_items.append(item_pending)
+                    skip_bundle_eval = True
+
             record = ledger_mod.record_of(ledger)
-            if bundle is not None:
+            if bundle is not None and not skip_bundle_eval:
                 if ledger.get("release_sha256") != release_sha:
                     rebase(bundle, record)
                     ledger["release_sha256"] = release_sha
@@ -574,8 +668,22 @@ class MethodsDeliverer:
                         add_tags = _filter_unsatisfied_tags(bundle, record.carries, add_tags)
                     all_tags_added |= add_tags
                     room_kind = _context_output_kind(ev) or OutputKind.STEP_CONTEXT
-                    room = _limit_room(host, room_kind)
-                    strings = host.delivery.copies(reader) if ev.kind is EventKind.STARTED else 1
+                    room_limit = _limit_for(host, room_kind)
+                    size_fn: Callable[[str], int] = (
+                        room_limit.size if room_limit is not None else len
+                    )
+                    existing_parts = merged.get(room_kind) or []
+                    used_size = (
+                        size_fn("\n\n".join(existing_parts) + "\n\n") if existing_parts else 0
+                    )
+                    effective_room = (
+                        max(1, room_limit.amount - used_size) if room_limit is not None else None
+                    )
+                    strings = (
+                        max(1, host.delivery.copies(reader))
+                        if ev.kind is EventKind.STARTED and is_multicopy_start
+                        else 1
+                    )
                     try:
                         said_list: list[Said] = step(
                             bundle,
@@ -584,7 +692,8 @@ class MethodsDeliverer:
                             add=add_tags,
                             facts=facts,
                             given=given,
-                            room=room,
+                            size=size_fn,
+                            room=effective_room,
                             strings=strings,
                         )
                     except (Refused, BundleError) as exc:
@@ -594,28 +703,55 @@ class MethodsDeliverer:
                         out_kind = _output_kind_of(said.output)
                         if out_kind is None:
                             continue
-                        if out_kind in ev.carries:
-                            outputs.append(Output(out_kind, said.text))
-                            pending_items.append(
-                                ledger_mod.serialize_pending(
-                                    said,
-                                    digest=digest(said.text),
-                                    event_kind=ev.kind.value,
-                                    tags=record.carries | all_tags_added,
-                                )
-                            )
-                        else:
+                        if out_kind not in ev.carries:
                             # Event cannot carry this output now; keep units owed.
-                            from agent_harness_adapters.evaluator import give_back
-
                             give_back(record, said)
+                            continue
+                        serialized = ledger_mod.serialize_pending(
+                            said,
+                            digest=digest(said.text),
+                            event_kind=ev.kind.value,
+                            tags=record.carries | all_tags_added,
+                        )
+                        if is_multicopy_start and out_kind in has_bundle_content:
+                            start_batch_remaining.append(
+                                {
+                                    "output": out_kind.value,
+                                    "text": said.text,
+                                    "pending": serialized,
+                                }
+                            )
+                            continue
+                        out_limit = _limit_for(host, out_kind)
+                        out_text = said.text
+                        if out_limit is not None:
+                            cand_parts = [*merged.get(out_kind, []), out_text]
+                            if not out_limit.holds("\n\n".join(cand_parts)):
+                                if (out_kind in has_bundle_content or used_size > 0) and said.units:
+                                    give_back(record, said)
+                                    continue
+                                if out_kind in has_bundle_content or used_size > 0:
+                                    continue
+                                out_text = _clamp_to_limit(out_text, out_limit)
+                        merged.setdefault(out_kind, []).append(out_text)
+                        has_bundle_content.add(out_kind)
+                        pending_items.append(serialized)
+                if is_multicopy_start:
+                    ledger["start_batch"] = {
+                        "release_sha256": release_sha,
+                        "served_copies": [copy],
+                        "remaining": start_batch_remaining,
+                    }
 
-            # Deduplicate to at most one output per kind before attaching notices.
-            merged: dict[OutputKind, list[str]] = {}
-            for out in outputs:
-                merged.setdefault(out.kind, []).append(out.text)
-            final_outputs = [Output(kind, "\n\n".join(parts)) for kind, parts in merged.items()]
-            _new_outputs_for_notices(primary, notices, final_outputs)
+            # Final hard guarantee: every emitted output satisfies the host limit.
+            final_outputs: list[Output] = []
+            for kind, parts in merged.items():
+                joined = "\n\n".join(parts)
+                limit = _limit_for(host, kind)
+                if limit is not None and not limit.holds(joined):
+                    joined = _clamp_to_limit(joined, limit)
+                if joined.strip():
+                    final_outputs.append(Output(kind, joined))
 
             # Keep pending digests aligned with the exact emitted text when notices were prepended.
             for out in final_outputs:
