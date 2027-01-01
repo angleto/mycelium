@@ -36,11 +36,22 @@ What it does not correct:
 
 * a draft holding a copy of a configured wording that its issuer has replaced
   since. Nothing tells it from words a person typed, so it stays;
+* a draft that release 2.9.0 creates on this schema, after this has run: that
+  release still writes the copy;
 * the wording of a document issued since 2.8.2, the release that made it
   configurable, by an issuer that has edited it in between: what is recorded is
   today's. Before 2.8.2 it was the built-in one for everybody, so an issuer that
   configured its own afterwards gets that one on its older documents, as their
   PDF has printed it since.
+
+Release 2.9.0 serving on this schema, during a rollout or after a rollback
+(docs/adr/0058), cannot reopen a rejected document whose stamp-duty wording is
+recorded, whether this migration recorded it or a later release did. It clears
+the XML and does not know the column, so the write is refused with a
+``CheckViolationError`` on ``ck_invoices_emitted_stamp_duty_wording_with_xml``.
+The refusal is loud and leaves the row as it was, and reopening works again once
+the deployment has rolled forward. A document that 2.9.0 itself issues on this
+schema has no recorded wording, and it reopens as before.
 
 Downgrade: the column goes, and with it the recorded wordings; a later upgrade
 records the ones of that moment. The purposes are not written back: the release

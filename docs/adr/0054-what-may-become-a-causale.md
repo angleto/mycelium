@@ -2,7 +2,8 @@
 
 Status: Accepted (2026-08-24), amended 2027-01-01: decision 2 rewritten and
 decision 6 added (an issuer configures its statutory wordings, a draft holds no
-copy of them, an issued document keeps its own)
+copy of them, an issued document keeps its own; what release 2.9.0 cannot do on
+the schema of migration `0145`, and the copies it still leaves there)
 Revises: ADR-0051 (inbound payment connectors), which already argued that
 `purpose` and `notes` become `Causale` and must not be contaminated by
 labelling — and then let the Stripe mapper fill `purpose` from the provider's
@@ -98,9 +99,20 @@ configured. It is removed from drafts, and only from drafts:
 
 A person may have typed the configured wording themselves. Removing it loses
 nothing then either: the document states that wording with or without the copy,
-and an edit of the profile is meant to replace it. What is not recognised is a
-copy of a configured wording the issuer has replaced since. It reads as typed
-text, and the draft states both until somebody empties its Causale field.
+and an edit of the profile is meant to replace it.
+
+These copies are not removed:
+
+- a copy of a configured wording the issuer has replaced since. It is not
+  recognised, because it reads as typed text, and the draft states both until
+  somebody empties its Causale field;
+- the copy in a draft that release 2.9.0 creates after `0145` has run, during
+  the rollout or after a rollback. That release still writes it, and the
+  migration does not run again. The draft states the wording once while the copy
+  matches the one in force, and both after the issuer changes it, until somebody
+  empties its Causale field. Issuing the document and returning it to draft
+  removes the copy too, while it is still recognised. Editing another field of
+  the draft leaves it there.
 
 The foreign-language gloss on the courtesy PDF translates the built-in wording,
 so it is printed only beside that wording, and never beside one the issuer wrote.
@@ -148,6 +160,25 @@ release before may serve on this schema during a rollout or after a rollback
 (ADR-0058), it does not know the column, and a check in that direction would stop
 it from issuing anything. A document it issues then is the only one whose PDF
 still reads the profile for this wording.
+
+What that release cannot do on this schema is reopen a rejected document whose
+wording is recorded, by migration `0145` or by a later release before a rollback.
+Release 2.9.0 clears the XML and leaves the column it does not know, so
+`ck_invoices_emitted_stamp_duty_wording_with_xml` refuses the write with a
+`CheckViolationError`. The document stays rejected with its row unchanged, and it
+reopens once the deployment has rolled forward: after minutes in a rollout, and
+only at the end of a rollback. A document 2.9.0 issued on this schema has no
+recorded wording and reopens as before. The same check refuses the return to
+draft of a dispatch that was in flight while `0145` ran and never left. That
+document stays transmitted with its frozen XML, and the next attempt sends the
+same file.
+
+The refusal is accepted and not worked around. It is loud and harms no row,
+while the alternative, a trigger that drops the wording when the XML goes, would
+be the first trigger on `invoices`, kept for the sake of one release. Migrations
+`0130` and `0131` refuse writes of the release before in the same way. Tag
+`2.9.1` already contains `0145`, so a rollback from it to 2.9.0 meets this
+refusal, and a change to the schema now would need a new revision.
 
 ## Consequences
 
