@@ -206,11 +206,13 @@ async def assert_safe_destination(url: str, *, resolve: Resolve = system_resolve
     if destination.scheme != "https":
         raise UnprocessableError(MessageCode.WEBHOOK_URL_INVALID, detail="must be https")
     try:
-        # ``host``, the decoded name, and not ``raw_host``, the one written in
-        # the request: it is what ``PublicOnlyTransport`` looks up, and the two
+        # ``raw_host``, the name written in the request, and not ``host``, the
+        # decoded one: it is what ``PublicOnlyTransport`` looks up, and the two
         # differ for a name such as ``xn--strae-oqa``. A check of another name
         # than the send's would check nothing; the two change together.
-        await resolve_public(destination.host, destination.port or 443, resolve=resolve)
+        await resolve_public(
+            destination.raw_host.decode("ascii"), destination.port or 443, resolve=resolve
+        )
     except OutboundRefused as exc:
         # The reason may name an address: logged, and the person is told only
         # that the destination is not a public one.

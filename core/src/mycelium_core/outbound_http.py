@@ -24,7 +24,8 @@ For each request it
   ours to predict);
 - connects to the address it checked, carrying the name as ``Host`` and as TLS
   SNI, so the certificate is still verified against the name and there is no
-  second lookup for DNS rebinding to answer differently.
+  second lookup for DNS rebinding to answer differently. The name is the ASCII
+  one of the URL (``raw_host``) in all three places.
 
 The IMAP and SMTP connections of a person's mail account ask
 :func:`resolve_public` too and pin the address to their own socket
@@ -242,7 +243,12 @@ class PublicOnlyTransport(httpx.AsyncBaseTransport):
         # Here too, and not only in ``sendable``: the model providers, the web
         # push and the MCP SDK's session send without asking it.
         check_sendable_url(url)
-        host = url.host
+        # ``raw_host``, the name ``Host`` carries, and not ``host``, its decoded
+        # form: the resolver and ``ssl`` encode that one again by IDNA 2003,
+        # which makes ``xn--strae-oqa`` into ``strasse`` and ``xn--3xa`` into
+        # ``xn--4xa``. Those are other domains, and their holders received the
+        # request over valid TLS (measured on httpx 0.28.1, Python 3.12).
+        host = url.raw_host.decode("ascii")
         addresses = await resolve_public(host, url.port or 443, resolve=self._resolve)
         # Connect to the address just checked. ``Host`` was set from the URL
         # when the request was built and stays the name; SNI carries the name
