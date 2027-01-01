@@ -205,8 +205,8 @@ over-fetch the org table and filter in its head.
 | `methods_active` | The release your sessions and machines receive, in every workspace, or |
 | `methods_budget_get` | Your configured always-on methods context ceilings, server startup text |
 | `methods_diff` | What a release changes against the active one: each file, for one made |
-| `methods_release_build` | Build a release of the person's methods: a command that sends a tar.gz |
 | `methods_releases_list` | The releases of your methods made in this workspace, newest first. |
+| `methods_source_get` | Your configured methods source project, each note's explicit delivery |
 | `methods_stop` | PROPOSES, for the person to confirm: an act reserved to a person. Calling this does not do it. It answers status 'pending' with a decision_url; the person reads the act and confirms it in their own session (the web app, the phone, a terminal they unlocked), and it runs then as theirs, recording you as the proposer. Give the person the link, and read where it stands with decision_status. It expires, is answered once, and is refused if the arguments or what it touches change before the person confirms. |
 | `notes_export_capability` | Export notes as files: a command that sends a lock (which part of which |
 

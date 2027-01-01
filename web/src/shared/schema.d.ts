@@ -8684,6 +8684,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/methods/source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Methods Source
+         * @description Your configured methods source project, each note's explicit delivery
+         *     role (rules, stack, config, or omitted), and how many notes changed since
+         *     the active release (measured by part digest, never note version).
+         */
+        get: operations["get_methods_source_methods_source_get"];
+        /**
+         * Set Methods Source
+         * @description Bind your methods source project (human-only; refuses personal workspaces).
+         */
+        put: operations["set_methods_source_methods_source_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/source/note-role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Source Note Role
+         * @description Set or clear one note's explicit delivery role in your source project (human-only).
+         */
+        put: operations["set_source_note_role_methods_source_note_role_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/methods/active": {
         parameters: {
             query?: never;
@@ -8719,14 +8765,7 @@ export interface paths {
          */
         get: operations["list_method_releases_methods_releases_get"];
         put?: never;
-        /**
-         * Build Method Release
-         * @description Build a release from a tar.gz of the files that come from no note and
-         *     the notes the lock among them names. Bearer, or a single-use
-         *     ``methods:build`` capability (``methods_release_build``). Nobody receives
-         *     it until the person activates it.
-         */
-        post: operations["build_method_release_methods_releases_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8867,6 +8906,31 @@ export interface paths {
          *     single-use ``methods:export`` capability (``notes_export_capability``).
          */
         post: operations["export_notes_methods_export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/methods/build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Build Methods From Source
+         * @description Compile a candidate release from the explicitly marked notes of your
+         *     configured source project (human-only).
+         *
+         *     Runs compilation and secret scanning in a bounded process pool with NO
+         *     database transaction held open; a second transaction locks the notes and
+         *     verifies no part changed before storing the immutable release.
+         */
+        post: operations["build_methods_from_source_methods_build_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12795,11 +12859,6 @@ export interface components {
          * @enum {string}
          */
         BlockedOn: "permission" | "question";
-        /** Body_build_method_release_methods_releases_post */
-        Body_build_method_release_methods_releases_post: {
-            /** Archive */
-            archive: string;
-        };
         /** Body_upload_avatar_endpoint_auth_me_avatar_post */
         Body_upload_avatar_endpoint_auth_me_avatar_post: {
             /** File */
@@ -14296,6 +14355,11 @@ export interface components {
             findings: components["schemas"]["SecretExampleOut"][];
             /** Files */
             files: components["schemas"]["FileChangeOut"][];
+            /**
+             * Units
+             * @description Compiled schema-4 unit text diffs, returned on the first page only.
+             */
+            units?: components["schemas"]["UnitChangeOut"][];
             /** Next Cursor */
             next_cursor: string | null;
             /** Truncated */
@@ -19459,6 +19523,12 @@ export interface components {
             /** @default local */
             basis?: components["schemas"]["CostBasis"];
         };
+        /**
+         * MethodNoteRole
+         * @description Explicit delivery role of a note inside a person's methods source.
+         * @enum {string}
+         */
+        MethodNoteRole: "rules" | "stack" | "config";
         /** MethodsBudgetOut */
         MethodsBudgetOut: {
             /** Startup Ceiling Chars */
@@ -24184,6 +24254,31 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** SourceNoteOut */
+        SourceNoteOut: {
+            /**
+             * Note Id
+             * Format: uuid
+             */
+            note_id: string;
+            /** Title */
+            title: string;
+            role?: components["schemas"]["MethodNoteRole"] | null;
+            /** Part Count */
+            part_count: number;
+            /** Changed */
+            changed: boolean;
+        };
+        /** SourceNoteRoleSetIn */
+        SourceNoteRoleSetIn: {
+            /**
+             * Note Id
+             * Format: uuid
+             */
+            note_id: string;
+            /** @description Explicit role (rules, stack, config) or null to exclude from delivery. */
+            role?: components["schemas"]["MethodNoteRole"] | null;
+        };
         /** SourceRefIn */
         SourceRefIn: {
             /**
@@ -24191,6 +24286,14 @@ export interface components {
              * Format: uuid
              */
             source_id: string;
+        };
+        /** SourceSetIn */
+        SourceSetIn: {
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
         };
         /**
          * SourceStatus
@@ -24206,6 +24309,22 @@ export interface components {
             source_id: string;
             /** Suspended */
             suspended: boolean;
+        };
+        /** SourceViewOut */
+        SourceViewOut: {
+            /** Project Id */
+            project_id?: string | null;
+            /** Project Name */
+            project_name?: string | null;
+            /** Notes Changed */
+            notes_changed: number;
+            /**
+             * Personal Workspace
+             * @default false
+             */
+            personal_workspace?: boolean;
+            /** Notes */
+            notes: components["schemas"]["SourceNoteOut"][];
         };
         /**
          * StandingDecision
@@ -26255,6 +26374,23 @@ export interface components {
          * @enum {string}
          */
         TurnRole: "user" | "assistant";
+        /**
+         * UnitChangeOut
+         * @description Compiled unit text difference between candidate and active releases.
+         */
+        UnitChangeOut: {
+            /** Id */
+            id: string;
+            /** Group */
+            group: string;
+            /** Name */
+            name: string;
+            change: components["schemas"]["Change"];
+            /** Before Text */
+            before_text?: string | null;
+            /** After Text */
+            after_text?: string | null;
+        };
         /** UsageOut */
         UsageOut: {
             /**
@@ -45887,6 +46023,122 @@ export interface operations {
             };
         };
     };
+    get_methods_source_methods_source_get: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceViewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_methods_source_methods_source_put: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceViewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_source_note_role_methods_source_note_role_put: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceNoteRoleSetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceViewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_active_methods_methods_active_get: {
         parameters: {
             query?: never;
@@ -45949,47 +46201,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleasesOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    build_method_release_methods_releases_post: {
-        parameters: {
-            query: {
-                project_id: string;
-            };
-            header?: {
-                "x-workspace-id"?: string | null;
-                "x-project-id"?: string | null;
-                "x-workspace-role"?: string | null;
-                "x-admin-mode"?: string | null;
-                "x-mycelium-worker"?: string | null;
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_build_method_release_methods_releases_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ReleaseOut"];
                 };
             };
             /** @description Validation Error */
@@ -46261,6 +46472,42 @@ export interface operations {
                 };
                 content: {
                     "application/gzip": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    build_methods_from_source_methods_build_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "x-workspace-id": string;
+                "x-project-id"?: string | null;
+                "x-workspace-role"?: string | null;
+                "x-admin-mode"?: string | null;
+                "x-mycelium-worker"?: string | null;
+                "x-mycelium-lease-fence"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseOut"];
                 };
             };
             /** @description Validation Error */
