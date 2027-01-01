@@ -6762,6 +6762,96 @@ button.btn--danger:hover {
   font-weight: 600;
   color: var(--text-h);
 }
+.methods__sourcebar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-12);
+  margin: var(--sp-8) 0;
+}
+.methods__sourcefield {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  min-width: 12rem;
+}
+.methods__drift {
+  font-weight: 600;
+  margin: var(--sp-6) 0;
+}
+.methods__notelist {
+  max-height: 20rem;
+  overflow-y: auto;
+}
+.methods__noterow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+}
+.methods__limits {
+  margin-top: var(--sp-12);
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-8);
+}
+.methods__budgetform {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  margin-top: var(--sp-8);
+}
+.methods__kitbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+  margin: var(--sp-8) 0 var(--sp-12);
+}
+.methods__unitlist {
+  list-style: none;
+  padding: 0;
+  margin: var(--sp-6) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+.methods__unititem {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-8);
+  background: var(--surface-2);
+}
+.methods__unithead {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-4);
+}
+.methods__unittext {
+  margin: var(--sp-4) 0 0;
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--radius-4);
+  background: var(--surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.82rem;
+}
+.methods__unittext--before {
+  border-left: 3px solid var(--danger);
+}
+.methods__unittext--after {
+  border-left: 3px solid var(--accent);
+}
+.methods__notectrl {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-8) var(--sp-12);
+  margin: var(--sp-8) 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 
 /* Time: entry edit row + clickable by-task report rows.
    The form takes a line of its own in the wrapping .taskrow flex row

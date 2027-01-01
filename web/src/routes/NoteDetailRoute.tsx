@@ -33,6 +33,7 @@ import { CopyIdButton } from '../components/CopyIdButton'
 import { FocusHereButton } from '../components/FocusHereButton'
 import { PinButton } from '../components/PinButton'
 import { rememberSimilar } from '../lib/similar'
+import { type MethodNoteRole, methodsApi } from '../lib/methods'
 import { useEditSession } from '../lib/useEditSession'
 import { useUnsavedGuard } from '../lib/unsavedGuard'
 import { useStaleWatch } from '../lib/useStaleWatch'
@@ -89,6 +90,46 @@ export function NoteDetailRoute({
   // (DomainError -> 400) has to be visible where it was triggered.
   const [tagErr, setTagErr] = useState<string | null>(null)
   const [converting, setConverting] = useState(false)
+  const [methodRole, setMethodRole] = useState<MethodNoteRole | null>(null)
+  const [inMethodSource, setInMethodSource] = useState(false)
+  const [methodBusy, setMethodBusy] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      try {
+        const src = await methodsApi.source()
+        if (!live) return
+        const hit = src.notes.find((n) => n.note_id === id)
+        if (hit) {
+          setInMethodSource(true)
+          setMethodRole(hit.role)
+        } else {
+          setInMethodSource(false)
+          setMethodRole(null)
+        }
+      } catch {
+        if (live) setInMethodSource(false)
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [id, note?.project_id])
+
+  async function onSetMethodRole(next: MethodNoteRole | null) {
+    setMethodBusy(true)
+    setErr(null)
+    try {
+      const updated = await methodsApi.setSourceNoteRole(id, next)
+      const hit = updated.notes.find((n) => n.note_id === id)
+      setMethodRole(hit ? hit.role : null)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMethodBusy(false)
+    }
+  }
 
   const [eTitle, setETitle] = useState('')
   const [eText, setEText] = useState('')
@@ -885,6 +926,25 @@ export function NoteDetailRoute({
                   currentProjectId={note.project_id}
                   onMove={(pid) => void setStructural({ project_tag_id: pid })}
                 />
+              )}
+              {inMethodSource && (
+                <fieldset className="methods__notectrl">
+                  <legend>{t('methods.source.noteDeliveryLegend')}</legend>
+                  <select
+                    aria-label={t('methods.source.roleFor', { title: eTitle || id })}
+                    value={methodRole ?? ''}
+                    disabled={methodBusy}
+                    onChange={(e) => {
+                      const val = e.target.value as MethodNoteRole | ''
+                      void onSetMethodRole(val === '' ? null : val)
+                    }}
+                  >
+                    <option value="">{t('methods.source.role.none')}</option>
+                    <option value="rules">{t('methods.source.role.rules')}</option>
+                    <option value="stack">{t('methods.source.role.stack')}</option>
+                    <option value="config">{t('methods.source.role.config')}</option>
+                  </select>
+                </fieldset>
               )}
             </div>
           )}

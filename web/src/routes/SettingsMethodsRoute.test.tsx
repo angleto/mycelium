@@ -109,6 +109,31 @@ async function answer(...args: unknown[]): Promise<Response> {
     return json({ items: server.releases, next_cursor: null, truncated: false })
   if (path === `/methods/releases/${NEXT.id}/diff`) return json(diff(url.searchParams.get('cursor')))
   if (path === '/methods/machines') return json({ machines: [] })
+  if (path === '/methods/source')
+    return json({
+      project_id: null,
+      project_name: null,
+      notes_changed: 0,
+      personal_workspace: false,
+      notes: [],
+    })
+  if (path === '/methods/budget')
+    return json({
+      startup_ceiling_chars: 16000,
+      event_ceiling_chars: 24000,
+      server_startup_chars: 0,
+      user_startup_override: null,
+      active_release_exceeds_ceiling: false,
+    })
+  if (path === '/methods/agent-setup')
+    return json({
+      host: 'claude_code',
+      server_version: '2.9.0',
+      kit_version: '2.9.0',
+      digest_status: 'verified',
+      install_commands: [],
+    })
+  if (path === '/projects') return json([])
   if (path === '/auth/device/pending')
     return json({
       user_code: 'ABCD-EFGH',

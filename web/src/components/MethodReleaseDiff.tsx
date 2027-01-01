@@ -142,6 +142,33 @@ export function MethodReleaseDiff({
       )}
       <p className="hint">{t('methods.secrets.unseen')}</p>
 
+      {shown.units && shown.units.length > 0 && (
+        <section className="methods__units" aria-label={t('methods.diff.unitsTitle')}>
+          <h4>{t('methods.diff.unitsTitle', { count: shown.units.length })}</h4>
+          <ul className="methods__unitlist">
+            {shown.units.map((u) => (
+              <li key={u.id} className="methods__unititem">
+                <div className="methods__unithead">
+                  <span className="muted">{t(`methods.diff.change.${u.change}`)}</span>
+                  <strong>{u.name}</strong>
+                  {u.group && <span className="muted">{u.group}</span>}
+                </div>
+                {u.before_text && (
+                  <pre className="methods__unittext methods__unittext--before">
+                    {u.before_text}
+                  </pre>
+                )}
+                {u.after_text && (
+                  <pre className="methods__unittext methods__unittext--after">
+                    {u.after_text}
+                  </pre>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <ul className="ext__list" aria-label={t('methods.diff.files')}>
         {shown.files.map((f) => (
           <li key={f.path}>
