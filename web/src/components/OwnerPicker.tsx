@@ -104,7 +104,7 @@ export function OwnerPicker({
             <span className="chip__glyph" aria-hidden="true">
               ●
             </span>
-            {currentLabel}
+            <span className="assignpick__name">{currentLabel}</span>
           </span>
         ) : (
           <span className="hint">{t('ownerPicker.none')}</span>

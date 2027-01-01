@@ -16,6 +16,7 @@ import json
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 from agent_harness_adapters.adapter import DeliveringHost
@@ -116,11 +117,15 @@ def _tags_from_routing(
             for raw_tag in routing.get("default_tags") or []:
                 if isinstance(raw_tag, str) and raw_tag in bundle.tags:
                     add_tags.add(raw_tag)
+            matched_markers: list[str] = []
             for marker, tags in (routing.get("project_markers") or {}).items():
                 if event.cwd and os.path.exists(os.path.join(event.cwd, str(marker))):
+                    matched_markers.append(str(marker))
                     for raw_tag in tags or []:
                         if isinstance(raw_tag, str) and raw_tag in bundle.tags:
                             add_tags.add(raw_tag)
+            if matched_markers and "how" in bundle.given and "how" not in given:
+                given["how"] = f"{', '.join(matched_markers)} in {event.cwd}"
         if event.calls:
             globs = routing.get("path_globs") or {}
             if isinstance(globs, Mapping):
@@ -145,6 +150,23 @@ def _tags_from_routing(
     ):
         facts.add("listed")
     return add_tags, facts, given
+
+
+def _filter_unsatisfied_tags(
+    bundle: Bundle, carried: AbstractSet[str], add_tags: set[str]
+) -> set[str]:
+    """Drop tags whose ``needs_one_of`` prerequisite is missing from ``carried | kept``."""
+    kept = set(add_tags)
+    while True:
+        present = carried | kept
+        dropped = {
+            tag
+            for tag in kept
+            if (needs := bundle.tags[tag].get("needs_one_of")) and present.isdisjoint(needs)
+        }
+        if not dropped:
+            return kept
+        kept -= dropped
 
 
 def _run_event_scripts(
@@ -419,6 +441,8 @@ class MethodsDeliverer:
                         # Default to startup when the host omitted a start cause.
                         if "startup" in bundle.restarts:
                             facts.add("startup")
+                    if ev.kind is not EventKind.ASKED:
+                        add_tags = _filter_unsatisfied_tags(bundle, record.carries, add_tags)
                     all_tags_added |= add_tags
                     room_kind = _context_output_kind(ev) or OutputKind.STEP_CONTEXT
                     room = _limit_room(host, room_kind)

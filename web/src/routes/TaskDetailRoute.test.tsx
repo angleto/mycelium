@@ -352,7 +352,7 @@ describe('TaskDetailRoute waits', () => {
 })
 
 describe('TaskDetailRoute nav bar and properties panel', () => {
-  it('shows visible labels for state, importance and urgency and toggles the properties panel', async () => {
+  it('shows visible labels for state, importance and urgency and toggles the properties panel on the rail', async () => {
     localStorage.removeItem('mycelium.task.propsOpen')
     await mount()
     const navLabels = Array.from(host.querySelectorAll('.taskdetail__fieldlabel')).map(
@@ -363,16 +363,21 @@ describe('TaskDetailRoute nav bar and properties panel', () => {
     expect(navLabels).toContain(i18n.t('tasks.urgency'))
     // None of them should be visually hidden with sr-only.
     expect(host.querySelector('.taskdetail__prioritybar .sr-only')).toBeNull()
+    // Disconnected top-nav panel button is gone.
+    expect(host.querySelector('button.taskdetail__panelbtn')).toBeNull()
 
     const aside = host.querySelector('aside.taskdetail__aside') as HTMLElement
     expect(aside.hidden).toBe(false)
-    const toggle = host.querySelector('button.taskdetail__panelbtn') as HTMLButtonElement
-    expect(toggle.textContent).toBe(i18n.t('tasks.hideProperties'))
+    expect(host.querySelector('.taskdetail__asidebody')).not.toBeNull()
+    const toggle = host.querySelector('aside.taskdetail__aside button.taskdetail__propstoggle') as HTMLButtonElement
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
     await act(async () => {
       toggle.click()
     })
-    expect(aside.hidden).toBe(true)
-    expect(toggle.textContent).toBe(i18n.t('tasks.showProperties'))
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector('.taskdetail__asidebody')).toBeNull()
+    expect(aside.hidden).toBe(false)
+    expect(aside.classList.contains('taskdetail__aside--collapsed')).toBe(true)
     expect(
       host.querySelector('.taskdetail__grid')?.classList.contains('taskdetail__grid--asideclosed'),
     ).toBe(true)

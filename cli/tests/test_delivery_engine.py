@@ -540,3 +540,113 @@ def test_methods_cli_status_and_ask(isolated: Path) -> None:
 
 def test_deliverer_exports_protocol_instance() -> None:
     assert isinstance(deliverer_mod.DELIVERER, MethodsDeliverer)
+
+
+def test_unsatisfied_path_glob_tags_do_not_record_evaluator_refused(
+    isolated: Path, tmp_path: Path
+) -> None:
+    # No default_tags and no marker in plain_dir: touching *.oven must not raise
+    # evaluator_refused ("facet:oven needs one of register:bakery").
+    _activate_invented(
+        routing={
+            "project_markers": {".bake": ["register:bakery"]},
+            "path_globs": {"**/*.oven": ["facet:oven"]},
+        }
+    )
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    oven_file = plain_dir / "bread.oven"
+    oven_file.write_text("hot")
+
+    from agent_harness_adapters.files import Touched, TouchedFile
+
+    eng = MethodsDeliverer()
+    host = _FakeNewsHost(ClaudeCodeHost(), news=None)
+    start = _started_event(host, session="no-marker", cwd=str(plain_dir))
+    r_start = eng.run((start,), host, copy=0)
+    r_start.written()
+
+    call = Call(
+        "Read",
+        ToolKind.READ,
+        "c-oven-1",
+        {"file_path": str(oven_file)},
+        find_files=lambda: Touched((TouchedFile(str(oven_file), written=False),)),
+    )
+    ev_call = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolUse",
+        reader=Reader(session="no-marker"),
+        cwd=str(plain_dir),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(call,),
+    )
+    r_call = eng.run((ev_call,), host, copy=0)
+    assert not r_call.outputs
+    r_call.written()
+    assert "evaluator_refused" not in store.read_health()["faults"]
+
+
+def test_project_marker_sets_given_how_and_enables_matching_facets(
+    isolated: Path, tmp_path: Path
+) -> None:
+    bundle_dict = json.loads(_invented_bytes().decode("utf-8"))
+    bundle_dict["given"]["how"] = "how the project is governed"
+    from agent_harness_adapters.evaluator import Bundle
+    from agent_harness_adapters.files import Touched, TouchedFile
+
+    routing = {
+        "project_markers": {".bake": ["register:bakery"]},
+        "path_globs": {"**/*.oven": ["facet:oven"]},
+    }
+    marked_dir = tmp_path / "bakery-repo"
+    marked_dir.mkdir()
+    (marked_dir / ".bake").write_text("")
+    oven_file = marked_dir / "loaf.oven"
+    oven_file.write_text("warm")
+
+    bundle = Bundle(bundle_dict)
+    host = _FakeNewsHost(ClaudeCodeHost(), news=None)
+    start = _started_event(host, session="marked-1", cwd=str(marked_dir))
+    add_tags, _facts, given = deliverer_mod._tags_from_routing(
+        routing, bundle, (start,), allow_scripts=False, release_path=None
+    )
+    assert "register:bakery" in add_tags
+    assert given["how"] == f".bake in {marked_dir}"
+
+    # End-to-end: marker activates register:bakery so a subsequent *.oven touch delivers cleanly.
+    arch, sha = _pack_release(
+        {
+            "bundle.json": json.dumps(bundle_dict).encode("utf-8"),
+            "routing.json": json.dumps(routing).encode("utf-8"),
+        },
+        version="1.0.1",
+    )
+    store.activate_release(arch, sha)
+    eng = MethodsDeliverer()
+    r_start = eng.run((start,), host, copy=0)
+    assert r_start.outputs
+    r_start.written()
+
+    call = Call(
+        "Read",
+        ToolKind.READ,
+        "c-oven-2",
+        {"file_path": str(oven_file)},
+        find_files=lambda: Touched((TouchedFile(str(oven_file), written=False),)),
+    )
+    ev_call = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolUse",
+        reader=Reader(session="marked-1"),
+        cwd=str(marked_dir),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(call,),
+    )
+    r_call = eng.run((ev_call,), host, copy=0)
+    assert r_call.outputs
+    assert "BKR-03" in r_call.outputs[0].text
+    r_call.written()
+    assert "evaluator_refused" not in store.read_health()["faults"]

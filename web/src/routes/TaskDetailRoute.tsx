@@ -41,7 +41,7 @@ import { MoreMenu } from '../components/MoreMenu'
 import { formatHours } from '../lib/estimate'
 import { useEditSession } from '../lib/useEditSession'
 import { useUnsavedGuard } from '../lib/unsavedGuard'
-import { useMediaQuery, MOBILE_QUERY } from '../lib/useMediaQuery'
+import { MOBILE_QUERY } from '../lib/useMediaQuery'
 import { pushRecent } from '../lib/recents'
 
 import { usePossession } from '../lib/usePossessions'
@@ -218,9 +218,8 @@ export function TaskDetailRoute({
   }, [tabKey, activeTab])
   // Responsive: below the layout breakpoint the properties rail can't
   // sit beside the content, so it becomes a collapsible panel (closed
-  // by default) above the body. On desktop it is a sticky rail with a
-  // Show/Hide toggle in the nav bar, remembered across tasks.
-  const isMobile = useMediaQuery(MOBILE_QUERY)
+  // by default) above the body. On desktop it is a sticky rail with an
+  // on-rail collapse toggle, remembered across tasks.
   const [propsOpen, setPropsOpen] = useState<boolean>(() => {
     try {
       const v = localStorage.getItem('mycelium.task.propsOpen')
@@ -1037,15 +1036,6 @@ export function TaskDetailRoute({
               >
                 {t('tasks.newChild')}
               </button>
-              <button
-                type="button"
-                className="btn--ghost btn--sm taskdetail__panelbtn"
-                aria-expanded={propsOpen}
-                onClick={() => setPropsOpen((v) => !v)}
-                title={propsOpen ? t('tasks.hideProperties') : t('tasks.showProperties')}
-              >
-                {propsOpen ? t('tasks.hideProperties') : t('tasks.showProperties')}
-              </button>
               <MoreMenu
                 items={[
                   { label: t('tasks.archive'), onSelect: () => void onArchive() },
@@ -1216,47 +1206,23 @@ export function TaskDetailRoute({
             'taskdetail__aside' +
             (!propsOpen ? ' taskdetail__aside--collapsed' : '')
           }
-          hidden={!isMobile && !propsOpen}
         >
-          {isMobile ? (
-            <button
-              type="button"
-              className="taskdetail__propstoggle"
-              aria-expanded={propsOpen}
-              onClick={() => setPropsOpen((v) => !v)}
-            >
+          <button
+            type="button"
+            className="taskdetail__propstoggle"
+            aria-expanded={propsOpen}
+            title={t('tasks.properties')}
+            onClick={() => setPropsOpen((v) => !v)}
+          >
+            <span className="taskdetail__propstoggle-label">
               {t('tasks.properties')}
-              <span aria-hidden="true">{propsOpen ? ' ▾' : ' ▸'}</span>
-            </button>
-          ) : (
-            <h2 className="taskdetail__asideh">{t('tasks.properties')}</h2>
-          )}
+            </span>
+            <span aria-hidden="true" className="taskdetail__propstoggle-caret">
+              {propsOpen ? '▾' : '▸'}
+            </span>
+          </button>
           {propsOpen && (
             <div className="taskdetail__asidebody">
-              {!headSlot && (
-                <div className="row">
-                  <label>
-                    {t('tasks.importance')}
-                    <ScaleSelect
-                      value={importance}
-                      onChange={onImp}
-                      labelsKey="tasks.impLabels"
-                    />
-                  </label>
-                  <label>
-                    {t('tasks.urgency')}
-                    <ScaleSelect
-                      value={urgency}
-                      onChange={onUrg}
-                      labelsKey="tasks.urgLabels"
-                    />
-                  </label>
-                  <PriorityChip
-                    priority={task.priority}
-                    score={task.importance * task.urgency}
-                  />
-                </div>
-              )}
               <fieldset className="taskdetail__assignee">
                 <legend>{t('assigneePicker.label')}</legend>
                 <AssigneePicker

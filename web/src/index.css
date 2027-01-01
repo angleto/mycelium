@@ -1835,9 +1835,35 @@ button.btn--danger:hover {
 /* AssigneePicker (#21 Stage B): single-select chip + search list,
    mirroring TagPicker's layout. Anchored within the task detail
    fieldset; the result list is absolute-positioned under the input. */
-.assignpick { display: flex; flex-direction: column; gap: var(--sp-6); }
-.assignpick__row { gap: var(--sp-6); align-items: center; }
-.assignpick__current { display: inline-flex; align-items: center; gap: var(--sp-4); }
+.assignpick { display: flex; flex-direction: column; gap: var(--sp-6); min-width: 0; max-width: 100%; }
+.assignpick__row { gap: var(--sp-6); align-items: center; min-width: 0; max-width: 100%; }
+.assignpick__current {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-4);
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.assignpick__current .chip__glyph,
+.assignpick__clear {
+  flex-shrink: 0;
+}
+.assignpick__name {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assignpick__current > .muted {
+  min-width: 0;
+  flex: 0 2 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .assignpick__clear {
   border: 0;
   background: transparent;
@@ -1868,6 +1894,9 @@ button.btn--danger:hover {
 .assignpick__hint { padding: var(--sp-4) var(--sp-8); }
 .assignpick__opt {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: var(--sp-6);
@@ -1885,7 +1914,26 @@ button.btn--danger:hover {
   font-size: 0.85rem;
 }
 .assignpick__opt:hover { background: var(--surface-2); }
-.assignpick__handle { font-weight: 500; }
+.assignpick__handle {
+  font-weight: 500;
+  flex-shrink: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assignpick__opt > .muted {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.taskdetail__assignee,
+.taskdetail__verifier {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 .taskdetail__assignee {
   border: 1px solid var(--border);
   border-radius: var(--radius-8);
@@ -6074,8 +6122,11 @@ button.btn--danger:hover {
 }
 .taskdetail__navfield {
   display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--sp-4);
+  width: auto;
   height: 2rem;
   padding: 0 var(--sp-4) 0 var(--sp-8);
   border: 1px solid var(--border);
@@ -6095,9 +6146,14 @@ button.btn--danger:hover {
   letter-spacing: 0.03em;
   color: var(--muted);
   white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1;
   user-select: none;
 }
+.taskdetail__navfield > select,
 .taskdetail__navfield select {
+  width: auto;
+  min-width: 0;
   height: 100%;
   border: none;
   background: transparent;
@@ -6120,6 +6176,8 @@ button.btn--danger:hover {
   height: auto;
 }
 .taskdetail__navfield .statemove > select {
+  width: auto;
+  min-width: 0;
   height: 1.9rem;
 }
 .taskdetail__prioritybar {
@@ -6130,12 +6188,11 @@ button.btn--danger:hover {
 }
 .taskdetail__priorityctrl {
   display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
+  width: auto;
   margin: 0;
-}
-.taskdetail__panelbtn,
-.notedetail__panelbtn {
-  white-space: nowrap;
 }
 .props-group {
   border: 1px solid var(--border);
@@ -6376,8 +6433,43 @@ button.btn--danger:hover {
   min-width: 0;
   max-width: 100%;
 }
+.taskdetail__propstoggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-6);
+  width: 100%;
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-8);
+  padding: var(--sp-8) var(--sp-12);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+}
+.taskdetail__propstoggle-caret {
+  font-size: 0.85em;
+  line-height: 1;
+}
 .taskdetail__grid--asideclosed {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.taskdetail__aside--collapsed {
+  width: auto;
+  padding: var(--sp-4);
+}
+.taskdetail__aside--collapsed .taskdetail__propstoggle {
+  width: auto;
+}
+.taskdetail__aside--collapsed .taskdetail__propstoggle-label {
+  display: none;
+}
+.taskdetail__aside .chip,
+.notedetail__aside .chip {
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .taskdetail__aside :is(fieldset, .row, label, select, input),
 .notedetail__aside :is(fieldset, .row, label, select, input) {
@@ -6396,12 +6488,6 @@ button.btn--danger:hover {
 .taskdetail__aside :is(select, input[type='date'], input[type='time'], input[type='datetime-local']),
 .notedetail__aside :is(select, input[type='date'], input[type='time'], input[type='datetime-local']) {
   width: 100%;
-}
-@media (min-width: 821px) {
-  .taskdetail__aside--collapsed,
-  .notedetail__aside--collapsed {
-    display: none;
-  }
 }
 /* Unified relationships group reuses the body tab styling. */
 .taskdetail__connh {
@@ -6449,20 +6535,14 @@ button.btn--danger:hover {
     padding: 0;
     margin-bottom: var(--sp-4);
   }
-  .taskdetail__propstoggle {
-    width: 100%;
-    text-align: left;
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-8);
-    padding: var(--sp-8) var(--sp-12);
-    cursor: pointer;
-    font: inherit;
-    font-weight: 600;
-    color: inherit;
-  }
   .taskdetail__aside .taskdetail__asidebody {
     padding: var(--sp-8) var(--sp-4) var(--sp-4);
+  }
+  .taskdetail__aside--collapsed .taskdetail__propstoggle {
+    width: 100%;
+  }
+  .taskdetail__aside--collapsed .taskdetail__propstoggle-label {
+    display: inline;
   }
 }
 /* Running stop button carries the live readout; tabular figures keep
@@ -6609,7 +6689,7 @@ button.btn--danger:hover {
   line-height: 1;
 }
 .notedetail__grid--asideclosed {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .notedetail__aside--collapsed {
   width: auto;
