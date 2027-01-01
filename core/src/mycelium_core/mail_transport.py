@@ -1,8 +1,13 @@
 """Connections to a mail server: which certificate is accepted, and which address.
 
-Two facts about every IMAP and SMTP connection this server opens, and the one
+Three facts about every IMAP and SMTP connection this server opens, and the one
 place each is decided:
 
+- :func:`ascii_host` turns the host somebody typed into the one name that is
+  looked up, sent as TLS SNI and verified in the certificate. Left to
+  themselves the resolver and ``ssl`` each encode it by IDNA 2003, which makes
+  ``stra\u00dfe.example`` into ``strasse.example``: another domain, whose holder
+  received the password over valid TLS (measured on Python 3.12.16).
 - :func:`verified_tls_context` builds the TLS context. ``imaplib`` and
   ``smtplib`` given no context use ``ssl._create_stdlib_context()``, which
   encrypts and verifies nothing (``CERT_NONE``, measured on Python 3.12.16):
@@ -11,9 +16,10 @@ place each is decided:
 - :class:`PinnedImap` and :class:`PinnedSmtp` connect to addresses that were
   already resolved and judged (``outbound_http.resolve_public``), so there is no
   second lookup for DNS rebinding to answer differently. The name TLS verifies
-  stays the host the account names, never the address.
+  is the ASCII name of the host the account names (:func:`ascii_host`), never
+  the address.
 
-The system mailer uses the first and not the second: its relay is named by
+The system mailer uses the first two and not the third: its relay is named by
 whoever deploys, not by a person using the product, and may be on the deploy's
 own network.
 
@@ -31,8 +37,26 @@ import ssl
 from collections.abc import Callable, Sequence
 from typing import Any
 
+import idna
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
+
+
+def ascii_host(host: str) -> str:
+    """``host`` as the DNS and a certificate write it, or ``UnicodeError``
+    when no name can be made of it.
+
+    An ASCII host, an address included, is returned as it is: nothing here
+    decodes it, and the resolver and ``ssl`` leave ASCII alone. Any other is
+    encoded by IDNA 2008 after the mapping of UTS 46, as browsers do: capitals,
+    full-width letters and decomposed accents are read as the letters they
+    stand for, and a letter is read the same whatever follows it.
+
+    That last part is where this differs from httpx, which lowercases with
+    ``str.lower``: a capital sigma that ends a word becomes the final sigma
+    there and the plain one here, two different domains (measured on httpx
+    0.28.1 and idna 3.20 with ``\u039f\u0394\u039f\u03a3-x.example``)."""
+    return host if host.isascii() else idna.encode(host, uts46=True).decode("ascii")
 
 
 def verified_tls_context(
@@ -129,4 +153,10 @@ class PinnedSmtp(smtplib.SMTP):
         )
 
 
-__all__ = ["PinnedImap", "PinnedSmtp", "certificates_only", "verified_tls_context"]
+__all__ = [
+    "PinnedImap",
+    "PinnedSmtp",
+    "ascii_host",
+    "certificates_only",
+    "verified_tls_context",
+]

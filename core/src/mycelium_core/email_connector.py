@@ -8,9 +8,10 @@ one implementing this Protocol (the same legitimate seam as the LLM
 provider, ADR-0012); the network one is tested against local servers
 that speak real TLS (``core/tests/test_mail_transport.py``).
 
-The host is one a person typed, so the network connector resolves it once,
-goes only to a public address and verifies the server's certificate before
-the password is sent (``mail_transport``, ``outbound_http``).
+The host is one a person typed, so the network connector turns it into its
+ASCII name once, before it is resolved, resolves that name once, goes only to
+a public address and verifies the server's certificate for the same name
+before the password is sent (``mail_transport``, ``outbound_http``).
 """
 
 from __future__ import annotations
@@ -31,7 +32,12 @@ from typing import Protocol, runtime_checkable
 from mycelium_core.config import get_settings
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.mail_transport import PinnedImap, PinnedSmtp, verified_tls_context
+from mycelium_core.mail_transport import (
+    PinnedImap,
+    PinnedSmtp,
+    ascii_host,
+    verified_tls_context,
+)
 from mycelium_core.models.email import EmailAccount, EmailProvider
 from mycelium_core.outbound_http import (
     OutboundRefused,
@@ -142,14 +148,19 @@ class ImapSmtpConnector:
         self._allow_loopback = allow_loopback
         self._resolve = resolve
 
-    async def _addresses(self, host: str, port: int) -> list[str]:
+    async def _server(self, typed: str | None, port: int) -> tuple[str, list[str]]:
+        """The name of the server and the addresses to dial. The name returned
+        is the one looked up; the caller gives it, and not the host the account
+        spells, to the connection that verifies the certificate."""
+        host = typed or ""
         try:
-            return await resolve_public(
-                host, port, resolve=self._resolve, allow_loopback=self._allow_loopback
+            name = ascii_host(host)
+            return name, await resolve_public(
+                name, port, resolve=self._resolve, allow_loopback=self._allow_loopback
             )
-        except OutboundRefused as exc:
+        except (OutboundRefused, UnicodeError) as exc:
             # The reason may name an internal address: for the log only.
-            _log.warning("mail server refused: %s", exc.reason)
+            _log.warning("mail server refused: %s", exc)
             raise DomainError(MessageCode.EMAIL_ADDRESS_REFUSED, host=host) from exc
 
     @contextmanager
@@ -263,14 +274,14 @@ class ImapSmtpConnector:
         return str(mime["Message-ID"] or "")
 
     async def fetch(self, *, limit: int = 50) -> list[FetchedMessage]:
-        host, port = self._a.imap_host or "", self._a.imap_port or 993
-        addresses = await self._addresses(host, port)
-        return await asyncio.to_thread(self._fetch_sync, host, port, addresses, limit)
+        port = self._a.imap_port or 993
+        name, addresses = await self._server(self._a.imap_host, port)
+        return await asyncio.to_thread(self._fetch_sync, name, port, addresses, limit)
 
     async def send(self, message: OutgoingMessage) -> str:
-        host, port = self._a.smtp_host or "", self._a.smtp_port or 587
-        addresses = await self._addresses(host, port)
-        return await asyncio.to_thread(self._send_sync, host, port, addresses, message)
+        port = self._a.smtp_port or 587
+        name, addresses = await self._server(self._a.smtp_host, port)
+        return await asyncio.to_thread(self._send_sync, name, port, addresses, message)
 
 
 _FactoryFn = Callable[[EmailAccount, str], EmailConnector]

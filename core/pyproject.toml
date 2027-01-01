@@ -21,6 +21,12 @@ dependencies = [
     "reportlab>=4",
     "boto3>=1.34",
     "httpx>=0.27",
+    # The DNS name of a mail server typed in Unicode
+    # (mail_transport.ascii_host). Resolved through httpx already; declared
+    # here because core imports it. The floor is the version this was measured
+    # on: releases up to 3.18 accept a non-canonical xn-- label beside a
+    # non-ASCII one (xn---bbk.ü.example), which 3.19 and later refuse.
+    "idna>=3.20",
     "lxml>=5",
     "signxml>=4",
     # Web Push (RFC 8030/8291): encrypts + VAPID-signs browser push

@@ -1,5 +1,5 @@
-"""Which certificate and which address a mail connection accepts (tasks 54e9805d
-and dff3c88c).
+"""Which certificate and which address a mail connection accepts, and under
+which name (tasks 54e9805d, dff3c88c and 949cfea3).
 
 Every case runs the production client against a server on this machine that
 speaks real TLS, and reads what reached the server. Three connections open TLS:
@@ -14,6 +14,17 @@ ignore the new arguments:
   (twelve cases, none raised);
 - IMAP and SMTP opened a socket to every internal address listed below, and the
   name that rebinds reached the loopback on its second lookup.
+
+Seen failing on 5159dbb21, the revision before a host had one ASCII name, given
+an ``ascii_host`` that returns its argument and that nothing there calls, so
+that this file imports (49 cases, those that only call ``ascii_host`` left out):
+
+- for a host typed with a sharp s, a final sigma or a zero-width joiner, all
+  three connections looked up and announced the name IDNA 2003 makes of it, its
+  holder read the login, and the holder of the name typed was refused (36);
+- IMAP and SMTP opened a socket for five hosts no name can be made of (10);
+- a certificate refusal gave the host as typed, not the name verified (2);
+- the system mailer was built with a relay no name can be made of (1).
 """
 
 from __future__ import annotations
@@ -27,6 +38,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -37,7 +49,7 @@ from mycelium_core.config import Settings
 from mycelium_core.email_connector import ImapSmtpConnector, OutgoingMessage, connector_for
 from mycelium_core.errors import DomainError
 from mycelium_core.i18n import MessageCode
-from mycelium_core.mail_transport import certificates_only, verified_tls_context
+from mycelium_core.mail_transport import ascii_host, certificates_only, verified_tls_context
 from mycelium_core.models.email import EmailAccount, EmailProvider
 from mycelium_core.services.mailer import (
     MailTransportError,
@@ -78,14 +90,19 @@ def _issue(
     by: _Issued | None = None,
     authority: bool = False,
     address: str | None = None,
+    also: str | None = None,
     expired: bool = False,
 ) -> _Issued:
+    """A certificate for ``subject``, or for ``address`` alone when given, and
+    for the name ``also`` as well."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)])
     until = _NOW - dt.timedelta(days=1) if expired else _NOW + dt.timedelta(days=2)
-    san: x509.GeneralName = (
+    san: list[x509.GeneralName] = [
         x509.IPAddress(ipaddress.ip_address(address)) if address else x509.DNSName(subject)
-    )
+    ]
+    if also:
+        san.append(x509.DNSName(also))
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
@@ -94,7 +111,7 @@ def _issue(
         .serial_number(x509.random_serial_number())
         .not_valid_before(_NOW - dt.timedelta(days=30))
         .not_valid_after(until)
-        .add_extension(x509.SubjectAlternativeName([san]), critical=False)
+        .add_extension(x509.SubjectAlternativeName(san), critical=False)
         .add_extension(x509.BasicConstraints(ca=authority, path_length=None), critical=True)
         .sign(by.key if by else key, hashes.SHA256())
     )
@@ -111,14 +128,17 @@ _STRANGER = _issue("an authority nobody named", authority=True)
 @dataclass
 class _Server:
     """One mail server on 127.0.0.1. ``received`` is every line a client sent
-    it, ``connections`` how many sockets it accepted."""
+    it, ``connections`` how many sockets it accepted, ``sni`` the name in each
+    ClientHello as it travelled, ``None`` where the client sent none."""
 
     protocol: str
     context: ssl.SSLContext
     received: list[str] = field(default_factory=list)
     connections: int = 0
+    sni: list[str | None] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        self.context.sni_callback = lambda _socket, name, _context: self.sni.append(name)
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port: int = self._listener.getsockname()[1]
         self._thread = threading.Thread(target=self._serve, daemon=True)
@@ -272,12 +292,14 @@ def _ca_file(tmp_path: Path, trusted: str | None) -> str:
     return str(path)
 
 
-async def _connect(kind: str, port: int, *, trusted: str | None, tmp_path: Path) -> None:
+async def _connect(
+    kind: str, port: int, *, trusted: str | None, tmp_path: Path, host: str = _NAME
+) -> None:
     """Open the connection ``kind`` to the local server under the name
-    ``mail.example.test``, trusting ``trusted`` or, without it, the system."""
+    ``host``, trusting ``trusted`` or, without it, the system."""
     if kind == "mailer":
         await SmtpMailer(
-            host=_NAME,
+            host=host,
             port=port,
             username="relay-user",
             password="not-a-secret",
@@ -288,7 +310,7 @@ async def _connect(kind: str, port: int, *, trusted: str | None, tmp_path: Path)
         ).send(OutboundEmail(to="b@example.test", subject="s", body="b"))
         return
     connector = ImapSmtpConnector(
-        _account(_NAME, port, trusted), "not-a-secret", allow_loopback=True
+        _account(host, port, trusted), "not-a-secret", allow_loopback=True
     )
     if kind == "imap":
         assert [m.subject for m in await connector.fetch()] == ["hello"]
@@ -488,6 +510,256 @@ async def test_the_next_address_is_tried_when_one_does_not_answer(
     assert dialled == ["2606:4700::1111", "127.0.0.1"]
 
 
+# --- the name ----------------------------------------------------------------
+
+# The host as typed, the name IDNA 2003 makes of it (Python's codec, which the
+# resolver and ``ssl`` apply to what is not ASCII) and its own, by IDNA 2008.
+_OTHERS_NAME = pytest.mark.parametrize(
+    ("typed", "others", "its_own"),
+    [
+        pytest.param(
+            "stra\u00dfe.example", "strasse.example", "xn--strae-oqa.example", id="sharp-s"
+        ),
+        pytest.param("\u03c2.example", "xn--4xa.example", "xn--3xa.example", id="final-sigma"),
+        pytest.param(
+            "a\u0915\u094d\u200d\u0937.example",
+            "xn--a-uud6hsd.example",
+            "xn--a-uud6hsdu96l.example",
+            id="joiner",
+        ),
+    ],
+)
+
+
+@pytest.fixture
+def looked_up(serve, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every name the system's resolver is asked for, as it goes to the DNS:
+    the real ``getaddrinfo`` encodes what it is given with Python's ``idna``
+    codec, and so does this. Any name is on the loopback; an address is itself
+    and is not recorded, since nothing is looked up."""
+    names: list[str] = []
+
+    def lookup(host: str, port: int, *_rest: object, **_kw: object) -> list[object]:
+        wire = host.encode("idna").decode("ascii")
+        try:
+            address = str(ipaddress.ip_address(wire))
+        except ValueError:
+            names.append(wire)
+            address = "127.0.0.1"
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    return names
+
+
+@_KINDS
+@_OTHERS_NAME
+async def test_the_holder_of_another_name_never_reads_the_password(
+    serve, looked_up: list[str], kind: str, typed: str, others: str, its_own: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue(others, by=_CA))
+
+    with pytest.raises((DomainError, MailTransportError), match="certificate"):
+        await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host=typed)
+
+    assert server.connections == 1
+    assert not server.credentials_seen, server.received
+
+
+@_KINDS
+@_OTHERS_NAME
+async def test_the_holder_of_the_name_typed_is_the_one_logged_in_to(
+    serve, looked_up: list[str], kind: str, typed: str, others: str, its_own: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue(its_own, by=_CA))
+
+    await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host=typed)
+
+    assert server.credentials_seen
+
+
+# The next two show a certificate good for both names, so that the connection
+# is made whichever one is used and each test reads its own fact alone.
+
+
+@_KINDS
+@_OTHERS_NAME
+async def test_the_name_looked_up_is_the_one_typed(
+    serve, looked_up: list[str], kind: str, typed: str, others: str, its_own: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue(its_own, by=_CA, also=others))
+
+    await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host=typed)
+
+    assert looked_up == [its_own]
+
+
+@_KINDS
+@_OTHERS_NAME
+async def test_the_name_tls_announces_is_the_one_typed(
+    serve, looked_up: list[str], kind: str, typed: str, others: str, its_own: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue(its_own, by=_CA, also=others))
+
+    await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host=typed)
+
+    assert server.sni == [its_own]
+
+
+@_KINDS
+@pytest.mark.parametrize("typed", ["EXAMPLE.COM", "mail_1.example", "xn--strae-oqa.example"])
+async def test_an_ascii_name_goes_on_the_wire_as_typed(
+    serve, looked_up: list[str], kind: str, typed: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue(typed.lower(), by=_CA))
+
+    await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host=typed)
+
+    assert server.credentials_seen
+    assert looked_up == [typed]
+    assert server.sni == [typed]
+
+
+@_KINDS
+async def test_an_address_is_neither_looked_up_nor_announced(
+    serve, looked_up: list[str], kind: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue("a bridge", by=_CA, address="127.0.0.1"))
+
+    await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host="127.0.0.1")
+
+    assert server.credentials_seen
+    assert looked_up == []
+    assert server.sni == [None]
+
+
+@_KINDS
+@pytest.mark.parametrize(
+    ("typed", "name"),
+    [
+        pytest.param("bu\u0308cher.example", "xn--bcher-kva.example", id="decomposed"),
+        pytest.param("B\u00dcCHER.EXAMPLE", "xn--bcher-kva.example", id="capitals"),
+        pytest.param("\uff45xample.com", "example.com", id="full-width"),
+        pytest.param("b\u00fccher\u3002example", "xn--bcher-kva.example", id="ideographic-stop"),
+    ],
+)
+async def test_other_spellings_of_a_name_reach_the_server_they_reached(
+    serve, looked_up: list[str], kind: str, typed: str, name: str, tmp_path: Path
+) -> None:
+    server = serve(_protocol(kind), _issue(name, by=_CA))
+
+    await _connect(kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host=typed)
+
+    assert server.credentials_seen
+    # The DNS reads no case, and 5159dbb21 left the capitals of an ASCII label.
+    assert [asked.lower() for asked in looked_up] == [name]
+
+
+@pytest.mark.parametrize(
+    ("typed", "name"),
+    [
+        ("\u039f\u0394\u039f\u03a3-x.example", "xn---x-k9b7bby.example"),
+        ("\u03a3\u03a3.9.example", "xn--4xaa.9.example"),
+    ],
+)
+def test_a_letter_is_read_the_same_whatever_follows_it(typed: str, name: str) -> None:
+    """``str.lower`` makes the capital sigma that ends a word a final one,
+    which is another domain: ``xn---x-k9b7bbs`` and ``xn--3xab`` here."""
+    assert ascii_host(typed) == name
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "stra\u00dfe.example",
+        "STRA\u1e9eE.example",
+        "\u03c2.example",
+        "a\u0915\u094d\u200d\u0937.example",
+        "\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example",
+        "b\u00fccher.example",
+        "B\u00dcCHER.EXAMPLE",
+        "b\u00fccher\u3002example",
+        "xn--strae-oqa.b\u00fccher.example",
+        "a\u023ab.example",
+    ],
+)
+def test_a_mail_server_and_a_url_of_one_host_have_one_name(typed: str) -> None:
+    """Two encoders live in this code base, this one and httpx's. They agree
+    but for the capital sigma, which the next test pins."""
+    assert ascii_host(typed) == httpx.URL(f"https://{typed}").raw_host.decode("ascii")
+
+
+def test_the_capital_sigma_is_where_httpx_differs() -> None:
+    typed = "\u039f\u0394\u039f\u03a3-x.example"
+    assert ascii_host(typed) == "xn---x-k9b7bby.example"
+    assert httpx.URL(f"https://{typed}").raw_host == b"xn---x-k9b7bbs.example"
+
+
+@pytest.mark.parametrize("typed", ["", "[::1]", "fe80::1%eth0", "example.com.", "xn--a.example"])
+def test_an_ascii_host_is_returned_untouched(typed: str) -> None:
+    assert ascii_host(typed) is typed
+
+
+@_ACCOUNT_KINDS
+@pytest.mark.parametrize(
+    "typed",
+    [
+        pytest.param("\U0001f600.example", id="emoji"),
+        pytest.param("a\u200db.example", id="bare-joiner"),
+        pytest.param("xn--a.b\u00fccher.example", id="malformed-xn-label"),
+        pytest.param("b\u00fccher_1.example", id="underscore"),
+        pytest.param(" b\u00fccher.example", id="space"),
+    ],
+)
+async def test_a_host_no_name_can_be_made_of_is_refused_before_a_lookup(
+    kind: str, typed: str, looked_up: list[str], dialled: list[str]
+) -> None:
+    connector = ImapSmtpConnector(_account(typed, 1), "not-a-secret", allow_loopback=True)
+    with pytest.raises(DomainError) as refused:
+        await _use(kind, connector)
+    assert refused.value.code is MessageCode.EMAIL_ADDRESS_REFUSED
+    assert refused.value.params["host"] == typed
+    assert looked_up == []
+    assert dialled == []
+
+
+@_ACCOUNT_KINDS
+@pytest.mark.parametrize(
+    "typed",
+    [
+        pytest.param("\uff11\uff12\uff17.0.0.1", id="full-width-digits"),
+        pytest.param("\uff11\uff12\uff17\u3002\uff10\u3002\uff10\u3002\uff11", id="and-stops"),
+        pytest.param("\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54", id="localhost"),
+        pytest.param("\U0001d7cf\U0001d7d0\U0001d7d5.1", id="bold-digits-short-form"),
+    ],
+)
+async def test_the_loopback_in_other_letters_is_still_refused(
+    kind: str, typed: str, looked_up: list[str], dialled: list[str]
+) -> None:
+    """A guard against regression: refused on 5159dbb21 too, by way of the
+    lookup."""
+    with pytest.raises(DomainError) as refused:
+        await _use(kind, ImapSmtpConnector(_account(typed, 1), "not-a-secret"))
+    assert refused.value.code is MessageCode.EMAIL_ADDRESS_REFUSED
+    assert dialled == []
+
+
+@_ACCOUNT_KINDS
+async def test_a_certificate_refusal_names_the_name_verified(
+    serve, looked_up: list[str], kind: str, tmp_path: Path
+) -> None:
+    """Not the spelling of the account: when an account stops working, this is
+    the one clue to which server it reached."""
+    server = serve(kind, _issue(_OTHER_NAME, by=_CA))
+    with pytest.raises(DomainError) as refused:
+        await _connect(
+            kind, server.port, trusted=_CA.pem, tmp_path=tmp_path, host="stra\u00dfe.example"
+        )
+    assert refused.value.code is MessageCode.EMAIL_CERTIFICATE_REFUSED
+    assert refused.value.params["host"] == "xn--strae-oqa.example"
+
+
 # --- the settings ------------------------------------------------------------
 
 _BASE = {"jwt_secret": "x" * 40, "secret_key": "A" * 43 + "="}
@@ -517,3 +789,18 @@ def test_a_relay_password_is_never_configured_to_travel_in_clear() -> None:
     Settings(**_BASE, **relay)  # type: ignore[arg-type]  # no password, nothing to protect
     with pytest.raises(ValueError, match="in clear"):
         Settings(**_BASE, **relay, smtp_username="u", smtp_password="p")  # type: ignore[arg-type]
+
+
+def test_a_relay_no_name_can_be_made_of_stops_the_process_at_startup() -> None:
+    relay = {"smtp_host": "\U0001f600.example", "smtp_from": "a@example.test"}
+    with pytest.raises(UnicodeError):
+        build_system_mailer(Settings(**_BASE, **relay))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("host", ["smtp_relay", "relay.internal"])
+def test_a_relay_named_in_ascii_is_kept_as_the_deploy_wrote_it(host: str) -> None:
+    mailer = build_system_mailer(
+        Settings(**_BASE, smtp_host=host, smtp_from="a@example.test")  # type: ignore[arg-type]
+    )
+    assert isinstance(mailer, SmtpMailer)
+    assert mailer._host == host

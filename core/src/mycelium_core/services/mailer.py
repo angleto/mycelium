@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from email.message import EmailMessage
 from typing import TYPE_CHECKING, Protocol
 
-from mycelium_core.mail_transport import verified_tls_context
+from mycelium_core.mail_transport import ascii_host, verified_tls_context
 
 if TYPE_CHECKING:
     from mycelium_core.config import Settings
@@ -69,7 +69,9 @@ class SmtpMailer:
     TEM), and the relay's certificate is verified for ``host`` against the
     system's authorities, or against ``ca_file`` alone when the deploy names
     one; ``login`` is issued only when a username is configured (an
-    unauthenticated relay is valid). Constructed only when SMTP is
+    unauthenticated relay is valid). The relay's name is turned into its
+    ASCII name once, when the mailer is built, and a name no DNS name can be
+    made of stops the process there. Constructed only when SMTP is
     configured (``build_system_mailer``); the existing ``LogMailer``
     path and every test that injects a fake are untouched.
     """
@@ -86,7 +88,7 @@ class SmtpMailer:
         timeout_seconds: float,
         ca_file: str = "",
     ) -> None:
-        self._host = host
+        self._host = ascii_host(host)
         self._port = port
         self._username = username
         self._password = password
