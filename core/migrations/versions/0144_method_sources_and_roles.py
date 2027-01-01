@@ -4,7 +4,7 @@ Strictly additive migration so older server images (e.g. 2.8.3) keep running
 against this schema without errors.
 
 - ``method_sources``: binds a person (within one workspace) to their source
-  project (e.g. ``handbook-blueprint``). Refuses personal workspaces in the
+  project (e.g. a methods project). Refuses personal workspaces in the
   service layer (ADR-0101 / ADR-0138 decision 8).
 - ``method_source_notes``: explicit membership ``(source_id, note_id, role)``
   with ``role IN ('rules', 'stack', 'config')``. Notes without a row are never

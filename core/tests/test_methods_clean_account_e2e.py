@@ -1,4 +1,4 @@
-"""Public schema-4 packager, leak detector, and clean Marco E2E test (task df180233)."""
+"""Public schema-4 packager, leak detector, and clean-account E2E test (task df180233)."""
 
 from __future__ import annotations
 
@@ -139,19 +139,19 @@ def test_public_spec_corpus_valid_and_leak_detector_catches_planted() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Assertion 2: Clean-account Marco E2E (zero handbook checkout/hooks/cache)
+# Assertion 2: Clean-account E2E (zero handbook checkout/hooks/cache)
 # ---------------------------------------------------------------------------
 
 
-async def test_marco_clean_account_end_to_end(
+async def test_clean_account_methods_end_to_end(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mycelium_api.app import create_app
 
-    home = tmp_path / "marco-home"
+    home = tmp_path / "clean-home"
     home.mkdir()
-    state = tmp_path / "marco-state"
-    config = tmp_path / "marco-config"
+    state = tmp_path / "clean-state"
+    config = tmp_path / "clean-config"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("MYCELIUM_STATE_DIR", str(state))
     monkeypatch.setenv("MYCELIUM_CONFIG_DIR", str(config))
@@ -164,14 +164,14 @@ async def test_marco_clean_account_end_to_end(
     monkeypatch.setenv("PATH", f"{fake_bin}")
 
     async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://t") as c:
-        marco, marco_jwt = await _signup_http(c, "Studio")
+        user_a, user_a_jwt = await _signup_http(c, "Studio")
         user_b, user_b_jwt = await _signup_http(c, "OtherWorkspace")
 
-        # 1. Marco calls agent_setup and installs hooks idempotently (no CLAUDE.md written).
+        # 1. User A calls agent_setup and installs hooks idempotently (no CLAUDE.md written).
         setup_resp = await c.get(
             "/methods/agent-setup",
             params={"host": "claude_code"},
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
         )
         assert setup_resp.status_code == 200, setup_resp.text
         assert setup_resp.json()["writes_global_instructions"] is False
@@ -181,7 +181,7 @@ async def test_marco_clean_account_end_to_end(
         plugin_state.write_settings_atomic(plugin_state.host_settings_path(claude), doc)
         assert not (home / ".claude" / "CLAUDE.md").exists()
 
-        # 2. Zero active releases: healthy Marco state!
+        # 2. Zero active releases: healthy clean-account state!
         assert doctor.check_methods_cache().status is doctor.Status.PASS
         eng = MethodsDeliverer()
         host = _NoNewsHost(claude)
@@ -191,7 +191,7 @@ async def test_marco_clean_account_end_to_end(
                     kind=EventKind.STARTED,
                     host=host.host_id,
                     host_event="SessionStart",
-                    reader=Reader(session="marco-0"),
+                    reader=Reader(session="clean-0"),
                     cwd=str(tmp_path),
                     carries=frozenset({OutputKind.START_CONTEXT, OutputKind.STEP_CONTEXT}),
                     cause=StartCause.STARTUP,
@@ -203,21 +203,21 @@ async def test_marco_clean_account_end_to_end(
         assert zero_run.outputs == ()
         zero_run.written()
 
-        # 3. Marco creates Studio project and authors a plain Level-0 rule note (zero git).
-        project = await make_project(marco, "Studio")
+        # 3. User A creates Studio project and authors a plain Level-0 rule note (zero git).
+        project = await make_project(user_a, "Studio")
         rule_text = "Add an explicit index for every new foreign key column."
-        note_id = await make_note(marco, project, rule_text)
+        note_id = await make_note(user_a, project, rule_text)
 
         bound = await c.put(
             "/methods/source",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
             json={"project_id": str(project)},
         )
         assert bound.status_code == 200, bound.text
 
         marked = await c.put(
             "/methods/source/note-role",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
             json={"note_id": str(note_id), "role": "rules"},
         )
         assert marked.status_code == 200, marked.text
@@ -225,7 +225,7 @@ async def test_marco_clean_account_end_to_end(
         # Build candidate directly from Mycelium notes (zero git, zero tarball).
         built = await c.post(
             "/methods/build",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
         )
         assert built.status_code == 201, built.text
         rel = built.json()
@@ -233,7 +233,7 @@ async def test_marco_clean_account_end_to_end(
         # Review diff including server-computed context_budget and compiled units!
         diff_resp = await c.get(
             f"/methods/releases/{rel['id']}/diff",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
         )
         assert diff_resp.status_code == 200, diff_resp.text
         diff_body = diff_resp.json()
@@ -244,7 +244,7 @@ async def test_marco_clean_account_end_to_end(
         # Activate as human.
         act_resp = await c.post(
             "/methods/activate",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
             json={
                 "release_id": rel["id"],
                 "manifest_sha256": rel["manifest_sha256"],
@@ -260,17 +260,17 @@ async def test_marco_clean_account_end_to_end(
         assert b_active.json()["release"] is None
         assert b_active.json()["why_none"] == "never_activated"
 
-        # Device ceremony for Marco's laptop credential.
+        # Device ceremony for User A's laptop credential.
         opened = (await c.post("/auth/device/authorize", json={"client": "methods_kit"})).json()
         approved = await c.post(
             "/auth/device/approve",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
             json={"user_code": opened["user_code"]},
         )
         assert approved.status_code == 204, approved.text
         machine = await c.post(
             "/methods/machines",
-            json={"device_code": opened["device_code"], "machine": "marco-laptop"},
+            json={"device_code": opened["device_code"], "machine": "user-laptop"},
         )
         assert machine.status_code == 201, machine.text
         machine_body = machine.json()
@@ -280,11 +280,11 @@ async def test_marco_clean_account_end_to_end(
             secret=machine_body["secret"],
             base_url="http://hub.test",
             machine_id=machine_body["machine_id"],
-            machine="marco-laptop",
+            machine="user-laptop",
             expires_at=machine_body["expires_at"],
         )
 
-        # User B's manifest endpoint is isolated; Marco's machine downloads Marco's release.
+        # User B's manifest endpoint is isolated; User A's machine downloads User A's release.
         manifest_http = await c.get("/methods/manifest", headers=machine_headers)
         archive_http = await c.get("/methods/archive", headers=machine_headers)
         assert manifest_http.status_code == 200, manifest_http.text
@@ -307,7 +307,7 @@ async def test_marco_clean_account_end_to_end(
                     kind=EventKind.STARTED,
                     host=host.host_id,
                     host_event="SessionStart",
-                    reader=Reader(session="marco-1"),
+                    reader=Reader(session="clean-1"),
                     cwd=str(tmp_path),
                     carries=frozenset({OutputKind.START_CONTEXT, OutputKind.STEP_CONTEXT}),
                     cause=StartCause.STARTUP,
@@ -326,7 +326,7 @@ async def test_marco_clean_account_end_to_end(
                     kind=EventKind.CALLS_SETTLED,
                     host=host.host_id,
                     host_event="PostToolUse",
-                    reader=Reader(session="marco-1"),
+                    reader=Reader(session="clean-1"),
                     cwd=str(tmp_path),
                     carries=frozenset({OutputKind.STEP_CONTEXT}),
                     calls=(_StaticFileCall("/work/README.md"),),
@@ -344,7 +344,7 @@ async def test_marco_clean_account_end_to_end(
                     kind=EventKind.CALLS_SETTLED,
                     host=host.host_id,
                     host_event="PostToolUse",
-                    reader=Reader(session="marco-1"),
+                    reader=Reader(session="clean-1"),
                     cwd=str(tmp_path),
                     carries=frozenset({OutputKind.STEP_CONTEXT}),
                     calls=(_StaticFileCall("/work/migrations/001_init.sql"),),
@@ -356,10 +356,10 @@ async def test_marco_clean_account_end_to_end(
         assert sql_run.outputs == ()
         sql_run.written()
 
-        # 5. Marco stops his methods -> sync deletes local cache -> returns to base empty behavior.
+        # 5. User A stops their methods -> sync clears cache -> returns to empty behavior.
         stopped = await c.post(
             "/methods/stop",
-            headers=_headers(marco_jwt, marco.org),
+            headers=_headers(user_a_jwt, user_a.org),
             json={"activation_id": activation_id},
         )
         assert stopped.status_code == 200, stopped.text
@@ -377,7 +377,7 @@ async def test_marco_clean_account_end_to_end(
                     kind=EventKind.CALLS_SETTLED,
                     host=host.host_id,
                     host_event="PostToolUse",
-                    reader=Reader(session="marco-2"),
+                    reader=Reader(session="clean-2"),
                     cwd=str(tmp_path),
                     carries=frozenset({OutputKind.STEP_CONTEXT}),
                     calls=(_StaticFileCall("/work/migrations/002_next.sql"),),

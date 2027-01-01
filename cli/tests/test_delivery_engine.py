@@ -471,10 +471,10 @@ def test_credential_expiry_401_malformed_no_release_and_withdrawal(isolated: Pat
 
 
 def test_zero_active_release_and_schema_mismatch_fail_open(isolated: Path) -> None:
-    # Marco path: zero active releases, clean empty output.
+    # Clean-account path: zero active releases, clean empty output.
     eng = MethodsDeliverer()
     host = _FakeNewsHost(ClaudeCodeHost(), news=None)
-    run = eng.run((_started_event(host, session="marco-1"),), host, copy=0)
+    run = eng.run((_started_event(host, session="clean-1"),), host, copy=0)
     assert run.outputs == ()
     run.written()
 

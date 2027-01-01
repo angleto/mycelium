@@ -230,10 +230,10 @@ def test_distinguishes_all_six_states(isolated: Path, monkeypatch: pytest.Monkey
     exe = _make_fake_bin(isolated / "bin")
     monkeypatch.setenv("PATH", f"{isolated / 'bin'}:{os.environ.get('PATH', '')}")
 
-    # 1. Healthy with zero active releases (Marco).
-    chk_marco = doctor.check_methods_cache(now=now)
-    assert chk_marco.status is Status.PASS
-    assert "zero active" in chk_marco.message.lower()
+    # 1. Healthy with zero active releases (clean account).
+    chk_empty = doctor.check_methods_cache(now=now)
+    assert chk_empty.status is Status.PASS
+    assert "zero active" in chk_empty.message.lower()
     assert doctor.check_kit_global_files(isolated / "home").status is Status.PASS
 
     # 2. Missing installation.

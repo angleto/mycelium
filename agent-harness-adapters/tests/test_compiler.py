@@ -39,7 +39,7 @@ def _note(
     )
 
 
-def test_marco_plain_note_compiles_to_one_always_on_unit() -> None:
+def test_plain_note_compiles_to_one_always_on_unit() -> None:
     note = _note(
         "11111111-1111-4111-8111-111111111111",
         "Keep diffs small",
