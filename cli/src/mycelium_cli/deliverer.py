@@ -12,8 +12,11 @@ them so silent hooks stay fast.
 
 from __future__ import annotations
 
+import fnmatch
+import functools
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -86,15 +89,142 @@ def _maybe_crash(point: str) -> None:
         os.kill(os.getpid(), signal.SIGKILL)
 
 
-def _match_glob(path: str, pattern: str) -> bool:
-    import fnmatch
+@functools.lru_cache(maxsize=512)
+def _compile_glob(pattern: str) -> Callable[[str, str], bool]:
+    """Compile a path glob into a fast ``(norm_path, basename) -> bool`` matcher."""
+    pat = pattern.replace("\\", "/")
+    has_prefix = pat.startswith("**/")
+    stripped = pat[3:] if has_prefix else pat
+    if has_prefix and "/" not in stripped:
+        if stripped.startswith("*") and not any(ch in stripped[1:] for ch in "*?[]"):
+            suffix = stripped[1:]
 
+            def _match_suffix(_norm: str, base: str) -> bool:
+                return base.endswith(suffix)
+
+            return _match_suffix
+        if not any(ch in stripped for ch in "*?[]"):
+            name = stripped
+
+            def _match_name(_norm: str, base: str) -> bool:
+                return base == name
+
+            return _match_name
+        rx = re.compile(fnmatch.translate(stripped))
+
+        def _match_base_rx(_norm: str, base: str) -> bool:
+            return rx.match(base) is not None
+
+        return _match_base_rx
+    if (
+        has_prefix
+        and stripped.endswith("/*")
+        and "/" not in stripped[:-2]
+        and not any(ch in stripped[:-2] for ch in "*?[]")
+    ):
+        seg = stripped[:-2]
+        mid = f"/{seg}/"
+        head = f"{seg}/"
+
+        def _match_dir(norm: str, _base: str) -> bool:
+            return mid in norm or norm.startswith(head)
+
+        return _match_dir
+    rx_full = re.compile(fnmatch.translate(pat))
+    if has_prefix:
+        rx_sub = re.compile(fnmatch.translate(stripped))
+
+        def _match_prefixed(norm: str, _base: str) -> bool:
+            return rx_full.match(norm) is not None or rx_sub.match(norm) is not None
+
+        return _match_prefixed
+
+    def _match_full(norm: str, _base: str) -> bool:
+        return rx_full.match(norm) is not None
+
+    return _match_full
+
+
+def _match_glob(path: str, pattern: str) -> bool:
     norm = path.replace("\\", "/")
-    if fnmatch.fnmatch(norm, pattern):
-        return True
-    if pattern.startswith("**/") and fnmatch.fnmatch(norm, pattern[3:]):
-        return True
-    return False
+    base = norm.rsplit("/", 1)[-1]
+    return _compile_glob(pattern)(norm, base)
+
+
+def _match_entries_against_pairs(
+    entries: Sequence[tuple[str, tuple[str, ...]]],
+    pairs: Sequence[tuple[str, str]],
+    *,
+    carried: AbstractSet[str],
+    add_tags: set[str],
+) -> None:
+    """Match ``(pattern, tag_tuple)`` entries against ``(norm, basename)`` pairs quickly."""
+    if not entries or not pairs:
+        return
+    # Fast-path O(1) / C-level indexes for pure suffix and exact-basename patterns.
+    by_suffix: dict[str, list[str]] = {}
+    by_name: dict[str, list[str]] = {}
+    general: list[tuple[Callable[[str, str], bool], tuple[str, ...]]] = []
+    for pattern, tags in entries:
+        pat = pattern.replace("\\", "/")
+        has_prefix = pat.startswith("**/")
+        stripped = pat[3:] if has_prefix else pat
+        if has_prefix and "/" not in stripped:
+            if stripped.startswith("*") and not any(ch in stripped[1:] for ch in "*?[]"):
+                by_suffix.setdefault(stripped[1:], []).extend(tags)
+                continue
+            if not any(ch in stripped for ch in "*?[]"):
+                by_name.setdefault(stripped, []).extend(tags)
+                continue
+        general.append((_compile_glob(pattern), tags))
+
+    if by_suffix or by_name:
+        suffix_items = tuple(by_suffix.keys())
+        suffix_map = {s: tuple(t) for s, t in by_suffix.items()}
+        name_map = {n: tuple(t) for n, t in by_name.items()}
+        for _norm, base in pairs:
+            if name_map:
+                hit_name = name_map.get(base)
+                if hit_name is not None:
+                    add_tags.update(t for t in hit_name if t not in carried)
+            if suffix_items and base.endswith(suffix_items):
+                for s, tag_tuple in suffix_map.items():
+                    if base.endswith(s):
+                        add_tags.update(t for t in tag_tuple if t not in carried)
+
+    for matcher, tag_tuple in general:
+        if all(t in add_tags or t in carried for t in tag_tuple):
+            continue
+        if any(matcher(norm, base) for norm, base in pairs):
+            add_tags.update(t for t in tag_tuple if t not in carried)
+
+
+def _eligible_glob_entries(
+    raw_map: Any,
+    bundle: Bundle,
+    present: AbstractSet[str],
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Keep only glob patterns with at least one unheld, currently eligible tag."""
+    if not isinstance(raw_map, Mapping):
+        return []
+    entries: list[tuple[str, tuple[str, ...]]] = []
+    for pattern, tags in raw_map.items():
+        if not isinstance(tags, list):
+            continue
+        wanted: list[str] = []
+        for raw_tag in tags:
+            if not isinstance(raw_tag, str) or raw_tag in present:
+                continue
+            tag_meta = bundle.tags.get(raw_tag)
+            if tag_meta is None:
+                continue
+            needs = tag_meta.get("needs_one_of")
+            if needs and present.isdisjoint(needs):
+                continue
+            wanted.append(raw_tag)
+        if wanted:
+            entries.append((str(pattern), tuple(wanted)))
+    return entries
 
 
 def _read_marker_registers(cwd: str, marker: str, bundle: Bundle) -> list[str]:
@@ -270,6 +400,7 @@ def _tags_from_routing(
     events: Sequence[Event],
     *,
     cwd_fallback: str = "",
+    carried: AbstractSet[str] = frozenset(),
 ) -> tuple[set[str], set[str], dict[str, str]]:
     """Derive ``(add_tags, facts, given)`` strictly from release data (pure data)."""
     add_tags: set[str] = set()
@@ -327,24 +458,31 @@ def _tags_from_routing(
                             given["problem"] = problem
                         break
         if event.calls:
-            globs = routing.get("path_globs") or {}
-            edit_globs = routing.get("edit_globs") or {}
+            present = carried | add_tags
+            path_entries = _eligible_glob_entries(routing.get("path_globs"), bundle, present)
+            edit_entries = _eligible_glob_entries(routing.get("edit_globs"), bundle, present)
+            if not path_entries and not edit_entries:
+                continue
+            all_seen: set[str] = set()
+            all_pairs: list[tuple[str, str]] = []
+            written_seen: set[str] = set()
+            written_pairs: list[tuple[str, str]] = []
             for call in event.calls:
                 touched = call.files
-                all_paths = tuple(f.path for f in touched.files)
-                written_paths = tuple(f.path for f in touched.files if f.written)
-                if isinstance(globs, Mapping):
-                    for pattern, tags in globs.items():
-                        if any(_match_glob(p, str(pattern)) for p in all_paths):
-                            for raw_tag in tags or []:
-                                if isinstance(raw_tag, str) and raw_tag in bundle.tags:
-                                    add_tags.add(raw_tag)
-                if isinstance(edit_globs, Mapping) and written_paths:
-                    for pattern, tags in edit_globs.items():
-                        if any(_match_glob(p, str(pattern)) for p in written_paths):
-                            for raw_tag in tags or []:
-                                if isinstance(raw_tag, str) and raw_tag in bundle.tags:
-                                    add_tags.add(raw_tag)
+                for f in touched.files:
+                    norm = f.path.replace("\\", "/")
+                    if norm not in all_seen:
+                        all_seen.add(norm)
+                        pair = (norm, norm.rsplit("/", 1)[-1])
+                        all_pairs.append(pair)
+                        if f.written and norm not in written_seen:
+                            written_seen.add(norm)
+                            written_pairs.append(pair)
+                    elif f.written and norm not in written_seen:
+                        written_seen.add(norm)
+                        written_pairs.append((norm, norm.rsplit("/", 1)[-1]))
+            for entries, pairs in ((path_entries, all_pairs), (edit_entries, written_pairs)):
+                _match_entries_against_pairs(entries, pairs, carried=carried, add_tags=add_tags)
     if (
         events
         and events[0].kind is EventKind.STARTED
@@ -632,7 +770,9 @@ class MethodsDeliverer:
                 eval_events = (*recovered_calls, *events)
                 all_tags_added: set[str] = set()
                 for ev in eval_events:
-                    add_tags, facts, given = _tags_from_routing(routing, bundle, (ev,))
+                    add_tags, facts, given = _tags_from_routing(
+                        routing, bundle, (ev,), carried=record.carries
+                    )
                     # Deduplicate prompt reminders per prompt hash (prevents AGY re-fire dupes).
                     if ev.kind is EventKind.PROMPTED and ev.said and facts:
                         ph = digest(ev.said)

@@ -1125,3 +1125,180 @@ def test_single_oversized_unit_clamps_instead_of_raising_output_error(
     assert "truncated to host limit" in r_call.outputs[0].text
     assert claude.answer(ev_call, r_call.outputs) is not None
     r_call.written()
+
+
+def test_glob_matching_fast_path_handles_20000_paths_well_under_timeout() -> None:
+    import time
+
+    from agent_harness_adapters.evaluator import Bundle
+    from agent_harness_adapters.files import Touched, TouchedFile
+    from mycelium_cli import deliverer
+
+    bundle = Bundle(json.loads(_invented_bytes()))
+    tag_ids = [t for t in bundle.tags if t.startswith("facet:")]
+    reg_id = next(t for t in bundle.tags if t.startswith("register:"))
+    sample_tag = tag_ids[0]
+
+    patterns = [
+        "**/*.py",
+        "**/*.pyi",
+        "**/*.ts",
+        "**/*.tsx",
+        "**/*.js",
+        "**/*.rs",
+        "**/*.scala",
+        "**/*.sql",
+        "**/*.md",
+        "**/*.rst",
+        "**/Dockerfile",
+        "**/Makefile",
+        "**/pyproject.toml",
+        "**/Cargo.toml",
+        "**/docs/*",
+        "**/tests/*",
+        "**/migrations/*",
+        "**/deploy/*",
+        "**/k8s/*",
+        "**/helm/*",
+        "**/test_*.py",
+        "**/*_test.py",
+        "**/*.test.ts",
+        "**/*.spec.ts",
+        "**/*Spec.scala",
+        "**/.github/workflows/*",
+    ]
+    # Expand to 70 distinct patterns across path_globs and edit_globs.
+    path_globs = {f"**/*.ext{i}": [sample_tag] for i in range(44)}
+    for pat in patterns:
+        path_globs[pat] = [sample_tag]
+    edit_globs = {
+        "**/*.md": [sample_tag],
+        "**/*.rst": [sample_tag],
+        "**/docs/*": [sample_tag],
+    }
+    routing = {"path_globs": path_globs, "edit_globs": edit_globs}
+
+    assert deliverer._match_glob("/repo/a/b/main.py", "**/*.py")
+    assert not deliverer._match_glob("/repo/a/b/main.pyc", "**/*.py")
+    assert deliverer._match_glob("/repo/Dockerfile", "**/Dockerfile")
+    assert not deliverer._match_glob("/repo/Dockerfile.bak", "**/Dockerfile")
+    assert deliverer._match_glob("/repo/docs/guide.md", "**/docs/*")
+    assert deliverer._match_glob("docs/guide.md", "**/docs/*")
+    assert not deliverer._match_glob("/repo/docs_extra/guide.md", "**/docs/*")
+    assert deliverer._match_glob("/repo/sub/test_mod.py", "**/test_*.py")
+    assert deliverer._match_glob("/repo/.github/workflows/ci.yml", "**/.github/workflows/*")
+
+    big_paths = tuple(
+        TouchedFile(f"/repo/pkg_{i % 25}/mod_{i % 40}/file_{i}.txt", written=False)
+        for i in range(20_000)
+    )
+    call = Call(
+        "Bash", ToolKind.SHELL, "sh-1", {"command": "find ."}, find_files=lambda: Touched(big_paths)
+    )
+    ev = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host="claude_code",
+        host_event="PostToolBatch",
+        reader=Reader(session="perf-1"),
+        cwd="/repo",
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(call,),
+    )
+    t0 = time.monotonic()
+    tags, _facts, _given = deliverer._tags_from_routing(
+        routing, bundle, (ev,), carried=frozenset({reg_id})
+    )
+    elapsed = time.monotonic() - t0
+    assert tags == set()
+    assert elapsed < 1.0, f"expected < 1.0s for 20k paths x 70 globs, took {elapsed:.3f}s"
+
+
+def test_call_files_skipped_when_no_eligible_unheld_glob_tags_remain(
+    isolated: Path, tmp_path: Path
+) -> None:
+    from agent_harness_adapters.files import Touched, TouchedFile
+
+    arch, sha = _compile_large_release(num_rules=1, rule_size=120, facet_name="auth")
+    store.activate_release(arch, sha)
+
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    marked_dir = tmp_path / "marked"
+    marked_dir.mkdir()
+    (marked_dir / ".marker").write_text("register: software\n")
+    py_file = marked_dir / "app.py"
+    py_file.write_text("x = 1\n")
+
+    claude = ClaudeCodeHost()
+    host = _FakeNewsHost(claude, news=None)
+    eng = MethodsDeliverer()
+
+    # 1. Non-marked directory: no register carried -> find_files must never be invoked.
+    calls_plain = 0
+
+    def _plain_files() -> Touched:
+        nonlocal calls_plain
+        calls_plain += 1
+        return Touched((TouchedFile(str(py_file), written=False),))
+
+    r_start_p = eng.run((_started_event(host, session="lazy-p", cwd=str(plain_dir)),), host, copy=0)
+    r_start_p.written()
+    ev_p = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolBatch",
+        reader=Reader(session="lazy-p"),
+        cwd=str(plain_dir),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(Call("Bash", ToolKind.SHELL, "p-1", {"command": "ls"}, find_files=_plain_files),),
+    )
+    rp = eng.run((ev_p,), host, copy=None)
+    rp.written()
+    assert calls_plain == 0
+
+    # 2. Marked directory: first touch invokes find_files; after facet is carried, second skips it.
+    calls_marked = 0
+
+    def _marked_files() -> Touched:
+        nonlocal calls_marked
+        calls_marked += 1
+        return Touched((TouchedFile(str(py_file), written=False),))
+
+    r_start_m = eng.run(
+        (_started_event(host, session="lazy-m", cwd=str(marked_dir)),), host, copy=0
+    )
+    r_start_m.written()
+    ev_m1 = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolBatch",
+        reader=Reader(session="lazy-m"),
+        cwd=str(marked_dir),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(
+            Call(
+                "Read", ToolKind.READ, "m-1", {"file_path": str(py_file)}, find_files=_marked_files
+            ),
+        ),
+    )
+    rm1 = eng.run((ev_m1,), host, copy=None)
+    assert rm1.outputs
+    rm1.written()
+    assert calls_marked == 1
+
+    ev_m2 = Event(
+        kind=EventKind.CALLS_SETTLED,
+        host=host.host_id,
+        host_event="PostToolBatch",
+        reader=Reader(session="lazy-m"),
+        cwd=str(marked_dir),
+        carries=frozenset({OutputKind.STEP_CONTEXT}),
+        calls=(
+            Call(
+                "Read", ToolKind.READ, "m-2", {"file_path": str(py_file)}, find_files=_marked_files
+            ),
+        ),
+    )
+    rm2 = eng.run((ev_m2,), host, copy=None)
+    rm2.written()
+    assert calls_marked == 1
