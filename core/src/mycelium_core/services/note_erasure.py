@@ -115,6 +115,7 @@ REFERENCES_TO_A_NOTE: tuple[tuple[str, str, Reach], ...] = (
     ("link_proposal", "target_note_id", Reach.CASCADE),
     ("link_rejection", "note_a_id", Reach.CASCADE),
     ("link_rejection", "note_b_id", Reach.CASCADE),
+    ("method_source_notes", "note_id", Reach.CASCADE),
     ("note_coactivity", "note_a_id", Reach.CASCADE),
     ("note_coactivity", "note_b_id", Reach.CASCADE),
     ("note_derivation", "derived_note_id", Reach.DERIVATION),

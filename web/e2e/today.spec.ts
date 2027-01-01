@@ -346,8 +346,11 @@ test('the badge counts a blocked session and not one that finished without a que
   const host = await hostSession(api, project)
   try {
     await login(page)
+    const initialToday = page.waitForResponse(
+      (r) => new URL(r.url()).pathname === '/today' && r.ok(),
+    )
     await page.goto('/notes')
-    await page.waitForTimeout(1000)
+    await initialToday
     const before = await badgeCount(page)
 
     await host.report({ attention: 'blocked', blocked_on: 'permission' })

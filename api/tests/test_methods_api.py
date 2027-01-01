@@ -82,9 +82,9 @@ async def _release(p: _Person, version: str = "1.0.0") -> dict[str, Any]:
     project = await make_project(who, f"Methods {version}")
     note = await make_note(who, project, f"Rules of {version}.\n")
     sent = upload_of(await lock_of(who, {"R.md": note}, f"Methods {version}"), version)
-    async with tenant_session(org_id=str(who.org), user_id=str(who.person)) as s:
+    async with tenant_session(org_id=str(who.org), user_id=str(who.user)) as s:
         rel = await methods_svc.build(
-            s, org_id=who.org, actor_id=who.person, project_id=project, uploaded=sent
+            s, org_id=who.org, actor_id=who.user, project_id=project, uploaded=sent
         )
         await s.commit()
     return {
@@ -144,9 +144,9 @@ async def test_from_the_notes_to_a_machine_byte_for_byte() -> None:
         from mycelium_core.db import tenant_session
         from mycelium_core.services import methods as methods_svc
 
-        async with tenant_session(org_id=str(p.org), user_id=str(p.user)) as s:
+        async with tenant_session(org_id=str(p.org), user_id=str(p.user_id)) as s:
             rel = await methods_svc.build(
-                s, org_id=p.org, actor_id=p.user, project_id=project, uploaded=sent
+                s, org_id=uuid.UUID(p.org), actor_id=p.user_id, project_id=project, uploaded=sent
             )
             await s.commit()
         release = {

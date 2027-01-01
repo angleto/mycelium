@@ -111,6 +111,7 @@ def upgrade() -> None:
             f"USING ({_ORG} AND {_PERSON}) WITH CHECK ({_ORG} AND {_PERSON})"
         )
         create_owner_session_policy(bind, table)
+        op.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE {table} TO mycelium_app")
 
 
 def downgrade() -> None:
